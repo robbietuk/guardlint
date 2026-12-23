@@ -1,0 +1,357 @@
+//! Attributes that a type checker can't follow.
+
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use guardlint_core::ast::{Expr, ExprContext, Stmt, StmtClassDef, StmtFunctionDef};
+use guardlint_core::{
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
+};
+
+use crate::describe;
+
+pub struct Attributes;
+
+impl Plugin for Attributes {
+    fn name(&self) -> &str {
+        "attributes"
+    }
+
+    fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        Ok(vec![
+            Box::new(DynamicAccess::new()),
+            Box::new(DictAccess::new()),
+            Box::new(OutsideInit::new()),
+        ])
+    }
+}
+
+struct DynamicAccess {
+    info: RuleInfo,
+    targets: Vec<Target>,
+}
+
+impl DynamicAccess {
+    fn new() -> Self {
+        Self {
+            info: describe(
+                "no-dynamic-access",
+                "Bans getattr, setattr, hasattr, delattr and their stand-ins.",
+                "Use the attribute directly. If the type is not certain, make it certain: add the \
+                 attribute to the class, use a Protocol, or check with isinstance.",
+                &[
+                    "getattr(user, 'name')",
+                    "getattr(user, 'name', None)",
+                    "setattr(user, 'name', 'x')",
+                    "if hasattr(user, 'name'): ...",
+                    "delattr(user, 'name')",
+                    "import builtins\nbuiltins.getattr(user, 'name')",
+                    "from builtins import getattr as g\ng(user, 'name')",
+                    "read = getattr",
+                    "names = map(getattr, users, names)",
+                    "from operator import attrgetter\nsorted(users, key=attrgetter('name'))",
+                    "import operator as op\nop.methodcaller('save')(user)",
+                    "import inspect\ninspect.getattr_static(user, 'name')",
+                ],
+                &[
+                    "user.name",
+                    "class Box:\n    def getattr(self, name): ...\nBox().getattr('x')",
+                    "def getattr(a, b): ...\ngetattr(1, 2)",
+                    "x = 'getattr(user, name)'  # getattr(user, name)",
+                    "class A:\n    def __getattr__(self, name): ...",
+                ],
+            ),
+            targets: [
+                "builtins.getattr",
+                "builtins.setattr",
+                "builtins.hasattr",
+                "builtins.delattr",
+                "operator.attrgetter",
+                "operator.methodcaller",
+                "inspect.getattr_static",
+            ]
+            .map(Target::new)
+            .to_vec(),
+        }
+    }
+}
+
+impl Rule for DynamicAccess {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
+        let name = found.target.name.trim_start_matches("builtins.");
+        report.report(
+            found.range,
+            format!("`{name}` hides which attribute is used from the type checker"),
+        );
+    }
+}
+
+/// The ways around [`DynamicAccess`].
+struct DictAccess {
+    info: RuleInfo,
+    targets: Vec<Target>,
+}
+
+const DICT_NAMES: [&str; 4] = ["__dict__", "__getattribute__", "__setattr__", "__delattr__"];
+
+impl DictAccess {
+    fn new() -> Self {
+        Self {
+            info: describe(
+                "no-dict-access",
+                "Bans vars(), __dict__ and calling __setattr__ and its relatives.",
+                "Use the attributes themselves. To list a dataclass's fields, use \
+                 dataclasses.fields or dataclasses.asdict.",
+                &[
+                    "vars(user)['name']",
+                    "user.__dict__['name']",
+                    "user.__dict__.update(values)",
+                    "object.__setattr__(user, 'name', 'x')",
+                    "user.__getattribute__('name')",
+                ],
+                &[
+                    "user.name",
+                    "class A:\n    def __setattr__(self, name, value): ...",
+                    "import dataclasses\ndataclasses.asdict(user)",
+                    "def vars(x): ...\nvars(1)",
+                ],
+            ),
+            targets: vec![Target::new("builtins.vars")],
+        }
+    }
+}
+
+impl Rule for DictAccess {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
+        report.report(found.range, "`vars` reaches attributes by name");
+    }
+
+    fn wants_exprs(&self) -> bool {
+        true
+    }
+
+    fn on_expr(&self, _: &FileContext, expr: &Expr, report: &mut Reporter) {
+        if let Expr::Attribute(attribute) = expr
+            && DICT_NAMES.contains(&attribute.attr.as_str())
+        {
+            let name = &attribute.attr;
+            report.report(expr, format!("`{name}` reaches attributes by name"));
+        }
+    }
+}
+
+/// Pylint's `attribute-defined-outside-init`, which Ruff does not have.
+struct OutsideInit {
+    info: RuleInfo,
+}
+
+/// Methods that run before anyone can use the object.
+const SETUP: [&str; 7] = [
+    "__init__",
+    "__new__",
+    "__post_init__",
+    "__setstate__",
+    "setUp",
+    "asyncSetUp",
+    "setup_method",
+];
+
+impl OutsideInit {
+    fn new() -> Self {
+        Self {
+            info: describe(
+                "no-defined-outside-init",
+                "Bans creating an attribute outside __init__.",
+                "Set the attribute in __init__, or declare it with its type in the class body, so \
+                 that every object always has it.",
+                &[
+                    "class A:\n    def load(self):\n        self.data = 1",
+                    "class A:\n    def __init__(self):\n        self.a = 1\n    def load(self):\n        self.a = self.b = 2",
+                    "class A:\n    def load(self):\n        self.a, (self.b, *self.c) = 1, (2, 3)",
+                    "class A:\n    def load(self):\n        with open('x') as self.file: ...",
+                    "class A:\n    def load(this):\n        if this:\n            this.data: int = 1",
+                    "class Base: ...\nclass A(Base):\n    def load(self):\n        self.data = 1",
+                ],
+                &[
+                    "class A:\n    def __init__(self):\n        self.data = 1\n    def load(self):\n        self.data = 2",
+                    "class A:\n    data: int\n    def load(self):\n        self.data = 2",
+                    "class A:\n    def __init__(self):\n        self.reset()\n    def reset(self):\n        self.data = 0",
+                    "class A:\n    @property\n    def x(self): ...\n    @x.setter\n    def x(self, value): ...\n    def load(self):\n        self.x = 1",
+                    "class Base:\n    def __init__(self):\n        self.data = 1\nclass A(Base):\n    def load(self):\n        self.data = 2",
+                    "class A:\n    @staticmethod\n    def f(other):\n        other.data = 1",
+                    "class A:\n    @classmethod\n    def f(cls):\n        cls.data = 1",
+                    "class A:\n    def f(self, other):\n        other.data = 1\n        self.x.y = 1",
+                ],
+            ),
+        }
+    }
+}
+
+impl Rule for OutsideInit {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn wants_stmts(&self) -> bool {
+        true
+    }
+
+    fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let Stmt::ClassDef(class) = stmt else {
+            return;
+        };
+        let methods: Vec<Method> = methods(class);
+        let mut known = class_level_names(class);
+        let mut ready: Vec<&str> = SETUP.to_vec();
+        let mut index = 0;
+        // Methods called while the object is being set up count as part of it.
+        while let Some(name) = ready.get(index).copied() {
+            for method in methods.iter().filter(|method| method.name == name) {
+                known.extend(method.sets.iter().map(|(name, _)| name.as_str()));
+                for called in &method.calls {
+                    if !ready.contains(&called.as_str()) {
+                        ready.push(called);
+                    }
+                }
+            }
+            index += 1;
+        }
+        let bases = class.arguments.as_deref().map_or(&[][..], |a| &a.args);
+        for method in methods.iter().filter(|m| !ready.contains(&m.name)) {
+            for (name, range) in &method.sets {
+                let inherited = bases
+                    .iter()
+                    .any(|base| file.has_attribute(base, name) == Some(true));
+                if !inherited && known.insert(name) {
+                    report.report(
+                        *range,
+                        format!(
+                            "`{name}` is created in `{}`, not in `__init__`",
+                            method.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What one method does to its own object.
+pub(crate) struct Method<'a> {
+    pub name: &'a str,
+    /// The attributes it sets, in order.
+    pub sets: Vec<(String, TextRange)>,
+    /// The methods of the same object it calls.
+    calls: Vec<String>,
+}
+
+pub(crate) fn methods(class: &StmtClassDef) -> Vec<Method<'_>> {
+    class
+        .body
+        .iter()
+        .filter_map(Stmt::as_function_def_stmt)
+        .filter_map(method)
+        .collect()
+}
+
+fn method(function: &StmtFunctionDef) -> Option<Method<'_>> {
+    let has_no_self = function.decorator_list.iter().any(|decorator| {
+        matches!(&decorator.expression, Expr::Name(name)
+            if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
+    });
+    if has_no_self {
+        return None;
+    }
+    let mut reader = SelfReader {
+        this: function.parameters.iter().next()?.name().as_str(),
+        sets: Vec::new(),
+        calls: Vec::new(),
+    };
+    reader.visit_body(&function.body);
+    Some(Method {
+        name: function.name.as_str(),
+        sets: reader.sets,
+        calls: reader.calls,
+    })
+}
+
+struct SelfReader<'a> {
+    this: &'a str,
+    sets: Vec<(String, TextRange)>,
+    calls: Vec<String>,
+}
+
+impl SelfReader<'_> {
+    fn own<'e>(&self, expr: &'e Expr) -> Option<(&'e str, ExprContext)> {
+        let attribute = expr.as_attribute_expr()?;
+        let name = attribute.value.as_name_expr()?;
+        (name.id.as_str() == self.this).then_some((attribute.attr.as_str(), attribute.ctx))
+    }
+}
+
+impl<'a> Visitor<'a> for SelfReader<'_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        // In a class inside the method, `self` is another object.
+        if !stmt.is_class_def_stmt() {
+            walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Some((name, ExprContext::Store)) = self.own(expr) {
+            self.sets.push((name.to_string(), expr.range()));
+        }
+        if let Expr::Call(call) = expr
+            && let Some((name, _)) = self.own(&call.func)
+        {
+            self.calls.push(name.to_string());
+        }
+        walk_expr(self, expr);
+    }
+}
+
+fn class_level_names(class: &StmtClassDef) -> BTreeSet<&str> {
+    struct Names<'a>(BTreeSet<&'a str>);
+    impl<'a> Visitor<'a> for Names<'a> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(function) => {
+                    self.0.insert(function.name.as_str());
+                }
+                Stmt::ClassDef(class) => {
+                    self.0.insert(class.name.as_str());
+                }
+                _ => walk_stmt(self, stmt),
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(name) = expr
+                && name.ctx.is_store()
+            {
+                self.0.insert(name.id.as_str());
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut names = Names(BTreeSet::new());
+    names.visit_body(&class.body);
+    names.0
+}

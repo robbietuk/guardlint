@@ -359,12 +359,8 @@ impl Checker {
             resolver,
             open: &open,
             file: &file,
-            stmt_rules: result
-                .active
-                .iter()
-                .copied()
-                .filter(|&rule| self.rules[rule].rule.wants_stmts())
-                .collect(),
+            stmt_rules: self.active_where(&result.active, |rule| rule.wants_stmts()),
+            expr_rules: self.active_where(&result.active, |rule| rule.wants_exprs()),
             active: &active,
             reporters: &mut reporters,
             aliases: HashMap::new(),
@@ -387,6 +383,14 @@ impl Checker {
         }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         Ok(())
+    }
+
+    fn active_where(&self, active: &[usize], wanted: impl Fn(&dyn Rule) -> bool) -> Vec<usize> {
+        active
+            .iter()
+            .copied()
+            .filter(|&rule| wanted(&*self.rules[rule].rule))
+            .collect()
     }
 
     /// Gives each rule the chance to decide on what it set aside.
@@ -516,6 +520,7 @@ struct Walk<'a, 'db> {
     open: &'a OpenFile<'db>,
     file: &'a FileContext<'a>,
     stmt_rules: Vec<usize>,
+    expr_rules: Vec<usize>,
     active: &'a [bool],
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
@@ -703,6 +708,12 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             .filter(|call| std::ptr::eq(&raw const *call.func, expr));
         if !self.checker.names.names.is_empty() {
             self.look_up(expr, call);
+        }
+        for index in 0..self.expr_rules.len() {
+            let rule = self.expr_rules[index];
+            self.checker.rules[rule]
+                .rule
+                .on_expr(self.file, expr, &mut self.reporters[rule]);
         }
         if let Expr::Call(call) = expr {
             self.call = Some(call);

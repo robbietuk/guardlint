@@ -1,0 +1,127 @@
+//! Limits on size that Pylint has and Ruff does not.
+
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use guardlint_core::ast::Stmt;
+use guardlint_core::{
+    FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo, TextRange, TextSize,
+};
+
+use crate::attributes::methods;
+use crate::describe;
+
+pub struct Structure;
+
+impl Plugin for Structure {
+    fn name(&self) -> &str {
+        "structure"
+    }
+
+    fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        // Pylint's limits, so that moving over changes nothing.
+        let lines = config.option("max-file-lines", "max")?.unwrap_or(1000);
+        let attributes = config
+            .option("max-instance-attributes", "max")?
+            .unwrap_or(7);
+        Ok(vec![
+            Box::new(MaxFileLines::new(lines)),
+            Box::new(MaxInstanceAttributes::new(attributes)),
+        ])
+    }
+}
+
+struct MaxFileLines {
+    info: RuleInfo,
+    max: usize,
+}
+
+impl MaxFileLines {
+    fn new(max: usize) -> Self {
+        let mut info = describe(
+            "max-file-lines",
+            &format!("Bans files longer than {max} lines."),
+            "Split the file by responsibility into modules with names that say what they hold.",
+            &[],
+            &["x = 1"],
+        );
+        info.bad = vec!["x = 1\n".repeat(max + 1)];
+        info.good.push("x = 1\n".repeat(max));
+        Self { info, max }
+    }
+}
+
+impl Rule for MaxFileLines {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        let count = file.line_count();
+        if count > self.max {
+            report.report(
+                TextRange::empty(TextSize::default()),
+                format!("this file has {count} lines, and the limit is {}", self.max),
+            );
+        }
+    }
+}
+
+struct MaxInstanceAttributes {
+    info: RuleInfo,
+    max: usize,
+}
+
+impl MaxInstanceAttributes {
+    fn new(max: usize) -> Self {
+        let class = |count: usize| {
+            let sets: String = (0..count)
+                .map(|n| format!("        self.a{n} = 1\n"))
+                .collect();
+            format!("class A:\n    def __init__(self):\n{sets}        self.a0 = 2\n")
+        };
+        let mut info = describe(
+            "max-instance-attributes",
+            &format!("Bans classes that set more than {max} attributes."),
+            "Group attributes that change together into their own class, and hold one of those.",
+            &[],
+            &[],
+        );
+        info.bad = vec![class(max + 1)];
+        info.good = vec![class(max)];
+        Self { info, max }
+    }
+}
+
+impl Rule for MaxInstanceAttributes {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn wants_stmts(&self) -> bool {
+        true
+    }
+
+    fn on_stmt(&self, _: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let Stmt::ClassDef(class) = stmt else {
+            return;
+        };
+        let methods = methods(class);
+        let names: BTreeSet<&str> = methods
+            .iter()
+            .flat_map(|method| &method.sets)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if names.len() > self.max {
+            report.report(
+                &class.name,
+                format!(
+                    "`{}` sets {} attributes, and the limit is {}",
+                    class.name,
+                    names.len(),
+                    self.max
+                ),
+            );
+        }
+    }
+}

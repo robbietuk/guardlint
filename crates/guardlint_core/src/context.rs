@@ -66,6 +66,12 @@ impl<'a> FileContext<'a> {
         self.types.type_name(expr)
     }
 
+    /// Whether a value or class has an attribute, set anywhere in it or in what it inherits
+    /// from. `None` when its type is not known.
+    pub fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
+        self.types.has_attribute(expr, name)
+    }
+
     pub fn line_count(&self) -> usize {
         self.source.lines().count()
     }

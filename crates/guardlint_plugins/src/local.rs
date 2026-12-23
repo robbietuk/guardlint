@@ -277,7 +277,7 @@ impl TextRule {
     }
 }
 
-fn size(offset: usize) -> TextSize {
+pub(crate) fn size(offset: usize) -> TextSize {
     TextSize::try_from(offset).expect("Ruff only reads files under 4 GB")
 }
 

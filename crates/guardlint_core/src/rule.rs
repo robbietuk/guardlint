@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use crate::TextRange;
-use crate::ast::{ExprCall, Stmt};
+use crate::ast::{Expr, ExprCall, Stmt};
 use crate::config::PluginConfig;
 use crate::context::{FileContext, Reporter};
 use crate::finding::Span;
@@ -96,6 +96,13 @@ pub trait Rule: Send + Sync {
     }
 
     fn on_stmt(&self, _file: &FileContext, _stmt: &Stmt, _report: &mut Reporter) {}
+
+    /// Whether [`Rule::on_expr`] should be called.
+    fn wants_exprs(&self) -> bool {
+        false
+    }
+
+    fn on_expr(&self, _file: &FileContext, _expr: &Expr, _report: &mut Reporter) {}
 
     fn on_file(&self, _file: &FileContext, _report: &mut Reporter) {}
 

@@ -30,8 +30,12 @@ use ty_python_semantic::{
     definitions_for_name,
 };
 
+use crate::Ranged;
 use crate::ast::token::Tokens;
-use crate::ast::{AnyNodeRef, Expr, ExprAttribute, ExprName, StmtImportFrom};
+use crate::ast::{
+    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, Identifier,
+    StmtImportFrom,
+};
 use crate::config::{Config, Environment};
 
 #[salsa::db]
@@ -398,6 +402,7 @@ impl OpenFile<'_> {
 pub(crate) trait FileTypeSource {
     fn type_name(&self, expr: &Expr) -> Option<String>;
     fn is_unknown(&self, expr: &Expr) -> bool;
+    fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
 }
 
 pub(crate) type FileTypes<'a> = &'a dyn FileTypeSource;
@@ -415,6 +420,21 @@ impl FileTypeSource for OpenFile<'_> {
     fn is_unknown(&self, expr: &Expr) -> bool {
         expr.inferred_type(&self.model)
             .is_none_or(|found| matches!(found, Type::Dynamic(_)))
+    }
+
+    fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
+        if self.is_unknown(expr) {
+            return None;
+        }
+        // ty looks attributes up from code, so ask about `expr.name` as if it were written.
+        let question = ExprAttribute {
+            node_index: AtomicNodeIndex::NONE,
+            range: expr.range(),
+            value: Box::new(expr.clone()),
+            attr: Identifier::new(name, expr.range()),
+            ctx: ExprContext::Load,
+        };
+        Some(!definitions_for_attribute(&self.model, &question).is_empty())
     }
 }
 

@@ -412,3 +412,28 @@ fn json_has_everything_a_tool_needs() {
         }])
     );
 }
+
+#[test]
+fn every_built_in_rule_passes_its_own_examples() {
+    let folder = project(&[("guardlint.toml", "")]);
+    let outcome = run(folder.path(), &["test"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(!outcome.out.contains("warning"), "{}", outcome.out);
+}
+
+#[test]
+fn a_rule_can_have_options() {
+    let config = "select = [\"structure\"]\n[rules.\"structure/max-file-lines\"]\nmax = 2\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", "x = 1\n\nx = 1\n")]),
+        ["1 structure/max-file-lines"]
+    );
+    let folder = project(&[("guardlint.toml", &config.replace("max =", "maximum ="))]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("no option called `maximum`"),
+        "{}",
+        outcome.err
+    );
+}
