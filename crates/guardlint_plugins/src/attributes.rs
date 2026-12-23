@@ -11,10 +11,10 @@ use guardlint_core::{
 
 use crate::{covered_elsewhere, describe};
 
-pub struct Attributes;
+pub(crate) struct Attributes;
 
 impl Plugin for Attributes {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "attributes"
     }
 

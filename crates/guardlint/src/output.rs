@@ -6,7 +6,7 @@ use clap::ValueEnum;
 use guardlint_core::{Compared, Finding};
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
-pub enum Format {
+pub(crate) enum Format {
     /// One line for each finding, then how to fix each rule once.
     #[default]
     Text,
@@ -16,7 +16,7 @@ pub enum Format {
     Github,
 }
 
-pub fn print(
+pub(crate) fn print(
     out: &mut impl Write,
     format: Format,
     compared: &Compared,
@@ -83,7 +83,7 @@ fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()
     Ok(())
 }
 
-pub fn count(number: usize, thing: &str) -> String {
+pub(crate) fn count(number: usize, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 

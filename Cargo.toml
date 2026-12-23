@@ -38,8 +38,30 @@ serde_json = "1"
 tempfile = "3"
 toml = "1"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+# CI turns every warning into an error.
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# These crates are not published, so nobody reads their API documentation.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+# What these suggest is harder to read than what they flag.
+assert_is_empty = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+too_many_lines = "allow"
+# Not in the groups above. `expect` is allowed, because it says why it cannot fail.
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
 
 [profile.release]
 lto = "thin"

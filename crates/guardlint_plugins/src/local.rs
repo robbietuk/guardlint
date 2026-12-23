@@ -9,10 +9,10 @@ use guardlint_core::{
 use regex::Regex;
 use serde::Deserialize;
 
-pub struct Local;
+pub(crate) struct Local;
 
 impl Plugin for Local {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "local"
     }
 
