@@ -9,7 +9,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::describe;
+use crate::{covered_elsewhere, describe};
 
 pub struct Attributes;
 
@@ -101,7 +101,13 @@ struct DictAccess {
     targets: Vec<Target>,
 }
 
-const DICT_NAMES: [&str; 4] = ["__dict__", "__getattribute__", "__setattr__", "__delattr__"];
+const DICT_NAMES: [&str; 5] = [
+    "__dict__",
+    "__getattr__",
+    "__getattribute__",
+    "__setattr__",
+    "__delattr__",
+];
 
 impl DictAccess {
     fn new() -> Self {
@@ -117,6 +123,7 @@ impl DictAccess {
                     "user.__dict__.update(values)",
                     "object.__setattr__(user, 'name', 'x')",
                     "user.__getattribute__('name')",
+                    "user.__getattr__('name')",
                 ],
                 &[
                     "user.name",
@@ -176,7 +183,7 @@ const SETUP: [&str; 7] = [
 impl OutsideInit {
     fn new() -> Self {
         Self {
-            info: describe(
+            info: covered_elsewhere(describe(
                 "no-defined-outside-init",
                 "Bans creating an attribute outside __init__.",
                 "Set the attribute in __init__, or declare it with its type in the class body, so \
@@ -199,7 +206,7 @@ impl OutsideInit {
                     "class A:\n    @classmethod\n    def f(cls):\n        cls.data = 1",
                     "class A:\n    def f(self, other):\n        other.data = 1\n        self.x.y = 1",
                 ],
-            ),
+            )),
         }
     }
 }
@@ -276,11 +283,21 @@ fn method(function: &StmtFunctionDef) -> Option<Method<'_>> {
         matches!(&decorator.expression, Expr::Name(name)
             if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
     });
-    if has_no_self {
+    // Python makes these class methods without a decorator.
+    let on_class = matches!(
+        function.name.as_str(),
+        "__init_subclass__" | "__class_getitem__"
+    );
+    if has_no_self || on_class {
         return None;
     }
+    let this = if function.name.as_str() == "__new__" {
+        made_object(&function.body)?
+    } else {
+        function.parameters.iter().next()?.name().as_str()
+    };
     let mut reader = SelfReader {
-        this: function.parameters.iter().next()?.name().as_str(),
+        this,
         sets: Vec::new(),
         calls: Vec::new(),
     };
@@ -289,6 +306,16 @@ fn method(function: &StmtFunctionDef) -> Option<Method<'_>> {
         name: function.name.as_str(),
         sets: reader.sets,
         calls: reader.calls,
+    })
+}
+
+/// The variable that `__new__` keeps the new object in, as in `made = super().__new__(cls)`.
+fn made_object(body: &[Stmt]) -> Option<&str> {
+    body.iter().find_map(|stmt| {
+        let assign = stmt.as_assign_stmt()?;
+        let made_by = assign.value.as_call_expr()?.func.as_attribute_expr()?;
+        let name = assign.targets.first()?.as_name_expr()?;
+        (made_by.attr.as_str() == "__new__").then_some(name.id.as_str())
     })
 }
 

@@ -54,6 +54,12 @@ impl Plugin for Python {
         let files = plugin_files(&environment.root, &section.paths)?;
         let mut worker = Worker::start(environment)?;
         let described: Described = worker.ask(&json!({ "load": files }))?;
+        if described.rules.is_empty() {
+            bail!(
+                "`python-plugins` leads to no rules. A rule is a function with `@rule` or \
+                 `@file_rule`, in a file whose name does not start with `_`."
+            );
+        }
         let worker = Arc::new(Mutex::new(worker));
         Ok(described
             .rules
@@ -153,7 +159,14 @@ impl Worker {
         }
         let python = interpreter(environment);
         let mut process = Command::new(&python)
-            .args(["-I", "-c", START])
+            .arg("-I")
+            // A cache next to the rules would clutter the project, and can be out of date.
+            .arg("-X")
+            .arg(format!(
+                "pycache_prefix={}",
+                folder.path().join("cache").display()
+            ))
+            .args(["-c", START])
             .arg(folder.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

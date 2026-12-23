@@ -2,7 +2,11 @@
 
 use anyhow::Result;
 use guardlint_core::ast::token::TokenKind;
-use guardlint_core::{FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo};
+use guardlint_core::ast::visitor::{Visitor, walk_stmt};
+use guardlint_core::ast::{Expr, Stmt};
+use guardlint_core::{
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange,
+};
 use regex::Regex;
 
 use crate::describe;
@@ -33,7 +37,7 @@ impl Plugin for Comments {
                 ),
             )),
             Box::new(Phrases::new(
-                r"(?i)\b(?:todo|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
+                r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
                 "says that this is not finished",
                 describe(
                     "no-unfinished",
@@ -53,7 +57,7 @@ impl Plugin for Comments {
                 ),
             )),
             Box::new(Phrases::new(
-                r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added|now)\b[:\s]|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
+                r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
                 "describes a change, not the code",
                 describe(
                     "no-change-notes",
@@ -69,6 +73,7 @@ impl Plugin for Comments {
                     &[
                         "# The cache holds the last ten slices\nx = 1",
                         "# new rows go last\nx = 1",
+                        "# Now remove the edges\nx = 1",
                     ],
                 ),
             )),
@@ -99,29 +104,42 @@ impl Rule for Phrases {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        let mut statement_start = true;
-        for token in file.tokens() {
-            let kind = token.kind();
-            // A string at the start of a statement is a docstring, or as good as one.
-            if kind == TokenKind::Comment || (kind == TokenKind::String && statement_start) {
-                let text = file.text(token.range());
-                if let Some(found) = self.regex.find(text) {
-                    let shown = found.as_str().trim_start_matches('#').trim();
-                    report.report(
-                        guardlint_core::TextRange::new(
-                            token.start() + crate::local::size(found.start()),
-                            token.start() + crate::local::size(found.end()),
-                        ),
-                        format!("“{shown}” {}", self.problem),
-                    );
-                }
-            }
-            if !matches!(kind, TokenKind::Comment | TokenKind::NonLogicalNewline) {
-                statement_start = matches!(
-                    kind,
-                    TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent
+        let mut places = Docstrings(Vec::new());
+        places.visit_body(&file.module().body);
+        let comments = file
+            .tokens()
+            .iter()
+            .filter(|t| t.kind() == TokenKind::Comment);
+        places.0.extend(comments.map(Ranged::range));
+        for place in places.0 {
+            for found in self.regex.find_iter(file.text(place)) {
+                let shown = found.as_str().trim_start_matches('#').trim();
+                report.report(
+                    TextRange::new(
+                        place.start() + crate::local::size(found.start()),
+                        place.start() + crate::local::size(found.end()),
+                    ),
+                    format!("“{shown}” {}", self.problem),
                 );
             }
         }
     }
+}
+
+/// Every string that is a statement of its own: a docstring, or as good as one.
+struct Docstrings(Vec<TextRange>);
+
+impl<'a> Visitor<'a> for Docstrings {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::Expr(statement) = stmt
+            && let Expr::StringLiteral(text) = &*statement.value
+        {
+            // Strings next to each other are one value, written in parts.
+            self.0.extend(text.value.iter().map(Ranged::range));
+        }
+        walk_stmt(self, stmt);
+    }
+
+    // Statements hold every docstring, so there is nothing to find inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
 }

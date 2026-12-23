@@ -554,3 +554,425 @@ fn recorded_violations_pass_until_there_are_more() {
         outcome.err
     );
 }
+
+/// Findings from the built-in rules in one file, selected by plugin or rule.
+fn built_in(select: &str, source: &str) -> Vec<String> {
+    let config = format!("select = [\"{select}\"]\n");
+    findings(&[("guardlint.toml", &config), ("a.py", source)])
+}
+
+#[test]
+fn code_that_cannot_run_here_is_still_checked() {
+    let config = r#"
+select = ["typing"]
+[[ban]]
+id = "no-run"
+names = ["subprocess.run"]
+message = "Use our wrapper."
+"#;
+    let source = r#"import subprocess, sys
+import typing as t
+if sys.version_info < (3, 0):
+    x: t.Any = 1
+if sys.platform == "nowhere":
+    subprocess.run("x")
+def f():
+    return 1
+    t.cast(int, 1)
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["4 typing/no-any", "6 local/no-run", "9 typing/no-cast"]
+    );
+}
+
+#[test]
+fn a_method_on_a_partly_known_object_is_reported_as_possible() {
+    let config = r#"
+select = []
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use the transaction helper."
+"#;
+    let source = r#"class Repo:
+    def commit(self): ...
+def f(a, b=None, c: Repo | None = None):
+    if a: a.commit()
+    b.commit()
+    if a is not None:
+        a.commit()
+    if c: c.commit()
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["4 local/commit", "5 local/commit", "7 local/commit"]
+    );
+}
+
+#[test]
+fn a_module_ban_follows_relative_imports() {
+    let config = r#"
+select = []
+[[ban]]
+id = "internal"
+names = ["app.internal"]
+message = "Use app.api."
+"#;
+    let found = findings(&[
+        ("guardlint.toml", config),
+        ("app/__init__.py", ""),
+        ("app/internal.py", "x = 1\n"),
+        ("app/other.py", ""),
+        (
+            "app/a.py",
+            "from . import internal\nfrom .internal import x\nfrom . import other\n",
+        ),
+        ("app/sub/__init__.py", "from ..internal import x\n"),
+    ]);
+    assert_eq!(
+        found,
+        ["1 local/internal", "2 local/internal", "1 local/internal"]
+    );
+}
+
+#[test]
+fn a_package_that_is_not_installed_is_followed_through_every_import_of_a_name() {
+    let config = r#"
+select = []
+[[ban]]
+id = "loads"
+names = ["notinstalled.loads"]
+message = "Use json."
+"#;
+    let source = "try:\n    import notinstalled as j\nexcept ImportError:\n    import json as j\nj.loads('1')\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["5 local/loads"]
+    );
+}
+
+#[test]
+fn a_fallback_is_silent_even_when_it_is_built_by_a_call() {
+    let source = r#"def f():
+    try:
+        return a()
+    except KeyError:
+        return dict()
+def g():
+    try:
+        x = a()
+    except KeyError:
+        x = Result(ok=False)
+def h():
+    try:
+        x = a()
+    except KeyError:
+        x = lambda: log()
+def logged():
+    try:
+        return a()
+    except KeyError:
+        log.warning("no a")
+        return dict()
+def passed_on():
+    try:
+        return a()
+    except KeyError as error:
+        return Result(error)
+"#;
+    assert_eq!(
+        built_in("exceptions", source),
+        [
+            "4 exceptions/no-silent-fallback",
+            "9 exceptions/no-silent-fallback",
+            "14 exceptions/no-silent-fallback"
+        ]
+    );
+}
+
+#[test]
+fn a_message_stays_on_one_line() {
+    let source = "try:\n    a()\nexcept (\n    KeyError,\n    ValueError,\n):\n    pass\n";
+    let folder = project(&[
+        ("guardlint.toml", "select = [\"exceptions\"]"),
+        ("a.py", source),
+    ]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(
+        out.starts_with(
+            "a.py:3:1: exceptions/no-swallowed-errors: `( KeyError, ValueError, )` is caught"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_second_directive_is_not_a_reason() {
+    let source = r#"a = 1  # type: ignore  # noqa
+b = 1  # type: ignore[x]  # noqa: F401
+c = 1  # noqa: E501 # pragma: no cover
+d = 1  # noqa: ALL
+e = 1  # pyright: reportAny=false
+f = 1  # mypy: disable-error-code="x"
+g = 1  # type: ignore[x]  # noqa: F401  # the stub is out of date
+h = 1  # pragma: no cover
+"#;
+    let rule = "typing/no-unexplained-ignore";
+    let expected: Vec<String> = (1..=6).map(|line| format!("{line} {rule}")).collect();
+    assert_eq!(built_in(rule, source), expected);
+
+    let bare = "getattr(1, 'a')  # guardlint: ignore[attributes/no-dynamic-access]  # noqa\n";
+    assert_eq!(built_in("attributes", bare), ["1 guardlint/bad-ignore"]);
+}
+
+#[test]
+fn every_phrase_in_every_docstring_is_found() {
+    let source = r#"def f(): """Placeholder."""
+class A: "TODO"
+def g():
+    """TODO: one.
+
+    TODO: two.
+    """
+def h():
+    ("Fine. "
+     "TODO")
+x = f(
+    "TODO")
+"#;
+    assert_eq!(
+        built_in("comments/no-unfinished", source),
+        ["1", "2", "4", "6", "10"].map(|line| format!("{line} comments/no-unfinished"))
+    );
+}
+
+#[test]
+fn any_finding_can_be_excepted() {
+    let config = r#"
+select = ["comments/no-unfinished", "structure"]
+[rules."structure/max-file-lines"]
+max = 3
+"#;
+    let source = r#"#!/usr/bin/env python
+"""A module."""
+# guardlint: ignore[structure/max-file-lines] generated
+# guardlint: ignore[comments/no-unfinished] tracked in #1
+# TODO: a
+x = 1
+# TODO: b  # guardlint: ignore[comments/no-unfinished] tracked in #2
+x = 1
+def f():
+    # guardlint: ignore[comments/no-unfinished] tracked in #3
+    """Does f.
+
+    TODO: c
+    """
+def g():
+    """Does g.
+
+    TODO: d
+    """  # guardlint: ignore[comments/no-unfinished] tracked in #4
+"#;
+    let files = [("guardlint.toml", config), ("a.py", source)];
+    assert_eq!(findings(&files), Vec::<String>::new());
+}
+
+#[test]
+fn checking_nothing_is_an_error_unless_the_paths_were_given() {
+    let folder = project(&[("guardlint.toml", "exclude = [\"*\"]"), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("no Python files"), "{}", outcome.err);
+    // pre-commit names the changed files, and they may all be excluded.
+    assert_eq!(run(folder.path(), &["check", "a.py"]).code, 0);
+}
+
+#[test]
+fn ignore_files_outside_the_repository_do_not_hide_it() {
+    let folder = project(&[
+        (".git/HEAD", ""),
+        (".gitignore", ".worktrees/**\n"),
+        (".worktrees/new/.git", "gitdir: elsewhere"),
+        (".worktrees/new/.gitignore", "skipped.py\n"),
+        (".worktrees/new/skipped.py", "getattr(1, 'a')\n"),
+        (".worktrees/new/a.py", "getattr(1, 'a')\n"),
+    ]);
+    let outcome = run(&folder.path().join(".worktrees/new"), &["check"]);
+    assert!(
+        outcome.out.ends_with("1 problem in 1 file\n"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn paths_with_parent_parts_are_the_same_file() {
+    let folder = project(&[
+        ("guardlint.toml", "exclude = [\"old\"]"),
+        ("old/a.py", "getattr(1, 'a')\n"),
+        ("b.py", "x = 1\n"),
+    ]);
+    let outcome = run(
+        folder.path(),
+        &["check", "old/../b.py", "b.py", "old/../old/a.py"],
+    );
+    assert_eq!(outcome.out, "0 problems in 1 file\n");
+}
+
+#[test]
+fn a_ban_on_a_bare_builtin_says_what_to_write() {
+    let config = BAN.replace("builtins.getattr", "getattr");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("`builtins.getattr`"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_record_with_nothing_left_in_a_file_says_so() {
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("b.py", "getattr(1, 'a')\n"),
+    ]);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(run(folder.path(), &["check"]).err, "");
+    fs::write(folder.path().join("a.py"), "x = 1\n").unwrap();
+    assert!(run(folder.path(), &["check"]).err.contains("are gone"));
+    // This run says nothing about `a.py`, or about the rule.
+    assert_eq!(run(folder.path(), &["check", "b.py"]).err, "");
+    assert_eq!(run(folder.path(), &["check", "--select", "typing"]).err, "");
+    fs::remove_file(folder.path().join("a.py")).unwrap();
+    assert!(run(folder.path(), &["check"]).err.contains("are gone"));
+}
+
+const PLUGIN: &str = r#"
+from guardlint import file_rule
+@file_rule(help="Do not.")
+def noisy(file):
+    "Bans nothing."
+    CODE
+"#;
+
+fn run_plugin(code: &str) -> Outcome {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", &PLUGIN.replace("CODE", code)),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert!(!folder.path().join("__pycache__").exists());
+    outcome
+}
+
+#[test]
+fn a_python_rule_cannot_hang_the_run_or_leave_the_file() {
+    let outcome = run_plugin("input()");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("EOFError"), "{}", outcome.err);
+
+    let thread = "import threading, time; threading.Thread(target=time.sleep, args=(600,)).start(); yield 1, 'bad'";
+    let outcome = run_plugin(thread);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.out.starts_with("a.py:1:1: python/noisy: bad"));
+
+    for line in ["0", "-1", "3"] {
+        let outcome = run_plugin(&format!("yield {line}, 'bad'"));
+        assert_eq!(outcome.code, 2, "{line}");
+        assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+}
+
+#[test]
+fn python_plugins_without_a_rule_are_an_error() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", "def forgot_the_decorator(use): ...\n"),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("no rules"), "{}", outcome.err);
+}
+
+#[test]
+fn classes_are_read_through_their_constructor() {
+    let source = r#"class A:
+    def __new__(cls):
+        this = super().__new__(cls)
+        this.a = this.b = 1
+        return this
+    def __init_subclass__(cls):
+        cls.x = cls.y = 1
+    def load(self):
+        self.a = 2
+"#;
+    assert_eq!(
+        built_in("attributes/no-defined-outside-init", source),
+        Vec::<String>::new()
+    );
+    let config =
+        "select = [\"structure\"]\n[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("`A` has 2 attributes"), "{out}");
+}
+
+#[test]
+fn a_text_rule_finds_the_end_of_a_windows_line() {
+    let config = "select = []\n[[text]]\nid = \"end\"\nregex = \"foo$\"\nmessage = \"No.\"\n";
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", config),
+            ("a.py", "x = 1  # foo\r\ny = 1\r\n")
+        ]),
+        ["1 local/end"]
+    );
+}
+
+#[test]
+fn a_closed_pipe_is_not_an_error() {
+    use std::process::Stdio;
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", &"getattr(1, 'a')\n".repeat(5000)),
+    ]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .arg("check")
+        .current_dir(folder.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
+    let source = "from typing import Any\nx: Any = 1\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", ""), ("a.py", source)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", "extend-select = [\"typing/no-any\"]"),
+            ("a.py", source)
+        ]),
+        ["2 typing/no-any"]
+    );
+}

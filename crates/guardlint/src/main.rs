@@ -2,11 +2,11 @@
 
 mod output;
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry};
 use output::Format;
@@ -85,6 +85,25 @@ impl Shared {
     }
 }
 
+/// Standard output, which `| head` may close early. That changes nothing about the result.
+struct Output<'a>(std::io::StdoutLock<'a>);
+
+impl Write for Output<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self.0.write(bytes) {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(bytes.len()),
+            result => result,
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.0.flush() {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -97,7 +116,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     let here = std::env::current_dir().context("could not find the current folder")?;
-    let mut out = std::io::stdout().lock();
+    let mut out = Output(std::io::stdout().lock());
     let clean = match cli.command {
         Command::Check {
             paths,
@@ -107,12 +126,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let engine = shared.engine(&here, &shared.select)?;
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let report = engine.check(&paths)?;
-            let files = report.files;
-            let found = report.into_findings();
+            let files = report.paths.len();
             let compared = match Baseline::load(engine.root())? {
-                Some(baseline) => baseline.compare(found),
+                Some(baseline) => baseline.compare(&engine, report),
                 None => Compared {
-                    new: found,
+                    new: report.into_findings(),
                     ..Compared::default()
                 },
             };
@@ -130,7 +148,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let engine = shared.engine(&here, &[])?;
             let old = Baseline::load(engine.root())?;
-            let new = Baseline::of(engine.check(&[])?.findings());
+            let report = engine.check(&[])?;
+            let readable: Vec<&str> = report.readable().collect();
+            let unread = report
+                .paths
+                .iter()
+                .find(|path| !readable.contains(&path.as_str()));
+            if let Some(path) = unread {
+                bail!(
+                    "{path} could not be checked, so nothing was recorded. See `guardlint check`."
+                );
+            }
+            let new = Baseline::of(report.findings());
             new.save(engine.root(), old.as_ref(), allow_more)?;
             let count = output::count(new.total(), "violation");
             let path = Baseline::path(engine.root());
@@ -149,7 +178,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 )?;
             }
             let count = output::count(report.exceptions.len(), "exception");
-            writeln!(out, "{count} in {}", output::count(report.files, "file"))?;
+            writeln!(
+                out,
+                "{count} in {}",
+                output::count(report.paths.len(), "file")
+            )?;
             true
         }
         Command::Rules { shared } => {

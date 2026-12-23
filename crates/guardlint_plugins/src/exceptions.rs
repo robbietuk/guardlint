@@ -104,10 +104,13 @@ impl SilentFallback {
                     "try:\n    x = a()\nexcept Exception:\n    x = []",
                     "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
                     "while True:\n    try:\n        a()\n    except OSError:\n        break",
+                    "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
                 ],
                 &[
                     "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
                     "try:\n    x = a()\nexcept Exception as error:\n    x = error",
+                    "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
+                    "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
                     "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
                     "try:\n    a()\nexcept Exception:\n    pass",
                 ],
@@ -133,6 +136,7 @@ impl Rule for SilentFallback {
             }
             let mut reader = Reaction {
                 error: handler.name.as_ref().map(|name| name.as_str()),
+                in_value: false,
                 found: false,
             };
             reader.visit_body(&handler.body);
@@ -147,26 +151,51 @@ impl Rule for SilentFallback {
     }
 }
 
-/// Looks for a sign that the error goes somewhere: a raise, a call, or a use of the error.
+/// Looks for a sign that the error goes somewhere: a raise, a use of the error, or a call that
+/// is not just how the fallback is built.
 struct Reaction<'a> {
     error: Option<&'a str>,
+    /// Inside what is returned or assigned.
+    in_value: bool,
     found: bool,
 }
 
 impl<'a> Visitor<'a> for Reaction<'_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        self.found |= stmt.is_raise_stmt();
-        walk_stmt(self, stmt);
+        match stmt {
+            // This only defines something. Nothing in it runs here.
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+            Stmt::Return(_) | Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) => {
+                self.in_value = true;
+                walk_stmt(self, stmt);
+                self.in_value = false;
+            }
+            _ => {
+                self.found |= stmt.is_raise_stmt();
+                walk_stmt(self, stmt);
+            }
+        }
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.found |= match expr {
-            Expr::Call(_) => true,
+            Expr::Lambda(_) => return,
+            Expr::Call(call) => !self.in_value || reads_current_error(&call.func),
             Expr::Name(name) => name.ctx.is_load() && self.error == Some(name.id.as_str()),
             _ => false,
         };
         walk_expr(self, expr);
     }
+}
+
+/// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.
+fn reads_current_error(function: &Expr) -> bool {
+    let name = match function {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => return false,
+    };
+    matches!(name, "format_exc" | "exc_info")
 }
 
 fn handlers(stmt: &Stmt) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {
@@ -186,7 +215,10 @@ fn does_nothing(body: &[Stmt]) -> bool {
 
 fn caught(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> String {
     match &handler.type_ {
-        Some(kind) => format!("`{}`", file.text(&**kind)),
+        Some(kind) => {
+            let words: Vec<&str> = file.text(&**kind).split_whitespace().collect();
+            format!("`{}`", words.join(" "))
+        }
         None => "every error".to_string(),
     }
 }

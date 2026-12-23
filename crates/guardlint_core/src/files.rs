@@ -45,10 +45,14 @@ pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Res
             }
             continue;
         }
+        // Inside a repository, only its own ignore files count, as for git. A worktree or a clone
+        // often sits in a folder that the repository around it ignores.
+        let in_repository = path.ancestors().any(|folder| folder.join(".git").exists());
         let filter_root = root.to_path_buf();
         let filter_exclude = exclude.clone();
         let walk = ignore::WalkBuilder::new(&path)
-            .require_git(false)
+            .require_git(in_repository)
+            .ignore(false)
             .filter_entry(move |entry| {
                 !filter_exclude.matches(&display_path(&filter_root, entry.path()))
             })
@@ -70,11 +74,16 @@ pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Res
 }
 
 pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
-    // Rebuilt from components so that `./src` and `src` are the same path.
-    let joined: PathBuf = root
-        .join(path)
-        .components()
-        .filter(|part| !matches!(part, std::path::Component::CurDir))
-        .collect();
+    // Rebuilt from components so that `./src`, `lib/../src` and `src` are the same path.
+    let mut joined = PathBuf::new();
+    for part in root.join(path).components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                joined.pop();
+            }
+            other => joined.push(other),
+        }
+    }
     joined
 }

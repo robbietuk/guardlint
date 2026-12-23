@@ -39,6 +39,43 @@ change is for the project to decide.
 An earlier version had one false alarm: the rule about comments that narrate an edit matched
 "new values may need wider tiles". That word was removed from the rule.
 
+## A second look
+
+Three reviewers who had not built guardlint tried to break it on December 23, 2026, and ran it on
+attrs, Flask, httpx, networkx, pydantic and Rich: 855 `.py` files and 307,675 lines.
+
+- **No crashes** on any file, and at most 0.3 s and 129 MB for one package.
+- **Nothing missed by spelling.** A separate script found no `getattr`, `cast`, `Any` or empty
+  handler that guardlint had missed, apart from the string annotations below.
+- **Speed holds.** On httpx and networkx it was 41 and 66 times faster than Pylint. The two do not
+  report the same number of findings: Pylint skips folders without an `__init__.py`, and does not
+  accept `setup_method` as a place to create attributes.
+- **They did find ways to pass without being checked**, such as code that ty thinks can't run,
+  a worktree inside an ignored folder, and `return dict()` as a fallback. Those are fixed, each
+  with a test.
+
+About ten findings of each rule were read and judged by one reviewer, before the fixes. "Useful"
+means that a careful reviewer would want it changed or explained.
+
+| Rule | Useful | Noise | Message not true |
+| --- | --- | --- | --- |
+| `no-unexplained-ignore` | 10 | 0 | 0 |
+| `no-unfinished` | 11 | 0 | 3 |
+| `no-compat` | 10 | 0 | 4 |
+| `no-defined-outside-init` | 10 | 0 | 4 |
+| `no-cast` | 6 | 4 | 0 |
+| `no-any` | 4 | 6 | 0 |
+| `no-swallowed-errors` | 4 | 6 | 0 |
+| `max-instance-attributes` | 4 | 6 | 0 |
+| `no-dynamic-access` | 3 | 7 | 0 |
+| `max-file-lines` | 3 | 7 | 0 |
+| `no-silent-fallback` | 2 | 8 | 0 |
+| `no-dict-access` | 2 | 8 | 0 |
+| `no-change-notes` | 0 | 1 | 13 |
+
+These are mature libraries, not code that an agent just wrote, so the share that is useful on new
+code may be different. `no-change-notes` was narrowed because of this table.
+
 ## Known gaps
 
 - Names inside string annotations, such as `x: "Any"`, are not checked.
