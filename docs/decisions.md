@@ -156,3 +156,12 @@ counted as handling the error. A call now counts only when it is a statement of 
 packages this wording made up 61 of the 143 findings of `no-change-notes`, and about one of them
 was a note about an edit. `# Now uses the cache` is still reported.
 **To change:** easy.
+
+## 22. A pattern says what must be there, not everything that is there
+
+**Why:** `run($$$_, shell=True)` missed `run("x", shell=True, check=True)`, and a pattern for
+every class missed classes with bases. A rule that silently misses its target is the worst kind
+of mistake here. So named arguments match in any order, and a function or class pattern accepts
+the decorators, bases, return type and `async` that it does not mention. A blank that could never
+match, such as one inside a string, is now an error.
+**To change:** easy now, hard once projects have written patterns.

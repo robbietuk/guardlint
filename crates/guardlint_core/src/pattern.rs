@@ -6,6 +6,7 @@
 //! Both the pattern and the file become plain trees of nodes, which are then compared.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
 use regex::Regex;
@@ -81,6 +82,10 @@ impl<'a> SourceOrderVisitor<'a> for Builder<'_> {
             range: node.range(),
             children: Vec::new(),
         });
+        // Strings written in parts, as in `"a" "b"`, are one value.
+        if node.is_expr_string_literal() || node.is_expr_bytes_literal() {
+            return TraversalSignal::Skip;
+        }
         TraversalSignal::Traverse
     }
 
@@ -109,10 +114,17 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
         AnyNodeRef::ExprName(name) => name.id.to_string(),
         AnyNodeRef::Identifier(name) => name.to_string(),
         AnyNodeRef::ExprStringLiteral(text) => text.value.to_str().to_string(),
-        AnyNodeRef::ExprBytesLiteral(_)
-        | AnyNodeRef::ExprNumberLiteral(_)
-        | AnyNodeRef::ExprBooleanLiteral(_)
-        | AnyNodeRef::InterpolatedStringLiteralElement(_) => source[node.range()].to_string(),
+        // By value, so that `1_000` is `1000`.
+        AnyNodeRef::ExprBytesLiteral(text) => text
+            .value
+            .bytes()
+            .collect::<Vec<_>>()
+            .escape_ascii()
+            .to_string(),
+        AnyNodeRef::ExprNumberLiteral(number) => format!("{:?}", number.value),
+        AnyNodeRef::ExprBooleanLiteral(_) | AnyNodeRef::InterpolatedStringLiteralElement(_) => {
+            source[node.range()].to_string()
+        }
         AnyNodeRef::ExprBinOp(op) => op.op.to_string(),
         AnyNodeRef::ExprUnaryOp(op) => op.op.to_string(),
         AnyNodeRef::ExprBoolOp(op) => op.op.to_string(),
@@ -172,6 +184,7 @@ impl Pattern {
             Err(error) => bail!("the pattern is not valid Python: {error}"),
         };
         let mut root = Tree::of_module(&module, &source);
+        refuse_unusable_blanks(&root)?;
         if root.children.len() != 1 {
             bail!("a pattern must be exactly one statement or expression");
         }
@@ -196,7 +209,7 @@ impl Pattern {
                     let mut held: Vec<_> = blanks
                         .held
                         .into_iter()
-                        .map(|(name, text)| (name, text.to_string()))
+                        .map(|(name, text)| (name, text.join(", ")))
                         .collect();
                     held.sort();
                     found.push(Match {
@@ -211,10 +224,22 @@ impl Pattern {
     }
 }
 
+/// A blank inside a string, or joined to other letters, would silently never match.
+fn refuse_unusable_blanks(tree: &Tree) -> Result<()> {
+    if blank_of(tree).is_none() && (tree.detail.contains(ONE) || tree.detail.contains(MANY)) {
+        bail!(
+            "a blank must stand for a whole name, expression or statement. It can't be part of a \
+             name or of the text in a string: use a [[text]] rule for that"
+        );
+    }
+    tree.children.iter().try_for_each(refuse_unusable_blanks)
+}
+
 #[derive(Clone)]
 struct Blanks<'s> {
     source: &'s str,
-    held: HashMap<String, &'s str>,
+    /// The text of each thing in a blank. `$$$X` can hold several, or none.
+    held: HashMap<String, Vec<&'s str>>,
 }
 
 impl<'s> Blanks<'s> {
@@ -225,12 +250,18 @@ impl<'s> Blanks<'s> {
         }
     }
 
-    fn hold(&mut self, name: &str, range: TextRange) -> bool {
+    fn hold(&mut self, name: &str, nodes: &[&Tree]) -> bool {
         if name == "_" {
             return true;
         }
-        let text = &self.source[range];
-        *self.held.entry(name.to_string()).or_insert(text) == text
+        let texts: Vec<&str> = nodes.iter().map(|node| &self.source[node.range]).collect();
+        match self.held.get(name) {
+            Some(before) => *before == texts,
+            None => {
+                self.held.insert(name.to_string(), texts);
+                true
+            }
+        }
     }
 }
 
@@ -251,19 +282,100 @@ fn blank_of(tree: &Tree) -> Option<Blank<'_>> {
             NodeKind::StmtExpr
             | NodeKind::Parameter
             | NodeKind::ParameterWithDefault
+            | NodeKind::PatternMatchAs
             | NodeKind::Alias,
         ) if tree.children.len() == 1 => blank_of(&tree.children[0]),
         _ => None,
     }
 }
 
+/// Stands for the arguments or parameters of code that has none, such as `lambda: 1`.
+static NONE_GIVEN: LazyLock<[Tree; 2]> = LazyLock::new(|| {
+    [NodeKind::Arguments, NodeKind::Parameters].map(|kind| Tree {
+        kind: Kind::Node(kind),
+        detail: String::new(),
+        range: TextRange::default(),
+        children: Vec::new(),
+    })
+});
+
 fn same<'s>(pattern: &Tree, node: &Tree, blanks: &mut Blanks<'s>) -> bool {
     if let Some(Blank::One(name)) = blank_of(pattern) {
-        return can_fill(pattern, node) && blanks.hold(name, node.range);
+        return can_fill(pattern, node) && blanks.hold(name, &[node]);
     }
-    pattern.kind == node.kind
-        && pattern.detail == node.detail
-        && same_list(&pattern.children, &node.children, blanks)
+    if pattern.kind != node.kind {
+        return false;
+    }
+    let patterns: Vec<&Tree> = pattern.children.iter().collect();
+    let nodes: Vec<&Tree> = node.children.iter().collect();
+    match pattern.kind {
+        Kind::Node(NodeKind::Arguments) => same_arguments(&patterns, &nodes, blanks),
+        Kind::Node(NodeKind::StmtFunctionDef | NodeKind::StmtClassDef | NodeKind::ExprLambda) => {
+            // What the pattern leaves out may be anything: decorators, bases, a return type, or
+            // `async`. Otherwise a pattern about every function would need many versions.
+            let is_lambda = pattern.kind == Kind::Node(NodeKind::ExprLambda);
+            (pattern.detail.is_empty() || pattern.detail == node.detail)
+                && same_list(&patterns, &mentioned(&patterns, &nodes, is_lambda), blanks)
+        }
+        _ => pattern.detail == node.detail && same_list(&patterns, &nodes, blanks),
+    }
+}
+
+/// The parts of a definition that the pattern says something about.
+fn mentioned<'t>(patterns: &[&Tree], nodes: &[&'t Tree], is_lambda: bool) -> Vec<&'t Tree> {
+    // The only expression among the parts of a function or class is the return type.
+    let part = |tree: &Tree| match tree.kind {
+        Kind::Node(
+            kind @ (NodeKind::Decorator
+            | NodeKind::Identifier
+            | NodeKind::TypeParams
+            | NodeKind::Arguments
+            | NodeKind::Parameters),
+        ) => Some(kind),
+        Kind::Block => None,
+        Kind::Node(_) => Some(NodeKind::ExprName),
+    };
+    let mut kept: Vec<&Tree> = nodes
+        .iter()
+        .copied()
+        .filter(|node| {
+            // `lambda: $X` says that there are no parameters.
+            is_lambda || patterns.iter().any(|pattern| part(pattern) == part(node))
+        })
+        .collect();
+    for (at, pattern) in patterns.iter().enumerate() {
+        if let Some(none) = NONE_GIVEN.iter().find(|none| none.kind == pattern.kind)
+            && !kept.iter().any(|node| node.kind == pattern.kind)
+        {
+            kept.insert(at.min(kept.len()), none);
+        }
+    }
+    kept
+}
+
+/// Arguments given by name mean the same in any order, so each is looked for anywhere. What is
+/// left has to match in order, where `$$$X` takes positional and named arguments alike.
+fn same_arguments<'s>(patterns: &[&Tree], nodes: &[&Tree], blanks: &mut Blanks<'s>) -> bool {
+    let named = |tree: &Tree| {
+        tree.kind == Kind::Node(NodeKind::Keyword)
+            && tree
+                .children
+                .first()
+                .is_some_and(|name| name.kind == Kind::Node(NodeKind::Identifier))
+    };
+    let Some(at) = patterns.iter().position(|pattern| named(pattern)) else {
+        return same_list(patterns, nodes, blanks);
+    };
+    let rest = [&patterns[..at], &patterns[at + 1..]].concat();
+    for (index, node) in nodes.iter().enumerate().filter(|(_, node)| named(node)) {
+        let mut attempt = blanks.clone();
+        let others = [&nodes[..index], &nodes[index + 1..]].concat();
+        if same(patterns[at], node, &mut attempt) && same_arguments(&rest, &others, &mut attempt) {
+            *blanks = attempt;
+            return true;
+        }
+    }
+    false
 }
 
 /// A blank in the place of a statement holds a statement, and one in the place of an
@@ -280,25 +392,23 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
         Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) => {
             matches!(kind, NodeKind::Parameter | NodeKind::ParameterWithDefault)
         }
+        Kind::Node(NodeKind::PatternMatchAs) => format!("{kind:?}").starts_with("PatternMatch"),
         pattern => pattern == node.kind,
     }
 }
 
-fn same_list<'s>(patterns: &[Tree], nodes: &[Tree], blanks: &mut Blanks<'s>) -> bool {
+fn same_list<'s>(patterns: &[&Tree], nodes: &[&Tree], blanks: &mut Blanks<'s>) -> bool {
     let Some((first, rest)) = patterns.split_first() else {
         return nodes.is_empty();
     };
     if let Some(Blank::Many(name)) = blank_of(first) {
         for count in 0..=nodes.len() {
-            if count > 0 && !can_fill(first, &nodes[count - 1]) {
+            if count > 0 && !can_fill(first, nodes[count - 1]) {
                 return false;
             }
             let mut attempt = blanks.clone();
-            let range = match nodes[..count].first() {
-                Some(start) => TextRange::new(start.range.start(), nodes[count - 1].range.end()),
-                None => TextRange::default(),
-            };
-            if attempt.hold(name, range) && same_list(rest, &nodes[count..], &mut attempt) {
+            if attempt.hold(name, &nodes[..count]) && same_list(rest, &nodes[count..], &mut attempt)
+            {
                 *blanks = attempt;
                 return true;
             }
@@ -426,8 +536,99 @@ mod tests {
     }
 
     #[test]
+    fn named_arguments_match_in_any_order() {
+        let pattern = "run($$$A, shell=True)";
+        for source in [
+            "run(shell=True)",
+            "run('x', shell=True)",
+            "run('x', shell=True, check=True)",
+            "run('x', cwd='y', shell=True, **more)",
+        ] {
+            assert_eq!(matches(pattern, source), [source]);
+        }
+        for source in ["run('x')", "run('x', shell=False)", "run('x', check=True)"] {
+            assert!(matches(pattern, source).is_empty(), "{source}");
+        }
+        assert_eq!(matches("f(a=1, b=$X)", "f(b=2, a=1)").len(), 1);
+        assert!(matches("f(a=1, b=$X)", "f(b=2, a=1, c=3)").is_empty());
+        assert!(matches("f($A, $B)", "f(1)").is_empty());
+        assert_eq!(matches("f($$$_, $K=True)", "f(a=1, b=True, c=2)").len(), 1);
+        // Both calls must be given the same.
+        let twice = "f($$$A, k=1) + f($$$A, k=1)";
+        assert_eq!(matches(twice, "f(1, k=1, j=2) + f(1, j=2, k=1)").len(), 1);
+        assert!(matches(twice, "f(1, k=1, j=2) + f(1, k=1)").is_empty());
+    }
+
+    #[test]
+    fn a_definition_matches_whatever_the_pattern_leaves_out() {
+        let class = "class $C:\n    $$$B";
+        for source in [
+            "class A: pass",
+            "class A(): pass",
+            "@d\nclass A[T](B, metaclass=M): pass",
+        ] {
+            assert_eq!(matches(class, source).len(), 1, "{source}");
+        }
+        assert!(matches("class $C(Base):\n    $$$B", "class A: pass").is_empty());
+        assert_eq!(
+            matches("class $C($$$_):\n    $$$B", "class A: pass").len(),
+            1
+        );
+
+        let function = "def $F($$$A):\n    $$$B";
+        for source in [
+            "def f(): pass",
+            "@d\nasync def f[T](a: T, *b, c=1, **d) -> int: pass",
+        ] {
+            assert_eq!(matches(function, source).len(), 1, "{source}");
+        }
+        assert!(matches("async def $F():\n    $$$B", "def f(): pass").is_empty());
+        assert!(matches("def $F() -> int:\n    $$$B", "def f() -> str: pass").is_empty());
+        assert!(matches("def $F() -> int:\n    $$$B", "def f(): pass").is_empty());
+        assert!(matches("@d\ndef $F():\n    $$$B", "def f(): pass").is_empty());
+        assert_eq!(
+            matches("lambda $$$A: $X", "lambda: 1\nlambda a, b=1: a").len(),
+            2
+        );
+        assert!(matches("lambda: $X", "lambda a: 1").is_empty());
+    }
+
+    #[test]
+    fn a_blank_can_be_a_case() {
+        let pattern = "match $X:\n    case $Y:\n        pass";
+        for case in ["1", "[a, b]", "C(x=1)", "_", "a | b.c"] {
+            let source = format!("match v:\n    case {case}:\n        pass");
+            assert_eq!(matches(pattern, &source).len(), 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn literals_match_by_value() {
+        for (pattern, source) in [
+            ("f(1000)", "f(1_000)"),
+            ("f(16)", "f(0x10)"),
+            ("f(b'a')", "f(b\"a\")"),
+            ("f('ab')", "f('a' 'b')"),
+        ] {
+            assert_eq!(matches(pattern, source).len(), 1, "{source}");
+        }
+        assert!(matches("f(1)", "f(1.0)").is_empty());
+        assert!(matches("f('a')", "f(b'a')").is_empty());
+    }
+
+    #[test]
     fn rejects_patterns_that_cannot_work() {
-        for text in ["", "a\nb", "$X", "$$$X", "def ("] {
+        for text in [
+            "",
+            "a\nb",
+            "$X",
+            "$$$X",
+            "def (",
+            "f('$X')",
+            "f(b'$X')",
+            "f'a{b}$X'",
+            "my$X()",
+        ] {
             assert!(Pattern::parse(text).is_err(), "{text:?} was accepted");
         }
     }
