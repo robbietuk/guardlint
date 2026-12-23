@@ -53,7 +53,7 @@ impl Plugin for Comments {
                 ),
             )),
             Box::new(Phrases::new(
-                r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added|new|now)\b[:\s]|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
+                r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added|now)\b[:\s]|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
                 "describes a change, not the code",
                 describe(
                     "no-change-notes",
@@ -68,7 +68,7 @@ impl Plugin for Comments {
                     ],
                     &[
                         "# The cache holds the last ten slices\nx = 1",
-                        "# news feed\nx = 1",
+                        "# new rows go last\nx = 1",
                     ],
                 ),
             )),
