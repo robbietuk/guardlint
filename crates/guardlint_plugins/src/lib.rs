@@ -6,6 +6,7 @@ mod attributes;
 mod comments;
 mod exceptions;
 mod local;
+mod python;
 mod structure;
 mod typing;
 
@@ -20,6 +21,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(comments::Comments),
         Box::new(structure::Structure),
         Box::new(local::Local),
+        Box::new(python::Python),
     ]
 }
 

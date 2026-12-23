@@ -525,6 +525,8 @@ dependencies = [
  "guardlint_core",
  "regex",
  "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -79,6 +79,16 @@ pub struct Deferred {
     pub payload: serde_json::Value,
 }
 
+/// A finding about something that was set aside.
+#[derive(Debug, Clone)]
+pub struct Decision {
+    /// Its index in the list given to [`Rule::finish`].
+    pub item: usize,
+    /// Where to report it, when that is not where the item is.
+    pub span: Option<Span>,
+    pub message: String,
+}
+
 /// One check. Implement only the hooks the rule needs.
 pub trait Rule: Send + Sync {
     fn info(&self) -> &RuleInfo;
@@ -107,8 +117,7 @@ pub trait Rule: Send + Sync {
     fn on_file(&self, _file: &FileContext, _report: &mut Reporter) {}
 
     /// Called once after every file, with what the rule set aside through [`Reporter::defer`].
-    /// Returns the index of each item to report, with its message.
-    fn finish(&self, _deferred: &[Deferred]) -> Result<Vec<(usize, String)>> {
+    fn finish(&self, _deferred: &[Deferred]) -> Result<Vec<Decision>> {
         Ok(Vec::new())
     }
 }

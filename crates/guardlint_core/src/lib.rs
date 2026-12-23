@@ -24,7 +24,7 @@ pub use examples::{ExampleFailure, ExampleReport};
 pub use files::PathMatcher;
 pub use finding::{Finding, Span};
 pub use pattern::{Match, Pattern};
-pub use rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
+pub use rule::{Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 
 pub use ruff_python_ast as ast;
 pub use ruff_python_ast::token::TokenKind;

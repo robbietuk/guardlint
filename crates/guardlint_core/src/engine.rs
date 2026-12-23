@@ -413,12 +413,14 @@ impl Checker {
                 .rule
                 .finish(&items)
                 .with_context(|| format!("the rule `{}` failed", entry.id))?;
-            for (item, message) in found {
-                let span = items
-                    .get(item)
-                    .with_context(|| format!("the rule `{}` reported an unknown item", entry.id))?
-                    .span;
-                results[files[item]].found.push((rule, span, message));
+            for decision in found {
+                let item = items
+                    .get(decision.item)
+                    .with_context(|| format!("the rule `{}` reported an unknown item", entry.id))?;
+                let span = decision.span.unwrap_or(item.span);
+                results[files[decision.item]]
+                    .found
+                    .push((rule, span, decision.message));
             }
         }
         Ok(())
@@ -818,7 +820,7 @@ fn choose(
             return override_select.iter().any(|name| picks(name, &entry.id));
         }
         // Rules the user wrote run unless they are ignored: writing one is choosing it.
-        let own = entry.id.starts_with("local/");
+        let own = entry.id.starts_with("local/") || entry.id.starts_with("python/");
         let chosen =
             own || match &config.select {
                 Some(select) => select.iter().any(|name| picks(name, &entry.id)),

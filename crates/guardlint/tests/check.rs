@@ -437,3 +437,91 @@ fn a_rule_can_have_options() {
         outcome.err
     );
 }
+
+const PYTHON_PLUGIN: &str = r#"
+from guardlint import file_rule, rule
+from helper import WORD
+
+print("a plugin may print")
+
+@rule(
+    uses=["logging.Logger.info"],
+    help="Log the id.",
+    bad=["import logging\nclass Patient: ...\nlogging.getLogger().info('x', Patient())"],
+    good=["import logging\nlogging.getLogger().info('x', 1)"],
+)
+def no_patient_in_logs(use):
+    """Bans logging a patient."""
+    for argument in use.arguments:
+        if argument.type == "Patient":
+            yield f"{argument.text} is a {WORD}"
+
+@file_rule(help="Name it.")
+def no_lambda(file):
+    """Bans lambda."""
+    import ast
+    for node in ast.walk(file.tree):
+        if isinstance(node, ast.Lambda):
+            yield node, "lambda"
+"#;
+
+#[test]
+fn rules_can_be_written_in_python() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['lint']\n",
+        ),
+        ("lint/rules.py", PYTHON_PLUGIN),
+        ("lint/_helper.py", "raise ValueError('not a plugin')"),
+        ("lint/deep/helper.py", ""),
+        (
+            "src/a.py",
+            "import logging\nclass Patient: ...\np = Patient()\nlog = logging.getLogger()\n\
+             log.info('é', p, extra=p)\nx = 'é', lambda: 1\nlog.info(1)\n",
+        ),
+    ]);
+    fs::write(folder.path().join("lint/helper.py"), "WORD = 'patient'").unwrap();
+    let outcome = run(folder.path(), &["check", "src"]);
+    let lines: Vec<&str> = outcome.out.lines().take(3).collect();
+    assert_eq!(
+        lines,
+        [
+            "src/a.py:5:1: python/no-patient-in-logs: p is a patient",
+            "src/a.py:5:1: python/no-patient-in-logs: p is a patient",
+            "src/a.py:6:10: python/no-lambda: lambda",
+        ],
+        "{}",
+        outcome.err
+    );
+    let outcome = run(
+        folder.path(),
+        &["test", "--select", "python/no-patient-in-logs"],
+    );
+    assert_eq!(outcome.out, "2 examples checked, 0 failed\n");
+}
+
+#[test]
+fn a_python_rule_that_fails_is_an_error_not_a_pass() {
+    for (body, expected) in [
+        ("1/0", "ZeroDivisionError"),
+        (
+            "from guardlint import rule\n@rule(uses=['json.loads'], help='')\ndef r(use):\n    'Doc.'\n    raise KeyError('boom')",
+            "boom",
+        ),
+        (
+            "from guardlint import rule\n@rule(uses=['json.loads'], help='')\ndef r(use): ...",
+            "needs a docstring",
+        ),
+        ("import os; os._exit(3)", "stopped"),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", "[python-plugins]\npaths = ['rules.py']\n"),
+            ("rules.py", body),
+            ("a.py", "import json\njson.loads('')\n"),
+        ]);
+        let outcome = run(folder.path(), &["check", "a.py"]);
+        assert_eq!(outcome.code, 2, "{body}: {}", outcome.out);
+        assert!(outcome.err.contains(expected), "{body}: {}", outcome.err);
+    }
+}
