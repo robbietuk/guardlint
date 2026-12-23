@@ -10,18 +10,18 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 
 | Code | Files | Lines | guardlint | guardlint, every rule | Pylint |
 | --- | --- | --- | --- | --- | --- |
-| Pylint's own source | 189 | 53,819 | 0.12 s | 0.13 s | 3.57 s |
-| PETProjectionDataVisualization `src` | 32 | 3,528 | 0.05 s | 0.05 s | 1.37 s |
-| Python 3.13's library and its installed packages | 6,508 | over 2.2 million | | 4.1 s | not run |
+| Pylint's own source | 189 | 53,819 | 0.11 s | 0.11 s | 3.54 s |
+| PETProjectionDataVisualization `src` | 32 | 3,528 | 0.04 s | 0.05 s | 1.05 s |
+| Python 3.13's library and its installed packages | 6,508 | over 2.2 million | | 3.9 s | not run |
 
-That is about 30 times faster on the same checks.
+That is 24 to 34 times faster on the same checks.
 
 ## Does it find everything?
 
 - **Dynamic attribute access.** A separate script searched the standard library for every use
   of `getattr`, `setattr`, `hasattr` and `delattr` by spelling. guardlint reported 6,569 of
-  6,583 lines. The four of the other 14 that were read are correct to skip: the name there is
-  a parameter or a local variable. It also found 296 lines the search could not, such as
+  6,583 lines. The other 14 are correct to skip: the name there is a parameter or a local
+  variable. It also found 296 lines the search could not, such as
   `attrgetter`.
 - **Attributes created outside `__init__`.** guardlint found 70 on Pylint's source and Pylint
   found 74. The two count differently: guardlint reports each attribute once per class, and
@@ -31,12 +31,13 @@ That is about 30 times faster on the same checks.
 ## On a real project
 
 PETProjectionDataVisualization passes Pyrefly in strict mode with no errors. guardlint
-reported 44 findings in its 43 files under `src`, `scripts` and `packaging`: 20 dynamic
-attribute accesses, 8 hidden errors, 6 casts, 5 unexplained ignores, and 5 others.
+reports 47 findings in the 43 files under `src`, `scripts` and `packaging`: 20 dynamic
+attribute accesses, 8 hidden errors, 6 large classes, 6 casts, 5 unexplained ignores, one use
+of `Any` and one of `vars`. All of them match what their rules ban. Whether each should
+change is for the project to decide.
 
-One was a false alarm from the rule about comments that narrate an edit, which matched
-"new values may need wider tiles". That word was removed from the rule. The others match what
-their rules ban. Whether each should change is for the project to decide.
+An earlier version had one false alarm: the rule about comments that narrate an edit matched
+"new values may need wider tiles". That word was removed from the rule.
 
 ## Known gaps
 
