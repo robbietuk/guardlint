@@ -66,6 +66,8 @@ Built-in rules ask questions through `FileContext` instead.
 
 **Why:** working out what a name refers to is the slow part. A name is resolved only if it is
 spelled like the target or imported under another name from somewhere that leads to it.
+Where the file also assigns to that name, as in `print = partial(print)`, what the name holds
+at each use decides.
 **What this misses:** a target reached through an attribute with a different name, such as
 `compat.read` where `compat` renamed `getattr`. The place that created the other name is
 flagged when it is an assignment.
@@ -162,7 +164,9 @@ was a note about an edit. `# Now uses the cache` is still reported.
 **Why:** `run($$$_, shell=True)` missed `run("x", shell=True, check=True)`, and a pattern for
 every class missed classes with bases. A rule that silently misses its target is the worst kind
 of mistake here. So named arguments match in any order, and a function or class pattern accepts
-the decorators, bases, return type and `async` that it does not mention. A blank that could never
+the decorators, bases, return type and `async` that it does not mention, next to those it does.
+Every way to fill the blanks is tried. Code with too many ways is reported as a possible match,
+because giving up quietly would be a miss. A blank that could never
 match, such as one inside a string, is now an error.
 **To change:** easy now, hard once projects have written patterns.
 
