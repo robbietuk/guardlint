@@ -6,17 +6,16 @@ Requests and answers are one JSON object per line. The program starts this with
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
 import sys
 import traceback
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TypedDict
 
-from guardlint import Argument, File, Rule, Use, registered
+from guardlint import Argument, File, Rule, Use, Where, registered
 
 
 class Span(TypedDict):
@@ -24,6 +23,35 @@ class Span(TypedDict):
     column: int
     end_line: int
     end_column: int
+
+
+class ArgumentItem(TypedDict):
+    text: str
+    type: str | None
+    keyword: str | None
+
+
+class UseItem(TypedDict):
+    path: str
+    line: int
+    column: int
+    name: str
+    text: str
+    certain: bool
+    is_call: bool
+    arguments: list[ArgumentItem]
+
+
+class FileItem(TypedDict):
+    path: str
+    source: str
+
+
+class Request(TypedDict, total=False):
+    load: list[str]
+    run: str
+    uses: list[UseItem]
+    files: list[FileItem]
 
 
 class Found(TypedDict):
@@ -60,20 +88,32 @@ def load(paths: Iterable[str]) -> dict[str, object]:
     }
 
 
-def run(rule: Rule, items: Iterable[dict[str, object]]) -> Iterator[Found]:
-    for index, item in enumerate(items):
-        if rule.check_use is not None:
+def run(rule: Rule, request: Request) -> Iterator[Found]:
+    if rule.check_use is not None:
+        for index, item in enumerate(request.get("uses", [])):
             for message in messages(rule.check_use(read_use(item))):
                 yield Found(item=index, span=None, message=message)
-        if rule.check_file is not None:
-            file = File(path=str(item["path"]), source=str(item["source"]))
+    if rule.check_file is not None:
+        for index, item in enumerate(request.get("files", [])):
+            file = File(path=item["path"], source=item["source"])
             for where, message in rule.check_file(file) or ():
                 yield Found(item=index, span=span_of(file, where), message=message)
 
 
-def read_use(item: dict[str, object]) -> Use:
-    arguments = item.pop("arguments")
-    return Use(arguments=[Argument(**argument) for argument in arguments], **item)
+def read_use(item: UseItem) -> Use:
+    return Use(
+        path=item["path"],
+        line=item["line"],
+        column=item["column"],
+        name=item["name"],
+        text=item["text"],
+        certain=item["certain"],
+        is_call=item["is_call"],
+        arguments=[
+            Argument(text=argument["text"], type=argument["type"], keyword=argument["keyword"])
+            for argument in item["arguments"]
+        ],
+    )
 
 
 def messages(result: Iterable[str] | str | None) -> Iterable[str]:
@@ -82,7 +122,7 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
     return (result,) if isinstance(result, str) else result
 
 
-def span_of(file: File, where: int | ast.AST) -> Span:
+def span_of(file: File, where: Where) -> Span:
     if isinstance(where, int):
         return Span(line=where, column=1, end_line=where, end_column=1)
     lines = file.source.splitlines()
@@ -96,17 +136,16 @@ def span_of(file: File, where: int | ast.AST) -> Span:
     )
 
 
-def column(lines: list[str], line: int, offset: int) -> int:
+def column(lines: Sequence[str], line: int, offset: int) -> int:
     """Python counts bytes from 0. Editors count characters from 1."""
     return len(lines[line - 1].encode()[:offset].decode(errors="ignore")) + 1
 
 
-def answer(request: dict[str, object]) -> dict[str, object]:
+def answer(request: Request) -> dict[str, object]:
     if "load" in request:
         return load(request["load"])
-    name = request["run"]
-    rule = next(rule for rule in registered if rule.name == name)
-    return {"found": list(run(rule, request["items"]))}
+    rule = next(rule for rule in registered if rule.name == request["run"])
+    return {"found": list(run(rule, request))}
 
 
 def main() -> None:
@@ -116,7 +155,8 @@ def main() -> None:
     requests = os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8")
     for line in requests:
         try:
-            result = answer(json.loads(line))
+            request: Request = json.loads(line)
+            result = answer(request)
         except (Exception, SystemExit):
             result = {"error": traceback.format_exc()}
         out.write(json.dumps(result) + "\n")

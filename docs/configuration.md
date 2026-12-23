@@ -82,6 +82,8 @@ in = "comments"           # or "strings", or "file", the default
 message = "Remove the banner. Split the module if it needs sections."
 ```
 
+For anything these can't express, [write a rule in Python](python-plugins.md).
+
 ## Exceptions
 
 guardlint's rules are simple on purpose and report everything they match. Someone, often an
@@ -95,6 +97,27 @@ A comment on its own line covers the next line of code. An exception with no rul
 reason is an error, and so is one that no longer matches anything. `guardlint exceptions`
 lists them all with their reasons, for review.
 
+## Starting on code that already has violations
+
+`guardlint baseline` counts today's violations for each file and rule and writes them to
+`guardlint-baseline.json`. Commit it. From then on `check` fails only when a file has more
+than its count. Run `baseline` again as violations are fixed: it refuses to record new ones
+unless you pass `--allow-more`.
+
+## pre-commit
+
+Add guardlint to the project's development dependencies, then:
+
+```yaml
+- repo: https://github.com/robbietuk/guardlint
+  rev: main   # use a tag once there is a release
+  hooks:
+  - id: guardlint
+```
+
+pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
+because a change in one file can change what a name means in another.
+
 ## Commands
 
 | Command | What it does |
@@ -102,6 +125,7 @@ lists them all with their reasons, for review.
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
+| `guardlint baseline` | Records today's violations |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons |
 
 Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run.

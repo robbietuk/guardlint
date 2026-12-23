@@ -27,7 +27,6 @@ import ast
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Union
 
 __all__ = ["Argument", "File", "Rule", "Use", "file_rule", "rule"]
 
@@ -77,8 +76,8 @@ class File:
         return ast.parse(self.source)
 
 
-Where = Union[int, ast.AST]
-"""A line number, or a node of :attr:`File.tree`."""
+Where = int | ast.stmt | ast.expr | ast.excepthandler | ast.arg | ast.keyword | ast.alias
+"""A line number, or a node of :attr:`File.tree` that has a position."""
 
 UseCheck = Callable[[Use], "Iterable[str] | str | None"]
 FileCheck = Callable[[File], "Iterable[tuple[Where, str]] | None"]
@@ -163,9 +162,7 @@ def rule(
     return UseDecorator(help, uses, unknown, bad, good)
 
 
-def file_rule(
-    *, help: str, bad: Sequence[str] = (), good: Sequence[str] = ()
-) -> FileDecorator:
+def file_rule(*, help: str, bad: Sequence[str] = (), good: Sequence[str] = ()) -> FileDecorator:
     """Registers a rule about whole files.
 
     The function is called with each file, and yields a line number or a node of
@@ -173,4 +170,3 @@ def file_rule(
     parsed again in Python.
     """
     return FileDecorator(help, (), True, bad, good)
-

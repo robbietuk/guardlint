@@ -82,3 +82,43 @@ not installed is different: that is a warning, and matching falls back to import
 **Why:** pre-commit runs hooks inside an activated environment that holds only the hook. Using
 that one would make every rule about a third-party package silently weaker.
 **To change:** easy. The `python` setting overrides both.
+
+## 12. Python plugins run in one separate process, and get only what they ask for
+
+**Why:** the research measured this at under a tenth of a second on a million lines, and it
+means users never need Rust. A rule names what it wants, and the core sends each use with its
+arguments and their types. The process uses the project's own Python. The Python side is
+built into the program, so projects do not have to install anything for it.
+**To change:** hard once people have written plugins. The interface is small for that reason.
+
+## 13. A failing plugin stops the run
+
+**Why:** in CI and with agents, a check that crashed must not look like a check that passed.
+**To change:** easy.
+
+## 14. The record of old violations may only shrink
+
+**Why:** otherwise an agent can make a new violation disappear by recording it. `guardlint
+baseline` refuses when a count went up, unless a person passes `--allow-more`. Counts are per
+file and rule, as in ESLint, because line numbers change with every edit.
+**To change:** easy.
+
+## 15. Rules from Pylint keep Pylint's limits
+
+**Why:** moving from Pylint should not change what is allowed. Only checks that Ruff 0.16.9
+does not have were added: `attribute-defined-outside-init`, `too-many-lines` and
+`too-many-instance-attributes`.
+**To change:** easy, with `max` in the rule's settings.
+
+## 16. The pre-commit hook uses the guardlint the project installed
+
+**Why:** pre-commit would otherwise compile guardlint on every machine, which needs Rust and
+takes minutes. After the first release, a small mirror repository can install it from PyPI,
+as Ruff does.
+**To change:** easy after a release.
+
+## 17. Wheels only, no source package yet
+
+**Why:** a source install needs Rust 1.98 and several minutes. Failing with "no matching
+version" is clearer than a long build that breaks.
+**To change:** easy.

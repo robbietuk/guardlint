@@ -525,3 +525,32 @@ fn a_python_rule_that_fails_is_an_error_not_a_pass() {
         assert!(outcome.err.contains(expected), "{body}: {}", outcome.err);
     }
 }
+
+#[test]
+fn recorded_violations_pass_until_there_are_more() {
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let write = |text: &str| fs::write(folder.path().join("a.py"), text).unwrap();
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0);
+    assert_eq!(
+        outcome.out,
+        "0 problems in 1 file, and 1 recorded earlier\n"
+    );
+
+    write("getattr(1, 'a')\ngetattr(1, 'b')\n");
+    assert_eq!(run(folder.path(), &["check"]).code, 1);
+    let outcome = run(folder.path(), &["baseline"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("1 recorded, 2 now"), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline", "--allow-more"]).code, 0);
+
+    write("getattr(1, 'a')\n");
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0);
+    assert!(
+        outcome.err.contains("Run `guardlint baseline`"),
+        "{}",
+        outcome.err
+    );
+}

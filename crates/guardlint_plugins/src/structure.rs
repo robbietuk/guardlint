@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use guardlint_core::ast::Stmt;
+use guardlint_core::ast::{Expr, Stmt};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo, TextRange, TextSize,
 };
@@ -82,13 +82,19 @@ impl MaxInstanceAttributes {
         };
         let mut info = describe(
             "max-instance-attributes",
-            &format!("Bans classes that set more than {max} attributes."),
+            &format!("Bans classes with more than {max} attributes."),
             "Group attributes that change together into their own class, and hold one of those.",
             &[],
             &[],
         );
-        info.bad = vec![class(max + 1)];
-        info.good = vec![class(max)];
+        let fields = |count: usize| {
+            let fields: String = (0..count).map(|n| format!("    a{n}: int\n")).collect();
+            format!(
+                "from typing import ClassVar\nclass A:\n{fields}    shared: ClassVar[int] = 1\n"
+            )
+        };
+        info.bad = vec![class(max + 1), fields(max + 1)];
+        info.good = vec![class(max), fields(max)];
         Self { info, max }
     }
 }
@@ -111,12 +117,13 @@ impl Rule for MaxInstanceAttributes {
             .iter()
             .flat_map(|method| &method.sets)
             .map(|(name, _)| name.as_str())
+            .chain(class.body.iter().filter_map(declared))
             .collect();
         if names.len() > self.max {
             report.report(
                 &class.name,
                 format!(
-                    "`{}` sets {} attributes, and the limit is {}",
+                    "`{}` has {} attributes, and the limit is {}",
                     class.name,
                     names.len(),
                     self.max
@@ -124,4 +131,20 @@ impl Rule for MaxInstanceAttributes {
             );
         }
     }
+}
+
+/// An attribute declared in the class body, as in a dataclass. `ClassVar` belongs to the class.
+fn declared(stmt: &Stmt) -> Option<&str> {
+    let declaration = stmt.as_ann_assign_stmt()?;
+    let annotation = match &*declaration.annotation {
+        Expr::Subscript(subscript) => &subscript.value,
+        _ => &declaration.annotation,
+    };
+    let kind = match &**annotation {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => "",
+    };
+    let name = declaration.target.as_name_expr()?;
+    (kind != "ClassVar").then_some(name.id.as_str())
 }

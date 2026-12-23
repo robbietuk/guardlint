@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use guardlint_core::{Config, Engine, RuleEntry};
+use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry};
 use output::Format;
 
 /// Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run.
@@ -33,6 +33,15 @@ enum Command {
         format: Format,
         #[command(flatten)]
         shared: Shared,
+    },
+    /// Record today's violations, so that only new ones fail.
+    Baseline {
+        /// Record new violations too, when a record already exists.
+        #[arg(long)]
+        allow_more: bool,
+        /// The configuration file. Found automatically when not given.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// List every inline exception with its reason, so that they can be reviewed.
     Exceptions {
@@ -98,9 +107,35 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let engine = shared.engine(&here, &shared.select)?;
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let report = engine.check(&paths)?;
-            let findings: Vec<_> = report.findings().collect();
-            output::print(&mut out, format, &findings, report.files)?;
-            findings.is_empty()
+            let files = report.files;
+            let found = report.into_findings();
+            let compared = match Baseline::load(engine.root())? {
+                Some(baseline) => baseline.compare(found),
+                None => Compared {
+                    new: found,
+                    ..Compared::default()
+                },
+            };
+            if compared.can_shrink {
+                eprintln!("note: some recorded violations are gone. Run `guardlint baseline`.");
+            }
+            output::print(&mut out, format, &compared, files)?;
+            compared.new.is_empty()
+        }
+        Command::Baseline { allow_more, config } => {
+            // Always the whole project with every rule, since the record replaces the old one.
+            let shared = Shared {
+                config,
+                select: Vec::new(),
+            };
+            let engine = shared.engine(&here, &[])?;
+            let old = Baseline::load(engine.root())?;
+            let new = Baseline::of(engine.check(&[])?.findings());
+            new.save(engine.root(), old.as_ref(), allow_more)?;
+            let count = output::count(new.total(), "violation");
+            let path = Baseline::path(engine.root());
+            writeln!(out, "recorded {count} in {}", path.display())?;
+            true
         }
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();

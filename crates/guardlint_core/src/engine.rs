@@ -77,6 +77,10 @@ impl Report {
         self.findings.iter().flatten()
     }
 
+    pub fn into_findings(self) -> Vec<Finding> {
+        self.findings.into_iter().flatten().collect()
+    }
+
     pub(crate) fn findings_of(&self, job: usize) -> impl Iterator<Item = &Finding> {
         self.findings[job].iter()
     }
@@ -181,6 +185,11 @@ impl Engine {
             unselected,
             notes,
         })
+    }
+
+    /// The project's root folder.
+    pub fn root(&self) -> &std::path::Path {
+        &self.config.root
     }
 
     /// The rules that run.

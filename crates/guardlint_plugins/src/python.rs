@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use guardlint_core::ast::ArgOrKeyword;
 use guardlint_core::{
-    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter,
-    Resolution, Rule, RuleInfo, Span, Target, TextRange, TextSize, Use,
+    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Resolution, Rule,
+    RuleInfo, Span, Target, TextRange, TextSize, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -282,7 +282,12 @@ impl Rule for PythonRule {
             .worker
             .lock()
             .map_err(|_| anyhow::anyhow!("another rule crashed"))?;
-        let answer: Answer = worker.ask(&json!({ "run": self.info.name, "items": items }))?;
+        let kind = if self.targets.is_empty() {
+            "files"
+        } else {
+            "uses"
+        };
+        let answer: Answer = worker.ask(&json!({ "run": self.info.name, kind: items }))?;
         Ok(answer
             .found
             .into_iter()

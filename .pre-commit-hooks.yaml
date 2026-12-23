@@ -1,0 +1,10 @@
+- id: guardlint
+  name: guardlint
+  description: Check Python code against your project's own rules
+  # Uses the guardlint that the project installed. A hook that installs itself needs a
+  # release on PyPI first: until then pre-commit would have to compile the Rust code.
+  language: system
+  entry: guardlint check
+  types_or: [python, pyi]
+  # guardlint already uses every core.
+  require_serial: true

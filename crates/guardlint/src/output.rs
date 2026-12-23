@@ -3,7 +3,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::ValueEnum;
-use guardlint_core::Finding;
+use guardlint_core::{Compared, Finding};
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum Format {
@@ -19,11 +19,12 @@ pub enum Format {
 pub fn print(
     out: &mut impl Write,
     format: Format,
-    findings: &[&Finding],
+    compared: &Compared,
     files: usize,
 ) -> Result<()> {
+    let findings = &compared.new;
     match format {
-        Format::Text => text(out, findings, files),
+        Format::Text => text(out, compared, files),
         Format::Json => {
             serde_json::to_writer_pretty(&mut *out, findings)?;
             writeln!(out)?;
@@ -33,14 +34,14 @@ pub fn print(
             for finding in findings {
                 writeln!(out, "{}", annotation(finding))?;
             }
-            summary(out, findings.len(), files)
+            summary(out, compared, files)
         }
     }
 }
 
-fn text(out: &mut impl Write, findings: &[&Finding], files: usize) -> Result<()> {
+fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     let mut help = BTreeMap::new();
-    for finding in findings {
+    for finding in &compared.new {
         let Finding {
             path,
             span,
@@ -69,16 +70,16 @@ fn text(out: &mut impl Write, findings: &[&Finding], files: usize) -> Result<()>
              # guardlint: ignore[plugin/rule] the reason\n"
         )?;
     }
-    summary(out, findings.len(), files)
+    summary(out, compared, files)
 }
 
-fn summary(out: &mut impl Write, findings: usize, files: usize) -> Result<()> {
-    writeln!(
-        out,
-        "{} in {}",
-        count(findings, "problem"),
-        count(files, "file")
-    )?;
+fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
+    let problems = count(compared.new.len(), "problem");
+    write!(out, "{problems} in {}", count(files, "file"))?;
+    if compared.recorded > 0 {
+        write!(out, ", and {} recorded earlier", compared.recorded)?;
+    }
+    writeln!(out)?;
     Ok(())
 }
 
@@ -140,12 +141,16 @@ mod tests {
 
     #[test]
     fn text_prints_help_once_per_rule() {
-        let finding = finding();
+        let compared = Compared {
+            new: vec![finding(), finding()],
+            recorded: 4,
+            can_shrink: false,
+        };
         let mut out = Vec::new();
-        print(&mut out, Format::Text, &[&finding, &finding], 1).unwrap();
+        print(&mut out, Format::Text, &compared, 1).unwrap();
         let shown = String::from_utf8(out).unwrap();
         assert_eq!(shown.matches("Do this.").count(), 1);
         assert!(shown.starts_with("a,b.py:3:5: local/x: 100% bad\n"));
-        assert!(shown.ends_with("2 problems in 1 file\n"));
+        assert!(shown.ends_with("2 problems in 1 file, and 4 recorded earlier\n"));
     }
 }

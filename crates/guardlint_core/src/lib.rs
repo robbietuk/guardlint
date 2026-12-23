@@ -6,6 +6,7 @@
 //! Only [`semantic`] talks to ty. Rules see Ruff's syntax tree, re-exported as [`ast`],
 //! and ask questions about names and types through [`FileContext`].
 
+mod baseline;
 mod config;
 mod context;
 mod engine;
@@ -17,6 +18,7 @@ mod pattern;
 mod rule;
 mod semantic;
 
+pub use baseline::{Baseline, Compared};
 pub use config::{Config, Environment, PluginConfig, RuleOptions};
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};
