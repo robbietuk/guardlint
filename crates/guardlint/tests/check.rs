@@ -976,3 +976,26 @@ fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
         ["2 typing/no-any"]
     );
 }
+
+#[test]
+fn a_finding_inside_a_long_f_string_can_be_excepted() {
+    let config = "select = []\n[[text]]\nid = \"secret\"\nregex = \"SECRET\"\nmessage = \"No.\"\n";
+    let source = r#"x = 1
+# guardlint: ignore[local/secret] an example
+a = f"""
+    SECRET {x}
+"""
+b = f"""
+    {f'''
+    SECRET {x}
+    '''}
+"""  # guardlint: ignore[local/secret] an example
+c = f"""
+    SECRET
+"""
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["12 local/secret"]
+    );
+}

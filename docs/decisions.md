@@ -162,6 +162,8 @@ was a note about an edit. `# Now uses the cache` is still reported.
 **Why:** `run($$$_, shell=True)` missed `run("x", shell=True, check=True)`, and a pattern for
 every class missed classes with bases. A rule that silently misses its target is the worst kind
 of mistake here. So named arguments match in any order, and a function or class pattern accepts
-the decorators, bases, return type and `async` that it does not mention. A blank that could never
+the decorators, bases, return type and `async` that it does not mention, next to those it does.
+Every way to fill the blanks is tried. Code with too many ways is reported as a possible match,
+because giving up quietly would be a miss. A blank that could never
 match, such as one inside a string, is now an error.
 **To change:** easy now, hard once projects have written patterns.

@@ -102,7 +102,8 @@ Patterns compare spelling: use a ban when an alias matters.
 - **Arguments.** Named arguments match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
-  return type, `async`. `class $C: ...` with `$$$B` as its body is every class.
+  return type, `async`. That includes more decorators or bases than the pattern names. Parameters
+  are different: `def $F():` has none, and `def $F($$$_):` has any.
 - **Blanks** stand for something whole, not for part of a name or of the text in a string.
 
 ### Text: a regular expression
