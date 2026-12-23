@@ -12,10 +12,10 @@ use guardlint_core::{
 use crate::attributes::methods;
 use crate::{describe, last_name};
 
-pub struct Structure;
+pub(crate) struct Structure;
 
 impl Plugin for Structure {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "structure"
     }
 

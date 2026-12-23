@@ -2,11 +2,12 @@
 
 ```sh
 cargo test                                              # everything
-cargo clippy --all-targets -- -D warnings && cargo fmt  # what CI checks
+cargo clippy --workspace --all-targets -- -D warnings && cargo fmt  # what CI checks
 cargo run --release -- check path/to/code                         # try it
 ```
 
-Rust 1.98 or newer is needed. The first build takes a few minutes, because it includes ty.
+`rustup` installs the right Rust from `rust-toolchain.toml`. guardlint also builds with Rust
+1.98, the oldest that CI checks. The first build takes a few minutes, because it includes ty.
 
 ## Where things are
 
@@ -28,3 +29,28 @@ module in `guardlint_plugins`. Every rule needs:
 
 Report every match: whether it applies is decided afterwards. Record choices that someone
 might question in [docs/decisions.md](docs/decisions.md).
+
+## Rust lints
+
+They are in `Cargo.toml`, and a warning fails CI: Clippy's default and `pedantic` groups, no
+`unsafe`, no `unwrap` outside tests, and no `pub` on something only its own crate uses. To
+except one place, write `#[expect(clippy::name, reason = "...")]`.
+
+## Versions
+
+The version is in `Cargo.toml`, and the Python package takes it from there. It has three parts,
+as in 0.2.1:
+
+- **Middle:** a change that can add findings or break how guardlint is used. That is a new rule
+  that is on by default, a rule that finds more, or a changed setting, output or plugin interface.
+- **Last:** anything else, such as fewer false alarms, a new option or more speed. Fewer false
+  alarms can leave an exception unused, and that still fails until it is removed.
+- **First:** stays 0 until the settings and the plugin interface are stable. From 1.0.0 on, a
+  change that breaks one of those raises it.
+
+Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user would notice.
+
+To prepare a release, set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock`
+follows, and rename `## Unreleased` to the version and date, as in `## 0.2.1 (2026-01-31)`. After
+merging, tag that commit `v0.2.1`. CI fails if the tag, version and changelog disagree. Tagging
+does not publish anything yet: see [issue 16](https://github.com/robbietuk/guardlint/issues/16).

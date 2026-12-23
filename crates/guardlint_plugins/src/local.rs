@@ -11,10 +11,10 @@ use serde::Deserialize;
 
 use crate::{range_in, size};
 
-pub struct Local;
+pub(crate) struct Local;
 
 impl Plugin for Local {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "local"
     }
 

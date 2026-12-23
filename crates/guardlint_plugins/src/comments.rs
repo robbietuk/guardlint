@@ -11,10 +11,10 @@ use regex::Regex;
 
 use crate::{describe, range_in};
 
-pub struct Comments;
+pub(crate) struct Comments;
 
 impl Plugin for Comments {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "comments"
     }
 

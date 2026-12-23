@@ -1,0 +1,5 @@
+# A new Rust brings new lints, so it arrives in a pull request of its own.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

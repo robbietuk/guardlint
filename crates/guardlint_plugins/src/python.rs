@@ -31,7 +31,7 @@ const PACKAGE: [(&str, &str); 2] = [
 const START: &str =
     "import sys; sys.path.insert(0, sys.argv[1]); from guardlint._host import main; main()";
 
-pub struct Python;
+pub(crate) struct Python;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -41,7 +41,7 @@ struct Section {
 }
 
 impl Plugin for Python {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "python"
     }
 

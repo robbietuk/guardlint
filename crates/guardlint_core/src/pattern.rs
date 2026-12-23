@@ -41,7 +41,7 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    pub fn of_module(module: &ModModule, source: &str) -> Self {
+    pub(crate) fn of_module(module: &ModModule, source: &str) -> Self {
         let mut builder = Builder {
             source,
             stack: vec![Self {
@@ -260,12 +260,11 @@ impl<'s> Blanks<'s> {
             return true;
         }
         let texts: Vec<&str> = nodes.iter().map(|node| &self.source[node.range]).collect();
-        match self.held.get(name) {
-            Some(before) => *before == texts,
-            None => {
-                self.held.insert(name.to_string(), texts);
-                true
-            }
+        if let Some(before) = self.held.get(name) {
+            *before == texts
+        } else {
+            self.held.insert(name.to_string(), texts);
+            true
         }
     }
 }
@@ -304,7 +303,7 @@ static NONE_GIVEN: LazyLock<[Tree; 2]> = LazyLock::new(|| {
     })
 });
 
-fn same<'s>(pattern: &Tree, node: &Tree, blanks: &mut Blanks<'s>) -> bool {
+fn same(pattern: &Tree, node: &Tree, blanks: &mut Blanks<'_>) -> bool {
     if let Some(Blank::One(name)) = blank_of(pattern) {
         return can_fill(pattern, node) && blanks.hold(name, &[node]);
     }
@@ -360,7 +359,7 @@ fn mentioned<'t>(patterns: &[&Tree], nodes: &[&'t Tree], is_lambda: bool) -> Vec
 
 /// Arguments given by name mean the same in any order, so each is looked for anywhere. What is
 /// left has to match in order, where `$$$X` takes positional and named arguments alike.
-fn same_arguments<'s>(patterns: &[&Tree], nodes: &[&Tree], blanks: &mut Blanks<'s>) -> bool {
+fn same_arguments(patterns: &[&Tree], nodes: &[&Tree], blanks: &mut Blanks<'_>) -> bool {
     let named = |tree: &Tree| {
         tree.kind == Kind::Node(NodeKind::Keyword)
             && tree
@@ -402,7 +401,7 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
     }
 }
 
-fn same_list<'s>(patterns: &[&Tree], nodes: &[&Tree], blanks: &mut Blanks<'s>) -> bool {
+fn same_list(patterns: &[&Tree], nodes: &[&Tree], blanks: &mut Blanks<'_>) -> bool {
     let Some((first, rest)) = patterns.split_first() else {
         return nodes.is_empty();
     };
