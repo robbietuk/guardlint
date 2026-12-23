@@ -59,8 +59,12 @@ pub struct Environment {
 }
 
 impl Config {
-    /// Looks for a configuration file in `start` and the folders above it.
+    /// Finds the nearest settings in `start` and the folders above it.
+    ///
+    /// A `pyproject.toml` without settings does not end the search, since a package inside a
+    /// larger project has one too. The nearest is the project only when there are no settings.
     pub fn discover(start: &Path) -> Result<Self> {
+        let mut nearest = None;
         for folder in start.ancestors() {
             let own = folder.join("guardlint.toml");
             if own.is_file() {
@@ -72,11 +76,10 @@ impl Config {
                     return Self::from_table(table, folder)
                         .with_context(|| format!("in {}", pyproject.display()));
                 }
-                // The nearest project wins, even without settings.
-                return Self::from_table(toml::Table::new(), folder);
+                nearest.get_or_insert(folder);
             }
         }
-        Self::from_table(toml::Table::new(), start)
+        Self::from_table(toml::Table::new(), nearest.unwrap_or(start))
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
