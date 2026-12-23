@@ -9,6 +9,8 @@ use guardlint_core::{
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::{range_in, size};
+
 pub struct Local;
 
 impl Plugin for Local {
@@ -269,16 +271,10 @@ struct TextRule {
 impl TextRule {
     fn search(&self, file: &FileContext, range: TextRange, report: &mut Reporter) {
         for found in self.regex.find_iter(file.text(range)) {
-            let start = range.start() + size(found.start());
-            let at = TextRange::new(start, range.start() + size(found.end()));
             let shown = found.as_str().trim().lines().next().unwrap_or_default();
-            report.report(at, format!("`{shown}` is banned text"));
+            report.report(range_in(range, found), format!("`{shown}` is banned text"));
         }
     }
-}
-
-pub(crate) fn size(offset: usize) -> TextSize {
-    TextSize::try_from(offset).expect("Ruff only reads files under 4 GB")
 }
 
 impl Rule for TextRule {

@@ -231,19 +231,19 @@ impl Rule for OutsideInit {
         // Methods called while the object is being set up count as part of it.
         while let Some(name) = ready.get(index).copied() {
             for method in methods.iter().filter(|method| method.name == name) {
-                known.extend(method.sets.iter().map(|(name, _)| name.as_str()));
+                known.extend(method.sets.iter().map(|(name, _)| name));
                 for called in &method.calls {
-                    if !ready.contains(&called.as_str()) {
+                    if !ready.contains(called) {
                         ready.push(called);
                     }
                 }
             }
             index += 1;
         }
-        let bases = class.arguments.as_deref().map_or(&[][..], |a| &a.args);
         for method in methods.iter().filter(|m| !ready.contains(&m.name)) {
             for (name, range) in &method.sets {
-                let inherited = bases
+                let inherited = class
+                    .bases()
                     .iter()
                     .any(|base| file.has_attribute(base, name) == Some(true));
                 if !inherited && known.insert(name) {
@@ -264,9 +264,9 @@ impl Rule for OutsideInit {
 pub(crate) struct Method<'a> {
     pub name: &'a str,
     /// The attributes it sets, in order.
-    pub sets: Vec<(String, TextRange)>,
+    pub sets: Vec<(&'a str, TextRange)>,
     /// The methods of the same object it calls.
-    calls: Vec<String>,
+    calls: Vec<&'a str>,
 }
 
 pub(crate) fn methods(class: &StmtClassDef) -> Vec<Method<'_>> {
@@ -321,19 +321,19 @@ fn made_object(body: &[Stmt]) -> Option<&str> {
 
 struct SelfReader<'a> {
     this: &'a str,
-    sets: Vec<(String, TextRange)>,
-    calls: Vec<String>,
+    sets: Vec<(&'a str, TextRange)>,
+    calls: Vec<&'a str>,
 }
 
-impl SelfReader<'_> {
-    fn own<'e>(&self, expr: &'e Expr) -> Option<(&'e str, ExprContext)> {
+impl<'a> SelfReader<'a> {
+    fn own(&self, expr: &'a Expr) -> Option<(&'a str, ExprContext)> {
         let attribute = expr.as_attribute_expr()?;
         let name = attribute.value.as_name_expr()?;
         (name.id.as_str() == self.this).then_some((attribute.attr.as_str(), attribute.ctx))
     }
 }
 
-impl<'a> Visitor<'a> for SelfReader<'_> {
+impl<'a> Visitor<'a> for SelfReader<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         // In a class inside the method, `self` is another object.
         if !stmt.is_class_def_stmt() {
@@ -343,12 +343,12 @@ impl<'a> Visitor<'a> for SelfReader<'_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Some((name, ExprContext::Store)) = self.own(expr) {
-            self.sets.push((name.to_string(), expr.range()));
+            self.sets.push((name, expr.range()));
         }
         if let Expr::Call(call) = expr
             && let Some((name, _)) = self.own(&call.func)
         {
-            self.calls.push(name.to_string());
+            self.calls.push(name);
         }
         walk_expr(self, expr);
     }

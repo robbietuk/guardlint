@@ -2,6 +2,7 @@
 
 mod output;
 
+use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -72,12 +73,12 @@ struct Shared {
 }
 
 impl Shared {
-    fn engine(&self, here: &Path, select: &[String]) -> Result<Engine> {
+    fn engine(&self, here: &Path) -> Result<Engine> {
         let config = match &self.config {
             Some(path) => Config::from_file(&here.join(path))?,
             None => Config::discover(here)?,
         };
-        let engine = Engine::new(config, &guardlint_plugins::all(), select)?;
+        let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
         for note in engine.notes() {
             eprintln!("warning: {note}");
         }
@@ -123,7 +124,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             format,
             shared,
         } => {
-            let engine = shared.engine(&here, &shared.select)?;
+            let engine = shared.engine(&here)?;
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let report = engine.check(&paths)?;
             let files = report.paths.len();
@@ -146,14 +147,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 config,
                 select: Vec::new(),
             };
-            let engine = shared.engine(&here, &[])?;
+            let engine = shared.engine(&here)?;
             let old = Baseline::load(engine.root())?;
             let report = engine.check(&[])?;
-            let readable: Vec<&str> = report.readable().collect();
+            let readable: HashSet<&str> = report.readable().collect();
             let unread = report
                 .paths
                 .iter()
-                .find(|path| !readable.contains(&path.as_str()));
+                .find(|path| !readable.contains(path.as_str()));
             if let Some(path) = unread {
                 bail!(
                     "{path} could not be checked, so nothing was recorded. See `guardlint check`."
@@ -168,7 +169,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
-            let report = shared.engine(&here, &shared.select)?.check(&paths)?;
+            let report = shared.engine(&here)?.check(&paths)?;
             for found in &report.exceptions {
                 let rules = found.rules.join(", ");
                 writeln!(
@@ -186,20 +187,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             true
         }
         Command::Rules { shared } => {
-            let engine = shared.engine(&here, &shared.select)?;
+            let engine = shared.engine(&here)?;
             list(&mut out, "Running", engine.rules())?;
             list(&mut out, "Not running", engine.unselected_rules())?;
             true
         }
-        Command::Test { shared } => {
+        Command::Test { mut shared } => {
             // Rules that are off by default still have to work, so test everything.
-            let all = ["all".to_string()];
-            let select = if shared.select.is_empty() {
-                &all[..]
-            } else {
-                &shared.select[..]
-            };
-            let report = shared.engine(&here, select)?.test_examples()?;
+            if shared.select.is_empty() {
+                shared.select.push("all".to_string());
+            }
+            let report = shared.engine(&here)?.test_examples()?;
             for rule in &report.untested {
                 writeln!(
                     out,

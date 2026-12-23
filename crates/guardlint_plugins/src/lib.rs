@@ -10,7 +10,8 @@ mod python;
 mod structure;
 mod typing;
 
-use guardlint_core::{Plugin, RuleInfo};
+use guardlint_core::ast::Expr;
+use guardlint_core::{Plugin, RuleInfo, TextRange, TextSize};
 
 /// Every plugin, in the order their rules are listed.
 pub fn all() -> Vec<Box<dyn Plugin>> {
@@ -45,4 +46,22 @@ fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) 
         bad: owned(bad),
         good: owned(good),
     }
+}
+
+/// `field` for both `field` and `dataclasses.field`.
+fn last_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(name) => Some(name.id.as_str()),
+        Expr::Attribute(attribute) => Some(attribute.attr.as_str()),
+        _ => None,
+    }
+}
+
+/// Where in the file something is that was found in the text of `place`.
+fn range_in(place: TextRange, found: regex::Match) -> TextRange {
+    TextRange::new(size(found.start()), size(found.end())) + place.start()
+}
+
+fn size(offset: usize) -> TextSize {
+    TextSize::try_from(offset).expect("Ruff only reads files under 4 GB")
 }

@@ -5,11 +5,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
-
 use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use crate::ast::{Expr, ExprCall, Stmt, StmtImport, StmtImportFrom};
+use crate::ast::{Expr, ExprAttribute, ExprCall, Stmt, StmtImport, StmtImportFrom};
 use crate::config::{Config, Environment, PluginConfig};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
@@ -132,14 +131,10 @@ struct Names {
     by_import: Vec<usize>,
 }
 
-impl Engine {
-    /// `select` replaces the selection in the configuration, as `--select` does.
-    pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
-        let (environment, python) = find_environment(&config)?;
-        let entries = build_rules(&config, &environment, plugins)?;
-        let (rules, unselected) = choose(&config, select, entries)?;
-
-        let mut names = Names::default();
+impl Names {
+    /// Every name that `rules` ask for. What kind each one is comes later.
+    fn wanted(rules: &[RuleEntry]) -> Self {
+        let mut names = Self::default();
         for (rule, entry) in rules.iter().enumerate() {
             for (index, target) in entry.rule.targets().iter().enumerate() {
                 let id = names
@@ -154,26 +149,42 @@ impl Engine {
                 names.wanted_by[id].push((rule, index));
             }
         }
-        let borrowed: Vec<&str> = names.names.iter().map(String::as_str).collect();
-        let project = Project::open(&config, python, &borrowed)?;
+        names
+    }
 
-        let mut missing = BTreeSet::new();
-        for (id, kind) in project.kinds.iter().enumerate() {
-            let name = names.names[id].clone();
+    fn group_by_kind(&mut self, kinds: &[TargetKind]) {
+        for (id, kind) in kinds.iter().enumerate() {
             match kind {
                 TargetKind::Symbol(_) => {
-                    let last = name.rsplit('.').next().unwrap_or(&name).to_string();
-                    names.symbols.entry(last).or_default().push(id);
-                    names.all_symbols.push(id);
+                    let name = &self.names[id];
+                    let last = name.rsplit('.').next().unwrap_or(name).to_string();
+                    self.symbols.entry(last).or_default().push(id);
+                    self.all_symbols.push(id);
                 }
-                TargetKind::Module => names.modules.push(id),
-                TargetKind::ImportName => {
-                    let package = name.split('.').next().unwrap_or(&name).to_string();
-                    missing.insert(package);
-                    names.by_import.push(id);
-                }
+                TargetKind::Module => self.modules.push(id),
+                TargetKind::ImportName => self.by_import.push(id),
             }
         }
+    }
+}
+
+impl Engine {
+    /// `select` replaces the selection in the configuration, as `--select` does.
+    pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
+        let (environment, python) = find_environment(&config)?;
+        let entries = build_rules(&config, &environment, plugins)?;
+        let (rules, unselected) = choose(&config, select, entries)?;
+
+        let mut names = Names::wanted(&rules);
+        let borrowed: Vec<&str> = names.names.iter().map(String::as_str).collect();
+        let project = Project::open(&config, python, &borrowed)?;
+        names.group_by_kind(&project.kinds);
+
+        let missing: BTreeSet<&str> = names
+            .by_import
+            .iter()
+            .filter_map(|&id| names.names[id].split('.').next())
+            .collect();
         let place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
             |prefix| format!("looked in {}", prefix.display()),
@@ -230,7 +241,7 @@ impl Engine {
         };
         let paths = if paths.is_empty() { &default } else { paths };
         let root = &self.config.root;
-        let jobs: Vec<Job> = files::find(&self.config.root, paths, &exclude)?
+        let jobs: Vec<Job> = files::find(root, paths, &exclude)?
             .into_iter()
             .map(|path| Job { path, only: None })
             .collect();
@@ -391,13 +402,15 @@ impl Checker {
         for &rule in &result.active {
             active[rule] = true;
         }
+        let stmt_rules = self.active_where(&result.active, |rule| rule.wants_stmts());
+        let expr_rules = self.active_where(&result.active, |rule| rule.wants_exprs());
         let mut walk = Walk {
             checker: self,
             resolver,
             open: &open,
             file: &file,
-            stmt_rules: self.active_where(&result.active, |rule| rule.wants_stmts()),
-            expr_rules: self.active_where(&result.active, |rule| rule.wants_exprs()),
+            stmt_rules: &stmt_rules,
+            expr_rules: &expr_rules,
             active: &active,
             reporters: &mut reporters,
             aliases: HashMap::new(),
@@ -562,8 +575,8 @@ struct Walk<'a, 'db> {
     resolver: &'a Resolver<'db>,
     open: &'a OpenFile<'db>,
     file: &'a FileContext<'a>,
-    stmt_rules: Vec<usize>,
-    expr_rules: Vec<usize>,
+    stmt_rules: &'a [usize],
+    expr_rules: &'a [usize],
     active: &'a [bool],
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
@@ -586,8 +599,8 @@ impl<'a> Walk<'a, '_> {
         finder.visit_body(&self.file.module().body);
         for import in finder.plain {
             for alias in &import.names {
-                self.see_module(alias.name.as_str(), alias.range());
                 let full = alias.name.as_str();
+                self.see_module(full, alias.range());
                 let (bound, stands_for) = match &alias.asname {
                     Some(name) => (name.as_str(), full),
                     None => {
@@ -644,14 +657,14 @@ impl<'a> Walk<'a, '_> {
 
     fn see_module(&mut self, module: &str, range: TextRange) {
         let names = &self.checker.names;
-        for &id in &names.modules {
-            if covers_module(&names.names[id], module) {
-                self.send(id, range, Resolution::Definition, None);
-            }
-        }
-        for &id in &names.by_import {
-            if covers_module(&names.names[id], module) {
-                self.send(id, range, Resolution::ImportName, None);
+        for (ids, resolution) in [
+            (&names.modules, Resolution::Definition),
+            (&names.by_import, Resolution::ImportName),
+        ] {
+            for &id in ids {
+                if covers_module(&names.names[id], module) {
+                    self.send(id, range, resolution, None);
+                }
             }
         }
     }
@@ -703,28 +716,7 @@ impl<'a> Walk<'a, '_> {
             }
             Expr::Attribute(attribute) if attribute.ctx.is_load() => {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
-                    let found = self.resolver.attribute_is(self.open, attribute, candidates);
-                    if found.is_empty() {
-                        let unreachable = self.open.is_unreachable(&attribute.value);
-                        if unreachable || self.open.is_unknown(&attribute.value) {
-                            let imported = if unreachable {
-                                self.imported_names(expr)
-                            } else {
-                                Vec::new()
-                            };
-                            for &id in candidates {
-                                let resolution = if imported.contains(&names.names[id]) {
-                                    Resolution::ImportName
-                                } else {
-                                    Resolution::Unknown
-                                };
-                                self.send(id, expr.range(), resolution, call);
-                            }
-                        }
-                    }
-                    for id in found {
-                        self.send(id, expr.range(), Resolution::Definition, call);
-                    }
+                    self.look_up_attribute(expr, attribute, candidates, call);
                 }
             }
             _ => return,
@@ -736,6 +728,41 @@ impl<'a> Walk<'a, '_> {
                     self.send(id, expr.range(), Resolution::ImportName, call);
                 }
             }
+        }
+    }
+
+    /// Looks for targets among `candidates`, whose last part is the attribute's name.
+    fn look_up_attribute(
+        &mut self,
+        expr: &'a Expr,
+        attribute: &ExprAttribute,
+        candidates: &[usize],
+        call: Option<&'a ExprCall>,
+    ) {
+        let found = self.resolver.attribute_is(self.open, attribute, candidates);
+        for &id in &found {
+            self.send(id, expr.range(), Resolution::Definition, call);
+        }
+        if !found.is_empty() {
+            return;
+        }
+        let unreachable = self.open.is_unreachable(&attribute.value);
+        if !unreachable && !self.open.is_unknown(&attribute.value) {
+            return;
+        }
+        // ty gives code that never runs no type, but its imports still say what it means.
+        let imported = if unreachable {
+            self.imported_names(expr)
+        } else {
+            Vec::new()
+        };
+        for &id in candidates {
+            let resolution = if imported.contains(&self.checker.names.names[id]) {
+                Resolution::ImportName
+            } else {
+                Resolution::Unknown
+            };
+            self.send(id, expr.range(), resolution, call);
         }
     }
 
@@ -762,8 +789,7 @@ impl<'a> Walk<'a, '_> {
 
 impl<'a> Visitor<'a> for Walk<'a, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        for index in 0..self.stmt_rules.len() {
-            let rule = self.stmt_rules[index];
+        for &rule in self.stmt_rules {
             self.checker.rules[rule]
                 .rule
                 .on_stmt(self.file, stmt, &mut self.reporters[rule]);
@@ -779,8 +805,7 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         if !self.checker.names.names.is_empty() {
             self.look_up(expr, call);
         }
-        for index in 0..self.expr_rules.len() {
-            let rule = self.expr_rules[index];
+        for &rule in self.expr_rules {
             self.checker.rules[rule]
                 .rule
                 .on_expr(self.file, expr, &mut self.reporters[rule]);
@@ -873,6 +898,8 @@ fn choose(
     let picks = |selector: &String, id: &str| {
         selector == "all" || selector == id || id.split('/').next() == Some(selector)
     };
+    let picked =
+        |selectors: &[String], id: &str| selectors.iter().any(|selector| picks(selector, id));
     let selectors = [&config.extend_select, &config.ignore]
         .into_iter()
         .chain(&config.select)
@@ -885,18 +912,15 @@ fn choose(
     }
     Ok(entries.into_iter().partition(|entry| {
         if !override_select.is_empty() {
-            return override_select.iter().any(|name| picks(name, &entry.id));
+            return picked(override_select, &entry.id);
         }
         // Rules the user wrote run unless they are ignored: writing one is choosing it.
         let own = entry.id.starts_with("local/") || entry.id.starts_with("python/");
-        let chosen =
-            own || match &config.select {
-                Some(select) => select.iter().any(|name| picks(name, &entry.id)),
-                None => entry.info().default,
-            } || config
-                .extend_select
-                .iter()
-                .any(|name| picks(name, &entry.id));
-        chosen && !config.ignore.iter().any(|name| picks(name, &entry.id))
+        let base = match &config.select {
+            Some(select) => picked(select, &entry.id),
+            None => entry.info().default,
+        };
+        (own || base || picked(&config.extend_select, &entry.id))
+            && !picked(&config.ignore, &entry.id)
     }))
 }

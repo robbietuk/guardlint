@@ -85,29 +85,27 @@ pub(crate) fn find(
         let Some(captures) = COMMENT.captures(&source[token.range()]) else {
             continue;
         };
-        let rules = captures.name("rules").map_or_else(Vec::new, |rules| {
-            rules
-                .as_str()
-                .split(',')
-                .map(|rule| rule.trim().to_string())
-                .filter(|rule| !rule.is_empty())
-                .collect()
-        });
-        let reason = captures["reason"]
-            .trim_matches(|c: char| c.is_whitespace() || "-:,".contains(c))
-            .to_string();
-        let reason = if directives::gives_reason(&reason) {
-            reason
-        } else {
-            String::new()
-        };
+        let rules = captures
+            .name("rules")
+            .map_or("", |rules| rules.as_str())
+            .split(',')
+            .map(str::trim)
+            .filter(|rule| !rule.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let reason =
+            captures["reason"].trim_matches(|c: char| c.is_whitespace() || "-:,".contains(c));
         let span = span_of(token.range());
         let start = usize::from(token.range().start());
         let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
         let alone = source[line_start..start].trim().is_empty();
         found.push(Ignore {
             rules,
-            reason,
+            reason: if directives::gives_reason(reason) {
+                reason.to_string()
+            } else {
+                String::new()
+            },
             line: if alone {
                 next_code_line(source, span.line)
             } else {

@@ -17,6 +17,10 @@ use crate::ast::{AnyNodeRef, ModModule, Stmt};
 use crate::context::FileContext;
 use crate::{Ranged, TextRange};
 
+static BLANK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\$\$([A-Z_][A-Z0-9_]*)|\$([A-Z_][A-Z0-9_]*)").expect("the pattern is valid")
+});
+
 const ONE: &str = "__guardlint_one_";
 const MANY: &str = "__guardlint_many_";
 
@@ -147,7 +151,6 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
         AnyNodeRef::Comprehension(part) => marker(part.is_async),
         AnyNodeRef::StmtTry(stmt) => marker(stmt.is_star),
         AnyNodeRef::StmtImportFrom(import) => import.level.to_string(),
-        AnyNodeRef::ExprFString(_) | AnyNodeRef::ExprTString(_) => String::new(),
         _ => String::new(),
     }
 }
@@ -170,9 +173,7 @@ pub struct Pattern {
 
 impl Pattern {
     pub fn parse(text: &str) -> Result<Self> {
-        let blank = Regex::new(r"\$\$\$([A-Z_][A-Z0-9_]*)|\$([A-Z_][A-Z0-9_]*)")
-            .expect("the pattern is valid");
-        let source = blank.replace_all(text.trim(), |found: &regex::Captures| {
+        let source = BLANK.replace_all(text.trim(), |found: &regex::Captures| {
             match (found.get(1), found.get(2)) {
                 (Some(many), _) => format!("{MANY}{}", many.as_str()),
                 (_, Some(one)) => format!("{ONE}{}", one.as_str()),
@@ -200,11 +201,15 @@ impl Pattern {
 
     /// Finds every match in a file, outermost first.
     pub fn find(&self, file: &FileContext) -> Vec<Match> {
+        self.find_in(file.tree(), file.source())
+    }
+
+    fn find_in(&self, tree: &Tree, source: &str) -> Vec<Match> {
         let mut found = Vec::new();
-        let mut waiting = vec![file.tree()];
+        let mut waiting = vec![tree];
         while let Some(node) = waiting.pop() {
             if node.kind == self.tree.kind {
-                let mut blanks = Blanks::new(file.source());
+                let mut blanks = Blanks::new(source);
                 if same(&self.tree, node, &mut blanks) {
                     let mut held: Vec<_> = blanks
                         .held
@@ -436,16 +441,11 @@ mod tests {
         let module = ruff_python_parser::parse_module(source)
             .unwrap()
             .into_syntax();
-        let tree = Tree::of_module(&module, source);
-        let mut found = Vec::new();
-        let mut waiting = vec![&tree];
-        while let Some(node) = waiting.pop() {
-            if same(&pattern.tree, node, &mut Blanks::new(source)) {
-                found.push(source[node.range].to_string());
-            }
-            waiting.extend(node.children.iter().rev());
-        }
-        found
+        pattern
+            .find_in(&Tree::of_module(&module, source), source)
+            .into_iter()
+            .map(|found| source[found.range].to_string())
+            .collect()
     }
 
     #[test]

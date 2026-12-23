@@ -7,42 +7,35 @@ use serde::de::DeserializeOwned;
 
 /// `guardlint.toml`, or `[tool.guardlint]` in `pyproject.toml`.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Config {
     /// The folder that every other path is relative to.
     #[serde(skip)]
     pub root: PathBuf,
     /// What to check when no path is given. Defaults to the whole project.
-    #[serde(default)]
     pub include: Vec<PathBuf>,
-    #[serde(default)]
     pub exclude: Vec<String>,
     /// Folders that imports start from. Defaults to `src` if it exists, and the root.
-    #[serde(default)]
     pub src: Vec<PathBuf>,
     /// The project's virtual environment. Defaults to `.venv`, then the active one.
     pub python: Option<PathBuf>,
     /// Replaces the default set of built-in rules.
     pub select: Option<Vec<String>>,
     /// Adds to the default set.
-    #[serde(default)]
     pub extend_select: Vec<String>,
-    #[serde(default)]
     pub ignore: Vec<String>,
     /// Settings by rule id.
-    #[serde(default)]
     pub rules: BTreeMap<String, RuleOptions>,
     /// Everything else belongs to a plugin, such as `[[ban]]`.
-    #[serde(default, skip)]
+    #[serde(skip)]
     pub sections: BTreeMap<String, toml::Value>,
 }
 
 /// Settings every rule has, plus the rule's own.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(default, rename_all = "kebab-case")]
 pub struct RuleOptions {
     /// Files where the rule does not apply.
-    #[serde(default)]
     pub allow_in: Vec<String>,
     /// Replaces the rule's own help text.
     pub message: Option<String>,

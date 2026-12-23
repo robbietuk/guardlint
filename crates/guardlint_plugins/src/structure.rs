@@ -3,13 +3,14 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use guardlint_core::ast::{Expr, Stmt, StmtClassDef};
+use guardlint_core::ast::helpers::{map_callable, map_subscript};
+use guardlint_core::ast::{Stmt, StmtClassDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo, TextRange, TextSize,
 };
 
 use crate::attributes::methods;
-use crate::describe;
+use crate::{describe, last_name};
 
 pub struct Structure;
 
@@ -38,15 +39,13 @@ struct MaxFileLines {
 
 impl MaxFileLines {
     fn new(max: usize) -> Self {
-        let mut info = describe(
+        let info = describe(
             "max-file-lines",
             &format!("Bans files longer than {max} lines."),
             "Split the file by responsibility into modules with names that say what they hold.",
-            &[],
-            &["x = 1"],
+            &[&"x = 1\n".repeat(max + 1)],
+            &["x = 1", &"x = 1\n".repeat(max)],
         );
-        info.bad = vec!["x = 1\n".repeat(max + 1)];
-        info.good.push("x = 1\n".repeat(max));
         Self { info, max }
     }
 }
@@ -80,13 +79,6 @@ impl MaxInstanceAttributes {
                 .collect();
             format!("class A:\n    def __init__(self):\n{sets}        self.a0 = 2\n")
         };
-        let mut info = describe(
-            "max-instance-attributes",
-            &format!("Bans classes with more than {max} attributes."),
-            "Group attributes that change together into their own class, and hold one of those.",
-            &[],
-            &[],
-        );
         let fields = |count: usize| {
             let fields: String = (0..count).map(|n| format!("    a{n}: int\n")).collect();
             format!(
@@ -98,8 +90,13 @@ impl MaxInstanceAttributes {
             .replace("@dataclass\n", "")
             .replace("class A:", "class A(TypedDict):")
             .replace("import ClassVar", "import ClassVar, TypedDict");
-        info.bad = vec![class(max + 1), fields(max + 1)];
-        info.good = vec![class(max), fields(max), keys];
+        let info = describe(
+            "max-instance-attributes",
+            &format!("Bans classes with more than {max} attributes."),
+            "Group attributes that change together into their own class, and hold one of those.",
+            &[&class(max + 1), &fields(max + 1)],
+            &[&class(max), &fields(max), &keys],
+        );
         Self { info, max }
     }
 }
@@ -118,18 +115,14 @@ impl Rule for MaxInstanceAttributes {
             return;
         };
         let methods = methods(class);
-        let names: BTreeSet<&str> = methods
+        let mut names: BTreeSet<&str> = methods
             .iter()
             .flat_map(|method| &method.sets)
-            .map(|(name, _)| name.as_str())
-            .chain(
-                class
-                    .body
-                    .iter()
-                    .filter(|_| is_dataclass(class))
-                    .filter_map(declared),
-            )
+            .map(|(name, _)| *name)
             .collect();
+        if is_dataclass(class) {
+            names.extend(class.body.iter().filter_map(declared));
+        }
         if names.len() > self.max {
             report.report(
                 &class.name,
@@ -146,31 +139,16 @@ impl Rule for MaxInstanceAttributes {
 
 /// Only a dataclass turns the annotations in its body into attributes. Pylint counts the same.
 fn is_dataclass(class: &StmtClassDef) -> bool {
-    class.decorator_list.iter().any(|decorator| {
-        let name = match &decorator.expression {
-            Expr::Call(call) => &*call.func,
-            other => other,
-        };
-        match name {
-            Expr::Name(name) => name.id.as_str() == "dataclass",
-            Expr::Attribute(attribute) => attribute.attr.as_str() == "dataclass",
-            _ => false,
-        }
-    })
+    class
+        .decorator_list
+        .iter()
+        .any(|decorator| last_name(map_callable(&decorator.expression)) == Some("dataclass"))
 }
 
 /// A field declared in the body of a dataclass. `ClassVar` belongs to the class.
 fn declared(stmt: &Stmt) -> Option<&str> {
     let declaration = stmt.as_ann_assign_stmt()?;
-    let annotation = match &*declaration.annotation {
-        Expr::Subscript(subscript) => &subscript.value,
-        _ => &declaration.annotation,
-    };
-    let kind = match &**annotation {
-        Expr::Name(name) => name.id.as_str(),
-        Expr::Attribute(attribute) => attribute.attr.as_str(),
-        _ => "",
-    };
+    let kind = last_name(map_subscript(&declaration.annotation));
     let name = declaration.target.as_name_expr()?;
-    (kind != "ClassVar").then_some(name.id.as_str())
+    (kind != Some("ClassVar")).then_some(name.id.as_str())
 }
