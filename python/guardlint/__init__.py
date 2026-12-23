@@ -44,7 +44,7 @@ class Argument:
 
 
 @dataclass(frozen=True)
-class Use:
+class Use:  # guardlint: ignore[structure/max-instance-attributes] all that a plugin may read
     """One use of a name that the rule asked for."""
 
     path: str
@@ -84,7 +84,7 @@ FileCheck = Callable[[File], "Iterable[tuple[Where, str]] | None"]
 
 
 @dataclass(frozen=True)
-class Rule:
+class Rule:  # guardlint: ignore[structure/max-instance-attributes] one per decorator option
     """A rule as guardlint sees it. Made by :func:`rule`."""
 
     name: str

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use guardlint_core::ast::{Expr, Stmt};
+use guardlint_core::ast::{Expr, Stmt, StmtClassDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo, TextRange, TextSize,
 };
@@ -90,11 +90,16 @@ impl MaxInstanceAttributes {
         let fields = |count: usize| {
             let fields: String = (0..count).map(|n| format!("    a{n}: int\n")).collect();
             format!(
-                "from typing import ClassVar\nclass A:\n{fields}    shared: ClassVar[int] = 1\n"
+                "from dataclasses import dataclass\nfrom typing import ClassVar\n@dataclass\nclass A:\n{fields}    shared: ClassVar[int] = 1\n"
             )
         };
+        // The keys of a dictionary, which are not attributes.
+        let keys = fields(max + 1)
+            .replace("@dataclass\n", "")
+            .replace("class A:", "class A(TypedDict):")
+            .replace("import ClassVar", "import ClassVar, TypedDict");
         info.bad = vec![class(max + 1), fields(max + 1)];
-        info.good = vec![class(max), fields(max)];
+        info.good = vec![class(max), fields(max), keys];
         Self { info, max }
     }
 }
@@ -117,7 +122,13 @@ impl Rule for MaxInstanceAttributes {
             .iter()
             .flat_map(|method| &method.sets)
             .map(|(name, _)| name.as_str())
-            .chain(class.body.iter().filter_map(declared))
+            .chain(
+                class
+                    .body
+                    .iter()
+                    .filter(|_| is_dataclass(class))
+                    .filter_map(declared),
+            )
             .collect();
         if names.len() > self.max {
             report.report(
@@ -133,7 +144,22 @@ impl Rule for MaxInstanceAttributes {
     }
 }
 
-/// An attribute declared in the class body, as in a dataclass. `ClassVar` belongs to the class.
+/// Only a dataclass turns the annotations in its body into attributes. Pylint counts the same.
+fn is_dataclass(class: &StmtClassDef) -> bool {
+    class.decorator_list.iter().any(|decorator| {
+        let name = match &decorator.expression {
+            Expr::Call(call) => &*call.func,
+            other => other,
+        };
+        match name {
+            Expr::Name(name) => name.id.as_str() == "dataclass",
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "dataclass",
+            _ => false,
+        }
+    })
+}
+
+/// A field declared in the body of a dataclass. `ClassVar` belongs to the class.
 fn declared(stmt: &Stmt) -> Option<&str> {
     let declaration = stmt.as_ann_assign_stmt()?;
     let annotation = match &*declaration.annotation {
