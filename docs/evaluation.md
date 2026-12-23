@@ -11,7 +11,7 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 | Code | Files | Lines | guardlint | guardlint, every rule | Pylint |
 | --- | --- | --- | --- | --- | --- |
 | Pylint's own source | 189 | 53,819 | 0.11 s | 0.11 s | 3.54 s |
-| PETProjectionDataVisualization `src` | 32 | 3,528 | 0.04 s | 0.05 s | 1.05 s |
+| One real project | 32 | 3,528 | 0.04 s | 0.05 s | 1.05 s |
 | Python 3.13's library and its installed packages | 6,508 | over 2.2 million | | 3.9 s | not run |
 
 That is 24 to 34 times faster on the same checks.
@@ -19,8 +19,8 @@ That is 24 to 34 times faster on the same checks.
 ## Does it find everything?
 
 - **Dynamic attribute access.** A separate script searched the standard library for every use
-  of `getattr`, `setattr`, `hasattr` and `delattr` by spelling. guardlint reported 6,569 of
-  6,583 lines. The other 14 are correct to skip: the name there is a parameter or a local
+  of `getattr`, `setattr`, `hasattr` and `delattr` by spelling. guardlint reported 6,573 of
+  6,583 lines. The other 10 are correct to skip: the name there is a parameter or a local
   variable. It also found 296 lines the search could not, such as
   `attrgetter`.
 - **Attributes created outside `__init__`.** guardlint found 70 on Pylint's source and Pylint
@@ -30,8 +30,7 @@ That is 24 to 34 times faster on the same checks.
 
 ## On a real project
 
-PETProjectionDataVisualization passes Pyrefly in strict mode with no errors. guardlint
-reports 47 findings in the 43 files under `src`, `scripts` and `packaging`: 20 dynamic
+One real project passes Pyrefly in strict mode with no errors. guardlint reports 47 findings in the 43 files under `src`, `scripts` and `packaging`: 20 dynamic
 attribute accesses, 8 hidden errors, 6 large classes, 6 casts, 5 unexplained ignores, one use
 of `Any` and one of `vars`. All of them match what their rules ban. Whether each should
 change is for the project to decide.

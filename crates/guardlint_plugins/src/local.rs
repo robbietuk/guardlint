@@ -206,7 +206,15 @@ impl Rule for PatternRule {
                 if shown.len() < text.len() {
                     shown.push_str(" …");
                 }
-                report.report(found.range, format!("`{shown}` has a banned shape"));
+                let message = if found.certain {
+                    format!("`{shown}` has a banned shape")
+                } else {
+                    format!(
+                        "`{shown}` may have a banned shape: it can be compared with the pattern \
+                         in too many ways to try them all"
+                    )
+                };
+                report.report(found.range, message);
             }
         }
     }

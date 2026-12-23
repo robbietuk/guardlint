@@ -49,18 +49,33 @@ impl Ignore {
     }
 }
 
-/// The first and last line of each string that spans several lines.
+/// The first and last line of each string that spans several lines. An f-string is many tokens,
+/// and can hold another.
 pub(crate) fn long_strings(
     tokens: &Tokens,
     span_of: impl Fn(TextRange) -> Span,
 ) -> Vec<(usize, usize)> {
-    tokens
-        .iter()
-        .filter(|token| token.kind() == TokenKind::String)
-        .map(|token| span_of(token.range()))
-        .filter(|span| span.line != span.end_line)
-        .map(|span| (span.line, span.end_line))
-        .collect()
+    let mut found = Vec::new();
+    let mut open = Vec::new();
+    for token in tokens {
+        let range = match token.kind() {
+            TokenKind::String => token.range(),
+            TokenKind::FStringStart | TokenKind::TStringStart => {
+                open.push(token.start());
+                continue;
+            }
+            TokenKind::FStringEnd | TokenKind::TStringEnd => {
+                let Some(start) = open.pop() else { continue };
+                TextRange::new(start, token.end())
+            }
+            _ => continue,
+        };
+        let span = span_of(range);
+        if span.line != span.end_line {
+            found.push((span.line, span.end_line));
+        }
+    }
+    found
 }
 
 pub(crate) fn find(

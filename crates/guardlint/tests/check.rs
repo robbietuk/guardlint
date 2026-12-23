@@ -977,3 +977,83 @@ fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
         ["2 typing/no-any"]
     );
 }
+
+#[test]
+fn a_finding_inside_a_long_f_string_can_be_excepted() {
+    let config = "select = []\n[[text]]\nid = \"secret\"\nregex = \"SECRET\"\nmessage = \"No.\"\n";
+    let source = r#"x = 1
+# guardlint: ignore[local/secret] an example
+a = f"""
+    SECRET {x}
+"""
+b = f"""
+    {f'''
+    SECRET {x}
+    '''}
+"""  # guardlint: ignore[local/secret] an example
+c = f"""
+    SECRET
+"""
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["12 local/secret"]
+    );
+}
+
+#[test]
+fn a_subproject_without_settings_uses_the_ones_above_it() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("packages/a/pyproject.toml", "[project]\nname = \"a\"\n"),
+        ("packages/a/a.py", "getattr(1, 'x')\n"),
+        (
+            "packages/b/pyproject.toml",
+            "[tool.guardlint]\nselect = []\n",
+        ),
+        ("packages/b/b.py", "getattr(1, 'x')\n"),
+    ]);
+    let inside = run(&folder.path().join("packages/a"), &["check"]);
+    assert_eq!(inside.code, 1, "{}{}", inside.out, inside.err);
+    assert!(
+        inside.out.contains("packages/a/a.py:1:1:"),
+        "{}",
+        inside.out
+    );
+    let own = run(&folder.path().join("packages/b"), &["check"]);
+    assert_eq!(own.code, 0, "{}{}", own.out, own.err);
+}
+
+#[test]
+fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
+    let cases: [(&str, &[usize]); 9] = [
+        (
+            "import functools\ngetattr = functools.partial(getattr, 1)\ngetattr('x')\n",
+            &[2],
+        ),
+        ("getattr = getattr\ngetattr(1, 'x')\n", &[1, 2]),
+        ("class A:\n    getattr = getattr\n", &[2]),
+        ("getattr(1, 'x')\ngetattr = None\n", &[1]),
+        // Either one may be meant after the `if`.
+        (
+            "import sys\nif sys.argv:\n    getattr = len\ngetattr(1, 'x')\n",
+            &[4],
+        ),
+        (
+            "def f(getattr=getattr):\n    return getattr(1, 'x')\n",
+            &[1, 2],
+        ),
+        // These are never the builtin.
+        ("def getattr(a, b): ...\ngetattr(1, 'x')\n", &[]),
+        ("def f(getattr):\n    getattr(1, 'x')\n", &[]),
+        ("def f():\n    getattr = len\n    getattr('x')\n", &[]),
+    ];
+    for (source, lines) in cases {
+        let found = findings(&[("guardlint.toml", BAN), ("a.py", source)]);
+        let expected: Vec<String> = lines
+            .iter()
+            .map(|line| format!("{line} local/dynamic"))
+            .collect();
+        assert_eq!(found, expected, "{source}");
+    }
+}
