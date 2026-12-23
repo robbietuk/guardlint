@@ -1,7 +1,7 @@
 """Checks that the version, the changelog and the release tag agree.
 
-On a pull request, the changelog may still hold unreleased changes. On a ``v*`` tag, the tag
-must be the version in Cargo.toml, and the changelog must have a dated entry for it.
+The newest dated entry in the changelog must be the version in Cargo.toml. Unreleased changes
+may stand above it, except on a ``v*`` tag, which must be that version too.
 """
 
 from __future__ import annotations
@@ -35,12 +35,16 @@ def problems(version: str, headings: list[str], tag: str | None) -> list[str]:
     numbers = [tuple(map(int, number.split("."))) for number in released]
     if any(newer <= older for newer, older in pairwise(numbers)):
         found.append("changelog: versions must go from newest to oldest")
+    if released and released[0] != version:
+        found.append(
+            f"changelog: the newest version is {released[0]}, but Cargo.toml says {version}"
+        )
     if tag is None:
         return found
     if tag != f"v{version}":
         found.append(f"the tag is {tag}, and Cargo.toml says {version}")
-    if headings[:1] == ["Unreleased"] or released[:1] != [version]:
-        found.append(f"changelog: the first entry should be {version}")
+    if headings[:1] == ["Unreleased"] or not released:
+        found.append(f"changelog: rename `Unreleased` to {version} and its date before tagging")
     return found
 
 
