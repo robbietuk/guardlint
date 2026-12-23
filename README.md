@@ -123,7 +123,8 @@ A lint should be complete, so a miss is a bug. These are known:
 
 - Names inside string annotations, such as `x: "Any"`
   ([#17](https://github.com/robbietuk/guardlint/issues/17)).
-- A banned function stored on an object under another name
+- Calls to a banned function through an attribute that renames it, such as `Box.grab`
+  after `grab = getattr` in the class
   ([#18](https://github.com/robbietuk/guardlint/issues/18)).
 - Some uses of a ban, such as `super().commit()`
   ([#24](https://github.com/robbietuk/guardlint/issues/24)).
