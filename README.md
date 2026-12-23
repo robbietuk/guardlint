@@ -51,6 +51,12 @@ The assessment is where they part ways:
 | `name` | Yes, it is the same problem under another name | Write `user.name` |
 | `load_handler` | No, the name is only known at run time | Keep it, with an exception that says why |
 
+The planned form of that exception names the lint and gives the reason, on the line itself:
+
+```python
+    return getattr(module, handler_name)  # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
+```
+
 ## In an agent's loop
 
 1. The agent changes some code.
@@ -63,7 +69,8 @@ The same check is meant to run in pre-commit and in CI, so a finding cannot be s
 by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer
-matches anything is itself an error. If a lint's findings rarely apply in your project,
+matches anything is itself a finding. A planned command lists every exception with its
+reason, so the assessments can be reviewed together. If a lint's findings rarely apply in your project,
 limit it to the folders where they do, or remove it.
 
 ## Where the lints come from
@@ -92,8 +99,9 @@ The goals, decisions and research are written down. The code is in progress in
 | Installing with pip or uv, and the pre-commit hook | [#9](https://github.com/robbietuk/guardlint/issues/9) |
 | Ten more code smells to try as lints | [#13](https://github.com/robbietuk/guardlint/issues/13) |
 
-One known limit on completeness: some lints depend on the type of a value, such as a ban on
-one class's method. Where the code has no type hints, guardlint may not be able to tell.
+Some lints depend on the type of a value, such as a ban on one class's method. Where the
+code has no type hints, guardlint cannot be sure. The plan is to report those cases as
+possible findings rather than drop them, unless the lint opts out.
 
 ## More
 
