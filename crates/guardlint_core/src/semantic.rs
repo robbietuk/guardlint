@@ -351,7 +351,13 @@ impl<'db> Resolver<'db> {
     }
 
     pub fn name_is(&self, file: &OpenFile<'db>, name: &ExprName, targets: &[usize]) -> Vec<usize> {
-        self.matching(&definitions_of_name(&file.model, name), targets)
+        let mut found = definitions_of_name(&file.model, name);
+        // Once a file assigns to `print`, that lookup gives only the assignment. The type still
+        // tells what the name holds here, such as the builtin in `print = partial(print)`.
+        if let Some(held) = name.inferred_type(&file.model) {
+            add_definitions_of_value(&file.model, held, &mut found);
+        }
+        self.matching(&found, targets)
     }
 
     pub fn attribute_is(
@@ -456,6 +462,30 @@ fn definitions_of_name<'db>(
         AnyNodeRef::ExprName(name),
         ImportAliasResolution::ResolveAliases,
     )
+}
+
+/// Adds where a function or class was defined, or each one that `held` may be.
+///
+/// Other values are left out: the type of `int = 3` leads to `int`, but it is not that class.
+fn add_definitions_of_value<'db>(
+    model: &SemanticModel<'db>,
+    held: Type<'db>,
+    found: &mut Vec<ResolvedDefinition<'db>>,
+) {
+    let db = model.db();
+    match held {
+        Type::Union(union) => {
+            for &element in union.elements(db) {
+                add_definitions_of_value(model, element, found);
+            }
+        }
+        Type::FunctionLiteral(_) | Type::ClassLiteral(_) => found.extend(
+            held.definition(db, &model.program_environment())
+                .and_then(|definition| definition.definition())
+                .map(ResolvedDefinition::Definition),
+        ),
+        _ => {}
+    }
 }
 
 fn is_identifier(text: &str) -> bool {

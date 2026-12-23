@@ -1,7 +1,9 @@
 # Configuration
 
 Settings live in `guardlint.toml`, or under `[tool.guardlint]` in `pyproject.toml`. The
-nearest one above the current folder is used, and every path in it is relative to its folder.
+nearest one above the current folder is used, and every path in it is relative to its folder. A
+`pyproject.toml` without that table is passed over, so a package inside a larger project follows
+the larger project's settings.
 
 ```toml
 include = ["src"]              # what to check when no path is given; default: everything
