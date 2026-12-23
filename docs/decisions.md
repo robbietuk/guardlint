@@ -39,3 +39,46 @@ MIT licence of Ruff and ty.
 **Why:** the owner asked for issues, pull requests and Actions to be the record. Work is
 tracked there, not in a file. Automatic Claude review and triggers is an issue for later.
 **To change:** easy.
+
+## 7. Rules are simple and complete, and judging them is a separate step
+
+**Why:** the owner's purpose for guardlint is agentic workflows: "the lints are going to be
+stupid, but need to be complete. And then they need to be assessed against whether they are
+applicable." This was read as: report every match, even a doubtful one, and make the
+judgement explicit. So:
+
+- a banned method on an object with no known type is reported as possible, not dropped;
+- built-in rules are on by default;
+- the output asks for each finding to be fixed or given a written reason;
+- a reason is required, stale exceptions are errors, and `guardlint exceptions` lists every
+  reason for review.
+
+**To change:** easy. `unknown = "ignore"` turns the first off for one ban.
+
+## 8. Built-in plugins see Ruff's syntax tree, but never ty
+
+**Why:** wrapping the whole syntax tree in our own types would be thousands of lines to keep
+in step. ty is the part that changes most, so it stays behind one file, `semantic.rs`.
+Built-in rules ask questions through `FileContext` instead.
+**To change:** moderate.
+
+## 9. Resolve only names that could match
+
+**Why:** working out what a name refers to is the slow part. A name is resolved only if it is
+spelled like the target or imported under another name from somewhere that leads to it.
+**What this misses:** a target reached through an attribute with a different name, such as
+`compat.read` where `compat` renamed `getattr`. The place that created the other name is
+flagged when it is an assignment.
+**To change:** easy, at the cost of speed.
+
+## 10. A ban that names something that does not exist is an error
+
+**Why:** a typo would otherwise switch the rule off without anyone noticing. A package that is
+not installed is different: that is a warning, and matching falls back to import names.
+**To change:** easy.
+
+## 11. The project's `.venv` comes before an activated environment
+
+**Why:** pre-commit runs hooks inside an activated environment that holds only the hook. Using
+that one would make every rule about a third-party package silently weaker.
+**To change:** easy. The `python` setting overrides both.

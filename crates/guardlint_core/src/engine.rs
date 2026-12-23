@@ -1,0 +1,821 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::{Context, Result, bail};
+
+use serde::Serialize;
+
+use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use crate::ast::{Expr, ExprCall, Stmt, StmtImport, StmtImportFrom};
+use crate::config::{Config, Environment, PluginConfig};
+use crate::context::{FileContext, Reporter};
+use crate::files::{self, PathMatcher};
+use crate::finding::{Finding, Span};
+use crate::ignores::{self, Ignore};
+use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
+use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
+use crate::{Ranged, TextRange};
+
+/// ty recurses deeply on some code, so worker threads get more than the default stack.
+const STACK_SIZE: usize = 16 * 1024 * 1024;
+
+const SYNTAX_ERROR: &str = "guardlint/syntax-error";
+const INTERNAL_ERROR: &str = "guardlint/internal-error";
+const BAD_IGNORE: &str = "guardlint/bad-ignore";
+const UNUSED_IGNORE: &str = "guardlint/unused-ignore";
+
+/// A rule with its settings.
+pub struct RuleEntry {
+    /// `plugin/rule`.
+    pub id: String,
+    rule: Box<dyn Rule>,
+    allow_in: PathMatcher,
+    message: Option<String>,
+}
+
+impl RuleEntry {
+    pub fn info(&self) -> &RuleInfo {
+        self.rule.info()
+    }
+
+    fn help(&self) -> &str {
+        self.message.as_deref().unwrap_or(&self.rule.info().help)
+    }
+}
+
+/// One file to check.
+pub(crate) struct Job {
+    pub path: PathBuf,
+    /// Run this rule alone, ignoring its path exceptions. Used to test rules.
+    pub only: Option<usize>,
+}
+
+/// What a run found.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub files: usize,
+    /// Every inline exception that names a rule and gives a reason.
+    pub exceptions: Vec<Exception>,
+    findings: Vec<Vec<Finding>>,
+}
+
+/// A place where someone looked at a finding and decided that the rule does not apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Exception {
+    pub path: String,
+    pub line: usize,
+    pub rules: Vec<String>,
+    pub reason: String,
+}
+
+impl Report {
+    /// Every finding, in order of path and position.
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.findings.iter().flatten()
+    }
+
+    pub(crate) fn findings_of(&self, job: usize) -> impl Iterator<Item = &Finding> {
+        self.findings[job].iter()
+    }
+}
+
+/// The rules, the project they run on, and everything resolved once at the start.
+pub struct Engine {
+    config: Config,
+    project: Project,
+    checker: Checker,
+    /// The rules that exist but were not selected.
+    unselected: Vec<RuleEntry>,
+    notes: Vec<String>,
+}
+
+/// The part of the engine that every thread shares.
+struct Checker {
+    root: PathBuf,
+    /// The rules that run.
+    rules: Vec<RuleEntry>,
+    names: Names,
+}
+
+/// Each distinct target name, and the rules that want to hear about it.
+#[derive(Default)]
+struct Names {
+    names: Vec<String>,
+    /// By name: the rule, and the index of the target within the rule.
+    wanted_by: Vec<Vec<(usize, usize)>>,
+    /// Names by their last part, for targets compared by definition.
+    symbols: HashMap<String, Vec<usize>>,
+    /// Every target compared by definition.
+    all_symbols: Vec<usize>,
+    modules: Vec<usize>,
+    by_import: Vec<usize>,
+}
+
+impl Engine {
+    /// `select` replaces the selection in the configuration, as `--select` does.
+    pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
+        let (environment, python) = find_environment(&config)?;
+        let entries = build_rules(&config, &environment, plugins)?;
+        let (rules, unselected) = choose(&config, select, entries)?;
+
+        let mut names = Names::default();
+        for (rule, entry) in rules.iter().enumerate() {
+            for (index, target) in entry.rule.targets().iter().enumerate() {
+                let id = names
+                    .names
+                    .iter()
+                    .position(|name| *name == target.name)
+                    .unwrap_or_else(|| {
+                        names.names.push(target.name.clone());
+                        names.wanted_by.push(Vec::new());
+                        names.names.len() - 1
+                    });
+                names.wanted_by[id].push((rule, index));
+            }
+        }
+        let borrowed: Vec<&str> = names.names.iter().map(String::as_str).collect();
+        let project = Project::open(&config, python, &borrowed)?;
+
+        let mut missing = BTreeSet::new();
+        for (id, kind) in project.kinds.iter().enumerate() {
+            let name = names.names[id].clone();
+            match kind {
+                TargetKind::Symbol(_) => {
+                    let last = name.rsplit('.').next().unwrap_or(&name).to_string();
+                    names.symbols.entry(last).or_default().push(id);
+                    names.all_symbols.push(id);
+                }
+                TargetKind::Module => names.modules.push(id),
+                TargetKind::ImportName => {
+                    let package = name.split('.').next().unwrap_or(&name).to_string();
+                    missing.insert(package);
+                    names.by_import.push(id);
+                }
+            }
+        }
+        let place = environment.prefix.as_ref().map_or_else(
+            || "no virtual environment was found".to_string(),
+            |prefix| format!("looked in {}", prefix.display()),
+        );
+        let notes = missing
+            .into_iter()
+            .map(|package| {
+                format!(
+                    "the package `{package}` is not installed ({place}), so rules about it \
+                     only match by import name and miss methods. Set `python` in the \
+                     configuration to the project's environment."
+                )
+            })
+            .collect();
+        Ok(Self {
+            checker: Checker {
+                root: config.root.clone(),
+                rules,
+                names,
+            },
+            config,
+            project,
+            unselected,
+            notes,
+        })
+    }
+
+    /// The rules that run.
+    pub fn rules(&self) -> &[RuleEntry] {
+        &self.checker.rules
+    }
+
+    pub fn unselected_rules(&self) -> &[RuleEntry] {
+        &self.unselected
+    }
+
+    /// Things the user should know that are not findings.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// Checks `paths`, or the project when there are none.
+    pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
+        let exclude = PathMatcher::new(&self.config.exclude)?;
+        let default = if self.config.include.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            self.config.include.clone()
+        };
+        let paths = if paths.is_empty() { &default } else { paths };
+        let jobs: Vec<Job> = files::find(&self.config.root, paths, &exclude)?
+            .into_iter()
+            .map(|path| Job { path, only: None })
+            .collect();
+        self.run(&jobs)
+    }
+
+    pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
+        let mut results = self.read_all(jobs)?;
+        self.checker.finish(&mut results)?;
+        let known: BTreeSet<&str> = self
+            .checker
+            .rules
+            .iter()
+            .chain(&self.unselected)
+            .map(|entry| entry.id.as_str())
+            .collect();
+        let exceptions = results
+            .iter()
+            .flat_map(|result| {
+                result
+                    .ignores
+                    .iter()
+                    .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
+                    .map(|ignore| Exception {
+                        path: result.path.clone(),
+                        line: ignore.line,
+                        rules: ignore.rules.clone(),
+                        reason: ignore.reason.clone(),
+                    })
+            })
+            .collect();
+        let findings = results
+            .into_iter()
+            .map(|result| self.checker.settle(result, &known))
+            .collect();
+        Ok(Report {
+            files: jobs.len(),
+            exceptions,
+            findings,
+        })
+    }
+
+    /// Runs the per-file part of every rule, on all cores.
+    fn read_all(&self, jobs: &[Job]) -> Result<Vec<FileResult>> {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(jobs.len());
+        let next = AtomicUsize::new(0);
+        let done: Mutex<Vec<(usize, FileResult)>> = Mutex::new(Vec::with_capacity(jobs.len()));
+        std::thread::scope(|scope| -> Result<()> {
+            let mut threads = Vec::new();
+            for _ in 0..workers {
+                let project = self.project.share();
+                let (checker, next, done) = (&self.checker, &next, &done);
+                let work = move || -> Result<()> {
+                    let resolver = project.resolver()?;
+                    let mut mine = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = jobs.get(index) else { break };
+                        mine.push((index, checker.read_one(&resolver, job)));
+                    }
+                    done.lock().expect("no thread panics here").extend(mine);
+                    Ok(())
+                };
+                threads.push(
+                    std::thread::Builder::new()
+                        .stack_size(STACK_SIZE)
+                        .spawn_scoped(scope, work)?,
+                );
+            }
+            for thread in threads {
+                match thread.join() {
+                    Ok(result) => result?,
+                    Err(_) => bail!("a worker thread stopped unexpectedly"),
+                }
+            }
+            Ok(())
+        })?;
+        let mut done = done.into_inner().expect("no thread panics here");
+        done.sort_by_key(|(index, _)| *index);
+        Ok(done.into_iter().map(|(_, result)| result).collect())
+    }
+}
+
+impl Checker {
+    fn read_one(&self, resolver: &Resolver, job: &Job) -> FileResult {
+        let path = files::display_path(&self.root, &job.path);
+        let mut result = FileResult {
+            active: (0..self.rules.len())
+                .filter(|&rule| match job.only {
+                    Some(only) => rule == only,
+                    None => !self.rules[rule].allow_in.matches(&path),
+                })
+                .collect(),
+            path,
+            ..FileResult::default()
+        };
+        // A bug in the engine or in a rule must not hide what other files would have shown.
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            self.read_open_file(resolver, job, &mut result)
+        }));
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => result.problem(SYNTAX_ERROR, 1, format!("could not read: {error:#}")),
+            Err(_) => result.problem(
+                INTERNAL_ERROR,
+                1,
+                "guardlint crashed on this file, so it was not fully checked".to_string(),
+            ),
+        }
+        result
+    }
+
+    fn read_open_file(
+        &self,
+        resolver: &Resolver,
+        job: &Job,
+        result: &mut FileResult,
+    ) -> Result<()> {
+        let open = resolver.open(&job.path)?;
+        let source = open.source.as_str();
+        let parsed = &open.module;
+        let file = FileContext::new(
+            &result.path,
+            source,
+            parsed.syntax(),
+            open.tokens(),
+            open.lines.clone(),
+            &open,
+        );
+        if let Some(error) = parsed.errors().first() {
+            let line = file.span(error.range()).line;
+            let message = format!(
+                "could not be parsed, so it was not checked: {}",
+                error.error
+            );
+            result.problem(SYNTAX_ERROR, line, message);
+            return Ok(());
+        }
+
+        let mut reporters: Vec<Reporter> = Vec::new();
+        reporters.resize_with(self.rules.len(), Reporter::default);
+        let mut active = vec![false; self.rules.len()];
+        for &rule in &result.active {
+            active[rule] = true;
+        }
+        let mut walk = Walk {
+            checker: self,
+            resolver,
+            open: &open,
+            file: &file,
+            stmt_rules: result
+                .active
+                .iter()
+                .copied()
+                .filter(|&rule| self.rules[rule].rule.wants_stmts())
+                .collect(),
+            active: &active,
+            reporters: &mut reporters,
+            aliases: HashMap::new(),
+            imports: HashMap::new(),
+            call: None,
+        };
+        walk.read_imports();
+        walk.visit_body(&file.module().body);
+
+        for &rule in &result.active {
+            self.rules[rule].rule.on_file(&file, &mut reporters[rule]);
+        }
+        for (rule, reporter) in reporters.into_iter().enumerate() {
+            for (range, message) in reporter.findings {
+                result.found.push((rule, file.span(range), message));
+            }
+            for (range, payload) in reporter.deferred {
+                result.deferred.push((rule, file.span(range), payload));
+            }
+        }
+        result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
+        Ok(())
+    }
+
+    /// Gives each rule the chance to decide on what it set aside.
+    fn finish(&self, results: &mut [FileResult]) -> Result<()> {
+        let mut waiting: BTreeMap<usize, (Vec<usize>, Vec<Deferred>)> = BTreeMap::new();
+        for (index, result) in results.iter_mut().enumerate() {
+            for (rule, span, payload) in std::mem::take(&mut result.deferred) {
+                let (files, items) = waiting.entry(rule).or_default();
+                files.push(index);
+                items.push(Deferred {
+                    path: result.path.clone(),
+                    span,
+                    payload,
+                });
+            }
+        }
+        for (rule, (files, items)) in waiting {
+            let entry = &self.rules[rule];
+            let found = entry
+                .rule
+                .finish(&items)
+                .with_context(|| format!("the rule `{}` failed", entry.id))?;
+            for (item, message) in found {
+                let span = items
+                    .get(item)
+                    .with_context(|| format!("the rule `{}` reported an unknown item", entry.id))?
+                    .span;
+                results[files[item]].found.push((rule, span, message));
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies inline exceptions and turns what is left into findings.
+    fn settle(&self, result: FileResult, known: &BTreeSet<&str>) -> Vec<Finding> {
+        let mut used = vec![BTreeSet::new(); result.ignores.len()];
+        let mut findings = result.problems;
+        for (rule, span, message) in result.found {
+            let entry = &self.rules[rule];
+            let mut ignored = false;
+            for (index, ignore) in result.ignores.iter().enumerate() {
+                if ignore.covers(&entry.id, &span) {
+                    used[index].insert(entry.id.as_str());
+                    ignored = true;
+                }
+            }
+            if !ignored {
+                findings.push(Finding {
+                    path: result.path.clone(),
+                    span,
+                    rule: entry.id.clone(),
+                    message,
+                    help: entry.help().to_string(),
+                });
+            }
+        }
+        let active: BTreeSet<&str> = result
+            .active
+            .iter()
+            .map(|&rule| self.rules[rule].id.as_str())
+            .collect();
+        for (ignore, used) in result.ignores.iter().zip(used) {
+            let mut report = |rule: &str, message: String, help: &str| {
+                findings.push(Finding {
+                    path: result.path.clone(),
+                    span: ignore.span,
+                    rule: rule.to_string(),
+                    message,
+                    help: help.to_string(),
+                });
+            };
+            let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
+            if ignore.rules.is_empty() {
+                report(BAD_IGNORE, "this exception names no rule".into(), form);
+            } else if ignore.reason.is_empty() {
+                report(BAD_IGNORE, "this exception gives no reason".into(), form);
+            }
+            for rule in &ignore.rules {
+                if !known.contains(rule.as_str()) {
+                    report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);
+                } else if active.contains(rule.as_str()) && !used.contains(rule.as_str()) {
+                    report(
+                        UNUSED_IGNORE,
+                        format!("this exception for `{rule}` no longer matches anything"),
+                        "Delete the exception.",
+                    );
+                }
+            }
+        }
+        findings.sort();
+        findings
+    }
+}
+
+/// What reading one file produced, before exceptions are applied.
+#[derive(Default)]
+struct FileResult {
+    path: String,
+    active: Vec<usize>,
+    found: Vec<(usize, Span, String)>,
+    deferred: Vec<(usize, Span, serde_json::Value)>,
+    ignores: Vec<Ignore>,
+    problems: Vec<Finding>,
+}
+
+impl FileResult {
+    fn problem(&mut self, rule: &str, line: usize, message: String) {
+        self.problems.push(Finding {
+            path: self.path.clone(),
+            span: Span {
+                line,
+                column: 1,
+                end_line: line,
+                end_column: 1,
+            },
+            rule: rule.to_string(),
+            message,
+            help: String::new(),
+        });
+    }
+}
+
+/// The single pass over one file that serves every rule.
+struct Walk<'a, 'db> {
+    checker: &'a Checker,
+    resolver: &'a Resolver<'db>,
+    open: &'a OpenFile<'db>,
+    file: &'a FileContext<'a>,
+    stmt_rules: Vec<usize>,
+    active: &'a [bool],
+    reporters: &'a mut [Reporter],
+    /// Names imported from another module that turned out to be targets.
+    aliases: HashMap<&'a str, Vec<usize>>,
+    /// What each imported name stands for, for packages that are not installed.
+    imports: HashMap<&'a str, String>,
+    /// The call being visited, until its function has been looked at.
+    call: Option<&'a ExprCall>,
+}
+
+impl<'a> Walk<'a, '_> {
+    /// Reads every import first, since a function may use one that comes later in the file.
+    fn read_imports(&mut self) {
+        let names = &self.checker.names;
+        if names.names.is_empty() {
+            return;
+        }
+        let mut finder = ImportFinder::default();
+        finder.visit_body(&self.file.module().body);
+        for import in finder.plain {
+            for alias in &import.names {
+                self.see_module(alias.name.as_str(), alias.range());
+                if !names.by_import.is_empty() {
+                    let full = alias.name.as_str();
+                    let (bound, stands_for) = match &alias.asname {
+                        Some(name) => (name.as_str(), full),
+                        None => {
+                            let first = full.split('.').next().unwrap_or(full);
+                            (first, first)
+                        }
+                    };
+                    self.imports.insert(bound, stands_for.to_string());
+                }
+            }
+        }
+        for import in finder.from {
+            let module = import.module.as_ref().map(|name| name.as_str());
+            let absolute = module.filter(|_| import.level == 0);
+            if let Some(module) = absolute {
+                self.see_module(module, import.range());
+            }
+            for alias in &import.names {
+                let symbol = alias.name.as_str();
+                let bound = alias.asname.as_ref().map_or(symbol, |name| name.as_str());
+                if let Some(module) = absolute {
+                    let full = format!("{module}.{symbol}");
+                    // `from xml import etree` imports a module too. Skip it when `xml` was
+                    // reported already.
+                    for &id in &names.modules {
+                        let banned = &names.names[id];
+                        if covers_module(banned, &full) && !covers_module(banned, module) {
+                            self.send(id, alias.range(), Resolution::Definition, None);
+                        }
+                    }
+                    if !names.by_import.is_empty() {
+                        self.imports.insert(bound, full);
+                    }
+                }
+                if symbol == "*" || names.all_symbols.is_empty() {
+                    continue;
+                }
+                let found = self
+                    .resolver
+                    .import_is(self.open, import, symbol, &names.all_symbols);
+                if !found.is_empty() {
+                    self.aliases.entry(bound).or_default().extend(found);
+                }
+            }
+        }
+    }
+
+    fn see_module(&mut self, module: &str, range: TextRange) {
+        let names = &self.checker.names;
+        for &id in &names.modules {
+            if covers_module(&names.names[id], module) {
+                self.send(id, range, Resolution::Definition, None);
+            }
+        }
+        for &id in &names.by_import {
+            if covers_module(&names.names[id], module) {
+                self.send(id, range, Resolution::ImportName, None);
+            }
+        }
+    }
+
+    fn send(
+        &mut self,
+        id: usize,
+        range: TextRange,
+        resolution: Resolution,
+        call: Option<&'a ExprCall>,
+    ) {
+        for &(rule, index) in &self.checker.names.wanted_by[id] {
+            let target: &Target = &self.checker.rules[rule].rule.targets()[index];
+            if !self.active[rule] || (resolution == Resolution::Unknown && !target.report_unknown) {
+                continue;
+            }
+            let found = Use {
+                target,
+                range,
+                resolution,
+                call,
+            };
+            self.checker.rules[rule]
+                .rule
+                .on_use(self.file, &found, &mut self.reporters[rule]);
+        }
+    }
+
+    fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
+        let names = &self.checker.names;
+        match expr {
+            Expr::Name(name) if name.ctx.is_load() => {
+                // Resolving is the slow part, so only try names that could be a target.
+                let mut candidates = names
+                    .symbols
+                    .get(name.id.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(more) = self.aliases.get(name.id.as_str()) {
+                    candidates.extend(more);
+                    candidates.sort_unstable();
+                    candidates.dedup();
+                }
+                if !candidates.is_empty() {
+                    for id in self.resolver.name_is(self.open, name, &candidates) {
+                        self.send(id, expr.range(), Resolution::Definition, call);
+                    }
+                }
+            }
+            Expr::Attribute(attribute) if attribute.ctx.is_load() => {
+                if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
+                    let found = self.resolver.attribute_is(self.open, attribute, candidates);
+                    if found.is_empty() && self.open.is_unknown(&attribute.value) {
+                        for &id in candidates {
+                            self.send(id, expr.range(), Resolution::Unknown, call);
+                        }
+                    }
+                    for id in found {
+                        self.send(id, expr.range(), Resolution::Definition, call);
+                    }
+                }
+            }
+            _ => return,
+        }
+        if !names.by_import.is_empty()
+            && let Some(full) = self.imported_name(expr)
+        {
+            for &id in &names.by_import {
+                if names.names[id] == full {
+                    self.send(id, expr.range(), Resolution::ImportName, call);
+                }
+            }
+        }
+    }
+
+    /// The full name of `rq.get` after `import requests as rq`, going by imports alone.
+    fn imported_name(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Name(name) => self.imports.get(name.id.as_str()).cloned(),
+            Expr::Attribute(attribute) => {
+                let base = self.imported_name(&attribute.value)?;
+                Some(format!("{base}.{}", attribute.attr))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for Walk<'a, '_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        for index in 0..self.stmt_rules.len() {
+            let rule = self.stmt_rules[index];
+            self.checker.rules[rule]
+                .rule
+                .on_stmt(self.file, stmt, &mut self.reporters[rule]);
+        }
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        let call = self
+            .call
+            .take()
+            .filter(|call| std::ptr::eq(&raw const *call.func, expr));
+        if !self.checker.names.names.is_empty() {
+            self.look_up(expr, call);
+        }
+        if let Expr::Call(call) = expr {
+            self.call = Some(call);
+        }
+        walk_expr(self, expr);
+    }
+}
+
+/// Whether a ban on `banned` covers importing `module`: the module itself or one inside it.
+fn covers_module(banned: &str, module: &str) -> bool {
+    module
+        .strip_prefix(banned)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+#[derive(Default)]
+struct ImportFinder<'a> {
+    plain: Vec<&'a StmtImport>,
+    from: Vec<&'a StmtImportFrom>,
+}
+
+impl<'a> Visitor<'a> for ImportFinder<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Import(import) => self.plain.push(import),
+            Stmt::ImportFrom(import) => self.from.push(import),
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    // Imports are statements, so there is nothing to find inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+fn build_rules(
+    config: &Config,
+    environment: &Environment,
+    plugins: &[Box<dyn Plugin>],
+) -> Result<Vec<RuleEntry>> {
+    let mut entries: Vec<RuleEntry> = Vec::new();
+    let mut read = BTreeSet::new();
+    for plugin in plugins {
+        let mut options = PluginConfig {
+            plugin: plugin.name().to_string(),
+            config,
+            environment,
+            read: BTreeSet::new(),
+        };
+        let rules = plugin
+            .rules(&mut options)
+            .with_context(|| format!("in the plugin `{}`", plugin.name()))?;
+        read.append(&mut options.read);
+        for rule in rules {
+            let id = format!("{}/{}", plugin.name(), rule.info().name);
+            if entries.iter().any(|entry| entry.id == id) {
+                bail!("two rules are called `{id}`");
+            }
+            let settings = config.rules.get(&id).cloned().unwrap_or_default();
+            entries.push(RuleEntry {
+                allow_in: PathMatcher::new(&settings.allow_in)
+                    .with_context(|| format!("in [rules.\"{id}\"]"))?,
+                message: settings.message,
+                id,
+                rule,
+            });
+        }
+    }
+    for (id, settings) in &config.rules {
+        if !entries.iter().any(|entry| entry.id == *id) {
+            bail!("[rules.\"{id}\"] is about a rule that does not exist");
+        }
+        for key in settings.own.keys() {
+            if !read.contains(&(id.clone(), key.clone())) {
+                bail!("[rules.\"{id}\"] has no option called `{key}`");
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// Splits the rules into those that run and those that do not.
+fn choose(
+    config: &Config,
+    override_select: &[String],
+    entries: Vec<RuleEntry>,
+) -> Result<(Vec<RuleEntry>, Vec<RuleEntry>)> {
+    let picks = |selector: &String, id: &str| {
+        selector == "all" || selector == id || id.split('/').next() == Some(selector)
+    };
+    let selectors = [&config.extend_select, &config.ignore]
+        .into_iter()
+        .chain(&config.select)
+        .flatten()
+        .chain(override_select);
+    for selector in selectors {
+        if !entries.iter().any(|entry| picks(selector, &entry.id)) {
+            bail!("`{selector}` is not a rule or a plugin");
+        }
+    }
+    Ok(entries.into_iter().partition(|entry| {
+        if !override_select.is_empty() {
+            return override_select.iter().any(|name| picks(name, &entry.id));
+        }
+        // Rules the user wrote run unless they are ignored: writing one is choosing it.
+        let own = entry.id.starts_with("local/");
+        let chosen =
+            own || match &config.select {
+                Some(select) => select.iter().any(|name| picks(name, &entry.id)),
+                None => entry.info().default,
+            } || config
+                .extend_select
+                .iter()
+                .any(|name| picks(name, &entry.id));
+        chosen && !config.ignore.iter().any(|name| picks(name, &entry.id))
+    }))
+}

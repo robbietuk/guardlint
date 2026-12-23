@@ -1,0 +1,107 @@
+use anyhow::Result;
+
+use crate::TextRange;
+use crate::ast::{ExprCall, Stmt};
+use crate::config::PluginConfig;
+use crate::context::{FileContext, Reporter};
+use crate::finding::Span;
+
+/// A named group of rules.
+pub trait Plugin {
+    /// The first half of every rule's id, such as `attributes` in `attributes/no-dynamic-access`.
+    fn name(&self) -> &str;
+
+    /// Builds the rules. Options for each rule are read from `config`.
+    fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>>;
+}
+
+/// What a rule is, for people and for `guardlint test`.
+#[derive(Debug, Clone, Default)]
+pub struct RuleInfo {
+    /// The second half of the id, such as `no-dynamic-access`.
+    pub name: String,
+    /// One line that says what the rule forbids.
+    pub summary: String,
+    /// What to do instead. This is the instruction an agent acts on.
+    pub help: String,
+    /// Whether the rule runs when the configuration does not mention it.
+    pub default: bool,
+    /// Snippets the rule must flag.
+    pub bad: Vec<String>,
+    /// Snippets the rule must leave alone.
+    pub good: Vec<String>,
+}
+
+/// A function, class, method or module that a rule wants to hear about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Target {
+    /// The full name, such as `builtins.getattr` or `sqlite3.Connection.commit`.
+    pub name: String,
+    /// Also report a method call when the type of the object is unknown.
+    pub report_unknown: bool,
+}
+
+impl Target {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            report_unknown: false,
+        }
+    }
+}
+
+/// How sure the core is that a use refers to the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    /// The use resolves to the same definition as the target.
+    Definition,
+    /// The target's package is not installed, so the import name was compared instead.
+    ImportName,
+    /// The object has no known type. Only sent for targets with `report_unknown`.
+    Unknown,
+}
+
+/// One use of a [`Target`] in the code.
+#[derive(Debug, Clone, Copy)]
+pub struct Use<'a> {
+    pub target: &'a Target,
+    pub range: TextRange,
+    pub resolution: Resolution,
+    /// The call, when the target is being called rather than passed around.
+    pub call: Option<&'a ExprCall>,
+}
+
+/// Something a rule set aside in a file to decide on after every file has been read.
+#[derive(Debug, Clone)]
+pub struct Deferred {
+    pub path: String,
+    pub span: Span,
+    pub payload: serde_json::Value,
+}
+
+/// One check. Implement only the hooks the rule needs.
+pub trait Rule: Send + Sync {
+    fn info(&self) -> &RuleInfo;
+
+    /// Names to resolve. Each use is sent to [`Rule::on_use`].
+    fn targets(&self) -> &[Target] {
+        &[]
+    }
+
+    fn on_use(&self, _file: &FileContext, _found: &Use, _report: &mut Reporter) {}
+
+    /// Whether [`Rule::on_stmt`] should be called.
+    fn wants_stmts(&self) -> bool {
+        false
+    }
+
+    fn on_stmt(&self, _file: &FileContext, _stmt: &Stmt, _report: &mut Reporter) {}
+
+    fn on_file(&self, _file: &FileContext, _report: &mut Reporter) {}
+
+    /// Called once after every file, with what the rule set aside through [`Reporter::defer`].
+    /// Returns the index of each item to report, with its message.
+    fn finish(&self, _deferred: &[Deferred]) -> Result<Vec<(usize, String)>> {
+        Ok(Vec::new())
+    }
+}
