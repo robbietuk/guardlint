@@ -23,8 +23,23 @@ TARGETS = [
     for cpu in ("x86_64", "aarch64")
     for system in ("unknown-linux-gnu", "unknown-linux-musl", "apple-darwin", "pc-windows-msvc")
 ]
-LICENSE_FILE = re.compile(r"(un)?licen[sc]e|copying|copyright|notice", re.IGNORECASE)
+# Matched against the path within the crate, so that a LICENSES folder counts too.
+LICENSE_FILE = re.compile(r"licen[sc]e|(^|/)(copying|copyright|notice)[^/]*$", re.IGNORECASE)
 NOT_A_LICENSE = {".rs", ".py", ".toml", ".sh"}
+# Listed for the standard library without a text. They are for systems that get no wheels.
+NOT_SHIPPED = {
+    "fortanix-sgx-abi",
+    "vex-sdk",
+    "wasip1",
+    "wasip2-1.0.2+wasi",
+    "wasip3-0.4.0+wasi-0.3.0-rc-2026-01",
+    "wasm-encoder",
+    "wasm-metadata",
+    "wasmparser",
+    "wasmprinter",
+    "wit-component",
+    "wit-parser",
+}
 RULE = "=" * 80
 
 HEADER = """\
@@ -63,10 +78,12 @@ def shipped_crates() -> list[dict[str, str]]:
 
 def crate_texts(crate: dict[str, str]) -> list[str]:
     root = Path(crate["manifest_path"]).parent
+    # Sorted as text, because Windows sorts paths without regard to case.
+    names = sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
     files = [
-        path
-        for path in sorted(root.rglob("*"))
-        if LICENSE_FILE.match(path.name) and path.is_file() and path.suffix not in NOT_A_LICENSE
+        root / name
+        for name in names
+        if LICENSE_FILE.search(name) and Path(name).suffix not in NOT_A_LICENSE
     ]
     if not any(path.parent == root for path in files):
         commit = json.loads((root / ".cargo_vcs_info.json").read_text())["git"]["sha1"]
@@ -90,6 +107,8 @@ def standard_library() -> list[tuple[str, list[str]]]:
     found = [("The Rust standard library", [re.sub(r"\n\s*\n+", "\n\n", intro)])]
     for name, body in zip(crates[::2], crates[1::2], strict=True):
         texts = [html.unescape(text) for text in re.findall(r"(?s)<pre>(.*?)</pre>", body)]
+        if not texts and name.rpartition("-")[0] not in NOT_SHIPPED:
+            sys.exit(f"{name}, used by the Rust standard library, has no licence text")
         found.append((f"{name} (used by the Rust standard library)", texts))
     return found
 

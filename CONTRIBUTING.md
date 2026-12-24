@@ -67,5 +67,6 @@ The *Trial release to TestPyPI* workflow, started by hand from `main` on the Act
 to [TestPyPI](https://test.pypi.org/project/guardlint/) and installs guardlint from there on Linux,
 macOS and Windows. It publishes the version in `Cargo.toml` with `.devN` added, such as
 `0.1.0.dev3`, where N is the number of the run. That comes before 0.1.0, and nothing in
-the repository changes. If a run fails while uploading, start a new one: TestPyPI does not accept
-the same file twice.
+the repository changes. After a failed upload, start a new run instead of repeating the old one:
+TestPyPI does not accept the same file twice. TestPyPI trusts this workflow through a publisher
+set up there, and the `testpypi` environment in the repository settings limits it to `main`.
