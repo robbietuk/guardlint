@@ -129,7 +129,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let report = engine.check(&paths)?;
             let files = report.paths.len();
             let compared = match Baseline::load(engine.root())? {
-                Some(baseline) => baseline.compare(&engine, report)?,
+                Some(baseline) => baseline.compare(&engine, report),
                 None => Compared {
                     new: report.into_findings(),
                     ..Compared::default()

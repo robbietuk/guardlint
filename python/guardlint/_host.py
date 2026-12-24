@@ -159,9 +159,11 @@ def main() -> None:
     except BaseException:
         traceback.print_exc()
     finally:
-        sys.stderr.flush()
-        # A thread that a plugin started would otherwise keep this process, and guardlint, waiting.
-        os._exit(0)
+        try:
+            sys.stderr.flush()
+        finally:
+            # A thread that a plugin started would otherwise keep guardlint waiting.
+            os._exit(0)
 
 
 def serve() -> None:

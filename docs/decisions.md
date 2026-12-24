@@ -189,7 +189,8 @@ because each new one brings new lints, which would fail unrelated pull requests.
 
 **Why:** skipping too much is a silent miss, and skipping too little shows up as a finding. So `*`
 in `exclude` and `allow-in` no longer crosses folders, and an exception above several comments
-covers only the first: before, a TODO added below it later would have passed.
+covers only the first: before, a TODO added below it later would have passed. One at the end of a
+long string no longer covers other code on the string's first line.
 **To change:** easy before the first release, hard after.
 
 ## 27. Two findings that look like false alarms stay

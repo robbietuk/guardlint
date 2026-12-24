@@ -4,9 +4,10 @@
 //! them goes through here: opening a project, resolving names, and naming types.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, bail};
+use regex::Regex;
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files, system_path_to_file};
@@ -37,6 +38,15 @@ use crate::ast::{
     StmtImportFrom,
 };
 use crate::config::{Config, Environment};
+
+/// ty's mark for a type that is defined by itself. Where it appears depends on which thread got
+/// there first, so a rule that sees it could differ from run to run.
+static UNSETTLED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bDivergent\b").expect("the pattern is valid"));
+/// The text in types such as `Literal["a"]`.
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"#).expect("the pattern is valid")
+});
 
 #[salsa::db]
 #[derive(Clone)]
@@ -352,21 +362,41 @@ impl Database {
         Ok(SemanticModel::new(self, self.program_file(file)))
     }
 
-    /// Whether the first part of `name` is a module of the project that has the same name as one
-    /// of the standard library.
+    /// Whether `name` is in the standard library, but its module has the same name as one of the
+    /// project.
     fn hides_standard_library(&self, model: &SemanticModel, name: &str) -> bool {
         let first = name.split('.').next().unwrap_or(name);
         let is_own = model
             .resolve_module(Some(first), 0)
             .and_then(|module| module.search_path(self))
             .is_some_and(SearchPath::is_first_party);
-        is_own
-            && [
-                format!("stdlib/{first}.pyi"),
-                format!("stdlib/{first}/__init__.pyi"),
+        is_own && self.is_in_standard_library(name)
+    }
+
+    /// Goes by the text of the stub, since ty can't open a module that the project hides.
+    fn is_in_standard_library(&self, name: &str) -> bool {
+        let mut folder = "stdlib".to_string();
+        let mut stub = None;
+        for part in name.split('.') {
+            let found = [
+                format!("{folder}/{part}.pyi"),
+                format!("{folder}/{part}/__init__.pyi"),
             ]
             .iter()
-            .any(|path| self.vendored.exists(path))
+            .find_map(|path| self.vendored.read_to_string(path).ok());
+            if found.is_none() {
+                let words = |text: String| {
+                    text.contains("import *")
+                        || text
+                            .split(|letter: char| letter != '_' && !letter.is_alphanumeric())
+                            .any(|word| word == part)
+                };
+                return stub.is_some_and(words);
+            }
+            stub = found;
+            folder = format!("{folder}/{part}");
+        }
+        true
     }
 }
 
@@ -544,9 +574,7 @@ impl FileTypeSource for OpenFile<'_> {
         let found = self.known_type(expr)?;
         let environment = self.model.program_environment();
         let shown = found.display(self.model.db(), &environment).to_string();
-        // ty's mark for a type that is defined by itself. Where it appears depends on which
-        // thread got there first, so a rule that sees it could differ from run to run.
-        (!shown.contains("Divergent")).then_some(shown)
+        (!UNSETTLED.is_match(&QUOTED.replace_all(&shown, ""))).then_some(shown)
     }
 
     fn is_unknown(&self, expr: &Expr) -> bool {

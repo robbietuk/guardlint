@@ -116,6 +116,7 @@ impl SilentFallback {
                     "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
                     "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda error=error: error",
                     "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: error)",
+                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: (lambda error=error: error))",
                     "try:\n    a()\nexcept Exception:\n    pass",
                 ],
             ),
@@ -218,6 +219,9 @@ fn uses(lambda: &ExprLambda, name: &str) -> bool {
             self.found |= match expr {
                 Expr::Name(name) => name.ctx.is_load() && name.id.as_str() == self.name,
                 Expr::Lambda(lambda) => {
+                    if let Some(parameters) = &lambda.parameters {
+                        self.visit_parameters(parameters);
+                    }
                     self.found |= uses(lambda, self.name);
                     return;
                 }

@@ -811,6 +811,9 @@ fn an_exception_covers_no_more_than_it_has_to() {
             "x = '''\n''' \\\n  '''BAD\n''' \\\n  '''\n'''  IGNORE\n",
             vec![],
         ),
+        ("IGNORE\nx = 1 + \\\n  BAD \\\n\n", vec![]),
+        ("x = BAD + \\\n  1  IGNORE\n", vec![1]),
+        ("x = 1\rIGNORE\rBAD = 1\r", vec![]),
         ("IGNORE\nx = (1 +\n  BAD +\n  1)\n", vec![3]),
     ] {
         let found: Vec<String> = findings(&[
@@ -940,10 +943,35 @@ fn run_plugin_on(source: &str, code: &str) -> Outcome {
 }
 
 #[test]
+fn a_plugin_sees_no_type_that_ty_could_not_settle() {
+    let rule = r#"
+from guardlint import rule
+@rule(uses=["builtins.print"], help="Do not.")
+def shows(use):
+    "Shows a type."
+    yield f"<{use.arguments[0].type}>"
+"#;
+    let source = "class DivergentSeries: ...\nprint(DivergentSeries())\nprint('Divergent')\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", rule),
+        ("a.py", source),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    assert!(out.contains("<DivergentSeries>"), "{out}");
+    assert!(out.contains("<Literal[\"Divergent\"]>"), "{out}");
+}
+
+#[test]
 fn a_python_rule_that_raises_anything_ends_the_run() {
     let thread = "\n    import threading, time\n    threading.Thread(target=time.sleep, args=(60,)).start()\n    raise KeyboardInterrupt";
     let start = std::time::Instant::now();
     let outcome = run_plugin(thread);
+    let no_output = thread.replace("raise Key", "import sys; sys.stderr = None\n    raise Key");
+    assert_eq!(run_plugin(&no_output).code, 2);
     assert_eq!(outcome.code, 2, "{}", outcome.out);
     assert!(outcome.err.contains("KeyboardInterrupt"), "{}", outcome.err);
     assert!(start.elapsed().as_secs() < 30, "it waited for the thread");
@@ -1186,10 +1214,24 @@ fn a_module_that_hides_the_standard_library_is_not_an_error() {
     assert_eq!(outcome.out.matches("a.py:3:").count(), 1, "{}", outcome.out);
     assert_eq!(outcome.out.matches("a.py:4:").count(), 1, "{}", outcome.out);
     assert_eq!(outcome.out.matches("a.py:5:").count(), 0, "{}", outcome.out);
-    // A misspelt name in another module is still an error.
-    let config = BAN.replace("builtins.getattr", "mine.nothing");
-    let folder = project(&[("guardlint.toml", &config), ("mine.py", own)]);
-    assert_eq!(run(folder.path(), &["check"]).code, 2);
+    // A misspelt name is still an error.
+    for (name, code) in [
+        ("mine.nothing", 2),
+        ("queue.Quue", 2),
+        ("queue.Queue", 0),
+        ("queue.Queue.get", 0),
+        ("xml.etree.ElementTree.parse", 0),
+        ("xml.etree.ElementTree.prase", 2),
+    ] {
+        let config = BAN.replace("builtins.getattr", name);
+        let folder = project(&[
+            ("guardlint.toml", &config),
+            ("mine.py", own),
+            ("queue.py", own),
+            ("xml.py", own),
+        ]);
+        assert_eq!(run(folder.path(), &["check"]).code, code, "{name}");
+    }
 }
 
 #[test]

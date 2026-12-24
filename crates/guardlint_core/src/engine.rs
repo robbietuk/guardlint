@@ -104,6 +104,7 @@ impl Report {
 /// The rules, the project they run on, and everything resolved once at the start.
 pub struct Engine {
     config: Config,
+    exclude: PathMatcher,
     project: Project,
     checker: Checker,
     /// The rules that exist but were not selected.
@@ -216,6 +217,7 @@ impl Engine {
                 rules,
                 names,
             },
+            exclude: PathMatcher::new(&config.exclude).context("in `exclude`")?,
             config,
             project,
             unselected,
@@ -244,7 +246,6 @@ impl Engine {
 
     /// Checks `paths`, or the project when there are none.
     pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
-        let exclude = PathMatcher::new(&self.config.exclude)?;
         let default = if self.config.include.is_empty() {
             vec![PathBuf::from(".")]
         } else {
@@ -253,7 +254,7 @@ impl Engine {
         let is_whole = paths.is_empty();
         let paths = if is_whole { &default } else { paths };
         let root = &self.config.root;
-        let jobs: Vec<Job> = files::find(root, paths, &exclude)?
+        let jobs: Vec<Job> = files::find(root, paths, &self.exclude)?
             .into_iter()
             .map(|path| Job { path, only: None })
             .collect();
@@ -276,8 +277,8 @@ impl Engine {
     }
 
     /// Whether the configuration excludes a file, given relative to the project root.
-    pub(crate) fn excludes(&self, path: &str) -> Result<bool> {
-        Ok(PathMatcher::new(&self.config.exclude)?.matches(path))
+    pub(crate) fn excludes(&self, path: &str) -> bool {
+        self.exclude.matches(path)
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -506,9 +507,10 @@ impl Checker {
         let mut findings = result.problems;
         for (rule, span, message) in result.found {
             let entry = &self.rules[rule];
+            let places = ignores::places(&span, &result.runs);
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &span, &result.runs) {
+                if ignore.covers(&entry.id, &span, &places) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }

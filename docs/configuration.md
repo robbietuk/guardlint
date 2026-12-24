@@ -142,8 +142,8 @@ Some findings have no code on their line:
 - **A comment.** Put the exception right above it, or at the end of it. An exception above
   several comments covers only the first.
 - **Text inside a long string or docstring.** Put it above the string, or after its last line.
-- **A line that ends with a backslash.** Put it above the first of the joined lines, or at the end
-  of the last.
+- **A line that ends with a backslash.** Put it above the first of the joined lines. For the lines
+  after the first, the end of the last one works too.
 - **A whole file.** Put it anywhere before the first code.
 
 ## Starting on code that already has violations

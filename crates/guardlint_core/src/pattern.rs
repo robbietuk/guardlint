@@ -308,12 +308,12 @@ type Held<'t> = BTreeMap<&'t str, usize>;
 
 /// How much work one piece of code may take. Ordinary patterns need a few steps for each node, but
 /// one with many `$$$X` that are each used twice can match long code in millions of ways.
-const MOST_STEPS: usize = 200_000;
+const MOST_STEPS: usize = 1_000_000;
 
 /// How much work a whole file may take. After that, each piece of code gets only a little, so that
 /// a long file full of code that takes many steps is not slow either.
-const MOST_STEPS_IN_FILE: usize = 20 * MOST_STEPS;
-const FEWEST_STEPS: usize = 2_000;
+const MOST_STEPS_IN_FILE: usize = 30 * MOST_STEPS;
+const FEWEST_STEPS: usize = 10_000;
 
 /// Gives equal texts the same number, so that each is read once and not at every comparison.
 struct Texts<'t> {
@@ -342,17 +342,21 @@ impl<'t> Texts<'t> {
     }
 }
 
-/// Text that is hashed by its length and its ends, since what a blank holds can be very long.
+/// Text of which only so much is hashed, since blanks can hold long code inside longer code.
 #[derive(PartialEq, Eq)]
 struct Text<'t>(&'t str);
 
 impl Hash for Text<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        const END: usize = 32;
+        const END: usize = 2048;
         let bytes = self.0.as_bytes();
         bytes.len().hash(state);
-        bytes[..bytes.len().min(END)].hash(state);
-        bytes[bytes.len().saturating_sub(END)..].hash(state);
+        if bytes.len() <= 2 * END {
+            bytes.hash(state);
+        } else {
+            bytes[..END].hash(state);
+            bytes[bytes.len() - END..].hash(state);
+        }
     }
 }
 
@@ -381,13 +385,22 @@ impl<'t> Search<'t, '_> {
         self.repeated.contains(name)
     }
 
-    fn hold(&mut self, name: &'t str, nodes: &[&'t Tree], held: &Held<'t>) -> Option<Held<'t>> {
+    fn hold(
+        &mut self,
+        pattern: &Tree,
+        name: &'t str,
+        nodes: &[&'t Tree],
+        held: &Held<'t>,
+    ) -> Option<Held<'t>> {
         self.steps += held.len();
         if !self.is_repeated(name) {
             return Some(held.clone());
         }
         self.steps += nodes.len();
-        let list: Vec<usize> = nodes.iter().map(|node| self.texts.number(node)).collect();
+        let list: Vec<usize> = contents(pattern, nodes)
+            .into_iter()
+            .map(|node| self.texts.number(node))
+            .collect();
         let next = self.lists.len();
         let number = *self.lists.entry(list).or_insert(next);
         if let Some(before) = held.get(name) {
@@ -408,7 +421,7 @@ impl<'t> Search<'t, '_> {
                 return Vec::new();
             }
             return self
-                .hold(name, &[name_of_parameter(node)], held)
+                .hold(pattern, name, &[name_of_parameter(node)], held)
                 .into_iter()
                 .collect();
         }
@@ -592,7 +605,7 @@ impl<'t> Search<'t, '_> {
                             if must_finish && end < nodes.len() {
                                 continue;
                             }
-                            if let Some(held) = self.hold(name, &nodes[start..end], held)
+                            if let Some(held) = self.hold(pattern, name, &nodes[start..end], held)
                                 && !next.insert((end, held))
                                 && !self.is_repeated(name)
                             {
@@ -685,6 +698,25 @@ fn name_of_parameter(node: &Tree) -> &Tree {
             node.children.first().map_or(node, name_of_parameter)
         }
         _ => node,
+    }
+}
+
+/// What `$$$X` holds when it has something around it: `x` for `**x`, the parameters without their
+/// brackets for `[T, U]`, and the name of `*args`. Then it is the same wherever else it is used.
+fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Vec<&'t Tree> {
+    match pattern.kind {
+        Kind::Node(NodeKind::TypeParams) => nodes.iter().flat_map(|node| &node.children).collect(),
+        Kind::Node(NodeKind::Keyword) => nodes
+            .iter()
+            .map(|node| match node.children.as_slice() {
+                [value] => value,
+                _ => node,
+            })
+            .collect(),
+        Kind::Node(NodeKind::Parameter) => {
+            nodes.iter().map(|node| name_of_parameter(node)).collect()
+        }
+        _ => nodes.to_vec(),
     }
 }
 
@@ -1007,6 +1039,45 @@ mod tests {
             assert_eq!(matches("f(**$$$X)", source).len(), 1, "{source}");
         }
         assert!(matches("f(**$$$X)", "f(1)").is_empty());
+    }
+
+    #[test]
+    fn many_holds_the_same_whatever_is_around_it() {
+        for (pattern, source) in [
+            ("$F(**$$$K) == {**$$$K}", "f(**a) == {**a}"),
+            ("type $A[$$$T] = tuple[$$$T]", "type A[B] = tuple[B]"),
+            ("type $A[$$$T] = $B[$$$T]", "type A[B] = C[B]"),
+            (
+                "def $F(*$$$A, **$$$K): return $G(*$$$A, **$$$K)",
+                "def f(*args: int, **kwargs): return g(*args, **kwargs)",
+            ),
+            (
+                "def $F($$$A): return $G($$$A)",
+                "def f(a, *b): return g(a, *b)",
+            ),
+        ] {
+            assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+        }
+        assert!(matches("$F(**$$$K) == {**$$$K}", "f(**a) == {**b}").is_empty());
+    }
+
+    #[test]
+    fn long_lists_and_long_files_are_compared_fully() {
+        let names = |count| (0..count).map(|i| format!("name{i}, ")).collect::<String>();
+        let twice = "[$$$_, $X, $$$_, $X, $$$_]";
+        assert!(matches(twice, &format!("[{}]", names(400))).is_empty());
+        let source = format!("[{}]\n", names(30)).repeat(2000);
+        assert!(matches(twice, &source).is_empty());
+        assert_eq!(
+            matches("f([$$$_, 3])", &format!("f([{}3])", "1, ".repeat(50_000))).len(),
+            1
+        );
+        // Long texts that differ only in the middle.
+        let ends = "x".repeat(40);
+        let source: String = (0..5_000)
+            .map(|i| format!("'{ends}{i:06}{ends}' == 1\n"))
+            .collect();
+        assert!(matches("$X == $X", &source).is_empty());
     }
 
     #[test]

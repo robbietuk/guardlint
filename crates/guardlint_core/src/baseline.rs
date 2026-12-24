@@ -107,7 +107,7 @@ impl Baseline {
 
     /// Takes out recorded violations. When a file has more than were recorded, all of that
     /// rule's findings in the file are kept, since nothing says which one is new.
-    pub fn compare(&self, engine: &Engine, report: Report) -> Result<Compared> {
+    pub fn compare(&self, engine: &Engine, report: Report) -> Compared {
         let ran: BTreeSet<&str> = engine.rules().iter().map(|rule| rule.id.as_str()).collect();
         let mut checked: BTreeSet<String> = report.readable().map(ToString::to_string).collect();
         let seen: BTreeSet<&str> = report.paths.iter().map(String::as_str).collect();
@@ -115,13 +115,13 @@ impl Baseline {
             // A file that is gone or excluded has no violations left, whichever paths this run was
             // given. Nor does one that a run on the whole project passed over.
             if !engine.root().join(path).exists()
-                || engine.excludes(path)?
+                || engine.excludes(path)
                 || (report.is_whole && !seen.contains(path.as_str()))
             {
                 checked.insert(path.clone());
             }
         }
-        Ok(self.take_out(report.into_findings(), &checked, &ran))
+        self.take_out(report.into_findings(), &checked, &ran)
     }
 
     /// `checked` holds the files, and `ran` the rules, that `findings` says everything about.

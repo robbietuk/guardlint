@@ -146,6 +146,8 @@ fn read_toml(path: &Path) -> Result<toml::Table> {
 
 fn mentions_guardlint(path: &Path) -> Result<bool> {
     let text = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    // Without the zeros, UTF-16 can be searched too.
+    let text: Vec<u8> = text.into_iter().filter(|&byte| byte != 0).collect();
     Ok(String::from_utf8_lossy(&text).contains("guardlint"))
 }
 
