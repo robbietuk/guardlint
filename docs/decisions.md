@@ -350,3 +350,21 @@ long string no longer covers other code on the string's first line.
 reported, because ty gives every use in the file the new meaning. Believing it would miss the uses
 before the assignment.
 **To change:** easy for the first, hard for the second.
+
+## 36. Releases are tried on TestPyPI first, as `.devN` versions
+
+**Why:** a version can be uploaded only once, so a trial must not use up a real one. The number
+comes from the run, so the version and changelog in the repository stay as they are and CI's
+check of them still holds. The workflow proves who it is to TestPyPI (trusted publishing), so there
+is no token to store or leak. It starts by hand, because uploads are public. CI and the trial build
+wheels with the same steps, in `package.yml`.
+**To change:** easy.
+
+## 37. A script of our own collects the third-party licences
+
+**Why:** `cargo-about` is the usual tool, but the crates of Ruff and ty are published
+without a licence file, and each would need its own entry with a checksum. It also leaves out
+the standard library and what is copied inside a crate, such as typeshed. The script copies the
+texts word for word, and stops when a crate has none. The file is committed, so that installing
+from a checkout includes it and a new licence shows up in review.
+**To change:** easy.

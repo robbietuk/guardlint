@@ -1,0 +1,77 @@
+name: Trial release to TestPyPI
+
+# Started by hand, from main. It never touches the real PyPI.
+# TestPyPI trusts this file's name and the environment below, so renaming either breaks it.
+# The `if` below can be edited on a branch, so what limits publishing to main is the setting of
+# the testpypi environment.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-release
+
+jobs:
+  package:
+    name: Package
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/package.yml
+    with:
+      # TestPyPI never accepts the same version twice, and this number rises with each run.
+      dev-number: ${{ github.run_number }}
+
+  publish:
+    name: Upload to TestPyPI
+    needs: package
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/guardlint/
+    permissions:
+      id-token: write # Proves to TestPyPI which workflow this is, instead of a stored token.
+    steps:
+      # Pinned by commit, because these run with permission to publish.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  install:
+    name: Install from TestPyPI (${{ matrix.os }})
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install with pip
+        env:
+          DEV_NUMBER: ${{ github.run_number }}
+        run: |
+          # Git may check files out with Windows line endings.
+          version="$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p').dev$DEV_NUMBER"
+          python3 -m venv env
+          if [ -d env/Scripts ]; then bin=env/Scripts; else bin=env/bin; fi
+          # A new version can take a few minutes to appear in the index.
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if "$bin/python" -m pip install --no-cache-dir --no-deps --only-binary :all: \
+              --index-url https://test.pypi.org/simple/ "guardlint==$version"; then
+              break
+            fi
+            if [ "$attempt" = 10 ]; then exit 1; fi
+            sleep 30
+          done
+          "$bin/guardlint" --version
+          "$bin/guardlint" test
+          "$bin/guardlint" check --format github
