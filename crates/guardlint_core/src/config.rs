@@ -101,7 +101,7 @@ impl Config {
             {
                 wanted.insert(same(local), local.clone());
                 // Settings that can't be read do not matter when they are not used.
-                if let Ok(Some(own)) = settings_file(&folder)
+                if let Ok(Some(own)) = nearest_settings(&folder)
                     && own != *local
                 {
                     passed_over.insert(own);
@@ -216,7 +216,6 @@ impl Config {
     }
 }
 
-/// The nearest file with settings, in `start` and the folders above it.
 /// Whether a selector names this rule: by itself, by its plugin, or as `all`.
 pub(crate) fn picks(selector: &str, id: &str) -> bool {
     selector == "all" || selector == id || id.split('/').next() == Some(selector)
@@ -226,19 +225,31 @@ pub(crate) fn picked(selectors: &[String], id: &str) -> bool {
     selectors.iter().any(|selector| picks(selector, id))
 }
 
+/// The file with the settings to use, in `start` or the nearest folder above it.
 fn settings_file(start: &Path) -> Result<Option<PathBuf>> {
+    let found = nearest_settings(start)?;
+    if let Some(own) = &found
+        && own.ends_with("guardlint.toml")
+    {
+        // A broken `pyproject.toml` is another tool's problem while these settings are used.
+        let pyproject = own.with_file_name("pyproject.toml");
+        if pyproject.is_file() && matches!(pyproject_table(&pyproject), Ok(Some(_))) {
+            bail!(
+                "{} and [tool.guardlint] in {} both have settings, and only one would be used. \
+                 Keep one of them, or choose with --config.",
+                own.display(),
+                pyproject.display()
+            );
+        }
+    }
+    Ok(found)
+}
+
+fn nearest_settings(start: &Path) -> Result<Option<PathBuf>> {
     for folder in start.ancestors() {
         let own = folder.join("guardlint.toml");
         let pyproject = folder.join("pyproject.toml");
         if own.is_file() {
-            // A broken `pyproject.toml` is another tool's problem while these settings are used.
-            if pyproject.is_file() && matches!(pyproject_table(&pyproject), Ok(Some(_))) {
-                bail!(
-                    "{} has settings in both guardlint.toml and [tool.guardlint] in \
-                     pyproject.toml, and only one would be used. Keep one of them.",
-                    folder.display()
-                );
-            }
             return Ok(Some(own));
         }
         if pyproject.is_file() && pyproject_table(&pyproject)?.is_some() {

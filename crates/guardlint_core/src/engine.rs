@@ -256,7 +256,7 @@ impl Engine {
         if !off.is_empty() {
             found.push(format!("not running: {}", off.join(", ")));
         }
-        for rule in rules().filter(|rule| !off.contains(&rule.id.as_str())) {
+        for rule in &self.checker.rules {
             if let Some(options) = self.config.rules.get(&rule.id)
                 && !options.allow_in.is_empty()
             {

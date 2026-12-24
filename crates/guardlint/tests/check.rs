@@ -1382,7 +1382,11 @@ fn two_places_with_settings_in_one_folder_are_an_error() {
     ] {
         let outcome = run(folder.path(), arguments);
         assert_eq!(outcome.code, 2, "{arguments:?}");
-        assert!(outcome.err.contains("in both"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("both have settings"),
+            "{}",
+            outcome.err
+        );
     }
     // Naming one is a choice.
     let named = run(folder.path(), &["check", "--config", "guardlint.toml"]);
@@ -1394,6 +1398,12 @@ fn two_places_with_settings_in_one_folder_are_an_error() {
     fs::remove_file(folder.path().join("guardlint.toml")).unwrap();
     fs::write(folder.path().join("sub/guardlint.toml"), "").unwrap();
     assert_eq!(run(&folder.path().join("sub"), &["check"]).code, 1);
+    // From above, a folder's own settings are not used, whether there is one file or two.
+    fs::write(folder.path().join("guardlint.toml"), "").unwrap();
+    fs::write(folder.path().join("pyproject.toml"), "").unwrap();
+    fs::write(folder.path().join("sub/pyproject.toml"), pyproject).unwrap();
+    let outcome = run(folder.path(), &["check", "sub"]);
+    assert!(outcome.err.contains("is not used"), "{}", outcome.err);
 }
 
 #[test]
