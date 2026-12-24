@@ -2,6 +2,13 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
+  `AnyStr` in projects for Python 3.12 or newer. See
+  [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).
+- **`target-version`** says which Python the project supports, when `requires-python` does not.
+
 ## 0.1.0 (2026-12-24)
 
 The first version.

@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt,
+    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, PythonVersion, Stmt,
     StmtImportFrom, TypeParam,
 };
 use crate::config::{Config, Environment, PluginConfig, picked, picks};
@@ -222,7 +222,10 @@ impl Engine {
     pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
-        let (rules, unselected) = choose(&config, select, entries)?;
+        let (rules, mut unselected) = choose(&config, select, entries)?;
+        let (rules, too_new) = split_by_python(rules, config.target_version);
+        let too_new_note = note_too_new(&too_new, config.target_version);
+        unselected.extend(too_new);
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
@@ -274,6 +277,7 @@ impl Engine {
             })
             .chain(only_folders)
             .chain(hidden)
+            .chain(too_new_note)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -1799,6 +1803,37 @@ fn choose(
             picked(override_select, &entry.id)
         }
     }))
+}
+
+/// Splits off the rules that ask for something the oldest supported Python does not have.
+fn split_by_python(
+    rules: Vec<RuleEntry>,
+    python: Option<PythonVersion>,
+) -> (Vec<RuleEntry>, Vec<RuleEntry>) {
+    rules
+        .into_iter()
+        .partition(|entry| match (python, entry.info().needs_python) {
+            (Some(python), Some(needed)) => python >= needed,
+            _ => true,
+        })
+}
+
+/// One line about all the selected rules that do not run because of the project's Python.
+fn note_too_new(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<String> {
+    let python = python?;
+    let names: Vec<String> = rules
+        .iter()
+        .filter_map(|entry| Some(format!("{} ({})", entry.id, entry.info().needs_python?)))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the project supports Python {python}, so these rules do not run, because what they ask for \
+         needs a newer one: {}. The version comes from `target-version`, or else from \
+         `requires-python`.",
+        names.join(", ")
+    ))
 }
 
 #[cfg(test)]

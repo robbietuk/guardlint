@@ -6,6 +6,7 @@ mod attributes;
 mod comments;
 mod exceptions;
 mod local;
+mod modern;
 mod python;
 mod structure;
 mod typing;
@@ -21,13 +22,14 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(typing::Typing),
         Box::new(comments::Comments),
         Box::new(structure::Structure),
+        Box::new(modern::Modern),
         Box::new(local::Local),
         Box::new(python::Python),
     ]
 }
 
-/// Turns a rule off by default: Ruff or Pyrefly already has it, or its findings seldom lead to a
-/// change. docs/configuration.md says which, and why.
+/// Turns a rule off by default: Ruff or Pyrefly already has it, its findings seldom lead to a
+/// change, or it is a matter of choice. docs/configuration.md says which, and why.
 fn off_by_default(info: RuleInfo) -> RuleInfo {
     RuleInfo {
         default: false,
@@ -43,6 +45,7 @@ fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) 
         summary: summary.to_string(),
         help: help.to_string(),
         default: true,
+        needs_python: None,
         bad: owned(bad),
         good: owned(good),
     }

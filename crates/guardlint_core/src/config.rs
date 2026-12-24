@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
+
+use crate::ast::PythonVersion;
 
 /// `guardlint.toml`, or `[tool.guardlint]` in `pyproject.toml`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -19,6 +21,10 @@ pub struct Config {
     pub src: Vec<PathBuf>,
     /// The project's virtual environment. Defaults to `.venv`, then the active one.
     pub python: Option<PathBuf>,
+    /// The oldest Python that the project supports, such as `py312`. Defaults to the one in
+    /// `requires-python`. `None` when nothing says.
+    #[serde(deserialize_with = "target_version")]
+    pub target_version: Option<PythonVersion>,
     /// Replaces the default set of built-in rules.
     pub select: Option<Vec<String>>,
     /// Adds to the default set.
@@ -206,6 +212,9 @@ impl Config {
         config.sections = sections;
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
+        config.target_version = config
+            .target_version
+            .or_else(|| required_python(&config.root));
         Ok(config)
     }
 
@@ -302,6 +311,49 @@ fn settings_in(folder: &Path) -> Result<Option<PathBuf>> {
     Ok(table.map(|_| pyproject))
 }
 
+/// Reads `py312`, the way Ruff writes it.
+fn target_version<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PythonVersion>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    text.strip_prefix("py3")
+        .and_then(|minor| minor.parse().ok())
+        .map(|minor| Some(PythonVersion { major: 3, minor }))
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "`target-version` is \"{text}\", but has to look like \"py312\""
+            ))
+        })
+}
+
+/// The oldest Python that `requires-python` in the project's `pyproject.toml` allows. A file that
+/// can't be read says nothing here: what to do about that is decided where settings are looked for.
+fn required_python(root: &Path) -> Option<PythonVersion> {
+    let table = read_toml(&root.join("pyproject.toml")).ok()?;
+    oldest_allowed(table.get("project")?.get("requires-python")?.as_str()?)
+}
+
+/// The oldest Python that a version specifier such as `>=3.10,<4` allows.
+fn oldest_allowed(specifier: &str) -> Option<PythonVersion> {
+    specifier
+        .split(',')
+        .filter_map(|clause| {
+            let clause = clause.trim();
+            // What `<` and `!=` leave out does not say where the versions start.
+            let version = ["===", "==", "~=", ">=", ">"]
+                .iter()
+                .find_map(|operator| clause.strip_prefix(operator))?;
+            let mut parts = version.trim().split('.');
+            let major = parts.next()?.parse().ok()?;
+            let minor = parts.next().map_or(Some(0), |minor| match minor {
+                "*" => Some(0),
+                minor => minor.parse().ok(),
+            })?;
+            Some(PythonVersion { major, minor })
+        })
+        .max()
+}
+
 fn read_toml(path: &Path) -> Result<toml::Table> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("could not read {}", path.display()))?;
@@ -343,6 +395,11 @@ impl PluginConfig<'_> {
         self.environment
     }
 
+    /// The oldest Python that the project supports, when that is known.
+    pub fn target_version(&self) -> Option<PythonVersion> {
+        self.config.target_version
+    }
+
     /// An option of one of this plugin's rules, such as `max` in `[rules."structure/max-file-lines"]`.
     pub fn option<T: DeserializeOwned>(&mut self, rule: &str, key: &str) -> Result<Option<T>> {
         let id = format!("{}/{rule}", self.plugin);
@@ -374,5 +431,34 @@ impl PluginConfig<'_> {
                     .with_context(|| format!("in `{name}`"))
             })
             .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_python_comes_from_the_lower_bounds() {
+        let cases = [
+            (">=3.12", Some((3, 12))),
+            (" >= 3.10.2 , < 4", Some((3, 10))),
+            ("<3.14,>=3.9,!=3.10.*", Some((3, 9))),
+            (">3.11", Some((3, 11))),
+            ("~=3.12", Some((3, 12))),
+            ("==3.13.*", Some((3, 13))),
+            (">=3", Some((3, 0))),
+            ("==3.*", Some((3, 0))),
+            ("<3.14", None),
+            ("", None),
+            ("^3.12", None),
+        ];
+        for (specifier, expected) in cases {
+            assert_eq!(
+                oldest_allowed(specifier),
+                expected.map(PythonVersion::from),
+                "{specifier}"
+            );
+        }
     }
 }

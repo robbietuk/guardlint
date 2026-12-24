@@ -15,6 +15,7 @@ include = ["src"]              # what to check when no path is given; default: e
 exclude = ["src/vendored"]     # files and folders to skip; .gitignore is honoured already
 src = ["src"]                  # where imports start; default: `src` if it exists, and the root
 python = ".venv"               # the project's environment; default: .venv, then the active one
+target-version = "py312"       # the oldest Python supported; default: from requires-python
 
 select = ["attributes"]        # replaces the default set of built-in rules
 extend-select = ["structure"]  # adds to it
@@ -38,7 +39,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -76,6 +77,38 @@ extend-select = ["TID251"]
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Narrow the type with isinstance or an assert."
 ```
+
+**The plugin `modern` holds rules about newer ways to write something**, for projects that want them
+everywhere. One is there so far:
+
+| Off by default | It asks for | Python |
+| --- | --- | --- |
+| `modern/no-old-generics` | `class Box[T]` and `def first[T](...)` instead of `TypeVar`, `ParamSpec` and `TypeVarTuple` | 3.12 |
+
+```toml
+extend-select = ["modern"]     # or one of them, such as "modern/no-old-generics"
+target-version = "py312"       # not needed when pyproject.toml has requires-python
+```
+
+These rules only run when the oldest Python that the project supports has the newer way. That is
+`target-version`, or else the lower bound of `requires-python` in the `pyproject.toml` beside the
+settings. guardlint says which rules it leaves out because of that. When neither is there, they all run.
+
+`no-old-generics` reports where a type variable is made, and each use of `AnyStr`. Ruff reports other
+parts of the old style, and can fix them. Use both:
+
+```toml
+[tool.ruff.lint]
+extend-select = [
+    "UP006",  # typing.List[int] instead of list[int]
+    "UP040",  # TypeAlias instead of type X = ...
+    "UP046",  # class Box(Generic[T])
+    "UP047",  # functions, but not methods
+]
+```
+
+Ruff leaves out methods and classes such as `class Names(Box[T])`, and keeps the `TypeVar` after
+a fix. [Decision 47](decisions.md) has the numbers.
 
 ### Settings for one rule
 

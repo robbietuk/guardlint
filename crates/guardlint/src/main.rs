@@ -83,7 +83,17 @@ struct Shared {
 impl Shared {
     /// `paths` are what will be checked, when the user named any.
     fn engine(&self, here: &Path, paths: &[PathBuf], format: Format) -> Result<Engine> {
-        let config = if let Some(path) = &self.config {
+        self.engine_for(self.settings(here, paths)?, format)
+    }
+
+    fn engine_for(&self, config: Config, format: Format) -> Result<Engine> {
+        let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
+        warn(format, engine.notes());
+        Ok(engine)
+    }
+
+    fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
+        Ok(if let Some(path) = &self.config {
             Config::from_file(&here.join(path))?
         } else {
             let found = Config::discover_for(here, paths)?;
@@ -91,10 +101,7 @@ impl Shared {
                 eprintln!("note: {note}");
             }
             found.config
-        };
-        let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
-        warn(format, engine.notes());
-        Ok(engine)
+        })
     }
 }
 
@@ -248,7 +255,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if shared.select.is_empty() {
                 shared.select.push("all".to_string());
             }
-            let report = shared.engine(&here, &[], Format::Text)?.test_examples()?;
+            let mut config = shared.settings(&here, &[])?;
+            // The examples are not the project's code, so its Python does not matter.
+            config.target_version = None;
+            let report = shared.engine_for(config, Format::Text)?.test_examples()?;
             for rule in &report.untested {
                 writeln!(
                     out,

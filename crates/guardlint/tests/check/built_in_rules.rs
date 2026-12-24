@@ -396,3 +396,122 @@ def f():
         ["2 comments/no-compat", "4 comments/no-unfinished"]
     );
 }
+
+const OLD_GENERICS: &str = r#"from typing import AnyStr, ParamSpec, TypeVar
+from typing_extensions import TypeVar as Newer
+
+T = TypeVar("T")
+P = ParamSpec(name="P")
+D = Newer("D", default=int)
+
+class Names(list[T]):
+    def join(self, by: AnyStr) -> None: ...
+
+def is_variable(x: object) -> bool:
+    return isinstance(x, TypeVar)
+"#;
+
+#[test]
+fn old_generics_are_reported_where_they_are_declared() {
+    assert_eq!(
+        messages("modern/no-old-generics", "", OLD_GENERICS),
+        [
+            "4 `T` is declared with `TypeVar`, as before Python 3.12",
+            "5 `P` is declared with `ParamSpec`, as before Python 3.12",
+            "6 `D` is declared with `TypeVar`, as before Python 3.12",
+            "9 `AnyStr` is a type variable from before Python 3.12",
+        ]
+    );
+}
+
+/// The lines with old generics, in a project with these files for its settings.
+fn old_generics_with(settings: &[(&str, &str)]) -> Vec<String> {
+    let mut files = settings.to_vec();
+    files.push(("a.py", OLD_GENERICS));
+    let found = findings(&files);
+    found
+        .iter()
+        .map(|line| line.replace(" modern/no-old-generics", ""))
+        .collect()
+}
+
+#[test]
+fn old_generics_follow_the_python_of_the_project() {
+    let on = "extend-select = [\"modern\"]\n";
+    let requires = |version: &str| format!("[project]\nrequires-python = \"{version}\"\n");
+    // Nothing says which Python it is, so being selected is enough.
+    let all = ["4", "5", "6", "9"];
+    assert_eq!(old_generics_with(&[("guardlint.toml", on)]), all);
+    assert_eq!(
+        old_generics_with(&[
+            ("guardlint.toml", on),
+            ("pyproject.toml", &requires(">=3.13"))
+        ]),
+        all
+    );
+    // A type parameter can't have a default yet.
+    let without_default = ["4", "5", "9"];
+    assert_eq!(
+        old_generics_with(&[
+            ("guardlint.toml", on),
+            ("pyproject.toml", &requires(">=3.12,<4"))
+        ]),
+        without_default
+    );
+    // The setting wins.
+    assert_eq!(
+        old_generics_with(&[
+            (
+                "guardlint.toml",
+                &format!("{on}target-version = \"py312\"\n")
+            ),
+            ("pyproject.toml", &requires(">=3.10"))
+        ]),
+        without_default
+    );
+    let in_one_file = format!("{}[tool.guardlint]\n{on}", requires(">=3.10"));
+    assert!(old_generics_with(&[("pyproject.toml", &in_one_file)]).is_empty());
+}
+
+#[test]
+fn rules_for_a_newer_python_say_that_they_do_not_run() {
+    let old = "extend-select = [\"modern\"]\ntarget-version = \"py311\"\n";
+    let folder = project(&[("guardlint.toml", old), ("a.py", OLD_GENERICS)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    let note = "supports Python 3.11, so these rules do not run";
+    assert!(outcome.err.contains(note), "{}", outcome.err);
+    assert!(
+        outcome.err.contains("modern/no-old-generics (3.12)"),
+        "{}",
+        outcome.err
+    );
+    let listed = run(folder.path(), &["rules"]).out;
+    let (_, off) = listed.split_once("Not running:").unwrap();
+    assert!(off.contains("modern/no-old-generics"), "{listed}");
+    // The examples of a rule are not code of the project.
+    let tested = run(folder.path(), &["test"]);
+    assert_eq!(tested.code, 0, "{}", tested.out);
+    assert!(!tested.err.contains(note), "{}", tested.err);
+    // With nothing else selected, nothing would be checked.
+    let alone = run(folder.path(), &["check", "--select", "modern"]);
+    assert_eq!(alone.code, 2, "{}", alone.out);
+    // Nobody who did not ask for these rules has to hear about them.
+    let folder = project(&[
+        ("guardlint.toml", "target-version = \"py311\"\n"),
+        ("a.py", OLD_GENERICS),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!((outcome.code, outcome.err.as_str()), (0, ""));
+}
+
+#[test]
+fn a_target_version_is_written_as_in_ruff() {
+    for wrong in ["3.12", "py3", "py27", "py3.12"] {
+        let config = format!("target-version = \"{wrong}\"\n");
+        let folder = project(&[("guardlint.toml", &config), ("a.py", "x = 1\n")]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        assert!(outcome.err.contains("\"py312\""), "{}", outcome.err);
+    }
+}

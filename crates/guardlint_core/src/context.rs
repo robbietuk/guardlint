@@ -144,8 +144,13 @@ pub struct Reporter {
 }
 
 impl Reporter {
+    /// Reports a finding. Saying the same about the same place twice in a row is one finding, as when
+    /// two targets of a rule are one thing: `typing_extensions.TypeVar` is often `typing.TypeVar`.
     pub fn report(&mut self, at: impl Ranged, message: impl Into<String>) {
-        self.findings.push((at.range(), message.into()));
+        let finding = (at.range(), message.into());
+        if self.findings.last() != Some(&finding) {
+            self.findings.push(finding);
+        }
     }
 
     /// Sets something aside for [`crate::Rule::finish`].

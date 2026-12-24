@@ -97,6 +97,7 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
 - Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
+- Ask for newer ways to write something, so far for generics, when the project's Python has them.
 
 **Deal with what it finds**
 
@@ -173,6 +174,13 @@ Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/d
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
+
+And one is for projects that want the newest way to write something. It is off by default too, and needs
+Python 3.12:
+
+| Lint | What it bans |
+| --- | --- |
+| `modern/no-old-generics` | `TypeVar`, `ParamSpec` and `TypeVarTuple`, where `class Box[T]` and `def first[T](...)` do the same |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
 Claude judged 24 of 53 findings from the lints that are on by default to be worth a code change. That
