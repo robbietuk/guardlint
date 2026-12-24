@@ -126,14 +126,15 @@ def propose(patch: Path, issue: str) -> str:
 
 
 def main(report: Path) -> None:
-    jobs = failure(read_json(report / "jobs.json").get("jobs", []))
+    jobs = failure(json.loads(os.environ["JOBS"] or "[]"))
     find = ("gh", "issue", "list", "--label", LABEL, "--json", "number", "--jq", ".[].number")
     if existing := run(*find).partition("\n")[0]:
         run("gh", "issue", "comment", existing, "--body", f"It failed again. {jobs}")
         return
-    skipped = read(report / "skipped.txt").strip()
     try:
-        title, found, finished = investigation(read_json(report / "claude.json"), skipped)
+        title, found, finished = investigation(
+            read_json(report / "claude.json"), os.environ["SKIPPED"]
+        )
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         title = "CI fails on main"
         found = f"Claude's answer could not be read ({type(error).__name__})."

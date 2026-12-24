@@ -131,7 +131,7 @@ says what it found. If Claude has a fix, a pull request proposes it. Nothing is 
   name in Settings › Secrets and variables › Actions. Runs count towards that plan's limits,
   and cost money only if usage credits are on and the limits are used up.
   Without the secret, the issue lists only the failed jobs.
-- **Limits:** each investigation stops at about $2 of usage, at API prices, or after 45 minutes.
+- **Limits:** each investigation stops at about $2 of usage, at API prices, or after 40 minutes.
   There are at most two in 24 hours, and none while a `main-failure` issue is open. Then a new
   failure only adds a comment to that issue, so close it once main passes.
 - **The pull request:** GitHub runs CI on it only after someone presses *Approve workflows to run*.

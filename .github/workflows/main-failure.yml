@@ -44,6 +44,9 @@ jobs:
       contents: read
       issues: read
     outputs:
+      # Passed on from here, because the commands that Claude runs could change a file.
+      jobs: ${{ steps.gate.outputs.jobs }}
+      skipped: ${{ steps.gate.outputs.skipped }}
       superseded: ${{ steps.gate.outputs.superseded }}
     env:
       # Two investigations in 24 hours at most, and none while an earlier issue is open.
@@ -56,6 +59,7 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+
           GH_REPO: ${{ github.repository }}
           HAS_CREDENTIAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
@@ -70,10 +74,10 @@ jobs:
           fi
           gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq \
             '{jobs: [.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | {id, name, url: .html_url}]}' \
-            > "$REPORT/jobs.json"
-          cp "$REPORT/jobs.json" "$LOGS"
+            > "$LOGS/jobs.json"
+          echo "jobs=$(jq --compact-output .jobs "$LOGS/jobs.json")" >> "$GITHUB_OUTPUT"
           # The log without its timestamps. Some lines hold a whole compiler command, so they are cut.
-          for job in $(jq '.jobs[].id' "$REPORT/jobs.json"); do
+          for job in $(jq '.jobs[].id' "$LOGS/jobs.json"); do
             gh api "repos/$GH_REPO/actions/jobs/$job/logs" | sed 's/^[0-9T:.-]*Z //' | cut -c 1-2000 \
               > "$LOGS/$job.txt" || echo "::warning::No log for job $job"
           done
@@ -89,7 +93,6 @@ jobs:
           elif [ "$today" -ge "$DAILY_LIMIT" ]; then
             skipped="there were already $today investigations in the last 24 hours"
           fi
-          echo "$skipped" > "$REPORT/skipped.txt"
           echo "skipped=$skipped" >> "$GITHUB_OUTPUT"
 
       # The daily limit counts these, so this comes before Claude and must succeed.
@@ -98,7 +101,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: main-failure-started
-          path: ${{ runner.temp }}/report/jobs.json
+          path: ${{ runner.temp }}/logs/jobs.json
           overwrite: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skipped == ''
@@ -146,7 +149,8 @@ jobs:
             "diagnosis": {"type": "string"}}}
         run: |
           status=0
-          claude --print --output-format json --json-schema "$SCHEMA" \
+          # Stops before the step's own limit, so that the check at the end always runs.
+          timeout 40m claude --print --output-format json --json-schema "$SCHEMA" \
             --model claude-opus-5-6 --max-budget-usd 2 \
             --add-dir "$LOGS" --setting-sources "" --strict-mcp-config \
             --tools "Bash,Read,Edit,Write" \
@@ -197,7 +201,7 @@ jobs:
         run: |
           # The sandbox leaves empty files such as .env and package.json behind.
           git ls-files -z --others --exclude-standard |
-            xargs -0 --no-run-if-empty sh -c 'find "$@" -maxdepth 0 -empty -delete' sh
+            xargs -0 --no-run-if-empty sh -c 'find "$@" -maxdepth 0 -empty ! -name "*.py" -delete' sh
           git add --all
           git diff --cached --binary > "$REPORT/fix.patch"
 
@@ -232,3 +236,5 @@ jobs:
       - run: python3 .github/main_failure.py "$RUNNER_TEMP/report"
         env:
           GH_TOKEN: ${{ github.token }}
+          JOBS: ${{ needs.investigate.outputs.jobs }}
+          SKIPPED: ${{ needs.investigate.outputs.skipped }}
