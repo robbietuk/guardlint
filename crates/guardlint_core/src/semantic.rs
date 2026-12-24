@@ -379,6 +379,8 @@ pub(crate) enum Bindings {
         imports: Vec<TextRange>,
         /// Where anything else does.
         others: Vec<TextRange>,
+        /// Whether a function assigns to it, with `global` or `nonlocal`.
+        in_functions: bool,
         /// Whether these are at the top level of the module.
         at_top_level: bool,
     },
@@ -769,6 +771,8 @@ impl<'db> OpenFile<'db> {
             return Bindings::Unknown;
         };
         let mut imports = Vec::new();
+        let mut others = Vec::new();
+        let mut in_functions = false;
         let mut only_global = false;
         for (id, scope) in index.visible_ancestor_scopes(start) {
             let table = index.place_table(id);
@@ -787,18 +791,14 @@ impl<'db> OpenFile<'db> {
                         .filter_map(|declaration| declaration.declaration.definition()),
                 )
                 .collect();
-            let mut others = Vec::new();
             for definition in &found {
                 let kind = definition.kind(db);
-                // Another function assigns to it, with `global` or `nonlocal`.
                 if matches!(kind, DefinitionKind::NestedBindings(_)) {
-                    return Bindings::Unknown;
-                }
-                let range = kind.target_range(&self.module);
-                if kind.is_import() {
-                    imports.push(range);
+                    in_functions = true;
+                } else if kind.is_import() {
+                    imports.push(kind.target_range(&self.module));
                 } else if kind.is_user_visible() {
-                    others.push(range);
+                    others.push(kind.target_range(&self.module));
                 }
             }
             let place = table.symbol(symbol);
@@ -810,12 +810,22 @@ impl<'db> OpenFile<'db> {
                 return Bindings::Known {
                     imports,
                     others,
+                    in_functions,
                     at_top_level: id.is_global(),
                 };
             }
         }
         // Nothing binds it, such as in code that never runs.
-        Bindings::Unknown
+        if imports.is_empty() && others.is_empty() {
+            return Bindings::Unknown;
+        }
+        // Only the body of a class does. Before that, the name comes from outside the class.
+        Bindings::Known {
+            imports,
+            others,
+            in_functions,
+            at_top_level: true,
+        }
     }
 
     /// The type of an expression, unless ty knows nothing about it.
@@ -922,16 +932,14 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
     let module = parsed_module(db, class.python_file(db)).load(db);
     let mut bases = Vec::new();
     for base in node.node(&module).bases() {
-        let found = match base.inferred_type(&model) {
+        let found: Vec<Ancestor> = match base.inferred_type(&model) {
             Some(Type::Union(union)) => union
                 .elements(db)
                 .iter()
                 .filter_map(|&part| base_of(&model, part))
                 .collect(),
             // ty gives code that never runs here no type, such as code for another platform.
-            None | Some(Type::Never) => {
-                vec![class_by_name(&model, base).map_or(Ancestor::Unknown, Ancestor::Known)]
-            }
+            None | Some(Type::Never) => base_by_name(&model, base).into_iter().collect(),
             Some(held) => base_of(&model, held).into_iter().collect(),
         };
         for base in found {
@@ -950,6 +958,19 @@ fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<
         return Some(Ancestor::Known(class));
     }
     match held {
+        // `if Base:` adds "and is true" to the type.
+        Type::Intersection(both) => {
+            let parts: Vec<_> = both
+                .iter_positive(model.db())
+                .map(|part| base_of(model, part))
+                .collect();
+            parts
+                .iter()
+                .flatten()
+                .find(|part| matches!(part, Ancestor::Known(_)))
+                .copied()
+                .or_else(|| parts.first().copied().unwrap_or(Some(Ancestor::Unknown)))
+        }
         Type::SpecialForm(_) | Type::KnownInstance(_) => None,
         Type::Dynamic(_) if !held.is_unknown() => None,
         _ if held.is_none(model.db()) => None,
@@ -957,36 +978,90 @@ fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<
     }
 }
 
-/// The class that `Name` or `module.Name` refers to, going by definitions and not by types.
-fn class_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Definition<'db>> {
+/// Like [`base_of`], but going by the names in the code and not by types.
+fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor<'db>> {
     let db = model.db();
     let found = match expr {
         Expr::Name(name) => definitions_of_name(model, name),
         Expr::Attribute(attribute) => {
-            let Expr::Name(package) = &*attribute.value else {
-                return None;
-            };
-            let module = definitions_of_name(model, package)
-                .into_iter()
-                .find_map(|found| match found {
-                    ResolvedDefinition::Module(file) => Some(file),
-                    _ => None,
-                })?;
-            let parsed = parsed_module(db, module.python_file(db)).load(db);
-            definitions_for_name(
-                &SemanticModel::new(db, module),
-                attribute.attr.as_str(),
-                AnyNodeRef::from(parsed.syntax()),
-                ImportAliasResolution::ResolveAliases,
-            )
+            module_by_name(model, &attribute.value).map_or_default(|module| {
+                let parsed = parsed_module(db, module.python_file(db)).load(db);
+                definitions_for_name(
+                    &SemanticModel::new(db, module),
+                    attribute.attr.as_str(),
+                    AnyNodeRef::from(parsed.syntax()),
+                    ImportAliasResolution::ResolveAliases,
+                )
+            })
         }
-        Expr::Subscript(generic) => return class_by_name(model, &generic.value),
+        Expr::Subscript(generic) => return base_by_name(model, &generic.value),
+        _ => Vec::new(),
+    };
+    let mut definitions = found.iter().filter_map(ResolvedDefinition::definition);
+    if let Some(class) = definitions
+        .clone()
+        .find(|definition| definition.kind(db).as_class().is_some())
+    {
+        return Some(Ancestor::Known(class));
+    }
+    // `Generic` and `Protocol` are not classes there.
+    let is_typing = |definition: Definition<'db>| {
+        ["typing", "typing_extensions"].iter().any(|name| {
+            model
+                .resolve_module(Some(name), 0)
+                .and_then(|module| module.file(db))
+                == Some(definition.file(db))
+        })
+    };
+    (!definitions.any(is_typing)).then_some(Ancestor::Unknown)
+}
+
+/// The file of the module that `name` or `package.name` refers to, going by the imports.
+fn module_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<ProgramFile<'db>> {
+    let db = model.db();
+    let full_name = module_path(model, expr)?;
+    let file = model.resolve_module(Some(&full_name), 0)?.file(db)?;
+    Some(db.program_file(file))
+}
+
+/// The full name of that module, if the imports in this file give it one.
+fn module_path(model: &SemanticModel, expr: &Expr) -> Option<String> {
+    let db = model.db();
+    let name = match expr {
+        Expr::Name(name) => name,
+        Expr::Attribute(attribute) => {
+            let package = module_path(model, &attribute.value)?;
+            return Some(format!("{package}.{}", attribute.attr));
+        }
         _ => return None,
     };
-    found
-        .iter()
-        .filter_map(ResolvedDefinition::definition)
-        .find(|definition| definition.kind(db).as_class().is_some())
+    let parsed = parsed_module(db, model.python_file()).load(db);
+    let index = semantic_index(db, model.program_file());
+    let (scope, symbol) = index
+        .visible_ancestor_scopes(model.scope(AnyNodeRef::ExprName(name))?)
+        .find_map(|(id, _)| {
+            let table = index.place_table(id);
+            let symbol = table.symbol_id(name.id.as_str())?;
+            table.symbol(symbol).is_bound().then_some((id, symbol))
+        })?;
+    index
+        .use_def_map(db, scope)
+        .reachable_symbol_bindings(symbol)
+        .filter_map(|binding| binding.binding.definition())
+        .find_map(|definition| match definition.kind(db) {
+            DefinitionKind::Import(import) => {
+                let alias = import.alias(&parsed);
+                let bound = alias.asname.as_ref().map_or(&name.id, |_| &alias.name.id);
+                Some(bound.to_string())
+            }
+            DefinitionKind::ImportFrom(import) => {
+                let from = import.import(&parsed);
+                let package = model.resolve_module(from.module.as_deref(), from.level)?;
+                let imported = &import.alias(&parsed).name;
+                Some(format!("{}.{imported}", package.name(db)))
+            }
+            _ => None,
+        })
 }
 
 /// Where a class itself defines `name`: in its body, or else as `self.name` when `on_instance`.

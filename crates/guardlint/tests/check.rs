@@ -1429,11 +1429,14 @@ for _ in []:
 
 /// Checks `source` against its own marks, next to the library `lib.py`.
 fn check_marks(name: &str, library: &str, source: &str) {
-    let folder = project(&[
-        ("guardlint.toml", &bans(&[name])),
-        ("lib.py", library),
-        ("a.py", source),
-    ]);
+    check_marks_among(name, &[("lib.py", library)], source);
+}
+
+fn check_marks_among(name: &str, others: &[(&str, &str)], source: &str) {
+    let config = bans(&[name]);
+    let mut files = vec![("guardlint.toml", config.as_str()), ("a.py", source)];
+    files.extend(others);
+    let folder = project(&files);
     let outcome = run(folder.path(), &["check", "a.py"]);
     let found: Vec<String> = outcome
         .out
@@ -1447,7 +1450,12 @@ fn check_marks(name: &str, library: &str, source: &str) {
             ))
         })
         .collect();
-    assert_eq!(found, marked_lines(source), "{name}\n{}", outcome.err);
+    assert_eq!(
+        found,
+        marked_lines(source),
+        "{name}\n{source}\n{}",
+        outcome.err
+    );
 }
 
 #[test]
@@ -1556,6 +1564,177 @@ fn a_star_import_replaces_what_came_before_it() {
 }
 
 #[test]
+fn a_star_import_counts_until_the_name_is_surely_replaced() {
+    for source in [
+        "from nosuchpkg import *\nget = wrap(get)  # bad\nget()\n",
+        "from nosuchpkg import *\nif x:\n    get = None\nget()  # bad\n",
+        "from nosuchpkg import *\nif x:\n    get = None\nelse:\n    get = 1\nget()\n",
+        "from nosuchpkg import *\ntry:\n    get  # bad\nexcept NameError:\n    get = None\n\
+         get()  # bad\n",
+        "from nosuchpkg import *\nfor get in x:\n    get()\nget()  # bad\n",
+        "from nosuchpkg import *\ndef f():\n    get()  # bad\nif x:\n    get = None\n",
+        "from nosuchpkg import *\ndef get(): ...\ndef f():\n    get()\n",
+        "from nosuchpkg import *\nwith x as get:\n    get()\nget()\n",
+        "from nosuchpkg import *\nif x:\n    from json import get\n    get()\n",
+        "def get(): ...\nget()\nfrom nosuchpkg import *\n",
+    ] {
+        check_marks("nosuchpkg.get", "", source);
+    }
+}
+
+#[test]
+fn a_name_replaced_after_a_star_import_is_not_reported() {
+    let source = r"import json, sys
+from nosuchpkg import *
+for get in open('a'):
+    print([get + k for k in 'ab'])
+    sorted('b', key=lambda k: get)
+if __name__ == '__main__':
+    get()  # bad
+    get = json.loads
+    rows = [get(k) for k in 'ab']
+    get = json.load
+if json:
+    def get(): ...
+    def inside(): return get()
+    class A:
+        held = get
+    get()
+get()  # bad
+try:
+    get()  # bad
+except KeyError as get:
+    print([get for k in 'ab'])
+match sys.argv:
+    case [get]:
+        get()
+    case _:
+        get()  # bad
+while json:
+    get()  # bad
+    get = 1
+    get()
+get()  # bad
+class B:
+    get = 1
+    held = get
+    def f(self): get()  # bad
+";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "from nosuchpkg import *\nclass A:\n    get()  # bad\n    get = 1\n    held = get\n    \
+                  def f(self): get()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+    let source = r"from nosuchpkg import *
+import json, re
+x = y = 1
+if x:
+    pass
+elif get := re.match('a', 'b'):
+    get.group()
+else:
+    get()
+z = [get.group() for k in 'ab' if (get := re.match('a', k))]
+";
+    check_marks("nosuchpkg.get", "", source);
+    let source = r"from contextlib import suppress
+from nosuchpkg import *
+x = y = 1
+class get(get):  # bad
+    held = get.x  # bad
+    other: get
+    def f(self) -> get: get()
+if x and (get := y):
+    get()
+";
+    check_marks("nosuchpkg.get", "", source);
+    let ways_to_replace = [
+        "from lib import *",
+        "try:\n    from json import get\nexcept ImportError:\n    sys.exit('no json')",
+        "try:\n    from json import get\nexcept ImportError:\n    get = None",
+        "try:\n    x()\nfinally:\n    get = None",
+        "if x:\n    get = 1\nelif y:\n    raise ValueError\nelse:\n    get = 2",
+        "with x:\n    get = 1",
+        "while True:\n    get = 1\n    if get: break",
+        "match x:\n    case 1: get = 1\n    case get: pass",
+        "get = False\ndef enable():\n    global get\n    get = True",
+        "print(get := 1)",
+        "while True:\n    try:\n        get = int(input())\n        break\n    except ValueError:\n        pass",
+        "for k in x:\n    pass\nelse:\n    get = 1",
+        "if x:\n    get = 1\nelse:\n    assert False",
+        "assert (get := x)",
+        "if sys.platform == 'no-such-platform':\n    sys.exit('no')\nelse:\n    get = 1",
+        "while True:\n    try:\n        break\n    finally:\n        get = 1",
+    ];
+    for replaced in ways_to_replace {
+        let source = format!(
+            "import sys\nfrom nosuchpkg import *\nx = y = 1\n{replaced}\nget()\ndef f(): get()\n"
+        );
+        check_marks("nosuchpkg.get", "def get(): ...\n", &source);
+    }
+}
+
+#[test]
+fn a_star_import_replaces_a_class_for_its_own_methods() {
+    let source = r"class get:
+    def copy(self): return get()  # bad
+try:
+    from nosuchpkg import *
+except ImportError:
+    get()
+";
+    check_marks("nosuchpkg.get", "", source);
+}
+
+#[test]
+fn a_star_import_counts_only_where_it_can_have_run() {
+    for source in [
+        "if x:\n    class get:\n        def copy(self): return get()\n    \
+         def f(): return get()\nelse:\n    from nosuchpkg import *\nget()  # bad\n",
+        "try:\n    import json\n    class get:\n        def copy(self): return get()\n\
+         except ImportError:\n    from nosuchpkg import *\n",
+        "try:\n    import json\nexcept ImportError:\n    def get(): return get()\nelse:\n    \
+         from nosuchpkg import *\n",
+        "match x:\n    case 1:\n        def get(): get()\n    case _:\n        \
+         from nosuchpkg import *\n",
+        "from nosuchpkg import *\nif sys.platform == 'no-such-platform':\n    pygame.quit()\n    \
+         get()  # bad\n",
+        "get = None\ntry:\n    from nosuchpkg import *\nexcept ImportError:\n    get()\nelse:\n    \
+         sys.exit(1)\nfinally:\n    get()  # bad\n",
+        "get = None\nwhile get is None:  # bad\n    try:\n        from nosuchpkg import *\n    \
+         except ImportError:\n        pass\nget()  # bad\n",
+        "get = None\nwhile True:\n    try:\n        from nosuchpkg import *\n    \
+         except ImportError:\n        pass\n    else:\n        break\nget()  # bad\n",
+    ] {
+        let source = format!("import pygame, sys\n{source}");
+        check_marks("nosuchpkg.get", "", &source);
+    }
+}
+
+#[test]
+fn a_name_that_is_only_sometimes_replaced_still_counts() {
+    let ways_to_keep = [
+        "with suppress(ImportError):\n    from json import get",
+        "while True:\n    if x:\n        get = 1\n    else:\n        break",
+        "while True:\n    if x: break\n    get = 1",
+        "while x:\n    get = 1",
+        "if x and (get := y): pass",
+        "z = (get := 1) if x else 2",
+        "x or (get := 1)",
+        "try:\n    get = y()\nexcept ValueError:\n    pass",
+        "match x:\n    case 1: get = 1",
+        "for k in x:\n    get = 1\n    break\nelse:\n    pass",
+        "get: int",
+    ];
+    for kept in ways_to_keep {
+        let source = format!(
+            "from contextlib import suppress\nfrom nosuchpkg import *\nx = y = 1\n{kept}\n\
+             get()  # bad\ndef f(): get()  # bad\n"
+        );
+        check_marks("nosuchpkg.get", "", &source);
+    }
+}
+
+#[test]
 fn a_module_ban_holds_where_the_package_may_be_something_else() {
     let source = "try:\n    import json\nexcept ImportError:\n    json = None\n\
                   json.decoder  # bad\n";
@@ -1609,6 +1788,73 @@ if sys.platform == 'no-such-platform':
         def show(self): return self.name
 ";
     check_marks("threading.Thread.name", "", source);
+}
+
+#[test]
+fn a_class_for_another_platform_finds_its_bases_through_packages() {
+    let sub = "class Base:\n    def save(self): ...\nclass Plain: ...\n";
+    let source = r"import pkg.sub
+import pkg.sub as short
+import sys
+from pkg import sub
+from typing import Generic, List, NamedTuple, Protocol, TypeVar
+T = TypeVar('T')
+if sys.platform == 'no-such-platform':
+    class A(sub.Base):
+        def f(self): super().save()  # bad
+    class B(pkg.sub.Base):
+        def f(self): super().save()  # bad
+    class C(short.Base):
+        def f(self): super().save()  # bad
+    class D(sub.Plain):
+        def f(self): super().save()
+    class E(Generic[T]):
+        def f(self): super().save()
+    class F(Protocol[T]):
+        def f(self): super().save()
+    class G(List[int]):
+        def f(self): super().save()
+    class H(NamedTuple):
+        def f(self): super().save()
+    class I(sub.missing):
+        def f(self): super().save()  # possible
+    def inside():
+        class J(sub.Base):
+            def f(self): super().save()  # bad
+    def shadowed(sub):
+        class K(sub.Base):
+            def f(self): super().save()  # possible
+";
+    for init in ["", "from .sub import Plain\n", "from . import sub\n"] {
+        let package = [("pkg/__init__.py", init), ("pkg/sub.py", sub)];
+        check_marks_among("pkg.sub.Base.save", &package, source);
+    }
+}
+
+#[test]
+fn a_base_class_that_was_tested_keeps_its_type() {
+    let library = "class User:\n    limit = 1\n    def save(self): ...\nclass Plain: ...\n";
+    let source = r"try:
+    from lib import Plain, User
+except ImportError:
+    Plain = User = None
+if Plain:
+    class A(Plain):
+        def f(self): super().save()
+if User:
+    class B(User):
+        def f(self): super().save()  # bad
+if hasattr(Plain, 'x'):
+    class C(Plain):
+        def f(self): super().save()
+class D(Plain or object):
+    def f(self): super().save()
+def f(unknown):
+    if unknown:
+        class E(unknown):
+            def f(self): super().save()  # possible
+";
+    check_marks("lib.User.save", library, source);
 }
 
 #[test]
