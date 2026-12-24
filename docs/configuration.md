@@ -21,6 +21,11 @@ extend-select = ["structure"]  # adds to it
 ignore = ["attributes/no-dict-access"]
 ```
 
+guardlint checks `.py`, `.pyi` and `.pyw` files, and scripts without an extension whose first line
+runs Python. A file that git tracks is checked even when `.gitignore` lists it. A file named on the
+command line, as pre-commit does, is skipped when it is outside `include` or in `exclude`, so that
+the hook and a run on the whole project agree. A folder named there is checked.
+
 Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
 one anyway, name it on the command line. When guardlint checks the whole project, it warns about
 patterns in `exclude` and `allow-in` that match nothing.

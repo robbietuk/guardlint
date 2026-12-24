@@ -309,7 +309,9 @@ impl Engine {
                 .iter()
                 .any(|path| files::absolute(root, path) == *root);
         let paths = if paths.is_empty() { &default } else { paths };
-        let jobs: Vec<Job> = files::find(root, paths, &exclude)?
+        let found = files::find(root, paths, &self.config.include, &exclude)?;
+        let jobs: Vec<Job> = found
+            .files
             .into_iter()
             .map(|path| Job { path, only: None })
             .collect();
@@ -326,9 +328,10 @@ impl Engine {
             );
         }
         let mut report = self.run(&jobs)?;
+        report.notes = found.notes;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if whole {
-            report.notes = self.unused_patterns(&exclude);
+            report.notes.extend(self.unused_patterns(&exclude));
         }
         Ok(report)
     }
