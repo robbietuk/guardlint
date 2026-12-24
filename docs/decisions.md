@@ -184,3 +184,14 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 25. Tests are grouped by the part of guardlint they are about
+
+**Why:** all the tests of the command were in one file of 1,059 lines, in the order they were
+written. Now `crates/guardlint/tests/check/` has a file for each thing a user would name: bans,
+patterns, the built-in rules, Python plugins, exceptions, the record of old violations, settings,
+files and output. A source module is a worse guide, because most of these tests run through
+nearly all of them. The files are modules of one test program, so the build links it once and
+the helpers are shared. Unit tests stay in the file they test until they get in the way of
+reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
+**To change:** easy.
