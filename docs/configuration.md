@@ -130,7 +130,9 @@ and deleting it are uses too. Some details:
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. Set `unknown = "ignore"` to leave those out.
 - **Packages that are not installed.** guardlint warns, and matches by import name only.
-  Methods can't be matched that way.
+  Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
+  the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
+  default, so list the root as `"."` if imports start there too.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
@@ -236,7 +238,8 @@ To keep agents from getting around the record:
 
 ## pre-commit
 
-The [README](../README.md#add-it-to-pre-commit) has the steps.
+The [README](../README.md#add-it-to-pre-commit) has the steps. Keep `verbose: true` in the hook:
+pre-commit hides the output of a hook that passes, and with it the warnings.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
 because a change in one file can change what a name means in another.

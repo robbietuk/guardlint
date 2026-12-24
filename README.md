@@ -145,6 +145,7 @@ five minutes or more.
        language: system
        types_or: [python, pyi]
        require_serial: true
+       verbose: true  # shows warnings even when the check passes
    ```
 
 3. Turn the hook on, and check everything once:

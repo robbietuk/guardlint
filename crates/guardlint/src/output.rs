@@ -100,14 +100,26 @@ pub(crate) fn count(number: usize, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
+/// Shows something the user should know that is not a finding. In GitHub Actions, few people read
+/// the log of a job that passed, so there it is an annotation.
+pub(crate) fn warn(format: Format, notes: &[String]) {
+    for note in notes {
+        match format {
+            Format::Github => eprintln!("::warning title=guardlint::{}", escape(note)),
+            Format::Text | Format::Json => eprintln!("warning: {note}"),
+        }
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
 /// See <https://docs.github.com/actions/reference/workflow-commands-for-github-actions>.
 fn annotation(finding: &Finding, path: &str) -> String {
-    let data = |text: &str| {
-        text.replace('%', "%25")
-            .replace('\r', "%0D")
-            .replace('\n', "%0A")
-    };
-    let property = |text: &str| data(text).replace(':', "%3A").replace(',', "%2C");
+    let property = |text: &str| escape(text).replace(':', "%3A").replace(',', "%2C");
     let body = if finding.help.is_empty() {
         finding.message.clone()
     } else {
@@ -120,7 +132,7 @@ fn annotation(finding: &Finding, path: &str) -> String {
         finding.span.column,
         finding.span.end_line,
         property(&finding.rule),
-        data(&body)
+        escape(&body)
     )
 }
 

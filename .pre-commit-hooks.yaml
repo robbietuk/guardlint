@@ -8,3 +8,5 @@
   types_or: [python, pyi]
   # guardlint already uses every core.
   require_serial: true
+  # pre-commit hides what a passing hook prints, also a warning that a ban can't fully work.
+  verbose: true

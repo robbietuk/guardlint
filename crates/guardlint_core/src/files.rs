@@ -206,6 +206,26 @@ fn walk(path: &Path) -> ignore::WalkBuilder {
     walk
 }
 
+/// The folder in the project that holds a package or module with this name: the nearest to the
+/// root, relative to it.
+pub(crate) fn folder_of_package(root: &Path, package: &str) -> Option<String> {
+    let module = format!("{package}.py");
+    walk(root)
+        .build()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            name == module.as_str()
+                || (name == package && entry.path().join("__init__.py").is_file())
+        })
+        .filter_map(|entry| Some((entry.depth(), display_path(root, entry.path().parent()?))))
+        .min()
+        .map(|(_, folder)| match folder.as_str() {
+            "" => ".".to_string(),
+            _ => folder,
+        })
+}
+
 /// Everything in the project, with each ignored folder itself but not what is in it.
 pub(crate) fn with_skipped(root: &Path) -> Vec<String> {
     walk(root)
