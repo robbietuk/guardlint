@@ -141,10 +141,36 @@ Some findings have no code on their line:
 
 ## Starting on code that already has violations
 
-`guardlint baseline` counts today's violations for each file and rule and writes them to
-`guardlint-baseline.json`. Commit it. From then on `check` fails only when a file has more
-than its count, and says so when violations are gone. Run `baseline` again as violations are fixed: it refuses to record new ones
-unless you pass `--allow-more`.
+`guardlint baseline --allow-more` writes today's violations to `guardlint-baseline.json`.
+Commit it. From then on `check` fails only on violations that are not in it, and says so when
+recorded ones are gone. Run `guardlint baseline` as violations are fixed. Without
+`--allow-more` it only takes violations out, and it refuses when there is no record, so
+deleting the file does not help.
+
+After adding a rule, name it, as in `guardlint baseline --allow-more local/no-print`. New
+violations of the other rules are then still refused.
+
+Each violation is recorded by its code and the function or class around it. Its code is the
+lines of the whole statement, of the whole `except` block, or of the condition or other
+expression that opens a block, without comments. A violation in a comment or a docstring is
+recorded by its own line. When a Python rule gives only a line number, that means the code
+on the line, not a comment after it.
+
+A violation can move within its function. When its code changes, or the function, class or file
+is renamed, it counts as new: fix it, or give a reason on the line. Several violations in one
+statement therefore have to be dealt with together.
+
+To keep agents from getting around the record:
+
+- In CI, run `guardlint check --exact-baseline`. It also fails when recorded violations are
+  gone, so the record shrinks in the same pull request that fixed them. It says nothing about
+  files that are excluded now, or rules that no longer run.
+- `--allow-more` is for people, and anyone who can edit files can edit the record. On GitHub,
+  name yourself in `CODEOWNERS` and require review from code owners. List
+  `guardlint-baseline.json` and whatever decides what is checked: `guardlint.toml`,
+  `pyproject.toml`, your Python rules, `.gitignore`, the CI workflows and `CODEOWNERS` itself.
+  List `guardlint.toml` even if you have none, because adding one replaces the settings in
+  `pyproject.toml`.
 
 ## pre-commit
 
@@ -164,11 +190,11 @@ because a change in one file can change what a name means in another.
 
 | Command | What it does |
 | --- | --- |
-| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output |
+| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output, and `--exact-baseline` fails when recorded violations are gone |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
-| `guardlint baseline` | Records today's violations |
+| `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons |
 
-Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run. Finding no
+Exit codes: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.

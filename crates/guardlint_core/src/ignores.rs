@@ -38,10 +38,9 @@ impl Ignore {
         }
         let own_line = self.span.line.min(self.line);
         let covered = own_line..=self.line;
-        let whole_file = (span.line, span.column, span.end_line, span.end_column) == (1, 1, 1, 1);
         covered.contains(&span.line)
             || covered.contains(&span.end_line)
-            || (whole_file && self.at_top)
+            || (span.is_whole_file() && self.at_top)
             || strings.iter().any(|(first, last)| {
                 (*first..=*last).contains(&span.line)
                     && (covered.contains(first) || covered.contains(last))

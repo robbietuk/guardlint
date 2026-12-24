@@ -78,7 +78,7 @@ The exception names the lint and gives the reason, on the line itself:
 2. guardlint reports every finding, each with its location, the lint, and what to do instead.
 3. The agent assesses each finding, then fixes it or records an exception with a reason.
 4. guardlint runs again, and passes only when every finding has been dealt with. On old code,
-   `guardlint baseline` can record the existing findings first, so that only new ones fail.
+   `guardlint baseline --allow-more` can record the existing findings first, so that only new ones fail.
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
 The same check runs in [pre-commit](docs/configuration.md#pre-commit) and in CI, so a
