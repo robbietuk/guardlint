@@ -1,16 +1,19 @@
 """The process that runs Python rules for the guardlint program.
 
 Requests and answers are one JSON object per line. The program starts this with
-``python -I``, sends ``load`` for each file and then ``run`` for each rule.
+``python -I`` and sends ``load`` for each file with rules. Then it sends ``run`` for each rule
+about names. For rules about files it sends some of the files with ``open``, then ``run`` for each
+rule, and goes on with the next files. So all rules share one syntax tree, and only a part of a
+large project is in memory at a time.
 """
 
 from __future__ import annotations
 
 import contextlib
 import faulthandler
+import gc
 import importlib.util
 import io
-import itertools
 import json
 import os
 import queue
@@ -18,6 +21,7 @@ import signal
 import sys
 import threading
 import traceback
+import types
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TextIO, TypedDict
@@ -57,9 +61,10 @@ class FileItem(TypedDict):
 class Request(TypedDict, total=False):
     limit: int
     load: str
+    open: list[FileItem]
     run: str
     uses: list[UseItem]
-    files: list[FileItem]
+    files: list[int]
 
 
 class Found(TypedDict):
@@ -68,21 +73,25 @@ class Found(TypedDict):
     message: str
 
 
-numbers = itertools.count()
+packages: dict[str, str] = {}
+"""The name of the package that stands for each folder with rules."""
+
+opened: list[File] = []
+"""The files that rules are checking now."""
 
 
 def load(path: str) -> dict[str, object]:
-    # Lets a plugin import a module that sits next to it.
-    folder = str(Path(path).parent)
-    if folder not in sys.path:
-        sys.path.append(folder)
-    spec = importlib.util.spec_from_file_location(f"guardlint_plugin_{next(numbers)}", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"{path} is not a Python file")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    file = Path(path)
+    name = f"{package_of(str(file.parent))}.{file.stem}"
     before = len(registered)
-    spec.loader.exec_module(module)
+    # Another file with rules may have imported this one already.
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"{path} is not a Python file")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
     return {
         "rules": [
             {
@@ -99,17 +108,61 @@ def load(path: str) -> dict[str, object]:
     }
 
 
+def package_of(folder: str) -> str:
+    """Makes a folder importable, as `from . import helpers` and as `import helpers`."""
+    if folder not in packages:
+        name = f"guardlint_rules_{len(packages)}"
+        package = types.ModuleType(name)
+        package.__path__ = [folder]
+        sys.modules[name] = package
+        packages[folder] = name
+    # `import helpers` finds the one in this folder before that of another folder with rules, and
+    # after everything the project has.
+    sys.path[:] = [path for path in sys.path if path not in packages]
+    sys.path += [folder, *(other for other in packages if other != folder)]
+    for name in {file.stem for file in Path(folder).iterdir()}:
+        if name in sys.modules and is_from_other_rules(sys.modules[name], folder):
+            # The rules that use the other one have it already.
+            for loaded in list(sys.modules):
+                if loaded == name or loaded.startswith(f"{name}."):
+                    del sys.modules[loaded]
+    return packages[folder]
+
+
+def is_from_other_rules(module: types.ModuleType, folder: str) -> bool:
+    spec = module.__spec__
+    if spec is None:
+        return False
+    # A package has places for its modules, and one without an `__init__.py` has only those.
+    places = list(spec.submodule_search_locations or ()) or [spec.origin or ""]
+    homes = {str(Path(place).parent) for place in places}
+    return folder not in homes and not homes.isdisjoint(packages)
+
+
 def run(rule: Rule, request: Request) -> Iterator[Found]:
     if rule.check_use is not None:
         for index, item in enumerate(request.get("uses", [])):
-            for message in messages(rule.check_use(read_use(item))):
-                yield Found(item=index, span=None, message=message)
+            with naming(f"{item['path']}:{item['line']}"):
+                for message in messages(rule.check_use(read_use(item))):
+                    yield Found(item=index, span=None, message=message)
     if rule.check_file is not None:
-        for index, item in enumerate(request.get("files", [])):
-            # `ast` refuses the mark that some editors put at the start of a file.
-            file = File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
-            for where, message in rule.check_file(file) or ():
-                yield Found(item=index, span=span_of(file, where), message=message)
+        for index in request.get("files", []):
+            file = opened[index]
+            with naming(file.path):
+                for where, message in rule.check_file(file) or ():
+                    yield Found(item=index, span=span_of(file, where), message=message)
+
+
+class RuleError(Exception):
+    """An error in a rule, with what it was checking."""
+
+
+@contextlib.contextmanager
+def naming(place: str) -> Iterator[None]:
+    try:
+        yield
+    except BaseException:
+        raise RuleError(f"while checking {place}:\n{traceback.format_exc()}") from None
 
 
 def read_use(item: UseItem) -> Use:
@@ -135,8 +188,7 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
 
 
 def span_of(file: File, where: Where) -> Span:
-    # `str.splitlines` also splits at form feeds and a few others, which `ast` does not.
-    lines = list(io.StringIO(file.source, newline=None))
+    lines = file.lines
     if isinstance(where, int):
         if not 1 <= where <= max(1, len(lines)):
             raise ValueError(f"{file.path} has no line {where}")
@@ -162,6 +214,18 @@ def column(lines: Sequence[str], line: int, offset: int) -> int:
 def answer(request: Request) -> dict[str, object]:
     if "load" in request:
         return load(request["load"])
+    if "open" in request:
+        # `File.tree` hides the trees from the garbage collector. A rule may have linked nodes to
+        # their parents, and only the collector can free those.
+        opened.clear()
+        gc.unfreeze()
+        gc.collect()
+        # `ast` refuses the mark that some editors put at the start of a file.
+        opened[:] = [
+            File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
+            for item in request["open"]
+        ]
+        return {}
     rule = next(rule for rule in registered if rule.name == request["run"])
     return {"found": list(run(rule, request))}
 
@@ -219,6 +283,8 @@ def serve() -> None:
             # even when a rule is stuck in C code, such as `re`, that lets no other thread run.
             faulthandler.dump_traceback_later(request["limit"] + 2, file=nothing, exit=True)
             result = json.dumps(answer(request))
+        except RuleError as error:
+            result = json.dumps({"error": str(error)})
         except BaseException:
             result = json.dumps({"error": traceback.format_exc()})
         faulthandler.cancel_dump_traceback_later()

@@ -24,9 +24,12 @@ guardlint runs these files in a separate process, with the project's own Python.
 from __future__ import annotations
 
 import ast
+import gc
+import io
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Union
 
 __all__ = ["Argument", "File", "Rule", "Use", "file_rule", "rule"]
 
@@ -36,11 +39,11 @@ class Argument:
     """One argument of a call."""
 
     text: str
-    """The source code of the argument."""
+    """The source code of the argument, with its stars in ``*args`` and ``**options``."""
     type: str | None
     """Its type, as a type checker prints it, or ``None`` when it is not known."""
     keyword: str | None
-    """The name it is passed by, or ``None`` when it is passed by position."""
+    """The name it is passed by, or ``None`` for one passed by position and for ``**options``."""
 
 
 @dataclass(frozen=True)
@@ -72,11 +75,29 @@ class File:
 
     @cached_property
     def tree(self) -> ast.Module:
-        """The file as Python's own syntax tree."""
-        return ast.parse(self.source)
+        """The file as Python's own syntax tree. All rules share it, so do not change it."""
+        # Python's garbage collector would look through every node again and again. Trees have no
+        # cycles, so it has nothing to find in them.
+        was_on = gc.isenabled()
+        gc.disable()
+        try:
+            return ast.parse(self.source, self.path)
+        finally:
+            gc.freeze()
+            if was_on:
+                gc.enable()
+
+    @cached_property
+    def lines(self) -> Sequence[str]:
+        """The lines as Python counts them, so that ``lines[0]`` is line 1.
+
+        ``source.splitlines()`` also splits at form feeds and a few other characters.
+        """
+        return tuple(io.StringIO(self.source, newline=None))
 
 
-Where = int | ast.stmt | ast.expr | ast.excepthandler | ast.arg | ast.keyword | ast.alias
+# Written this way because this line runs, and the project may use Python 3.9.
+Where = Union[int, ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias]  # noqa: UP007
 """A line number, or a node of :attr:`File.tree` that has a position."""
 
 UseCheck = Callable[[Use], "Iterable[str] | str | None"]
@@ -165,6 +186,6 @@ def file_rule(*, help: str, bad: Sequence[str] = (), good: Sequence[str] = ()) -
 
     The function is called with each file, and yields a line number or a node of
     ``file.tree``, with a message. This is slower than :func:`rule`, because every file is
-    parsed again in Python.
+    parsed again in Python, once for all these rules.
     """
     return FileDecorator(help, (), True, bad, good)

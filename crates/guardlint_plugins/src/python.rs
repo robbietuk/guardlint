@@ -1,23 +1,26 @@
 //! Rules written in Python, run in a separate process.
 //!
 //! The process starts once, describes its rules, and later gets each rule's items in one
-//! batch. Only code that a rule asked for is sent, which is what keeps this fast.
+//! batch. Only code that a rule asked for is sent, which is what keeps this fast. Rules about
+//! whole files run together on some of the files at a time, so that each file is sent and parsed
+//! once, and the syntax trees of a large project are never all in memory.
 //!
 //! Each request has a time limit. The process also ends itself when guardlint is gone: its
 //! input closes then, however guardlint was stopped. See `_host.py`.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use guardlint_core::{
     Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Resolution, Rule,
-    RuleInfo, Target, TextRange, TextSize, Use,
+    RuleInfo, Span, Target, TextRange, TextSize, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,13 +37,20 @@ const PACKAGE: [(&str, &str); 2] = [
         include_str!("../../../python/guardlint/_host.py"),
     ),
 ];
-const START: &str =
-    "import sys; sys.path.insert(0, sys.argv[1]); from guardlint._host import main; main()";
+const START: &str = "import sys
+if sys.version_info < (3, 9):
+    sys.exit(f'Rules in Python need Python 3.9 or newer. {sys.executable} is {sys.version.split()[0]}.')
+sys.path.insert(0, sys.argv[1])
+from guardlint._host import main
+main()";
 
 /// Seconds. Long enough for a slow import or a large project.
 const TIME_LIMIT: NonZeroU16 = NonZeroU16::new(60).expect("60 is not 0");
 /// How long an idle process gets to end by itself.
 const ENDING: Duration = Duration::from_secs(1);
+/// Bytes of source code that rules about files get at a time. A syntax tree takes about 30 times
+/// as much memory.
+const BATCH: usize = 8 * 1024 * 1024;
 
 pub(crate) struct Python;
 
@@ -79,7 +89,12 @@ impl Plugin for Python {
                  `@file_rule`, in a file whose name does not start with `_`."
             );
         }
-        let worker = Arc::new(Mutex::new(worker));
+        let shared = Arc::new(Mutex::new(Shared {
+            worker,
+            files: BTreeMap::new(),
+            answers: BTreeMap::new(),
+            failed: None,
+        }));
         Ok(rules
             .into_iter()
             .map(|rule| -> Box<dyn Rule> {
@@ -100,7 +115,7 @@ impl Plugin for Python {
                         bad: rule.bad,
                         good: rule.good,
                     },
-                    worker: worker.clone(),
+                    shared: shared.clone(),
                 })
             })
             .collect())
@@ -205,14 +220,26 @@ impl Worker {
         })
     }
 
-    fn ask<T: for<'de> Deserialize<'de>>(&mut self, mut request: Value) -> Result<T> {
+    fn ask<T: for<'de> Deserialize<'de>>(&mut self, request: Value) -> Result<T> {
+        self.ask_within(self.time_limit(), request)
+    }
+
+    fn time_limit(&self) -> Duration {
+        Duration::from_secs(self.limit.get().into())
+    }
+
+    /// `limit` is what is left of the time limit.
+    fn ask_within<T: for<'de> Deserialize<'de>>(
+        &mut self,
+        limit: Duration,
+        mut request: Value,
+    ) -> Result<T> {
         const STOPPED: &str = "the Python process that runs the rules stopped";
-        request["limit"] = self.limit.get().into();
+        request["limit"] = (limit.as_secs() + 1).into();
         let mut line = serde_json::to_vec(&request)?;
         line.push(b'\n');
         let requests = self.requests.as_ref().context(STOPPED)?;
         requests.send(line).context(STOPPED)?;
-        let limit = Duration::from_secs(self.limit.get().into());
         let answer = match self.answers.recv_timeout(limit) {
             Ok(answer) => answer.context(STOPPED)?,
             Err(RecvTimeoutError::Disconnected) => bail!(STOPPED),
@@ -288,10 +315,94 @@ fn interpreter(environment: &Environment) -> PathBuf {
     }
 }
 
+/// What all the rules use.
+struct Shared {
+    worker: Worker,
+    /// The files that rules about files wait for, by path.
+    files: BTreeMap<String, Waiting>,
+    /// What each rule about files found, once they have run.
+    answers: BTreeMap<String, Vec<InFile>>,
+    /// The rule that failed, and why. Nothing can be asked after that.
+    failed: Option<(String, Error)>,
+}
+
+struct Waiting {
+    source: String,
+    /// The names of the rules that check it.
+    rules: Vec<String>,
+}
+
+struct InFile {
+    path: String,
+    span: Option<Span>,
+    message: String,
+}
+
+impl Shared {
+    /// Runs every rule about files on every file that waits.
+    fn check_files(&mut self) {
+        let mut files = std::mem::take(&mut self.files).into_iter().peekable();
+        let mut left: BTreeMap<String, Duration> = BTreeMap::new();
+        while files.peek().is_some() {
+            let mut batch = Vec::new();
+            let mut size = 0;
+            while let Some((path, file)) = files.next_if(|_| size < BATCH) {
+                size += file.source.len();
+                batch.push((path, file));
+            }
+            let mut wanted: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            let mut sent = Vec::new();
+            let mut paths = Vec::new();
+            for (index, (path, file)) in batch.into_iter().enumerate() {
+                sent.push(json!({ "path": path, "source": file.source }));
+                paths.push(path);
+                for rule in file.rules {
+                    wanted.entry(rule).or_default().push(index);
+                }
+            }
+            let mut opened = self.worker.ask::<Value>(json!({ "open": sent })).err();
+            for (rule, indices) in wanted {
+                let limit = left
+                    .entry(rule.clone())
+                    .or_insert_with(|| self.worker.time_limit());
+                let start = Instant::now();
+                let answer = match opened.take() {
+                    Some(error) => Err(error),
+                    None => self
+                        .worker
+                        .ask_within::<Answer>(*limit, json!({ "run": rule, "files": indices })),
+                };
+                *limit = limit.saturating_sub(start.elapsed());
+                match answer {
+                    Ok(answer) => {
+                        let found = answer.found.into_iter().map(|found| InFile {
+                            path: paths[found.item].clone(),
+                            span: found.span,
+                            message: found.message,
+                        });
+                        self.answers.entry(rule).or_default().extend(found);
+                    }
+                    Err(error) => {
+                        self.failed = Some((rule, error));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct PythonRule {
     info: RuleInfo,
     targets: Vec<Target>,
-    worker: Arc<Mutex<Worker>>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl PythonRule {
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        // Whoever panicked has reported it, and the run fails.
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Rule for PythonRule {
@@ -310,9 +421,15 @@ impl Rule for PythonRule {
             .flat_map(|call| call.arguments.iter_source_order())
             .map(|argument| {
                 let value = argument.value();
-                let keyword = argument.as_keyword().and_then(|named| named.arg.as_deref());
+                let named = argument.as_keyword();
+                let keyword = named.and_then(|named| named.arg.as_deref());
+                let text = match named {
+                    // With the stars, or a rule could not tell this from an argument by position.
+                    Some(unpacked) if unpacked.arg.is_none() => file.text(unpacked),
+                    _ => file.text(value),
+                };
                 json!({
-                    "text": file.text(value),
+                    "text": text,
                     "type": file.type_name(value),
                     "keyword": keyword,
                 })
@@ -336,25 +453,60 @@ impl Rule for PythonRule {
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         if self.targets.is_empty() {
-            report.defer(
-                TextRange::empty(TextSize::default()),
-                json!({ "path": file.path(), "source": file.text(file.text_range()) }),
-            );
+            self.shared()
+                .files
+                .entry(file.path().to_string())
+                .or_insert_with(|| Waiting {
+                    source: file.text(file.text_range()).to_string(),
+                    rules: Vec::new(),
+                })
+                .rules
+                .push(self.info.name.clone());
+            // This makes the core ask for the result.
+            report.defer(TextRange::empty(TextSize::default()), Value::Null);
         }
     }
 
     fn finish(&self, deferred: &[Deferred]) -> Result<Vec<Decision>> {
-        let items: Vec<&Value> = deferred.iter().map(|item| &item.payload).collect();
-        let mut worker = self
-            .worker
-            .lock()
-            .map_err(|_| anyhow::anyhow!("another rule crashed"))?;
-        let kind = if self.targets.is_empty() {
-            "files"
-        } else {
-            "uses"
-        };
-        let answer: Answer = worker.ask(json!({ "run": self.info.name, kind: items }))?;
-        Ok(answer.found)
+        let mut shared = self.shared();
+        // The first of the rules about files runs them all.
+        if self.targets.is_empty() && !shared.files.is_empty() {
+            shared.check_files();
+        }
+        if let Some((rule, error)) = shared.failed.take() {
+            if rule == self.info.name {
+                return Err(error);
+            }
+            // The core also asks the rule that failed, and that ends the run with the right name.
+            shared.failed = Some((rule, error));
+            return Ok(Vec::new());
+        }
+        if !self.targets.is_empty() {
+            let uses: Vec<&Value> = deferred.iter().map(|item| &item.payload).collect();
+            let answer: Answer = shared
+                .worker
+                .ask(json!({ "run": self.info.name, "uses": uses }))?;
+            return Ok(answer.found);
+        }
+        let items: BTreeMap<&str, usize> = deferred
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.path.as_str(), index))
+            .collect();
+        let found = shared.answers.remove(&self.info.name);
+        found
+            .context("no answer came from Python")?
+            .into_iter()
+            .map(|found| {
+                let item = *items
+                    .get(found.path.as_str())
+                    .with_context(|| format!("{} was not asked about", found.path))?;
+                Ok(Decision {
+                    item,
+                    span: found.span,
+                    message: found.message,
+                })
+            })
+            .collect()
     }
 }
