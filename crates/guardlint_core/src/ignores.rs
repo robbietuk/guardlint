@@ -23,6 +23,8 @@ pub(crate) struct Ignore {
     pub span: Span,
     /// The line of code the exception is about, or the first of several.
     pub line: usize,
+    /// The first line that it covers: where the brackets opened that its own line closes.
+    first_line: usize,
     /// The last line of the statement below an exception that has a line to itself.
     last_line: usize,
     /// The comment right below an exception that has its own line.
@@ -42,7 +44,7 @@ impl Ignore {
             return false;
         }
         (span.is_whole_file() && self.at_top)
-            || (self.line..=self.last_line).contains(&span.line)
+            || (self.first_line..=self.last_line).contains(&span.line)
             // Not the whole statement, since what surrounds it may end where it does.
             || places.iter().any(|&line| {
                 line == self.line || line == self.span.line || Some(line) == self.comment
@@ -202,7 +204,12 @@ pub(crate) fn find(
             Some(below) if in_statement => below.code.map_or(own_line, |line| (line, line)),
             Some(_) => next_statement(&tokens[index..], &span_of).unwrap_or(own_line),
         };
+        let first_line = match below {
+            None => opened_on(&tokens[..index], &span_of).unwrap_or(line),
+            Some(_) => line,
+        };
         found.push(Ignore {
+            first_line,
             rules,
             reason: if directives::gives_reason(reason) {
                 reason.to_string()
@@ -217,6 +224,35 @@ pub(crate) fn find(
         });
     }
     found
+}
+
+/// The line where the brackets opened that the last line of `before` starts by closing. A formatter
+/// puts `)` on a line of its own when it splits a statement, and the comment stays behind it.
+fn opened_on(before: &[Token], span_of: impl Fn(TextRange) -> Span) -> Option<usize> {
+    let is_line_end =
+        |token: &Token| matches!(token.kind(), TokenKind::Newline | TokenKind::NonLogicalNewline);
+    let is_close = |kind| matches!(kind, TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace);
+    let is_open = |kind| matches!(kind, TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace);
+    let start = before.iter().rposition(is_line_end)? + 1;
+    let closing = before[start..]
+        .iter()
+        .take_while(|token| is_close(token.kind()))
+        .count();
+    if closing == 0 {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for token in before[..start + closing].iter().rev() {
+        if is_close(token.kind()) {
+            depth += 1;
+        } else if is_open(token.kind()) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(span_of(token.range()).line);
+            }
+        }
+    }
+    None
 }
 
 fn between_statements(kind: TokenKind) -> bool {
