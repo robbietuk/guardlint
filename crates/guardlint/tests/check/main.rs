@@ -1,0 +1,159 @@
+//! Runs the real command on small projects. Each module holds the tests for one part of
+//! guardlint, and this file holds what several of them use.
+#![allow(clippy::unwrap_used, reason = "a broken test should stop at once")]
+
+mod bans;
+mod baseline;
+mod built_in_rules;
+mod configuration;
+mod exceptions;
+mod files;
+mod output;
+mod patterns;
+mod python_plugins;
+mod quoted_types;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tempfile::TempDir;
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+/// A temporary project. The first file is the configuration.
+fn project(files: &[(&str, &str)]) -> TempDir {
+    let folder = TempDir::new().unwrap();
+    for (path, text) in files {
+        let path = folder.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    folder
+}
+
+fn run(folder: &Path, arguments: &[&str]) -> Outcome {
+    let output = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .args(arguments)
+        .current_dir(folder)
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .output()
+        .unwrap();
+    Outcome {
+        code: output.status.code().unwrap(),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// `line rule` for each finding.
+fn findings(files: &[(&str, &str)]) -> Vec<String> {
+    let folder = project(files);
+    let outcome = run(folder.path(), &["check"]);
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    outcome
+        .out
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, ':');
+            let (_, line, _) = (parts.next()?, parts.next()?, parts.next()?);
+            let rule = parts.next()?.trim().split(':').next()?;
+            Some(format!("{line} {rule}"))
+        })
+        .collect()
+}
+
+const BAN: &str = r#"
+select = []
+[[ban]]
+id = "dynamic"
+names = ["builtins.getattr"]
+message = "Use the attribute."
+"#;
+
+/// Findings from the built-in rules in one file, selected by plugin or rule.
+fn built_in(select: &str, source: &str) -> Vec<String> {
+    let config = format!("select = [\"{select}\"]\n");
+    findings(&[("guardlint.toml", &config), ("a.py", source)])
+}
+
+const PLUGIN: &str = r#"
+from guardlint import file_rule
+@file_rule(help="Do not.")
+def noisy(file):
+    "Bans nothing."
+    CODE
+"#;
+
+fn run_plugin_on(source: &str, code: &str) -> Outcome {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", &PLUGIN.replace("CODE", code)),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert!(!folder.path().join("__pycache__").exists());
+    outcome
+}
+
+/// A ban on each of `names`, one after the other, with the ids `ban0`, `ban1` and so on.
+fn bans(names: &[&str]) -> String {
+    let mut config = "select = []\n".to_string();
+    for (index, name) in names.iter().enumerate() {
+        config += &format!("[[ban]]\nid = 'ban{index}'\nnames = ['{name}']\nmessage = 'No.'\n");
+    }
+    config
+}
+
+/// The lines of `source` that end in `# bad`, or in `# possible`.
+fn marked_lines(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line_number = index + 1;
+            if line.ends_with("# bad") {
+                Some(line_number.to_string())
+            } else if line.ends_with("# possible") {
+                Some(format!("{line_number} possible"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn check_marks_among(name: &str, others: &[(&str, &str)], source: &str) {
+    let config = bans(&[name]);
+    let mut files = vec![("guardlint.toml", config.as_str()), ("a.py", source)];
+    files.extend(others);
+    let folder = project(&files);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    let found: Vec<String> = outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let line_number = line.strip_prefix("a.py:")?.split(':').next()?;
+            let possible = line.contains("this may be");
+            Some(format!(
+                "{line_number}{}",
+                if possible { " possible" } else { "" }
+            ))
+        })
+        .collect();
+    assert_eq!(
+        found,
+        marked_lines(source),
+        "{name}\n{source}\n{}",
+        outcome.err
+    );
+}

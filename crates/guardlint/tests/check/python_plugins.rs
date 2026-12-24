@@ -1,0 +1,422 @@
+//! Rules that a project writes in Python.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use super::{BAN, Outcome, PLUGIN, project, run, run_plugin_on};
+
+const PYTHON_PLUGIN: &str = r#"
+from guardlint import file_rule, rule
+from helper import WORD
+
+print("a plugin may print")
+
+@rule(
+    uses=["logging.Logger.info"],
+    help="Log the id.",
+    bad=["import logging\nclass Patient: ...\nlogging.getLogger().info('x', Patient())"],
+    good=["import logging\nlogging.getLogger().info('x', 1)"],
+)
+def no_patient_in_logs(use):
+    """Bans logging a patient."""
+    for argument in use.arguments:
+        if argument.type == "Patient":
+            yield f"{argument.text} is a {WORD}"
+
+@file_rule(help="Name it.")
+def no_lambda(file):
+    """Bans lambda."""
+    import ast
+    for node in ast.walk(file.tree):
+        if isinstance(node, ast.Lambda):
+            yield node, "lambda"
+"#;
+
+#[test]
+fn rules_can_be_written_in_python() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['lint']\n",
+        ),
+        ("lint/rules.py", PYTHON_PLUGIN),
+        ("lint/_helper.py", "raise ValueError('not a plugin')"),
+        ("lint/deep/helper.py", ""),
+        (
+            "src/a.py",
+            "import logging\nclass Patient: ...\np = Patient()\nlog = logging.getLogger()\n\
+             log.info('é', p, extra=p)\nx = 'é', lambda: 1\nlog.info(1)\n",
+        ),
+    ]);
+    fs::write(folder.path().join("lint/helper.py"), "WORD = 'patient'").unwrap();
+    let outcome = run(folder.path(), &["check", "src"]);
+    let lines: Vec<&str> = outcome.out.lines().take(3).collect();
+    assert_eq!(
+        lines,
+        [
+            "src/a.py:5:1: python/no-patient-in-logs: p is a patient",
+            "src/a.py:5:1: python/no-patient-in-logs: p is a patient",
+            "src/a.py:6:10: python/no-lambda: lambda",
+        ],
+        "{}",
+        outcome.err
+    );
+    let outcome = run(
+        folder.path(),
+        &["test", "--select", "python/no-patient-in-logs"],
+    );
+    assert_eq!(outcome.out, "2 examples checked, 0 failed\n");
+}
+
+#[test]
+fn a_python_rule_that_fails_is_an_error_not_a_pass() {
+    for (body, expected) in [
+        ("1/0", "ZeroDivisionError"),
+        (
+            "from guardlint import rule\n@rule(uses=['json.loads'], help='')\ndef r(use):\n    'Doc.'\n    raise KeyError('boom')",
+            "boom",
+        ),
+        (
+            "from guardlint import rule\n@rule(uses=['json.loads'], help='')\ndef r(use): ...",
+            "needs a docstring",
+        ),
+        ("import os; os._exit(3)", "stopped"),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", "[python-plugins]\npaths = ['rules.py']\n"),
+            ("rules.py", body),
+            ("a.py", "import json\njson.loads('')\n"),
+        ]);
+        let outcome = run(folder.path(), &["check", "a.py"]);
+        assert_eq!(outcome.code, 2, "{body}: {}", outcome.out);
+        assert!(outcome.err.contains(expected), "{body}: {}", outcome.err);
+    }
+}
+
+#[test]
+fn a_python_rule_that_reports_a_node_outside_the_file_stops_the_run() {
+    for (line, end) in [(0, 1), (1, 9), (9, 9)] {
+        let node = format!("ast.Name('x', lineno={line}, col_offset=0, end_lineno={end})");
+        let outcome = run_plugin(&format!("import ast; yield {node}, 'no'"));
+        assert_eq!(outcome.code, 2, "{line} {end} {}", outcome.err);
+        assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+}
+
+fn run_plugin(code: &str) -> Outcome {
+    run_plugin_on("x = 1\n", code)
+}
+
+#[test]
+fn a_plugin_sees_no_type_that_ty_could_not_settle() {
+    let rule = r#"
+from guardlint import rule
+@rule(uses=["builtins.print"], help="Do not.")
+def shows(use):
+    "Shows a type."
+    yield f"<{use.arguments[0].type}>"
+"#;
+    let source = "class DivergentSeries: ...\nprint(DivergentSeries())\nprint('Divergent')\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", rule),
+        ("a.py", source),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    assert!(out.contains("<DivergentSeries>"), "{out}");
+    assert!(out.contains("<Literal[\"Divergent\"]>"), "{out}");
+}
+
+#[test]
+fn a_python_rule_that_raises_anything_ends_the_run() {
+    let thread = "\n    import threading, time\n    threading.Thread(target=time.sleep, args=(60,)).start()\n    raise KeyboardInterrupt";
+    let start = std::time::Instant::now();
+    let outcome = run_plugin(thread);
+    let no_output = thread.replace("raise Key", "import sys; sys.stderr = None\n    raise Key");
+    assert_eq!(run_plugin(&no_output).code, 2);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.contains("KeyboardInterrupt"), "{}", outcome.err);
+    assert!(start.elapsed().as_secs() < 30, "it waited for the thread");
+}
+
+#[test]
+fn a_python_rule_cannot_hang_the_run_or_leave_the_file() {
+    let outcome = run_plugin("input()");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("EOFError"), "{}", outcome.err);
+
+    let thread = "import threading, time; threading.Thread(target=time.sleep, args=(600,)).start(); yield 1, 'bad'";
+    let outcome = run_plugin(thread);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.out.starts_with("a.py:1:1: python/noisy: bad"));
+
+    for line in ["0", "-1", "3"] {
+        let outcome = run_plugin(&format!("yield {line}, 'bad'"));
+        assert_eq!(outcome.code, 2, "{line}");
+        assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+}
+
+/// Python code that never ends. The second never lets another Python thread run either.
+const ENDLESS: [&str; 2] = [
+    "while True: pass",
+    "import re; re.match('(a|a)+$', 'a' * 99 + 'b')",
+];
+
+fn after_printing(code: &str) -> String {
+    format!("print('started')\n    {code}")
+}
+
+#[test]
+fn a_python_rule_that_never_ends_is_stopped_and_named() {
+    for code in ENDLESS {
+        let code = after_printing(code);
+        let folder = project(&[
+            (
+                "guardlint.toml",
+                "select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 5\n",
+            ),
+            ("rules.py", &PLUGIN.replace("CODE", &code)),
+            ("a.py", "x = 1\n"),
+        ]);
+        let start = Instant::now();
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{code}");
+        for part in ["started", "`python/noisy`", "limit of 5s", "`time-limit`"] {
+            assert!(outcome.err.contains(part), "{code}: {}", outcome.err);
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{code}");
+    }
+}
+
+#[test]
+fn a_python_file_that_never_loads_is_stopped_and_named() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = ['lint']\ntime-limit = 5\n",
+        ),
+        ("lint/fine.py", &PLUGIN.replace("CODE", "yield 1, 'bad'")),
+        ("lint/stuck.py", "while True: pass"),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    for part in ["stuck.py", "limit of 5s"] {
+        assert!(outcome.err.contains(part), "{}", outcome.err);
+    }
+    assert!(!outcome.err.contains("fine.py"), "{}", outcome.err);
+}
+
+#[test]
+fn the_time_limit_is_for_each_rule_and_not_the_whole_run() {
+    let rule = |name: &str| {
+        format!(
+            "import time\nfrom guardlint import file_rule\n@file_rule(help='')\n\
+             def {name}(file):\n    'Slow.'\n    time.sleep(2.6)\n    yield 1, 'bad'\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['lint']\ntime-limit = 5\n",
+        ),
+        ("lint/one.py", &rule("one")),
+        ("lint/two.py", &rule("two")),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.contains("python/one") && outcome.out.contains("python/two"));
+}
+
+#[test]
+fn each_python_file_is_a_module_of_its_own() {
+    let rule = |name: &str, first: &str| {
+        format!(
+            "import sys, helper\n{first}\nfrom guardlint import file_rule\nNAME = '{name}'\n\
+             @file_rule(help='')\ndef {name}(file):\n    'Doc.'\n    \
+             yield 1, 'sees ' + sys.modules[__name__].NAME\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['a.py', 'b.py', 'c.py']\n",
+        ),
+        ("a.py", &rule("a", "")),
+        ("b.py", &rule("b", "del sys.modules['helper']")),
+        ("c.py", &rule("c", "")),
+        ("helper.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["check", "helper.py"]);
+    for name in ["a", "b", "c"] {
+        let expected = format!("python/{name}: sees {name}\n");
+        assert!(outcome.out.contains(&expected), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn what_a_python_rule_prints_is_kept() {
+    let wrap = "import io, sys; sys.stdout = io.TextIOWrapper";
+    for (code, printed) in [
+        ("print('the end', end='')", "the end"),
+        (
+            "import sys; print('the end', end='', file=sys.stderr)",
+            "the end",
+        ),
+        // A common way to choose an encoding.
+        (&format!("{wrap}(sys.stdout.detach()); print('hi')"), "hi"),
+        (&format!("{wrap}(sys.stdout.buffer); print('hi')"), "hi"),
+        // Odd, but nothing is wrong with the rule.
+        ("import sys; sys.stdout.close()", ""),
+        ("import sys; sys.stdout = None", ""),
+    ] {
+        let outcome = run_plugin(&format!("{code}; yield 1, 'bad'"));
+        assert_eq!(outcome.code, 1, "{code}: {}", outcome.err);
+        assert_eq!(outcome.err.trim_end(), printed, "{code}");
+    }
+}
+
+#[test]
+fn a_time_limit_must_be_a_positive_number() {
+    for limit in ["0", "-1", "'fast'"] {
+        let settings = format!("[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
+        let folder = project(&[
+            ("guardlint.toml", &settings),
+            ("rules.py", &PLUGIN.replace("CODE", "yield 1, 'bad'")),
+            ("a.py", "x = 1\n"),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{limit}");
+        assert!(outcome.err.contains("time-limit"), "{}", outcome.err);
+    }
+}
+
+#[test]
+fn python_stops_when_guardlint_is_stopped() {
+    // A minute for the first, so that only the end of guardlint can be what stops it.
+    for (code, limit) in ENDLESS.into_iter().zip([60, 5]) {
+        let settings =
+            format!("select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
+        let code = after_printing(code);
+        let folder = project(&[
+            ("guardlint.toml", &settings),
+            ("rules.py", &PLUGIN.replace("CODE", &code)),
+            ("a.py", "x = 1\n"),
+        ]);
+        let mut guardlint = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+            .arg("check")
+            .current_dir(folder.path())
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("CONDA_PREFIX")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = BufReader::new(guardlint.stderr.take().unwrap());
+        let mut line = String::new();
+        errors.read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), "started");
+        guardlint.kill().unwrap();
+        guardlint.wait().unwrap();
+
+        // Python has the same error output, which therefore ends when Python does.
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || ended.send(errors.read_to_end(&mut Vec::new())));
+        let result = end.recv_timeout(Duration::from_secs(20));
+        assert!(result.is_ok(), "still running: {code}");
+    }
+}
+
+#[test]
+fn a_python_rule_counts_lines_as_python_does() {
+    let find_lambda = "\n    import ast\n    for node in ast.walk(file.tree):\n        \
+                       if isinstance(node, ast.Lambda): yield node, 'bad'";
+    // Python does not end a line at a form feed, or at the other characters that `splitlines` does.
+    for before in [
+        "x = 1\n\u{c}y = 2\n",
+        "x = '\u{2028}'\r\ny = 2\r\n",
+        "x = 1\ry = 2\r",
+    ] {
+        let source = format!("{before}value = lambda: 1\n");
+        let outcome = run_plugin_on(&source, find_lambda);
+        assert!(
+            outcome.out.starts_with("a.py:3:9: python/noisy: bad"),
+            "{source:?}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+        assert_eq!(run_plugin_on(&source, "yield 3, 'bad'").code, 1);
+        let outcome = run_plugin_on(&source, "yield 4, 'bad'");
+        assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+    let outcome = run_plugin_on("\u{feff}value = lambda: 1\n", find_lambda);
+    assert!(
+        outcome.out.starts_with("a.py:1:9: python/noisy: bad"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}
+
+#[test]
+fn python_plugins_without_a_rule_are_an_error() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", "def forgot_the_decorator(use): ...\n"),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("no rules"), "{}", outcome.err);
+}
+
+#[test]
+fn a_module_that_hides_the_standard_library_is_not_an_error() {
+    let own = "def mine(): ...\n";
+    let source = "import operator\nfrom operator import attrgetter as g\noperator.attrgetter('a')\ng('a')\noperator.mine()\n";
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("operator.py", own),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("its own module `operator`"),
+        "{}",
+        outcome.err
+    );
+    assert!(!outcome.err.contains("not installed"), "{}", outcome.err);
+    assert_eq!(outcome.out.matches("a.py:3:").count(), 1, "{}", outcome.out);
+    assert_eq!(outcome.out.matches("a.py:4:").count(), 1, "{}", outcome.out);
+    assert_eq!(outcome.out.matches("a.py:5:").count(), 0, "{}", outcome.out);
+    // A misspelt name is still an error.
+    for (name, code) in [
+        ("mine.nothing", 2),
+        ("queue.Quue", 2),
+        ("queue.Queue", 0),
+        ("queue.Queue.get", 0),
+        ("xml.etree.ElementTree.parse", 0),
+        ("xml.etree.ElementTree.prase", 2),
+    ] {
+        let config = BAN.replace("builtins.getattr", name);
+        let folder = project(&[
+            ("guardlint.toml", &config),
+            ("mine.py", own),
+            ("queue.py", own),
+            ("xml.py", own),
+        ]);
+        assert_eq!(run(folder.path(), &["check"]).code, code, "{name}");
+    }
+}

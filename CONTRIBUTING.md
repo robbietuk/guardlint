@@ -19,6 +19,16 @@ cargo run --release -- check path/to/code                         # try it
 
 Only `guardlint_core/src/semantic.rs` may use ty.
 
+## Tests
+
+The tests that run the command are in `crates/guardlint/tests/check/`, one file for each part of
+guardlint that a user would name. `main.rs` holds the helpers that several files use. Put a test
+in the file that matches what would be broken if it failed. To run one group:
+
+```sh
+cargo test --test check bans::
+```
+
 ## Adding a rule
 
 First see whether [configuration](docs/configuration.md) can express it. If not, add it to a

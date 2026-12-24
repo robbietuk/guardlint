@@ -1,0 +1,96 @@
+//! What the command prints.
+
+use std::process::Command;
+
+use super::{BAN, project, run};
+
+#[test]
+fn json_has_everything_a_tool_needs() {
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", "x = getattr(1, 'a')\n")]);
+    let outcome = run(folder.path(), &["check", "--format", "json"]);
+    let found: serde_json::Value = serde_json::from_str(&outcome.out).unwrap();
+    assert_eq!(
+        found,
+        serde_json::json!([{
+            "path": "a.py", "line": 1, "column": 5, "end_line": 1, "end_column": 12,
+            "rule": "local/dynamic", "message": "`builtins.getattr` is banned",
+            "help": "Use the attribute."
+        }])
+    );
+}
+
+#[test]
+fn a_message_stays_on_one_line() {
+    let source = "try:\n    a()\nexcept (\n    KeyError,\n    ValueError,\n):\n    pass\n";
+    let folder = project(&[
+        ("guardlint.toml", "select = [\"exceptions\"]"),
+        ("a.py", source),
+    ]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(
+        out.starts_with(
+            "a.py:3:1: exceptions/no-swallowed-errors: `( KeyError, ValueError, )` is caught"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_closed_pipe_is_not_an_error() {
+    use std::process::Stdio;
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", &"getattr(1, 'a')\n".repeat(5000)),
+    ]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .arg("check")
+        .current_dir(folder.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn github_paths_start_at_the_repository() {
+    let folder = project(&[
+        (".git/HEAD", ""),
+        ("back/guardlint.toml", BAN),
+        ("back/a.py", "getattr(1, 'a')\n"),
+        ("tools/b.py", "getattr(1, 'a')\n"),
+    ]);
+    let config = ["--config", "back/guardlint.toml", "--format", "github"];
+    for paths in [&["check"][..], &["check", "back", "tools"]] {
+        let outcome = run(folder.path(), &[paths, &config].concat());
+        assert!(
+            outcome.out.starts_with("::error file=back/a.py,"),
+            "{}",
+            outcome.out
+        );
+        assert_eq!(
+            outcome.out.contains("file=tools/b.py,"),
+            paths.len() > 1,
+            "{}",
+            outcome.out
+        );
+    }
+    let outcome = run(
+        &folder.path().join("tools"),
+        &[
+            "check",
+            "--config",
+            "../back/guardlint.toml",
+            "--format",
+            "github",
+        ],
+    );
+    assert!(
+        outcome.out.starts_with("::error file=back/a.py,"),
+        "{}",
+        outcome.out
+    );
+}

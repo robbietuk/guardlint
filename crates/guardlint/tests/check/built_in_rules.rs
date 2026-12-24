@@ -1,0 +1,375 @@
+//! The rules that ship with guardlint, and their options.
+
+use super::{built_in, findings, project, run};
+
+#[test]
+fn every_built_in_rule_passes_its_own_examples() {
+    let folder = project(&[("guardlint.toml", "")]);
+    let outcome = run(folder.path(), &["test"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(!outcome.out.contains("warning"), "{}", outcome.out);
+}
+
+#[test]
+fn a_rule_can_have_options() {
+    let config = "select = [\"structure\"]\n[rules.\"structure/max-file-lines\"]\nmax = 2\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", "x = 1\n\nx = 1\n")]),
+        ["1 structure/max-file-lines"]
+    );
+    let folder = project(&[("guardlint.toml", &config.replace("max =", "maximum ="))]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("no option called `maximum`"),
+        "{}",
+        outcome.err
+    );
+}
+
+/// `line message` for each finding of one built-in rule, with settings for that rule.
+fn messages(rule: &str, settings: &str, source: &str) -> Vec<String> {
+    let config = format!("select = [\"{rule}\"]\n[rules.\"{rule}\"]\n{settings}\n");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let (line, rest) = line.strip_prefix("a.py:")?.split_once(':')?;
+            let message = rest.split_once(&format!("{rule}: "))?.1;
+            Some(format!("{line} {message}"))
+        })
+        .collect()
+}
+
+/// What guardlint says when the settings of a rule are wrong.
+fn refused(rule: &str, settings: &str) -> String {
+    let config = format!("[rules.\"{rule}\"]\n{settings}\n");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    outcome.err
+}
+
+#[test]
+fn a_dynamic_access_says_whether_the_name_is_a_plain_string() {
+    let source = r#"import inspect
+from operator import attrgetter, methodcaller
+getattr(x, "a")
+getattr(x, name)
+setattr(x, f"_{name}", 1)
+hasattr(*pair)
+attrgetter("a", name)
+methodcaller("save", value, attr=name)
+inspect.getattr_static(x, attr=name)
+inspect.getattr_static(x, attr="a")
+read = getattr
+inspect.getattr_static(x, **options)
+"#;
+    let written =
+        |name: &str| format!("`{name}` hides which attribute is used from the type checker");
+    let looked_up =
+        |name: &str| format!("`{name}` uses an attribute whose name is not a plain string");
+    assert_eq!(
+        messages("attributes/no-dynamic-access", "", source),
+        [
+            format!("3 {}", written("getattr")),
+            format!("4 {}", looked_up("getattr")),
+            format!("5 {}", looked_up("setattr")),
+            format!("6 {}", looked_up("hasattr")),
+            format!("7 {}", looked_up("operator.attrgetter")),
+            format!("8 {}", written("operator.methodcaller")),
+            format!("9 {}", looked_up("inspect.getattr_static")),
+            format!("10 {}", written("inspect.getattr_static")),
+            format!("11 {}", written("getattr")),
+            format!("12 {}", looked_up("inspect.getattr_static")),
+        ]
+    );
+}
+
+#[test]
+fn errors_can_be_allowed_to_have_a_fallback() {
+    let rule = "exceptions/no-silent-fallback";
+    let handlers = [
+        "except KeyError:",
+        "except (KeyError, json.JSONDecodeError):",
+        "except* KeyError:",
+        "except (KeyError, OSError):",
+        "except JSONDecodeError:",
+        "except errors.KeyError:",
+        "except (KeyError, *more):",
+        "except ():",
+        "except find():",
+        "except:",
+    ];
+    let lines = |settings: &str| -> Vec<usize> {
+        let found = |handler: &&str| {
+            let source = format!("try:\n    x = a()\n{handler}\n    x = 1\n");
+            !messages(rule, settings, &source).is_empty()
+        };
+        (0..handlers.len())
+            .filter(|n| found(&handlers[*n]))
+            .collect()
+    };
+    assert_eq!(lines(""), (0..handlers.len()).collect::<Vec<_>>());
+    assert_eq!(
+        lines("allow = [\"KeyError\", \"json.JSONDecodeError\"]"),
+        (3..handlers.len()).collect::<Vec<_>>()
+    );
+    for wrong in ["Key Error", "", "json.", "KeyError()"] {
+        let error = refused(rule, &format!("allow = [\"{wrong}\"]"));
+        assert!(error.contains("is not the name of an error"), "{error}");
+    }
+}
+
+#[test]
+fn wording_can_be_allowed_in_comments() {
+    let source = r#"# Draws on the legacy  Windows console, not the legacy one
+"""On legacy
+Windows, and for legacy windowsill code."""
+# kept for backwards compatibility with legacy Windows
+"#;
+    let rule = "comments/no-compat";
+    let legacy = "“legacy” may mean that old behaviour is being kept";
+    let compat = "“backwards compatibility” may mean that old behaviour is being kept";
+    assert_eq!(
+        messages(rule, "allow = [\"Legacy windows\"]", source),
+        [
+            format!("1 {legacy}"),
+            format!("3 {legacy}"),
+            format!("4 {compat}")
+        ]
+    );
+    assert_eq!(messages(rule, "", source).len(), 6);
+
+    let note = "x = 1  # added by the loader\ny = 1  # added: a check\n";
+    let rule = "comments/no-change-notes";
+    for allow in ["added by the loader", "# added by the loader", "added by"] {
+        assert_eq!(
+            messages(rule, &format!("allow = [\"{allow}\"]"), note),
+            ["2 “added” may describe a change, not the code"]
+        );
+    }
+    assert!(messages(rule, "allow = [\"added\"]", note).is_empty());
+
+    for wrong in ["legcy windows", "", "back-compat"] {
+        let error = refused("comments/no-compat", &format!("allow = [\"{wrong}\"]"));
+        assert!(
+            error.contains("has no wording that this rule reports"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn an_allowed_phrase_can_start_or_end_with_punctuation() {
+    let rule = "comments/no-unfinished";
+    for (allow, comment) in [
+        ("TODO(", "# TODO(bob): x"),
+        ("TODO:", "# TODO:x"),
+        ("TODO #", "# TODO #12"),
+        ("-hack", "# non-hack"),
+        ("sys.XXX", "# the sys.XXX streams"),
+    ] {
+        let settings = format!("allow = [\"{allow}\"]");
+        assert_eq!(messages(rule, "", comment).len(), 1, "{comment}");
+        assert!(messages(rule, &settings, comment).is_empty(), "{allow}");
+        assert_eq!(messages(rule, &settings, "# a hack, XXX, TODO").len(), 3);
+    }
+}
+
+#[test]
+fn examples_still_pass_with_the_settings_of_a_project() {
+    let config = r#"
+[rules."exceptions/no-silent-fallback"]
+allow = ["KeyError", "OSError", "Exception"]
+[rules."comments/no-compat"]
+allow = ["legacy", "backwards compatibility"]
+[rules."comments/no-unfinished"]
+allow = ["TODO", "placeholder"]
+[rules."comments/no-change-notes"]
+allow = ["no longer", "changed"]
+[rules."structure/max-file-lines"]
+count = "code"
+max = 3
+"#;
+    let folder = project(&[("guardlint.toml", config)]);
+    let outcome = run(folder.path(), &["test"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(!outcome.out.contains("warning"), "{}", outcome.out);
+}
+
+#[test]
+fn only_lines_of_code_can_be_counted() {
+    let source = r#""""A module.
+
+With a long story.
+"""
+# A comment
+
+def f():
+    """Fine."""
+    x = """
+    text
+
+    """  # why
+
+    'another string that does nothing'
+    return (
+        # inside
+        f"""{x}
+
+        """
+    )
+"#;
+    let rule = "structure/max-file-lines";
+    assert_eq!(
+        messages(rule, "max = 9\ncount = \"code\"", source),
+        ["1 this file has 10 lines of code, and the limit is 9"]
+    );
+    assert!(messages(rule, "max = 10\ncount = \"code\"", source).is_empty());
+    for count in ["", "count = \"all\""] {
+        assert_eq!(
+            messages(rule, &format!("max = 9\n{count}"), source),
+            ["1 this file has 20 lines, and the limit is 9"]
+        );
+    }
+    let error = refused(rule, "count = \"lines\"");
+    assert!(error.contains("bad value for `count`"), "{error}");
+}
+
+#[test]
+fn a_fallback_is_silent_even_when_it_is_built_by_a_call() {
+    let source = r#"def f():
+    try:
+        return a()
+    except KeyError:
+        return dict()
+def g():
+    try:
+        x = a()
+    except KeyError:
+        x = Result(ok=False)
+def h():
+    try:
+        x = a()
+    except KeyError:
+        x = lambda: log()
+def logged():
+    try:
+        return a()
+    except KeyError:
+        log.warning("no a")
+        return dict()
+def passed_on():
+    try:
+        return a()
+    except KeyError as error:
+        return Result(error)
+"#;
+    assert_eq!(
+        built_in("exceptions", source),
+        [
+            "4 exceptions/no-silent-fallback",
+            "9 exceptions/no-silent-fallback",
+            "14 exceptions/no-silent-fallback"
+        ]
+    );
+}
+
+#[test]
+fn a_second_directive_is_not_a_reason() {
+    let source = r#"a = 1  # type: ignore  # noqa
+b = 1  # type: ignore[x]  # noqa: F401
+c = 1  # noqa: E501 # pragma: no cover
+d = 1  # noqa: ALL
+e = 1  # pyright: reportAny=false
+f = 1  # mypy: disable-error-code="x"
+g = 1  # type: ignore[x]  # noqa: F401  # the stub is out of date
+h = 1  # pragma: no cover
+i = 1  # type: ignore  # yapf: disable
+j = 1  # noqa  # noinspection PyUnresolvedReferences
+"#;
+    let rule = "typing/no-unexplained-ignore";
+    let expected = [1, 2, 3, 4, 5, 6, 9, 10].map(|line| format!("{line} {rule}"));
+    assert_eq!(built_in(rule, source), expected);
+
+    let bare = "getattr(1, 'a')  # guardlint: ignore[attributes/no-dynamic-access]  # noqa\n";
+    assert_eq!(built_in("attributes", bare), ["1 guardlint/bad-ignore"]);
+}
+
+#[test]
+fn every_phrase_in_every_docstring_is_found() {
+    let source = r#"def f(): """Placeholder."""
+class A: "TODO"
+def g():
+    """TODO: one.
+
+    TODO: two.
+    """
+def h():
+    ("Fine. "
+     "TODO")
+x = f(
+    "TODO")
+"#;
+    assert_eq!(
+        built_in("comments/no-unfinished", source),
+        ["1", "2", "4", "6", "10"].map(|line| format!("{line} comments/no-unfinished"))
+    );
+}
+
+#[test]
+fn classes_are_read_through_their_constructor() {
+    let source = r"class A:
+    def __new__(cls):
+        this = super().__new__(cls)
+        this.a = this.b = 1
+        return this
+    def __init_subclass__(cls):
+        cls.x = cls.y = 1
+    def load(self):
+        self.a = 2
+";
+    assert_eq!(
+        built_in("attributes/no-defined-outside-init", source),
+        Vec::<String>::new()
+    );
+    let config =
+        "select = [\"structure\"]\n[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("`A` has 2 attributes"), "{out}");
+}
+
+#[test]
+fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
+    let source = "from typing import Any\nx: Any = 1\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", ""), ("a.py", source)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", "extend-select = [\"typing/no-any\"]"),
+            ("a.py", source)
+        ]),
+        ["2 typing/no-any"]
+    );
+}
+
+#[test]
+fn the_reason_of_an_exception_is_not_a_comment_about_the_code() {
+    let source = r#"getattr(1, "a")  # guardlint: ignore[attributes/no-dynamic-access] legacy plugins need it
+getattr(1, "a")  # legacy  # guardlint: ignore[attributes/no-dynamic-access] set at run time
+def f():
+    """Say guardlint: ignore[a/b] in a comment. TODO: explain."""
+"#;
+    let config = "select = [\"comments\", \"attributes\"]";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["2 comments/no-compat", "4 comments/no-unfinished"]
+    );
+}

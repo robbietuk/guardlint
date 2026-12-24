@@ -1,0 +1,362 @@
+//! Where settings come from, and mistakes in them.
+
+use std::fs;
+
+use super::{BAN, project, run};
+
+#[test]
+fn a_rule_can_be_allowed_in_some_paths_and_have_its_own_message() {
+    let config = format!(
+        "{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"plugins\", \"*_loader.py\"]\nmessage = \"Ask first.\"\n"
+    );
+    let folder = project(&[
+        ("guardlint.toml", &config),
+        ("plugins/a.py", "getattr(1, 'a')"),
+        ("the_loader.py", "getattr(1, 'a')"),
+        ("b.py", "getattr(1, 'a')"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("1 problem in 3 files"),
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains("local/dynamic: Ask first."),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn mistakes_in_the_configuration_are_errors() {
+    for (config, expected) in [
+        (
+            "[[ban]]\nid='x'\nnames=['builtins.getatr']\nmessage=''",
+            "does not exist",
+        ),
+        (
+            "[[ban]]\nid='x'\nnames=['get attr']\nmessage=''",
+            "not a dotted Python name",
+        ),
+        ("[[ban]]\nid='x'\nnames=['json.loads']\nmesage=''", "mesage"),
+        (
+            "[[pattern]]\nid='x'\nmatch='def ('\nmessage=''",
+            "not valid Python",
+        ),
+        ("[[text]]\nid='x'\nregex='('\nmessage=''", "text rule `x`"),
+        ("[rules.\"local/none\"]\n", "does not exist"),
+        ("ignore = ['typo']", "not a rule or a plugin"),
+        ("selct = []", "selct"),
+    ] {
+        let folder = project(&[("guardlint.toml", config), ("a.py", "")]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{config}: {}", outcome.out);
+        assert!(outcome.err.contains(expected), "{config}: {}", outcome.err);
+    }
+}
+
+#[test]
+fn examples_are_tests() {
+    let config = |bad: &str, good: &str| format!("{BAN}bad = [{bad}]\ngood = [{good}]\n");
+    let folder = project(&[("guardlint.toml", &config("'getattr(1, \"a\")'", "'x.a'"))]);
+    let outcome = run(folder.path(), &["test", "--select", "local"]);
+    assert_eq!(
+        (outcome.code, outcome.out.as_str()),
+        (0, "2 examples checked, 0 failed\n")
+    );
+
+    let folder = project(&[(
+        "guardlint.toml",
+        &config("'x.a'", "'getattr(1, \"a\")', 'def ('"),
+    )]);
+    let outcome = run(folder.path(), &["test", "--select", "local"]);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.out.contains("was not flagged"), "{}", outcome.out);
+    assert!(
+        outcome.out.contains("was flagged on line 1"),
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains("could not be parsed"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn settings_can_live_in_pyproject_and_are_found_from_a_subfolder() {
+    let config = BAN
+        .replace("select", "[tool.guardlint]\nselect")
+        .replace("[[ban]]", "[[tool.guardlint.ban]]");
+    let folder = project(&[("pyproject.toml", &config), ("src/a.py", "getattr(1, 'a')")]);
+    let outcome = run(&folder.path().join("src"), &["check", "a.py"]);
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.out.starts_with("src/a.py:1:1: local/dynamic"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_ban_on_a_bare_builtin_says_what_to_write() {
+    let config = BAN.replace("builtins.getattr", "getattr");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("`builtins.getattr`"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_broken_pyproject_above_the_project_is_an_error_only_when_it_is_about_guardlint() {
+    for (above, code) in [("[project\n", 1), ("[tool.guardlint\n", 2)] {
+        let folder = project(&[
+            ("pyproject.toml", above),
+            ("a/pyproject.toml", "[project]\nname = \"a\"\n"),
+            ("a/a.py", "getattr(1, 'x')\n"),
+        ]);
+        let outcome = run(&folder.path().join("a"), &["check"]);
+        assert_eq!(outcome.code, code, "{}{}", outcome.out, outcome.err);
+    }
+}
+
+#[test]
+fn a_configuration_given_through_a_parent_folder_works_the_same() {
+    let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"pkg/old.py\"]\n");
+    let folder = project(&[
+        ("guardlint.toml", &config),
+        ("pkg/old.py", "getattr(1, 'x')\n"),
+        ("pkg/deep/recorded.py", "getattr(1, 'x')\n"),
+    ]);
+    assert_eq!(run(folder.path(), &["baseline", "--allow-more"]).code, 0);
+    let inside = folder.path().join("pkg/deep");
+    let outcome = run(
+        &inside,
+        &["check", "--config", "../../guardlint.toml", ".."],
+    );
+    assert_eq!(
+        outcome.out, "0 problems in 2 files, and 1 recorded earlier\n",
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_star_in_a_path_stays_in_one_folder() {
+    let files = [
+        ("pkg/a.py", "getattr(1, 'x')\n"),
+        ("pkg/deep/b.py", "getattr(1, 'x')\n"),
+    ];
+    for (exclude, count) in [
+        ("pkg/*.py", 1),
+        ("pkg/**/*.py", 0),
+        ("*/*.py", 1),
+        ("**/b.py", 1),
+        ("p*", 0),
+    ] {
+        let folder = project(&files);
+        fs::write(
+            folder.path().join("guardlint.toml"),
+            format!("exclude = [\"{exclude}\"]"),
+        )
+        .unwrap();
+        let outcome = run(folder.path(), &["check", "pkg/a.py", "pkg/deep/b.py"]);
+        assert_eq!(
+            outcome.out.matches("no-dynamic-access: `").count(),
+            count,
+            "{exclude}"
+        );
+    }
+}
+
+#[test]
+fn a_subproject_without_settings_uses_the_ones_above_it() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("packages/a/pyproject.toml", "[project]\nname = \"a\"\n"),
+        ("packages/a/a.py", "getattr(1, 'x')\n"),
+        (
+            "packages/b/pyproject.toml",
+            "[tool.guardlint]\nselect = [\"comments\"]\n",
+        ),
+        ("packages/b/b.py", "getattr(1, 'x')\n"),
+    ]);
+    let inside = run(&folder.path().join("packages/a"), &["check"]);
+    assert_eq!(inside.code, 1, "{}{}", inside.out, inside.err);
+    assert!(
+        inside.out.contains("packages/a/a.py:1:1:"),
+        "{}",
+        inside.out
+    );
+    let own = run(&folder.path().join("packages/b"), &["check"]);
+    assert_eq!(own.code, 0, "{}{}", own.out, own.err);
+}
+
+#[test]
+fn a_project_is_checked_with_its_own_settings_from_outside() {
+    let folder = project(&[
+        ("one/guardlint.toml", BAN),
+        ("one/src/a.py", "getattr(1, 'a')\nhasattr(1, 'a')\n"),
+        ("two/guardlint.toml", BAN),
+        ("two/a.py", "x = 1\n"),
+        ("loose.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "one/src"]);
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.out.starts_with("src/a.py:1:1: local/dynamic")
+            && outcome.out.ends_with("1 problem in 1 file\n"),
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.err.contains("guardlint.toml"), "{}", outcome.err);
+    // Another project's settings do not hide it either.
+    let outcome = run(&folder.path().join("two"), &["check", "../one"]);
+    assert!(outcome.out.contains("local/dynamic"), "{}", outcome.out);
+    // One run has one set of rules, and a file must not be judged by what it is checked with.
+    for other in ["two", "loose.py"] {
+        let outcome = run(folder.path(), &["check", "one", other]);
+        assert_eq!(outcome.code, 2);
+        assert!(
+            outcome.err.contains("--config") && outcome.err.contains(other),
+            "{}",
+            outcome.err
+        );
+    }
+}
+
+#[test]
+fn settings_that_a_run_passes_over_are_named() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("inner/pyproject.toml", "[tool.guardlint]\nselect = []\n"),
+        ("inner/a.py", "getattr(1, 'a')\n"),
+        ("b.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "inner/a.py"]);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.err.contains("not used"), "{}", outcome.err);
+    // A path that does not exist is not one without settings.
+    let outcome = run(folder.path(), &["check", "inner/a.py", "typo.py"]);
+    assert!(outcome.err.contains("no such file"), "{}", outcome.err);
+    // The settings of the current folder are the ones passed over here.
+    let outcome = run(&folder.path().join("inner"), &["check", ".."]);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.err.contains("not used"), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["check", "b.py"]).err, "");
+}
+
+#[test]
+fn path_patterns_that_match_nothing_are_named() {
+    let config = format!(
+        r#"exclude = ["odl", "old/*.py", "present"]
+{BAN}
+[rules."local/dynamic"]
+allow-in = ["a.py", "**/laoder.py"]
+[rules."attributes/no-dynamic-access"]
+allow-in = ["off/**"]
+"#
+    );
+    let folder = project(&[
+        ("guardlint.toml", &config),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("old/a.py", "x = 1\n"),
+        ("present/notes.txt", ""),
+    ]);
+    for arguments in [&["check"][..], &["check", "."], &["baseline"]] {
+        let err = run(folder.path(), arguments).err;
+        assert!(
+            err.contains("`odl`") && err.contains("`**/laoder.py`"),
+            "{err}"
+        );
+        assert_eq!(err.lines().count(), 2, "{err}");
+    }
+    // Part of the project says nothing about the rest.
+    assert_eq!(run(folder.path(), &["check", "a.py"]).err, "");
+    // `include` leaves files out, but pre-commit can still name them.
+    let config = r#"
+include = ["src"]
+exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log", ".github/scripts/*.py"]
+[rules."attributes/no-dynamic-access"]
+allow-in = ["tests/*_loader.py"]
+"#;
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("src/a.py", ""),
+        ("tests/gen_a.py", ""),
+        ("tests/a_loader.py", ""),
+        (".gitignore", "node_modules\n*.log\n"),
+        (".github/scripts/a.py", ""),
+        ("web/node_modules/a.py", ""),
+        ("web/.venv/a.py", ""),
+        ("web/a.log", ""),
+    ]);
+    assert_eq!(run(folder.path(), &["check"]).err, "");
+}
+
+#[test]
+fn settings_that_switch_every_rule_off_are_an_error() {
+    let ban = BAN.replace("select = []", "ignore = [\"all\"]");
+    for config in ["select = []\n", "ignore = [\"all\"]\n", &ban] {
+        let folder = project(&[("guardlint.toml", config), ("a.py", "getattr(1, 'a')\n")]);
+        for command in ["check", "baseline", "exceptions"] {
+            let outcome = run(folder.path(), &[command]);
+            assert_eq!(outcome.code, 2, "{command} {config}");
+            assert!(
+                outcome.err.contains("no rule is running"),
+                "{}",
+                outcome.err
+            );
+        }
+        assert_eq!(run(folder.path(), &["rules"]).code, 0);
+        let chosen = run(folder.path(), &["check", "--select", "attributes"]);
+        assert_eq!(chosen.code, 1, "{}", chosen.err);
+    }
+}
+
+#[test]
+fn two_places_with_settings_in_one_folder_are_an_error() {
+    let pyproject = "[tool.guardlint]\nselect = [\"attributes\"]\n";
+    let folder = project(&[
+        ("pyproject.toml", pyproject),
+        ("guardlint.toml", ""),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("sub/b.py", "getattr(1, 'a')\n"),
+    ]);
+    for arguments in [
+        &["check"][..],
+        &["check", "sub"],
+        &["check", "sub/b.py"],
+        &["rules"],
+    ] {
+        let outcome = run(folder.path(), arguments);
+        assert_eq!(outcome.code, 2, "{arguments:?}");
+        assert!(
+            outcome.err.contains("both have settings"),
+            "{}",
+            outcome.err
+        );
+    }
+    // Naming one is a choice.
+    let named = run(folder.path(), &["check", "--config", "guardlint.toml"]);
+    assert_eq!(named.code, 1, "{}", named.err);
+    // Other tools' settings are fine, and so are those of a folder further up.
+    fs::write(folder.path().join("pyproject.toml"), "[tool.ruff]\n").unwrap();
+    assert_eq!(run(folder.path(), &["check"]).code, 1);
+    fs::write(folder.path().join("pyproject.toml"), pyproject).unwrap();
+    fs::remove_file(folder.path().join("guardlint.toml")).unwrap();
+    fs::write(folder.path().join("sub/guardlint.toml"), "").unwrap();
+    assert_eq!(run(&folder.path().join("sub"), &["check"]).code, 1);
+    // From above, a folder's own settings are not used, whether there is one file or two.
+    fs::write(folder.path().join("guardlint.toml"), "").unwrap();
+    fs::write(folder.path().join("pyproject.toml"), "").unwrap();
+    fs::write(folder.path().join("sub/pyproject.toml"), pyproject).unwrap();
+    let outcome = run(folder.path(), &["check", "sub"]);
+    assert!(outcome.err.contains("are not used"), "{}", outcome.err);
+}
