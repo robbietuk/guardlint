@@ -1134,8 +1134,10 @@ impl<'a, 'db> Walk<'a, 'db> {
             Expr::Attribute(_) => by_import(&names.all_symbols),
             _ => return,
         };
+        let modules = self.modules_by_text(expr);
         for (ids, resolution) in [
             (found, Resolution::Definition),
+            (modules, Resolution::Definition),
             (by_import(&missing), Resolution::ImportName),
         ] {
             for id in ids {
@@ -1144,6 +1146,27 @@ impl<'a, 'db> Walk<'a, 'db> {
                 }
             }
         }
+    }
+
+    /// Banned modules that are reached through their package, going by imports. Those that an
+    /// import names were reported there.
+    fn modules_by_text(&self, expr: &Expr) -> Vec<usize> {
+        let names = &self.checker.names;
+        let Some(dotted) = Dotted::read(expr) else {
+            return Vec::new();
+        };
+        let modules = names.modules.iter().copied();
+        modules
+            .filter(|&id| {
+                let banned = &names.all[id];
+                let mut reached = self
+                    .imported_names(&dotted)
+                    .filter(|(name, _)| name == banned)
+                    .peekable();
+                reached.peek().is_some()
+                    && reached.all(|(_, import)| !covers_module(banned, &import.asks_for))
+            })
+            .collect()
     }
 
     /// Visits an expression where a string would be a type.
@@ -1303,6 +1326,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         !text.is_ascii()
             || words(text).any(|word| {
                 names.symbols.contains_key(word)
+                    || names.submodules.contains_key(word)
                     || self.aliases.contains_key(word)
                     || (!names.by_import.is_empty() && self.imports.contains_key(word))
                     || (has_star && names.by_import.keys().any(|name| last_part(name) == word))

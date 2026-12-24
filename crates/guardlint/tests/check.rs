@@ -3212,6 +3212,68 @@ def h(x: "Other"): ...
 }
 
 #[test]
+fn quotes_do_not_hide_a_banned_module_reached_through_its_package() {
+    let source = r#"import collections
+def a(x: collections.abc.Iterable): ...  # bad
+def b(x: "collections.abc.Iterable"): ...  # bad
+def c(x: "list[collections.abc.Iterable]"): ...  # bad
+def d(x: r"collections.abc.Iterable"): ...  # bad
+def e(x: "collections.OrderedDict"): ...
+text = "collections.abc.Iterable"
+"#;
+    check_marks_among("collections.abc", &[], source);
+    // The import is reported, so what it brings is not reported again.
+    let source = r#"import collections.abc  # bad
+def b(x: "collections.abc.Iterable"): ...
+def d(x: r"collections.abc.Iterable"): ...
+"#;
+    check_marks_among("collections.abc", &[], source);
+    let source = r#"from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import app
+def b(x: "app.internal.Thing"): ...  # bad
+def d(x: r"app.internal.Thing"): ...  # bad
+def e(x: "app.Thing"): ...
+"#;
+    let files = [
+        (
+            "app/__init__.py",
+            "from app import internal\nclass Thing: ...\n",
+        ),
+        ("app/internal.py", "class Thing: ...\n"),
+    ];
+    check_marks_among("app.internal", &files, source);
+    let source =
+        "from os import *\ndef f(x: 'path.X'): ...  # bad\ndef g(x: r'path.X'): ...  # bad\n";
+    check_marks_among("os.path", &[], source);
+}
+
+#[test]
+fn a_python_rule_that_gives_a_line_in_a_docstring_can_be_excepted_after_it() {
+    let config =
+        "select = [\"python\"]\nexclude = [\"lint.py\"]\n[python-plugins]\npaths = [\"lint.py\"]\n";
+    let plugin = r#"
+from guardlint import file_rule
+@file_rule(help="Do not.")
+def lines(file):
+    "Doc."
+    for number, line in enumerate(file.source.splitlines(), 1):
+        if "BAD" in line:
+            yield number, "bad"
+"#;
+    let source = "def f():\n    \"\"\"Load BAD\n    BAD\n    \"\"\"  \
+                  # guardlint: ignore[python/lines] quoted from the manual\nBAD = 1\n";
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", config),
+            ("lint.py", plugin),
+            ("a.py", source)
+        ]),
+        ["5 python/lines"]
+    );
+}
+
+#[test]
 fn a_project_is_checked_with_its_own_settings_from_outside() {
     let folder = project(&[
         ("one/guardlint.toml", BAN),

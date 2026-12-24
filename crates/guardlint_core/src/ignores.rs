@@ -79,8 +79,13 @@ impl Run {
     /// the first or last line can be told apart, since each has its own place for one.
     fn has_no_other_place(&self, found: &Span) -> bool {
         let start = (found.line, found.column);
+        // A rule in Python can give a line without saying what on it.
+        let is_line = found.column == 1 && start == (found.end_line, found.end_column);
         (self.first < found.line && found.line < self.last)
             || self.strings.iter().any(|string| {
+                if is_line {
+                    return (string.line..=string.end_line).contains(&found.line);
+                }
                 (string.line, string.column) <= start
                     && start < (string.end_line, string.end_column)
             })
