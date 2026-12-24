@@ -57,6 +57,10 @@ good = ["class Fan:\n    def system(self) -> None: ...\nFan().system()"]
 Use the full name of what you ban: `builtins.print`, `requests.Session.get`. A name that does not
 exist is an error.
 
+When a method's name is common, such as `get`, `close` or `execute`, and the project has few type
+hints, the lint reports many calls that "may be" it. If most of them are not, add `unknown = "ignore"`
+to the ban. Then only certain uses are reported, so say in your summary that others can be missed.
+
 ### A pattern
 
 ```toml

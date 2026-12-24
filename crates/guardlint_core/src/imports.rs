@@ -216,7 +216,10 @@ mod tests {
         ];
         for source in cases {
             let found = words_in_imports(source);
-            assert!(found.is_none_or(|words| words.contains("target")), "{source}");
+            assert!(
+                found.is_none_or(|words| words.contains("target")),
+                "{source}"
+            );
         }
         let found = words_in_imports("from a import b\ntarget = 1\n").unwrap();
         assert_eq!(found, HashSet::from(["b"]));
@@ -255,7 +258,10 @@ mod tests {
         for source in cases {
             let parsed = ruff_python_parser::parse_unchecked_source(source, PySourceType::Python);
             assert!(parsed.errors().is_empty(), "{source}");
-            assert!(names_that_may_be_bound(parsed.syntax()).contains("target"), "{source}");
+            assert!(
+                names_that_may_be_bound(parsed.syntax()).contains("target"),
+                "{source}"
+            );
         }
         let parsed = ruff_python_parser::parse_unchecked_source("f(target)", PySourceType::Python);
         assert!(!names_that_may_be_bound(parsed.syntax()).contains("target"));

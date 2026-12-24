@@ -23,7 +23,7 @@ use crate::ignores::{self, Ignore, Run};
 use crate::imports::{ImportFinder, names_that_may_be_bound, words};
 use crate::place::Places;
 use crate::replaced::reads_from_star;
-use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
+use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
     Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
 };
@@ -152,6 +152,9 @@ struct Names {
     wanted_by: Vec<Vec<(usize, usize)>>,
     /// Names by their last part, for targets compared by definition.
     symbols: HashMap<String, Vec<usize>>,
+    /// Whether each one is in a class, going by its name: `sqlite3.Connection.commit` is, and
+    /// `json.dumps` is not.
+    in_classes: Vec<bool>,
     /// Every target compared by definition.
     all_symbols: Vec<usize>,
     modules: Vec<usize>,
@@ -185,9 +188,11 @@ impl Names {
     fn group_by_kind(&mut self, kinds: &[TargetKind]) {
         for (id, kind) in kinds.iter().enumerate() {
             let name = &self.all[id];
+            self.in_classes
+                .push(matches!(kind, TargetKind::Symbol { in_class: true, .. }));
             let last = name.rsplit('.').next().unwrap_or(name).to_string();
             match kind {
-                TargetKind::Symbol(_) => {
+                TargetKind::Symbol { .. } => {
                     self.symbols.entry(last).or_default().push(id);
                     self.all_symbols.push(id);
                 }
@@ -588,6 +593,7 @@ impl Checker {
             reads_from_star: RefCell::default(),
             bound: OnceCell::new(),
             call: None,
+            needs: None,
             in_type: false,
             in_string: false,
             unread: None,
@@ -600,8 +606,8 @@ impl Checker {
         }
         let mut found = Vec::new();
         for (rule, reporter) in reporters.into_iter().enumerate() {
-            for (range, message) in reporter.findings {
-                found.push((rule, file.span(range), message));
+            for reported in reporter.findings {
+                found.push((rule, file.span(reported.range), reported));
             }
             for (range, payload) in reporter.deferred {
                 result.deferred.push((rule, file.span(range), payload));
@@ -609,7 +615,7 @@ impl Checker {
         }
         if !found.is_empty() || !result.deferred.is_empty() {
             let mut places = Places::of(&file);
-            for (rule, span, message) in found {
+            for (rule, span, reported) in found {
                 let place = if span.is_whole_file() {
                     "the whole file".to_string()
                 } else {
@@ -618,7 +624,8 @@ impl Checker {
                 result.found.push(Found {
                     rule,
                     span,
-                    message,
+                    message: reported.message,
+                    certain: reported.certain,
                     place,
                 });
             }
@@ -673,6 +680,7 @@ impl Checker {
                     rule,
                     span,
                     message: decision.message,
+                    certain: decision.certain,
                     place,
                 });
             }
@@ -700,6 +708,7 @@ impl Checker {
                     span: found.span,
                     rule: entry.id.clone(),
                     message: found.message,
+                    certain: found.certain,
                     help: entry.help().to_string(),
                     place: found.place,
                 });
@@ -717,6 +726,7 @@ impl Checker {
                     span: ignore.span,
                     rule: rule.to_string(),
                     message,
+                    certain: true,
                     help: help.to_string(),
                     place: String::new(),
                 });
@@ -749,6 +759,7 @@ struct Found {
     rule: usize,
     span: Span,
     message: String,
+    certain: bool,
     /// See [`Finding::place`].
     place: String,
 }
@@ -779,6 +790,7 @@ impl FileResult {
             },
             rule: rule.to_string(),
             message,
+            certain: true,
             help: String::new(),
             place: String::new(),
         });
@@ -825,6 +837,9 @@ struct Walk<'a, 'db> {
     bound: OnceCell<HashSet<&'a str>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
+    /// An expression that is awaited or the like, and the method that what it gives needs for that: one of
+    /// [`crate::semantic::WAITED_FOR`].
+    needs: Option<(TextRange, &'static str)>,
     /// Whether a string here is a type in quotes, going by the syntax alone.
     in_type: bool,
     /// Whether this is the code inside such a string.
@@ -1020,7 +1035,7 @@ impl<'a, 'db> Walk<'a, 'db> {
     ) {
         for &(rule, index) in &self.checker.names.wanted_by[id] {
             let target: &Target = &self.checker.rules[rule].rule.targets()[index];
-            if !self.active[rule] || (resolution == Resolution::Unknown && !target.report_unknown) {
+            if !self.active[rule] {
                 continue;
             }
             let found = Use {
@@ -1028,11 +1043,53 @@ impl<'a, 'db> Walk<'a, 'db> {
                 range,
                 resolution,
                 call,
+                candidates: &[],
             };
             self.checker.rules[rule]
                 .rule
                 .on_use(self.file, &found, &mut self.reporters[rule]);
         }
+    }
+
+    /// Sends an attribute of an object with no known type, which may be any of the targets `ids`.
+    fn send_unknown(&mut self, ids: &[usize], range: TextRange, call: Option<&'a ExprCall>) {
+        let mut wanted: BTreeMap<usize, Vec<&Target>> = BTreeMap::new();
+        for &id in ids {
+            for &(rule, index) in &self.checker.names.wanted_by[id] {
+                let target: &Target = &self.checker.rules[rule].rule.targets()[index];
+                let is_sent = self.active[rule]
+                    && match target.unknown {
+                        UnknownObject::Ignore => false,
+                        UnknownObject::Likely => self.is_likely(id, call),
+                        UnknownObject::Report => true,
+                    };
+                if is_sent {
+                    wanted.entry(rule).or_default().push(target);
+                }
+            }
+        }
+        for (rule, candidates) in wanted {
+            for target in &candidates {
+                let found = Use {
+                    target,
+                    range,
+                    resolution: Resolution::Unknown,
+                    call,
+                    candidates: &candidates,
+                };
+                self.checker.rules[rule]
+                    .rule
+                    .on_use(self.file, &found, &mut self.reporters[rule]);
+            }
+        }
+    }
+
+    /// See [`UnknownObject::Likely`].
+    fn is_likely(&self, id: usize, call: Option<&ExprCall>) -> bool {
+        self.checker.names.in_classes[id]
+            && !self.needs.is_some_and(|(range, method)| {
+                call.is_some_and(|call| call.range() == range) && self.resolver.lacks(id, method)
+            })
     }
 
     fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
@@ -1362,6 +1419,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             reads_from_star: RefCell::default(),
             bound: OnceCell::new(),
             call: None,
+            needs: None,
             in_type: true,
             in_string: true,
             unread,
@@ -1408,18 +1466,16 @@ impl<'a, 'db> Walk<'a, 'db> {
         } else {
             None
         };
-        for &id in candidates {
+        let (imported, unknown): (Vec<usize>, Vec<usize>) = candidates.iter().partition(|&&id| {
             let name = &self.checker.names.all[id];
-            let resolution = if dotted
+            dotted
                 .as_ref()
                 .is_some_and(|dotted| self.is_imported(dotted, name))
-            {
-                Resolution::ImportName
-            } else {
-                Resolution::Unknown
-            };
-            self.send(id, expr.range(), resolution, call);
+        });
+        for id in imported {
+            self.send(id, expr.range(), Resolution::ImportName, call);
         }
+        self.send_unknown(&unknown, expr.range(), call);
     }
 
     /// Looks for banned modules that are reached through their package, as in `os.path.join`.
@@ -1660,6 +1716,18 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                 self.visit_annotation(&assign.annotation);
                 self.visit_expr(&assign.target);
             }
+            Stmt::With(with) if with.is_async => {
+                for item in &with.items {
+                    self.needs = Some((item.context_expr.range(), "__aenter__"));
+                    self.visit_with_item(item);
+                }
+                self.visit_body(&with.body);
+            }
+            Stmt::For(inner) if inner.is_async => {
+                // What it goes through is visited first.
+                self.needs = Some((inner.iter.range(), "__aiter__"));
+                walk_stmt(self, stmt);
+            }
             // Text on its own, such as a docstring, is never a type.
             Stmt::Expr(text) if text.value.is_string_literal_expr() => self.run_rules(&text.value),
             _ => walk_stmt(self, stmt),
@@ -1691,8 +1759,10 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             }
         }
         self.run_rules(expr);
-        if let Expr::Call(call) = expr {
-            self.call = Some(call);
+        match expr {
+            Expr::Call(call) => self.call = Some(call),
+            Expr::Await(awaited) => self.needs = Some((awaited.value.range(), "__await__")),
+            _ => {}
         }
         self.walk_inside(expr);
     }

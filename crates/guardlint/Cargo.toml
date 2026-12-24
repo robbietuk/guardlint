@@ -14,6 +14,7 @@ clap.workspace = true
 guardlint_core.workspace = true
 guardlint_plugins.workspace = true
 mimalloc.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

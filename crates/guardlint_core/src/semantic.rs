@@ -175,11 +175,19 @@ pub(crate) fn find_environment(
     Ok((environment, found))
 }
 
+/// What Python calls on the result of a call for `await`, `async with` and `async for`.
+pub(crate) const WAITED_FOR: [&str; 3] = ["__await__", "__aenter__", "__aiter__"];
+
 /// What a target name turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetKind {
-    /// Compare definitions. Holds the statement in the probe file that names the target.
-    Symbol(usize),
+    /// Compare definitions.
+    Symbol {
+        /// The statement in the probe file that names the target.
+        statement: usize,
+        /// Whether it is an attribute of something in a module, rather than of the module.
+        in_class: bool,
+    },
     /// Compare import statements.
     Module,
     /// The package is not installed, so compare import names.
@@ -191,6 +199,8 @@ pub(crate) struct Project {
     /// Never dropped: guardlint opens one project and ends, and the system frees it all at once.
     db: ManuallyDrop<Database>,
     probe: SystemPathBuf,
+    /// A file with a function for each target, which calls it and asks for each of [`WAITED_FOR`].
+    calls: SystemPathBuf,
     pub kinds: Vec<TargetKind>,
     /// Targets in the standard library that a file of the project hides, as in a project with its
     /// own `operator.py`. They are compared by import name.
@@ -238,7 +248,9 @@ impl Project {
             .map_err(|error| anyhow::anyhow!("{error}"))?;
 
         let folder = tempfile::tempdir().context("could not create a temporary folder")?;
-        let probe = utf8(&folder.path().canonicalize()?)?.join("guardlint_probe.py");
+        let inside = utf8(&folder.path().canonicalize()?)?;
+        let probe = inside.join("guardlint_probe.py");
+        let calls = inside.join("guardlint_calls.py");
         let db = Database {
             storage: salsa::Storage::new(None),
             files: Arc::new(Files::default()),
@@ -259,6 +271,7 @@ impl Project {
         let mut project = Self {
             db: ManuallyDrop::new(db),
             probe,
+            calls,
             kinds: Vec::new(),
             hidden: Vec::new(),
             only_folders: Vec::new(),
@@ -274,6 +287,8 @@ impl Project {
         std::fs::write(empty.as_std_path(), "")?;
         let model = self.db.model(&empty)?;
         let mut source = String::new();
+        // In functions, because nothing runs after a call to something like `sys.exit`.
+        let mut calls = String::new();
         let mut statements = 0;
         // Names without a module. Python finds builtins that way, but a target needs a module.
         let mut bare: Vec<(&str, usize)> = Vec::new();
@@ -296,6 +311,15 @@ impl Project {
                 bare.push((*name, statements));
                 statements += 1;
             }
+            calls += "def _():\n    ";
+            if module_parts == 0 {
+                calls += "pass\n";
+            } else {
+                calls += &format!("import {}\n", parts[..module_parts].join("."));
+                for method in WAITED_FOR {
+                    calls += &format!("    {name}(...).{method}\n");
+                }
+            }
             kinds.push(if module_parts == 0 {
                 TargetKind::ImportName
             } else if module_parts == parts.len() {
@@ -303,10 +327,14 @@ impl Project {
             } else {
                 source += &format!("import {}\n{name}\n", parts[..module_parts].join("."));
                 statements += 2;
-                TargetKind::Symbol(statements - 1)
+                TargetKind::Symbol {
+                    statement: statements - 1,
+                    in_class: parts.len() > module_parts + 1,
+                }
             });
         }
         std::fs::write(self.probe.as_std_path(), source)?;
+        std::fs::write(self.calls.as_std_path(), calls)?;
         self.kinds = kinds;
 
         let probe = self.db.model(&self.probe)?;
@@ -327,7 +355,7 @@ impl Project {
             .zip(self.kinds.iter().zip(&resolver.targets))
             .enumerate()
         {
-            if matches!(kind, TargetKind::Symbol(_)) && definitions.is_empty() {
+            if matches!(kind, TargetKind::Symbol { .. }) && definitions.is_empty() {
                 if self.db.hides_standard_library(&model, name) {
                     hidden.push(index);
                     continue;
@@ -358,6 +386,7 @@ impl Project {
         Self {
             db: self.db.clone(),
             probe: self.probe.clone(),
+            calls: self.calls.clone(),
             kinds: self.kinds.clone(),
             hidden: self.hidden.clone(),
             only_folders: self.only_folders.clone(),
@@ -373,7 +402,7 @@ impl Project {
             .kinds
             .iter()
             .map(|kind| match kind {
-                TargetKind::Symbol(index) => body[*index]
+                TargetKind::Symbol { statement, .. } => body[*statement]
                     .as_expr_stmt()
                     .map_or_else(Vec::new, |stmt| definitions(&model, &stmt.value)),
                 _ => Vec::new(),
@@ -387,11 +416,13 @@ impl Project {
         Ok(Resolver {
             db: &self.db,
             probe: model,
+            calls: self.db.model(&self.calls)?,
             targets,
             homes,
             sources: RefCell::default(),
             imported: RefCell::default(),
             builtins: RefCell::default(),
+            lacks: RefCell::default(),
             ancestors: RefCell::default(),
         })
     }
@@ -455,6 +486,7 @@ impl Database {
 pub(crate) struct Resolver<'db> {
     db: &'db Database,
     probe: SemanticModel<'db>,
+    calls: SemanticModel<'db>,
     targets: Vec<Vec<ResolvedDefinition<'db>>>,
     /// The files that define the targets. `None` when one of them has no definition of its own.
     homes: Option<HashSet<ProgramFile<'db>>>,
@@ -464,6 +496,8 @@ pub(crate) struct Resolver<'db> {
     imported: RefCell<HashMap<ProgramFile<'db>, Option<HashSet<String>>>>,
     /// What each builtin is, once it was asked for.
     builtins: RefCell<HashMap<Name, Rc<[ResolvedDefinition<'db>]>>>,
+    /// The answers of [`Self::lacks`] so far.
+    lacks: RefCell<HashMap<(usize, &'static str), bool>>,
     /// The classes that each class looks in, once they are worked out.
     ancestors: RefCell<HashMap<Definition<'db>, Rc<[Ancestor<'db>]>>>,
 }
@@ -524,6 +558,31 @@ impl<'db> Resolver<'db> {
             lines: line_index(self.db, model.file()),
             model,
         })
+    }
+
+    /// Whether what a call to a target gives is known, and does not have `method`, which is one of
+    /// [`WAITED_FOR`].
+    pub(crate) fn lacks(&self, target: usize, method: &'static str) -> bool {
+        let find = || {
+            let module = parsed_module(self.db, self.calls.python_file()).load(self.db);
+            let function = module.syntax().body[target].as_function_def_stmt()?;
+            let asked = function.body.iter().find_map(|stmt| {
+                let attribute = stmt.as_expr_stmt()?.value.as_attribute_expr()?;
+                (attribute.attr.as_str() == method).then_some(attribute)
+            })?;
+            let given = asked.value.inferred_type(&self.calls)?;
+            let is_known = given != Type::Never && !may_be_dynamic(self.db, given);
+            // A base class that is not known may have it, and so may whatever an `object` is.
+            let is_missing = static_member_type_for_attribute(&self.calls, asked).is_none();
+            let environment = self.calls.program_environment();
+            let is_object = given.display(self.db, &environment).to_string() == "object";
+            Some(is_known && is_missing && !is_object)
+        };
+        *self
+            .lacks
+            .borrow_mut()
+            .entry((target, method))
+            .or_insert_with(|| find().unwrap_or(false))
     }
 
     pub(crate) fn name_is(
