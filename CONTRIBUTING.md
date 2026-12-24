@@ -36,6 +36,12 @@ They are in `Cargo.toml`, and a warning fails CI: Clippy's default and `pedantic
 `unsafe`, no `unwrap` outside tests, and no `pub` on something only its own crate uses. To
 except one place, write `#[expect(clippy::name, reason = "...")]`.
 
+## Third-party licences
+
+The compiled program contains other projects' code, so the package carries their licences in
+`THIRD-PARTY-LICENSES.txt`. After changing a dependency or the Rust version, run
+`python3 .github/third_party_licenses.py` and commit the result. CI fails if it is out of date.
+
 ## Versions
 
 The version is in `Cargo.toml`, and the Python package takes it from there. It has three parts,
@@ -53,4 +59,14 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
 To prepare a release, set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock`
 follows, and rename `## Unreleased` to the version and date, as in `## 0.2.1 (2026-01-31)`. After
 merging, tag that commit `v0.2.1`. CI fails if the tag, version and changelog disagree. Tagging
-does not publish anything yet: see [issue 16](https://github.com/robbietuk/guardlint/issues/16).
+does not publish anything yet: see [issue 66](https://github.com/robbietuk/guardlint/issues/66).
+
+### Trial release
+
+The *Trial release to TestPyPI* workflow, started by hand from `main` on the Actions page, uploads
+to [TestPyPI](https://test.pypi.org/project/guardlint/) and installs guardlint from there on Linux,
+macOS and Windows. It publishes the version in `Cargo.toml` with `.devN` added, such as
+`0.1.0.dev3`, where N is the number of the run. That comes before 0.1.0, and nothing in
+the repository changes. After a failed upload, start a new run instead of repeating the old one:
+TestPyPI does not accept the same file twice. TestPyPI trusts this workflow through a publisher
+set up there, and the `testpypi` environment in the repository settings limits it to `main`.
