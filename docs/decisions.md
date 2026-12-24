@@ -184,3 +184,29 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 26. Less noise from truer messages and settings, not from fewer matches
+
+**Why:** reviewing ten or so findings of each rule showed which ones are mostly noise (issue 25).
+Decision 7 says to report every match, so leaving some out by default would hide real ones: "no
+longer" mostly describes what happens at run time, but "this setting no longer has any effect" is a
+note about an edit, and no simple test tells them apart. So on six packages (855 files) the
+default settings still report the same 2,162 places. What changed is what they say, and what a
+project can leave out itself:
+
+| Rule | What changed | Findings before | After |
+| --- | --- | --- | --- |
+| `no-dynamic-access` | A name that is not written out gets its own message, and advice | 510 | 510, of which 155 with the new message |
+| `no-change-notes` | "no longer" and "previously" say *may* describe a change | 85 | 85, of which 69 say *may* |
+| `no-unfinished` | "hack", "not implemented", "placeholder" and "temporary" say *may* | 222 | 222, of which 55 say *may* |
+| `no-compat` | "legacy" says *may*. `allow` takes phrases | 42 | 42, or 32 with "legacy Windows" and "Windows legacy" allowed |
+| `no-silent-fallback` | `allow` takes errors | 267 | 267, or 135 with the four errors below allowed |
+| `max-file-lines` | `count = "code"` | 66 | 66, or 19 with it |
+
+The four errors are `KeyError`, `StopIteration`, `AttributeError` and `ImportError`. They are not
+allowed by default, because a hidden `AttributeError` or `ImportError` is often a real bug.
+`max-file-lines` counts every line by default because Pylint does (decision 15).
+
+An allowed error is compared by spelling and not followed through imports, so an alias is reported
+rather than missed. A class of your own that is also called `KeyError` would be allowed by mistake.
+**To change:** easy. Each default is one value, and can change on its own.

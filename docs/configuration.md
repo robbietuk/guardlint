@@ -56,6 +56,31 @@ message = "Use the attribute, or add a Protocol."       # replaces the rule's he
 
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
 
+### Allowing what is normal in your project
+
+Some built-in rules match things that are fine in one project and not in another. They report all
+of them until you say which are fine:
+
+```toml
+[rules."exceptions/no-silent-fallback"]
+allow = ["KeyError", "json.JSONDecodeError"]   # errors that may have a fallback
+
+[rules."comments/no-compat"]                   # also no-unfinished and no-change-notes
+allow = ["legacy Windows"]                     # wording that is fine in a comment
+
+[rules."structure/max-file-lines"]
+max = 800                                      # default: 1000
+count = "code"                                 # default: "all", as in Pylint
+```
+
+- **Errors** are compared by spelling, so write them as the code does: `KeyError` does not
+  allow `errors.KeyError`. An `except` with several errors needs all of them allowed.
+- **Wording** is matched in any case, and across the lines of a docstring. Only a match inside
+  the phrase is left out: here "legacy" anywhere else is still reported. A phrase that holds
+  nothing the rule reports is an error.
+- **`count = "code"`** leaves out blank lines, comments, and docstrings or other strings that stand
+  alone.
+
 ## Your own rules
 
 Each has an `id`, a `message` that says what to do instead, and `bad` and `good` snippets.

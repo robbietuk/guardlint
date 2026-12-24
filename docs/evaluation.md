@@ -75,6 +75,11 @@ means that a careful reviewer would want it changed or explained.
 These are mature libraries, not code that an agent just wrote, so the share that is useful on new
 code may be different. `no-change-notes` was narrowed because of this table.
 
+Since then, the messages no longer claim more than the rule knows, and a project can allow what is
+normal in it. On the same six packages, allowing four common errors, two phrases about old Windows
+consoles, and counting only code takes the findings from 2,162 to 1,973.
+[Decision 26](decisions.md) has the numbers for each rule.
+
 ## Known gaps
 
 - Names inside string annotations, such as `x: "Any"`, are not checked.

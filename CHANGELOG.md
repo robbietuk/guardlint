@@ -8,4 +8,6 @@ The first version, which will be 0.1.0.
 
 - The `check`, `baseline`, `exceptions`, `rules` and `test` commands.
 - 13 built-in rules. Three are off by default, because Ruff or Pyrefly has them.
+- `allow` for errors that may have a fallback and for wording in comments, and `count = "code"` for
+  the length of files.
 - Bans, patterns and text rules in configuration, and rules written in Python.

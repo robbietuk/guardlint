@@ -1,6 +1,7 @@
 //! Errors that are caught and then hidden.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
 use guardlint_core::ast::{ExceptHandler, ExceptHandlerExceptHandler, Expr, Stmt};
 use guardlint_core::{
@@ -16,10 +17,11 @@ impl Plugin for Exceptions {
         "exceptions"
     }
 
-    fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+    fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        let allow = config.option("no-silent-fallback", "allow")?;
         Ok(vec![
             Box::new(Swallowed::new()),
-            Box::new(SilentFallback::new()),
+            Box::new(SilentFallback::new(allow.unwrap_or_default())?),
         ])
     }
 }
@@ -88,16 +90,28 @@ impl Rule for Swallowed {
 
 struct SilentFallback {
     info: RuleInfo,
+    /// Errors that may have a fallback, spelled as in the code.
+    allow: Vec<String>,
 }
 
 impl SilentFallback {
-    fn new() -> Self {
-        Self {
+    fn new(allow: Vec<String>) -> Result<Self> {
+        for name in &allow {
+            if !name.split('.').all(is_identifier) {
+                bail!(
+                    "`allow` in [rules.\"exceptions/no-silent-fallback\"]: \"{name}\" is not the name of an error"
+                );
+            }
+        }
+        Ok(Self {
+            allow,
             info: describe(
                 "no-silent-fallback",
                 "Bans catching an error and carrying on with a made-up value.",
-                "Let the error propagate. If the fallback is right, record the error where someone \
-                 will see it, and say in the function's documentation when it is used.",
+                "Let the error propagate. For a missing value, use a call that takes a default, such \
+                 as `d.get(key)` or `next(items, None)`. If the fallback is right, record the \
+                 error where someone will see it, and say in the function's documentation when it \
+                 is used.",
                 &[
                     "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
                     "def f():\n    try:\n        return a()\n    except KeyError:\n        return",
@@ -115,6 +129,17 @@ impl SilentFallback {
                     "try:\n    a()\nexcept Exception:\n    pass",
                 ],
             ),
+        })
+    }
+
+    /// Whether this can only catch errors that are allowed.
+    fn allows(&self, caught: &Expr) -> bool {
+        match caught {
+            Expr::Tuple(errors) => {
+                !errors.is_empty() && errors.iter().all(|error| self.allows(error))
+            }
+            _ => UnqualifiedName::from_expr(caught)
+                .is_some_and(|name| self.allow.contains(&name.to_string())),
         }
     }
 }
@@ -131,7 +156,12 @@ impl Rule for SilentFallback {
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         for handler in handlers(stmt) {
             // Doing nothing at all is the other rule.
-            if does_nothing(&handler.body) {
+            if does_nothing(&handler.body)
+                || handler
+                    .type_
+                    .as_deref()
+                    .is_some_and(|kind| self.allows(kind))
+            {
                 continue;
             }
             let mut reader = Reaction {
@@ -186,6 +216,12 @@ impl<'a> Visitor<'a> for Reaction<'_> {
         };
         walk_expr(self, expr);
     }
+}
+
+fn is_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(char::is_numeric)
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.

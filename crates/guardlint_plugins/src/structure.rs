@@ -6,10 +6,13 @@ use anyhow::Result;
 use guardlint_core::ast::helpers::{map_callable, map_subscript};
 use guardlint_core::ast::{Stmt, StmtClassDef};
 use guardlint_core::{
-    FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo, TextRange, TextSize,
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
+    TokenKind,
 };
+use serde::Deserialize;
 
 use crate::attributes::methods;
+use crate::comments::standalone_strings;
 use crate::{describe, last_name};
 
 pub(crate) struct Structure;
@@ -22,32 +25,92 @@ impl Plugin for Structure {
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         // Pylint's limits, so that moving over changes nothing.
         let lines = config.option("max-file-lines", "max")?.unwrap_or(1000);
+        let count = config.option("max-file-lines", "count")?;
         let attributes = config
             .option("max-instance-attributes", "max")?
             .unwrap_or(7);
         Ok(vec![
-            Box::new(MaxFileLines::new(lines)),
+            Box::new(MaxFileLines::new(lines, count.unwrap_or_default())),
             Box::new(MaxInstanceAttributes::new(attributes)),
         ])
     }
 }
 
+/// Which lines [`MaxFileLines`] counts.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Count {
+    /// Every line, as Pylint does.
+    #[default]
+    All,
+    /// Not blank lines, comments and docstrings.
+    Code,
+}
+
 struct MaxFileLines {
     info: RuleInfo,
     max: usize,
+    count: Count,
 }
 
 impl MaxFileLines {
-    fn new(max: usize) -> Self {
+    fn new(max: usize, count: Count) -> Self {
+        let lines = count.unit();
         let info = describe(
             "max-file-lines",
-            &format!("Bans files longer than {max} lines."),
+            &format!("Bans files longer than {max} {lines}."),
             "Split the file by responsibility into modules with names that say what they hold.",
             &[&"x = 1\n".repeat(max + 1)],
             &["x = 1", &"x = 1\n".repeat(max)],
         );
-        Self { info, max }
+        Self { info, max, count }
     }
+}
+
+impl Count {
+    fn unit(self) -> &'static str {
+        match self {
+            Self::All => "lines",
+            Self::Code => "lines of code",
+        }
+    }
+
+    fn lines(self, file: &FileContext) -> usize {
+        match self {
+            Self::All => file.line_count(),
+            Self::Code => lines_of_code(file),
+        }
+    }
+}
+
+/// Lines that hold more than a comment or a string that stands alone.
+fn lines_of_code(file: &FileContext) -> usize {
+    let strings = standalone_strings(file);
+    let mut strings = strings.iter().peekable();
+    let (mut count, mut last) = (0, 0);
+    for token in file.tokens() {
+        while strings
+            .next_if(|string| string.end() <= token.start())
+            .is_some()
+        {}
+        let is_code = !matches!(
+            token.kind(),
+            TokenKind::Comment
+                | TokenKind::Newline
+                | TokenKind::NonLogicalNewline
+                | TokenKind::Indent
+                | TokenKind::Dedent
+                | TokenKind::EndOfFile
+        ) && !strings
+            .peek()
+            .is_some_and(|string| string.contains_range(token.range()));
+        if is_code {
+            let span = file.span(token.range());
+            count += (span.line.max(last + 1)..=span.end_line).count();
+            last = last.max(span.end_line);
+        }
+    }
+    count
 }
 
 impl Rule for MaxFileLines {
@@ -56,11 +119,15 @@ impl Rule for MaxFileLines {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        let count = file.line_count();
+        let count = self.count.lines(file);
         if count > self.max {
             report.report(
                 TextRange::empty(TextSize::default()),
-                format!("this file has {count} lines, and the limit is {}", self.max),
+                format!(
+                    "this file has {count} {}, and the limit is {}",
+                    self.count.unit(),
+                    self.max
+                ),
             );
         }
     }

@@ -439,6 +439,202 @@ fn a_rule_can_have_options() {
     );
 }
 
+/// `line message` for each finding of one built-in rule, with settings for that rule.
+fn messages(rule: &str, settings: &str, source: &str) -> Vec<String> {
+    let config = format!("select = [\"{rule}\"]\n[rules.\"{rule}\"]\n{settings}\n");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let (line, rest) = line.strip_prefix("a.py:")?.split_once(':')?;
+            let message = rest.split_once(&format!("{rule}: "))?.1;
+            Some(format!("{line} {message}"))
+        })
+        .collect()
+}
+
+/// What guardlint says when the settings of a rule are wrong.
+fn refused(rule: &str, settings: &str) -> String {
+    let config = format!("[rules.\"{rule}\"]\n{settings}\n");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    outcome.err
+}
+
+#[test]
+fn a_dynamic_access_says_whether_the_name_is_written_out() {
+    let source = r#"import inspect
+from operator import attrgetter, methodcaller
+getattr(x, "a")
+getattr(x, name)
+setattr(x, f"_{name}", 1)
+hasattr(*pair)
+attrgetter("a", name)
+methodcaller("save", value)
+inspect.getattr_static(x, attr=name)
+inspect.getattr_static(x, attr="a")
+read = getattr
+"#;
+    let written =
+        |name: &str| format!("`{name}` hides which attribute is used from the type checker");
+    let looked_up =
+        |name: &str| format!("`{name}` uses an attribute whose name is not written out here");
+    assert_eq!(
+        messages("attributes/no-dynamic-access", "", source),
+        [
+            format!("3 {}", written("getattr")),
+            format!("4 {}", looked_up("getattr")),
+            format!("5 {}", looked_up("setattr")),
+            format!("6 {}", looked_up("hasattr")),
+            format!("7 {}", looked_up("operator.attrgetter")),
+            format!("8 {}", written("operator.methodcaller")),
+            format!("9 {}", looked_up("inspect.getattr_static")),
+            format!("10 {}", written("inspect.getattr_static")),
+            format!("11 {}", written("getattr")),
+        ]
+    );
+}
+
+#[test]
+fn errors_can_be_allowed_to_have_a_fallback() {
+    let rule = "exceptions/no-silent-fallback";
+    let handlers = [
+        "except KeyError:",
+        "except (KeyError, json.JSONDecodeError):",
+        "except* KeyError:",
+        "except (KeyError, OSError):",
+        "except JSONDecodeError:",
+        "except errors.KeyError:",
+        "except (KeyError, *more):",
+        "except ():",
+        "except find():",
+        "except:",
+    ];
+    let lines = |settings: &str| -> Vec<usize> {
+        let found = |handler: &&str| {
+            let source = format!("try:\n    x = a()\n{handler}\n    x = 1\n");
+            !messages(rule, settings, &source).is_empty()
+        };
+        (0..handlers.len())
+            .filter(|n| found(&handlers[*n]))
+            .collect()
+    };
+    assert_eq!(lines(""), (0..handlers.len()).collect::<Vec<_>>());
+    assert_eq!(
+        lines("allow = [\"KeyError\", \"json.JSONDecodeError\"]"),
+        (3..handlers.len()).collect::<Vec<_>>()
+    );
+    for wrong in ["Key Error", "", "json.", "KeyError()"] {
+        let error = refused(rule, &format!("allow = [\"{wrong}\"]"));
+        assert!(error.contains("is not the name of an error"), "{error}");
+    }
+}
+
+#[test]
+fn wording_can_be_allowed_in_comments() {
+    let source = r#"# Draws on the legacy  Windows console, not the legacy one
+"""On legacy
+Windows, and for legacy windowsill code."""
+# kept for backwards compatibility with legacy Windows
+"#;
+    let rule = "comments/no-compat";
+    let legacy = "“legacy” may say that old behaviour is being kept";
+    let compat = "“backwards compatibility” says that old behaviour is being kept";
+    assert_eq!(
+        messages(rule, "allow = [\"Legacy windows\"]", source),
+        [
+            format!("1 {legacy}"),
+            format!("3 {legacy}"),
+            format!("4 {compat}")
+        ]
+    );
+    assert_eq!(messages(rule, "", source).len(), 6);
+
+    let note = "x = 1  # added by the loader\ny = 1  # added: a check\n";
+    let rule = "comments/no-change-notes";
+    for allow in ["added by the loader", "# added by the loader", "added by"] {
+        assert_eq!(
+            messages(rule, &format!("allow = [\"{allow}\"]"), note),
+            ["2 “added” describes a change, not the code"]
+        );
+    }
+    assert!(messages(rule, "allow = [\"added\"]", note).is_empty());
+
+    for wrong in ["legcy windows", "", "back-compat"] {
+        let error = refused("comments/no-compat", &format!("allow = [\"{wrong}\"]"));
+        assert!(
+            error.contains("has no wording that this rule reports"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn wording_with_another_common_meaning_is_reported_as_possible() {
+    let source = "# TODO: a\n# a hack\n# not implemented for graphs\n# not yet implemented\n";
+    assert_eq!(
+        messages("comments/no-unfinished", "", source),
+        [
+            "1 “TODO” says that this is not finished",
+            "2 “hack” may say that this is not finished",
+            "3 “not implemented” may say that this is not finished",
+            "4 “not yet implemented” says that this is not finished",
+        ]
+    );
+    let source = "# Changed: use a set\n# the node is no longer used\n# previously 2\n";
+    assert_eq!(
+        messages("comments/no-change-notes", "", source),
+        [
+            "1 “Changed” describes a change, not the code",
+            "2 “no longer” may describe a change, not the code",
+            "3 “previously” may describe a change, not the code",
+        ]
+    );
+}
+
+#[test]
+fn only_lines_of_code_can_be_counted() {
+    let source = r#""""A module.
+
+With a long story.
+"""
+# A comment
+
+def f():
+    """Fine."""
+    x = """
+    text
+
+    """  # why
+
+    'another string that does nothing'
+    return (
+        # inside
+        f"""{x}
+
+        """
+    )
+"#;
+    let rule = "structure/max-file-lines";
+    assert_eq!(
+        messages(rule, "max = 9\ncount = \"code\"", source),
+        ["1 this file has 10 lines of code, and the limit is 9"]
+    );
+    assert!(messages(rule, "max = 10\ncount = \"code\"", source).is_empty());
+    for count in ["", "count = \"all\""] {
+        assert_eq!(
+            messages(rule, &format!("max = 9\n{count}"), source),
+            ["1 this file has 20 lines, and the limit is 9"]
+        );
+    }
+    let error = refused(rule, "count = \"lines\"");
+    assert!(error.contains("bad value for `count`"), "{error}");
+}
+
 const PYTHON_PLUGIN: &str = r#"
 from guardlint import file_rule, rule
 from helper import WORD
