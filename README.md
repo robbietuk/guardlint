@@ -3,103 +3,113 @@
 guardlint is a Python linter for agentic workflows. It checks code as AI agents write it,
 and tells them what to look at again before a person has to.
 
-Agents write code quickly and repeat the same habits: reaching for `getattr`, hiding an
-exception, leaving a comment about code that is gone. Asking for better code in a prompt
-helps only some of the time. A lint runs every time.
+You write down what your project has agreed on, and guardlint enforces it. It follows aliases, imports
+and types, so a ban on one class's method finds that method and leaves others with the same name alone.
 
-> **Status: early.** guardlint works, but settings and lints may still change between versions.
-> "Known gaps" below lists what it still misses.
+> **Status: early.** Settings and lints may still change between versions, and
+> [Known gaps](https://github.com/robbietuk/guardlint#known-gaps) lists what guardlint misses. Whether it makes agents write better code has
+> [not been tested yet](https://github.com/robbietuk/guardlint/issues/84). Much of guardlint is
+> written by Claude, Anthropic's AI model, for one maintainer.
 
-## Simple lints, complete coverage, then judgement
+## An example
 
-1. **Lints are deliberately stupid.** Each one looks for one thing, such as any use of
-   `getattr`. It does not guess whether that use is justified.
-2. **Lints must be complete.** A lint should report every case it can identify, including
-   renamed and indirect ones. A false alarm costs a moment's thought, but nobody finds out
-   about a silent miss.
-3. **Every finding is then assessed.** The agent, or a person, decides whether it applies
-   to this code. A finding is a question that needs an answer, not proof of a mistake.
-
-Splitting the work this way gives each side what it is good at. The linter is fast and
-never gets bored, and the agent can read the surrounding code and understand why it is there.
-
-### Example
-
-Take a lint that bans `getattr`. All three functions in this file, `accounts.py`, are reported:
+Say your project has agreed never to call `commit()` on a database connection, because `with db:` also
+rolls back when something fails. An agent writes this in `save.py`:
 
 ```python
-from builtins import getattr as g
+from storage import open_db
+from vcs import Repo
 
 
-def email(user: User) -> str:
-    return getattr(user, "email")
-
-
-def name(user: User) -> str:
-    return g(user, "name")
-
-
-def load_handler(module: ModuleType, handler_name: str) -> Handler:
-    return getattr(module, handler_name)
+def publish(repo: Repo) -> None:
+    db = open_db()  # returns a sqlite3.Connection
+    db.execute("DELETE FROM drafts")
+    db.commit()
+    repo.commit()
 ```
 
+The ban is a few lines in `guardlint.toml`, with examples that `guardlint test` checks:
+
+```toml
+[[ban]]
+id = "no-direct-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`, which also rolls back when something fails."
+bad = ["import sqlite3\nsqlite3.connect('app.db').commit()"]
+good = ["class Repo:\n    def commit(self) -> None: ...\nRepo().commit()"]
+```
+
+guardlint reports `db.commit()` and leaves `repo.commit()` alone:
+
 ```console
-$ guardlint check accounts.py
-accounts.py:5:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
-accounts.py:9:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
-accounts.py:13:12: attributes/no-dynamic-access: `getattr` uses an attribute whose name is not a plain string
+$ guardlint check
+save.py:8:5: local/no-direct-commit: `sqlite3.Connection.commit` is banned
 
 How to fix:
-  attributes/no-dynamic-access: Use the attribute directly. If the type is not certain, make it certain: add the attribute to the class, use a Protocol, or check with isinstance. If the name is a variable, keep the values in a dictionary and look the name up there.
+  local/no-direct-commit: Use `with db:`, which also rolls back when something fails.
 
 Look at each one. Fix it, or if the rule does not apply there, say why on that line:
   # guardlint: ignore[plugin/rule] the reason
 
-3 problems in 1 file
+1 problem in 3 files
 ```
 
-The assessment is where they part ways:
+Nothing in `save.py` says that `db` is a connection. guardlint knows it from the return type of
+`open_db`, in another file.
 
-| Finding | Does it apply? | What happens |
-| --- | --- | --- |
-| `email` | Yes, the attribute is known | Write `user.email` |
-| `name` | Yes, it is the same problem under another name | Write `user.name` |
-| `load_handler` | No, the name is only known at run time | Keep it, with an exception that says why |
+## Why not just Ruff?
 
-The exception names the lint and gives the reason, on the line itself:
+Use [Ruff](https://docs.astral.sh/ruff/) too. It has hundreds more rules, fixes many of them for you and
+formats code. guardlint is for what your project wants to ban and Ruff can't express:
 
-```python
-    return getattr(module, handler_name)  # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
-```
+- **Bans that depend on types.** Ruff can ban a function by its full name, and follows aliases. Given
+  the same ban on `sqlite3.Connection.commit`, Ruff 0.17.8 reports nothing in the example above.
+- **Your own lints.** Ruff [does not support custom rules or plugins](https://docs.astral.sh/ruff/faq/)
+  yet. In guardlint they are a few lines of settings, or a Python function.
+- **Exceptions with a reason.** Ruff can report a `noqa` that is no longer needed. guardlint does the
+  same for its exceptions, and also fails when one gives no reason.
 
-## In an agent's loop
+| Also compared with | The difference |
+| --- | --- |
+| A type checker, such as ty, Pyrefly or mypy | It finds mistakes in types. `db.commit()` is not one, so it passes |
+| [Pylint](https://pylint.readthedocs.io) | It infers types and takes plugins, but it is much slower and each custom rule is a Python class |
+| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands as they happen. guardlint checks the code itself, wherever it came from |
 
-1. The agent changes some code.
-2. guardlint reports every finding, each with its location, the lint, and what to do instead.
-3. The agent assesses each finding, then fixes it or records an exception with a reason.
-4. guardlint runs again, and passes only when every finding has been dealt with. On old code,
-   `guardlint baseline --allow-more` can record the existing findings first, so that only new ones fail.
-5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
+**Speed.** On Pylint's own source, 53,819 lines, guardlint ran four checks in 0.15 seconds. Pylint
+took 4.70 seconds for the same four.
+[How well it works](https://github.com/robbietuk/guardlint/blob/main/docs/evaluation.md) has more measurements.
 
-The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
-finding cannot be skipped by not running it.
+## Built-in lints
 
-Exceptions keep the assessment honest. Each must give a reason, and one that no longer
-matches anything is itself a finding. `guardlint exceptions` lists them all with their
-reasons, so the assessments can be reviewed together. If a lint's findings rarely apply in
-your project, limit it to the folders where they do,
-[allow what is normal there](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#allowing-what-is-normal-in-your-project), or
-remove it.
+These look for habits common in agent-written code. Seven are on by default:
 
-## Where the lints come from
+| Lint | What it bans |
+| --- | --- |
+| `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr`, `delattr` and their stand-ins |
+| `exceptions/no-swallowed-errors` | Catching an error and doing nothing |
+| `exceptions/no-silent-fallback` | Catching an error and carrying on with a made-up value |
+| `typing/no-unexplained-ignore` | Switching off a check, as with `# type: ignore`, without saying why |
+| `comments/no-compat` | Comments about backwards compatibility and legacy code |
+| `comments/no-change-notes` | Comments that narrate an edit |
+| `structure/max-file-lines` | Files longer than 1,000 lines |
 
-When the same review comment keeps coming back, turn it into a lint. guardlint is a core
-library written in Rust, and every lint that ships with it is in a plugin. For your own,
-simple lints need only a [config file](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#your-own-rules), and more
-involved ones can be [written in Python](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md).
+Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
-Run it beside [Ruff](https://docs.astral.sh/ruff/) and your type checker. guardlint does
-not format code, check standard style or report type errors.
+| Lint | What it bans |
+| --- | --- |
+| `attributes/no-dict-access` | `vars()`, `__dict__`, and calling `__setattr__` and its relatives |
+| `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
+| `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
+| `structure/max-instance-attributes` | Classes with more than 7 attributes |
+| `typing/no-any` | `typing.Any` |
+| `typing/no-cast` | `typing.cast` |
+
+Ruff covers part of the first two: `B009` reports `getattr` with a fixed name, and `S110` reports
+`except` with only `pass`.
+
+**Expect findings that need no change.** On three real projects, Claude judged 24 of 53 findings from
+the lints that are on by default to be worth a code change. That leaves out `no-unexplained-ignore`,
+which made 93 more.
 
 ## Try it
 
@@ -118,6 +128,38 @@ guardlint check        # report every finding
 guardlint rules        # list the lints, and which ones run
 guardlint exceptions   # list the exceptions, with their reasons
 ```
+
+## Simple lints, then judgement
+
+guardlint's lints are simple on purpose. Each looks for one thing and aims to report every case, without
+guessing whether it is justified. A false alarm costs a moment's thought, but nobody finds out about a
+silent miss. The agent, or a person, then decides about each finding: fix it, or say why it stays.
+
+This one stays, and the reason is on the line for a reviewer to read:
+
+```python
+def load_handler(module: ModuleType, handler_name: str) -> Handler:
+    return getattr(module, handler_name)  # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
+```
+
+### In an agent's loop
+
+1. The agent changes some code.
+2. guardlint reports every finding, each with its location, the lint, and what to do instead.
+3. The agent assesses each finding, then fixes it or records an exception with a reason.
+4. guardlint runs again, and passes only when every finding has been dealt with. On old code,
+   `guardlint baseline --allow-more` can record the existing findings first, so that only new ones fail.
+5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
+
+The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+finding cannot be skipped by not running it.
+
+Exceptions keep the assessment honest. Each must give a reason, and one that no longer
+matches anything is itself a finding. `guardlint exceptions` lists them all with their
+reasons, so the assessments can be reviewed together. If a lint's findings rarely apply in
+your project, limit it to the folders where they do,
+[allow what is normal there](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#allowing-what-is-normal-in-your-project), or
+remove it.
 
 ## Add it to pre-commit
 
@@ -174,19 +216,9 @@ affect another.
 
 ## Add your own lints
 
-Most lints need a few lines in `guardlint.toml`, and no Rust:
-
-```toml
-[[ban]]
-id = "no-os-system"
-names = ["os.system"]
-message = "Use subprocess.run with a list of arguments."
-bad = ["import os as o\no.system('ls')"]
-good = ["class Fan:\n    def system(self) -> None: ...\nFan().system()"]
-```
-
-`guardlint test` checks that every `bad` snippet is reported and no `good` one is. Then
-`guardlint check` runs it on your code.
+When the same review comment keeps coming back, turn it into a lint. Most need only a few lines in
+`guardlint.toml`, as in [the example above](https://github.com/robbietuk/guardlint#an-example). `guardlint test` checks that every `bad`
+snippet is reported and no `good` one is.
 
 A lint can also match a shape of code, match text, or be a Python function.
 **[Adding a lint](https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md)** covers each kind, step by step, with examples to copy.
@@ -229,29 +261,8 @@ ty's engine works out what the names refer to. Lints written in Python run in on
 process, which uses your project's own Python and is sent only the code it asked for.
 
 [maturin](https://www.maturin.rs) packs the program as a Python package, so `pip` and `uv` can
-install it. To build and test it from a clone, see [CONTRIBUTING.md](https://github.com/robbietuk/guardlint/blob/main/CONTRIBUTING.md).
-
-### Dependencies
-
-**To run it:** Python 3.10 or newer, and no other Python packages.
-
-**To build it:** Rust 1.98 or newer, and these libraries. `rustup` picks the right Rust from
-`rust-toolchain.toml`.
-
-| Libraries | Used for |
-| --- | --- |
-| `ruff_python_parser`, `ruff_python_ast`, `ruff_notebook`, `ruff_db`, `ruff_source_file`, `ruff_text_size` | Reading Python code. These are [Ruff](https://github.com/astral-sh/ruff)'s own |
-| `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_site_packages`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
-| `salsa` | Remembering results between questions. ty is built on it |
-| `ignore`, `globset`, `regex` | Finding files, following `.gitignore`, and matching paths and text |
-| `encoding_rs` | Reading files in the encoding they declare |
-| `serde`, `serde_json`, `toml` | Reading settings, and writing JSON |
-| `clap`, `anyhow`, `tempfile` | Command line, errors and temporary files |
-| `mimalloc` | Handing out memory, on Alpine and other Linux systems with musl only |
-
-Ruff's and ty's libraries change without notice, so they and `salsa` are pinned to exact versions
-in [`Cargo.toml`](https://github.com/robbietuk/guardlint/blob/main/Cargo.toml), and upgraded together. `Cargo.lock` fixes all the others.
-[Decision 2](https://github.com/robbietuk/guardlint/blob/main/docs/decisions.md) explains why guardlint is built on them.
+install it. It needs no other Python packages.
+[CONTRIBUTING.md](https://github.com/robbietuk/guardlint/blob/main/CONTRIBUTING.md) covers building it from a clone, and the libraries it is built on.
 
 ## More
 

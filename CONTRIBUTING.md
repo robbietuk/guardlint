@@ -19,6 +19,25 @@ cargo run --release -- check path/to/code                         # try it
 
 Only `guardlint_core/src/semantic.rs` may use ty.
 
+## Dependencies
+
+guardlint is built on these libraries:
+
+| Libraries | Used for |
+| --- | --- |
+| `ruff_python_parser`, `ruff_python_ast`, `ruff_notebook`, `ruff_db`, `ruff_source_file`, `ruff_text_size` | Reading Python code. These are [Ruff](https://github.com/astral-sh/ruff)'s own |
+| `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_site_packages`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
+| `salsa` | Remembering results between questions. ty is built on it |
+| `ignore`, `globset`, `regex` | Finding files, following `.gitignore`, and matching paths and text |
+| `encoding_rs` | Reading files in the encoding they declare |
+| `serde`, `serde_json`, `toml` | Reading settings, and writing JSON |
+| `clap`, `anyhow`, `tempfile` | Command line, errors and temporary files |
+| `mimalloc` | Handing out memory, on Alpine and other Linux systems with musl only |
+
+Ruff's and ty's libraries change without notice, so they and `salsa` are pinned to exact versions
+in [`Cargo.toml`](Cargo.toml), and upgraded together. `Cargo.lock` fixes all the others.
+[Decision 2](docs/decisions.md) explains why guardlint is built on them.
+
 ## Tests
 
 The tests that run the command are in `crates/guardlint/tests/check/`, one file for each part of
