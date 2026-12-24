@@ -40,9 +40,10 @@ enum Command {
     },
     /// Record today's violations, so that only new ones fail.
     Baseline {
-        /// Record violations that are not in the record yet. Needed to start one.
-        #[arg(long)]
-        allow_more: bool,
+        /// Record violations that are not in the record yet. Needed to start one. Give rules or
+        /// plugins, separated by commas, to do so for those alone.
+        #[arg(long, value_name = "RULES", num_args = 0..=1, default_missing_value = "all", value_delimiter = ',')]
+        allow_more: Vec<String>,
         /// The configuration file. Found automatically when not given.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -170,7 +171,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
             let new = Baseline::of(report.findings());
-            new.save(engine.root(), old.as_ref(), allow_more)?;
+            new.save(&engine, old.as_ref(), &allow_more)?;
             let count = output::count(new.total(), "violation");
             let path = Baseline::path(engine.root());
             writeln!(out, "recorded {count} in {}", path.display())?;

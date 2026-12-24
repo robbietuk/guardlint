@@ -718,6 +718,77 @@ fn a_second_copy_of_a_recorded_violation_is_explained() {
 }
 
 #[test]
+fn the_whole_statement_around_a_violation_is_recorded() {
+    let statements = [
+        "getattr(\n    x,\n    OLD,\n)\n",
+        "if getattr(\n    x,\n    OLD,\n):\n    y = 1\n",
+        "if x:\n    y = 1\nelif getattr(\n    x,\n    OLD,\n):\n    y = 1\n",
+        "while getattr(\n    x,\n    OLD,\n):\n    y = 1\n",
+        "for y in getattr(\n    x,\n    OLD,\n):\n    y = 1\n",
+        "with getattr(\n    x,\n    OLD,\n):\n    y = 1\n",
+        "match getattr(\n    x,\n    OLD,\n):\n    case 1: y = 1\n",
+        "match x:\n    case 1 if getattr(\n        x,\n        OLD,\n    ):\n        y = 1\n",
+        "@getattr(\n    x,\n    OLD,\n)\ndef f():\n    y = 1\n",
+        "def f(x=getattr(\n    x,\n    OLD,\n)):\n    y = 1\n",
+        "class A(getattr(\n    x,\n    OLD,\n)):\n    y = 1\n",
+    ];
+    let before = statements.concat();
+    let (folder, write) = recorded(BAN, &before);
+    // What is inside a block is not part of what starts it.
+    write(&format!("a = 1\n{}", before.replace("y = 1", "z = 2")));
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    write(&before.replace("OLD", "new"));
+    let outcome = run(folder.path(), &["check"]);
+    let expected = format!("{} problems in 1 file\n", statements.len());
+    assert!(outcome.out.ends_with(&expected), "{}", outcome.out);
+}
+
+#[test]
+fn the_whole_handler_is_recorded() {
+    let config = "select = [\"exceptions\"]\n";
+    let before = "try:\n    x()\nexcept OSError:\n    return_value = None\n";
+    let other = before.replace("None", "'admin'");
+    assert_recorded(config, before, &format!("y = 1\n{before}"), true);
+    assert_recorded(config, before, &other, false);
+}
+
+#[test]
+fn text_in_a_long_string_or_comment_is_recorded_by_its_own_line() {
+    let config = "select = []\n[[text]]\nid = \"t\"\nregex = 'bad\\n'\nmessage = \"No.\"\n";
+    for before in [
+        "def f():\n    \"\"\"One.\n\n    bad\n    two\n    \"\"\"\n",
+        "x = [\n    # bad\n    1,\n    two,\n]\n",
+    ] {
+        assert_recorded(config, before, &before.replace("two", "three"), true);
+    }
+}
+
+#[test]
+fn new_violations_can_be_recorded_for_one_rule_only() {
+    let config = "select = [\"comments\"]\n";
+    let (folder, write) = recorded(config, "getattr(1, 'a')\n");
+    let config = BAN.replace("select = []", config);
+    fs::write(folder.path().join("guardlint.toml"), config).unwrap();
+    let allow = |rules: &str| run(folder.path(), &["baseline", "--allow-more", rules]);
+
+    write("getattr(1, 'a')\n# TODO: b\n");
+    let outcome = allow("local/dynamic");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("# TODO: b"), "{}", outcome.err);
+    assert!(!outcome.err.contains("getattr"), "{}", outcome.err);
+    let outcome = allow("local/dynamik");
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("`local/dynamik`"), "{}", outcome.err);
+
+    write("getattr(1, 'a')\n");
+    assert_eq!(allow("local/dynamic").code, 0);
+    write("getattr(1, 'a')\n# TODO: b\n");
+    assert_eq!(allow("local,comments").code, 0);
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+}
+
+#[test]
 fn deleting_the_record_does_not_allow_recording_again() {
     let (folder, _) = recorded(BAN, "getattr(1, 'a')\n");
     let record = folder.path().join("guardlint-baseline.json");

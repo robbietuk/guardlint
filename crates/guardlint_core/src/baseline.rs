@@ -1,6 +1,6 @@
 //! Recorded violations, so that a project with old problems can start using a rule today.
 //!
-//! The file names each violation by its lines of code and the function or class around it. A count
+//! The file names each violation by the code of its statement and the function or class around it. A count
 //! would let a new violation take the place of a fixed one, and positions change with every edit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Engine, Report};
+use crate::engine::{Engine, Report, picks};
 use crate::finding::Finding;
 
 const FILE: &str = "guardlint-baseline.json";
@@ -82,22 +82,29 @@ impl Baseline {
         })
     }
 
-    /// Writes the record. Unless `allow_more`, everything in it must be in `old` too, so that
-    /// new violations can't be hidden by recording them. That includes having no old record:
-    /// otherwise deleting it would be a way around this.
-    pub fn save(&self, root: &Path, old: Option<&Self>, allow_more: bool) -> Result<()> {
-        if !allow_more {
-            self.refuse_more_than(old)?;
+    /// Writes the record. Everything in it must be in `old` too, apart from the rules that
+    /// `allow_more` selects, so that new violations can't be hidden by recording them. That
+    /// includes having no old record: otherwise deleting it would be a way around this.
+    pub fn save(&self, engine: &Engine, old: Option<&Self>, allow_more: &[String]) -> Result<()> {
+        for selector in allow_more {
+            let runs = engine.rules().iter().any(|rule| picks(selector, &rule.id));
+            if !runs && selector != "all" {
+                bail!("`{selector}` in --allow-more is not a rule or plugin that runs");
+            }
         }
+        self.refuse_more_than(old, |rule| {
+            allow_more.iter().any(|selector| picks(selector, rule))
+        })?;
         let mut text = serde_json::to_string_pretty(self)?;
         text.push('\n');
-        std::fs::write(Self::path(root), text)?;
+        std::fs::write(Self::path(engine.root()), text)?;
         Ok(())
     }
 
-    fn refuse_more_than(&self, old: Option<&Self>) -> Result<()> {
+    fn refuse_more_than(&self, old: Option<&Self>, allowed: impl Fn(&str) -> bool) -> Result<()> {
+        let mut checked = self.each().filter(|(_, rule, _, _)| !allowed(rule));
         let Some(old) = old else {
-            if self.total() > 0 {
+            if checked.next().is_some() {
                 bail!(
                     "there is no {FILE} yet, so every violation is new. If this project never \
                      had one, use --allow-more to start it. If it was deleted, restore it."
@@ -105,8 +112,7 @@ impl Baseline {
             }
             return Ok(());
         };
-        let new: Vec<String> = self
-            .each()
+        let new: Vec<String> = checked
             .filter_map(|(path, rule, place, count)| {
                 let line = format!("  {path}: {rule}: {place}");
                 match old.count(path, rule, place) {
@@ -121,7 +127,8 @@ impl Baseline {
         if !new.is_empty() {
             bail!(
                 "there are new violations, and the record may only shrink:\n{}\n\
-                 Fix them, or use --allow-more if they really should be recorded.",
+                 Fix them, or if they really should be recorded, use --allow-more. It takes the \
+                 names of rules, as in --allow-more local/no-print, to leave the others out.",
                 new.join("\n")
             );
         }

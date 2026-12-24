@@ -857,6 +857,11 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
     }
 }
 
+/// Whether a selector, which is a rule, a plugin or `all`, includes the rule `id`.
+pub(crate) fn picks(selector: &str, id: &str) -> bool {
+    selector == "all" || selector == id || id.split('/').next() == Some(selector)
+}
+
 /// Whether a ban on `banned` covers importing `module`: the module itself or one inside it.
 fn covers_module(banned: &str, module: &str) -> bool {
     module
@@ -935,9 +940,6 @@ fn choose(
     override_select: &[String],
     entries: Vec<RuleEntry>,
 ) -> Result<(Vec<RuleEntry>, Vec<RuleEntry>)> {
-    let picks = |selector: &String, id: &str| {
-        selector == "all" || selector == id || id.split('/').next() == Some(selector)
-    };
     let picked =
         |selectors: &[String], id: &str| selectors.iter().any(|selector| picks(selector, id));
     let selectors = [&config.extend_select, &config.ignore]

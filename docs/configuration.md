@@ -147,9 +147,15 @@ recorded ones are gone. Run `guardlint baseline` as violations are fixed. Withou
 `--allow-more` it only takes violations out, and it refuses when there is no record, so
 deleting the file does not help.
 
-Each violation is recorded by its lines of code and the function or class around it. It can
-move within that function. When one of those lines changes, or the function, class or file is
-renamed, it counts as new: fix it, or give a reason on the line.
+After adding a rule, name it, as in `guardlint baseline --allow-more local/no-print`. New
+violations of the other rules are then still refused.
+
+Each violation is recorded by its code and the function or class around it. Its code is the
+lines of the whole statement, of the whole `except` block, or of the condition or other
+expression that opens a block. A comment, or text in a docstring, is recorded by its own line.
+
+A violation can move within its function. When its code changes, or the function, class or file
+is renamed, it counts as new: fix it, or give a reason on the line.
 
 To keep agents from getting around the record:
 
@@ -158,8 +164,10 @@ To keep agents from getting around the record:
   files that are excluded now, or rules that no longer run.
 - `--allow-more` is for people, and anyone who can edit files can edit the record. On GitHub,
   name yourself in `CODEOWNERS` and require review from code owners. List
-  `guardlint-baseline.json` and whatever decides what is checked: `guardlint.toml` or
+  `guardlint-baseline.json` and whatever decides what is checked: `guardlint.toml`,
   `pyproject.toml`, your Python rules, `.gitignore`, the CI workflows and `CODEOWNERS` itself.
+  List `guardlint.toml` even if you have none, because adding one replaces the settings in
+  `pyproject.toml`.
 
 ## pre-commit
 
