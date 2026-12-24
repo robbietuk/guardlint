@@ -14,7 +14,7 @@ use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files, system_path_to_file};
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
-use ruff_db::source::{SourceText, line_index, source_text};
+use ruff_db::source::{SourceText, SourceTextError, line_index, source_text};
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_parser::Parsed;
@@ -46,6 +46,7 @@ use crate::ast::{
     Identifier, ModExpression, StmtImportFrom,
 };
 use crate::config::{Config, Environment};
+use crate::source::PythonFiles;
 use crate::{Ranged, TextRange};
 
 #[salsa::db]
@@ -53,7 +54,7 @@ use crate::{Ranged, TextRange};
 struct Database {
     storage: salsa::Storage<Self>,
     files: Arc<Files>,
-    system: OsSystem,
+    system: PythonFiles,
     vendored: VendoredFileSystem,
     lints: Arc<RuleSelection>,
     analysis: Arc<AnalysisSettings>,
@@ -189,7 +190,7 @@ impl Project {
         names: &[&str],
     ) -> Result<Self> {
         let root = utf8(&config.root)?;
-        let system = OsSystem::new(&root);
+        let system = PythonFiles::new(&root);
         let vendored = ty_vendored::file_system().clone();
         let mut roots = Vec::new();
         for path in config.source_roots()? {
@@ -400,7 +401,10 @@ impl<'db> Resolver<'db> {
         let model = self.db.model(&utf8(path)?)?;
         let source = source_text(self.db, model.file());
         if let Some(error) = source.read_error() {
-            bail!("{error}");
+            match error {
+                SourceTextError::FailedToReadFile(why) => bail!("{why}"),
+                SourceTextError::FailedToReadNotebook(_) => bail!("{error}"),
+            }
         }
         Ok(OpenFile {
             module: parsed_module(self.db, model.python_file()).load(self.db),
