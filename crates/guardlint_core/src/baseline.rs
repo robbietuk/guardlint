@@ -1,6 +1,6 @@
 //! Recorded violations, so that a project with old problems can start using a rule today.
 //!
-//! The file names each violation by its line of code and the function or class around it. A count
+//! The file names each violation by its lines of code and the function or class around it. A count
 //! would let a new violation take the place of a fixed one, and positions change with every edit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,8 +107,16 @@ impl Baseline {
         };
         let new: Vec<String> = self
             .each()
-            .filter(|&(path, rule, place, count)| count > old.count(path, rule, place))
-            .map(|(path, rule, place, _)| format!("  {path}: {rule}: {place}"))
+            .filter_map(|(path, rule, place, count)| {
+                let line = format!("  {path}: {rule}: {place}");
+                match old.count(path, rule, place) {
+                    0 => Some(line),
+                    before if count > before => {
+                        Some(format!("{line} ({before} recorded, {count} now)"))
+                    }
+                    _ => None,
+                }
+            })
             .collect();
         if !new.is_empty() {
             bail!(

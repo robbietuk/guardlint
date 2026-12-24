@@ -129,6 +129,9 @@ def span_of(file: File, where: Where) -> Span:
             raise ValueError(f"{file.path} has no line {where}")
         return Span(line=where, column=1, end_line=where, end_column=1)
     end_line = where.end_lineno or where.lineno
+    for line in (where.lineno, end_line):
+        if not where.lineno <= line <= len(lines) or line < 1:
+            raise ValueError(f"{file.path} has no line {line}")
     end_offset = where.end_col_offset if where.end_col_offset is not None else where.col_offset
     return Span(
         line=where.lineno,

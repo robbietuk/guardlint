@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry};
 use output::Format;
 
-/// Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run.
+/// Exit codes: 0 when clean, 1 when a rule was broken or the record is stale, 2 when guardlint could not run.
 const BROKEN: u8 = 1;
 const FAILED: u8 = 2;
 

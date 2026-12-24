@@ -190,18 +190,19 @@ because each new one brings new lints, which would fail unrelated pull requests.
 **Why:** the record held a count for each file and rule, so fixing one violation made room for
 another, and deleting the file let an agent record everything again. Now:
 
-- Each violation is recorded by its line of code and the function or class around it. Line
+- Each violation is recorded by its lines of code and the function or class around it. Line
   numbers change with every edit. The line alone is not enough, because `except Exception:` looks
-  the same everywhere. The text is stored as it is, not as a hash, so a reviewer can read it.
+  the same everywhere. The text is stored as it is, so a reviewer can read it. Only
+  what comes after 200 characters is replaced by a hash.
 - Having no record counts as having an empty one, so `guardlint baseline` refuses there too. Looking
   in the git history for a deleted record was the alternative. It needs git and a full clone,
   and a first record is made only once, so one extra option costs less.
 - `check --exact-baseline` fails when recorded violations are gone. It is an option because
   failing on every fix would get in the way while working. It is meant for CI.
 
-**What this costs:** a recorded violation counts as new once its line changes, or its function or
-file is renamed. It then has to be fixed or given a reason, as with code that is touched anyway.
-**What this misses:** replacing a violation by one with the same line in the same function. Also,
+**What this costs:** a recorded violation counts as new once one of its lines changes, or its
+function, class or file is renamed. It then has to be fixed or given a reason, as with code that is touched anyway.
+**What this misses:** replacing a violation by one with the same code in the same function. Also,
 a recorded class or file that is too big can grow further. And nothing on the agent's own machine
 can stop it from using `--allow-more` or editing the record, so the documentation says how
 to require a person's review of that file on GitHub.

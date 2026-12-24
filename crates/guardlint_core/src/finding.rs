@@ -29,7 +29,7 @@ pub struct Finding {
     pub message: String,
     /// What to do instead.
     pub help: String,
-    /// The function or class around it, and its line of code. This is what gets recorded, since
+    /// The function or class around it, and its lines of code. This is what gets recorded, since
     /// line numbers change with every edit. Empty for problems with the file or its exceptions.
     #[serde(skip)]
     pub place: String,

@@ -147,17 +147,19 @@ recorded ones are gone. Run `guardlint baseline` as violations are fixed. Withou
 `--allow-more` it only takes violations out, and it refuses when there is no record, so
 deleting the file does not help.
 
-Each violation is recorded by its line of code and the function or class around it. It can
-move within that function. When the line changes, or the function or file is renamed, it counts
-as new: fix it, or give a reason on the line.
+Each violation is recorded by its lines of code and the function or class around it. It can
+move within that function. When one of those lines changes, or the function, class or file is
+renamed, it counts as new: fix it, or give a reason on the line.
 
 To keep agents from getting around the record:
 
 - In CI, run `guardlint check --exact-baseline`. It also fails when recorded violations are
-  gone, so the record shrinks in the same pull request that fixed them.
+  gone, so the record shrinks in the same pull request that fixed them. It says nothing about
+  files that are excluded now, or rules that no longer run.
 - `--allow-more` is for people, and anyone who can edit files can edit the record. On GitHub,
-  name yourself in `CODEOWNERS` for `guardlint-baseline.json` and `guardlint.toml`, and require
-  review from code owners. Then neither changes without you.
+  name yourself in `CODEOWNERS` and require review from code owners. List
+  `guardlint-baseline.json` and whatever decides what is checked: `guardlint.toml` or
+  `pyproject.toml`, your Python rules, `.gitignore`, the CI workflows and `CODEOWNERS` itself.
 
 ## pre-commit
 
@@ -177,11 +179,11 @@ because a change in one file can change what a name means in another.
 
 | Command | What it does |
 | --- | --- |
-| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output |
+| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output, and `--exact-baseline` fails when recorded violations are gone |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons |
 
-Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run. Finding no
+Exit codes: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.

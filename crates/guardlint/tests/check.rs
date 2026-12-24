@@ -623,6 +623,100 @@ fn a_violation_of_the_whole_file_stays_recorded_when_its_first_line_changes() {
     assert!(outcome.out.contains("1 recorded"), "{}", outcome.out);
 }
 
+/// Records what is wrong in `before`, and checks that it does or doesn't stand for `after`.
+fn assert_recorded(config: &str, before: &str, after: &str, still: bool) {
+    let (folder, write) = recorded(config, before);
+    assert_eq!(run(folder.path(), &["check"]).code, 0, "{before}");
+    write(after);
+    let outcome = run(folder.path(), &["check"]);
+    let shown = format!("{before}\nthen\n{after}\n{}{}", outcome.out, outcome.err);
+    assert_eq!(outcome.code, i32::from(!still), "{shown}");
+}
+
+#[test]
+fn every_line_of_a_violation_is_recorded() {
+    let config = "select = [\"exceptions\"]\n";
+    let code = |caught: &str, noise: &str| {
+        format!("{noise}try: x()\nexcept (\n    {caught},\n    OSError,\n): pass\n")
+    };
+    let before = code("KeyError", "");
+    assert_recorded(config, &before, &code("KeyError", "y = 1\n"), true);
+    assert_recorded(config, &before, &code("Exception", ""), false);
+}
+
+#[test]
+fn a_change_at_the_end_of_a_long_violation_is_seen() {
+    let config = "[[pattern]]\nid = \"f\"\nmatch = \"f($$$_)\"\nmessage = \"No.\"\n";
+    let code = |last: &str| format!("f({}\n  {last})\n", "'some text',\n  ".repeat(50));
+    let (folder, write) = recorded(config, &code("1"));
+    let record = fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+    assert!(record.len() < 500, "{record}");
+    write(&format!("x = 1\n{}", code("1")));
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+    write(&code("2"));
+    assert_eq!(run(folder.path(), &["check"]).code, 1);
+}
+
+#[test]
+fn a_comment_at_the_end_of_a_function_belongs_to_it() {
+    let config = "select = [\"comments\"]\n";
+    let before = "class A:\n    def f():\n        x = 1\n\n        # TODO: finish\n    y = 1\n";
+    let after = before.replace("finish\n", "finish\n        return x\n");
+    assert_recorded(config, before, &after, true);
+    let two = "def f():\n    x = 1\n    # TODO: finish\ndef g():\n    x = 1\n";
+    let moved = "def f():\n    x = 1\ndef g():\n    x = 1\n    # TODO: finish\n";
+    assert_recorded(config, two, moved, false);
+    // This one is after the function, not in it.
+    let below = "def f():\n    x = 1\n# TODO: finish\n";
+    assert_recorded(config, below, &below.replace("f()", "g()"), true);
+}
+
+#[test]
+fn a_byte_order_mark_does_not_make_a_violation_new() {
+    assert_recorded(BAN, "getattr(1, 'a')\n", "\u{feff}getattr(1, 'a')\n", true);
+}
+
+#[test]
+fn a_python_rule_that_names_the_first_line_records_its_code() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
+        ),
+        ("rules.py", &PLUGIN.replace("CODE", "yield 1, 'no'")),
+        ("a.py", "import os\n"),
+    ]);
+    assert_eq!(run(folder.path(), &["baseline", "--allow-more"]).code, 0);
+    assert_eq!(run(folder.path(), &["check", "a.py"]).code, 0);
+    fs::write(folder.path().join("a.py"), "import pickle\n").unwrap();
+    assert_eq!(run(folder.path(), &["check", "a.py"]).code, 1);
+}
+
+#[test]
+fn a_python_rule_that_reports_a_node_outside_the_file_stops_the_run() {
+    for (line, end) in [(0, 1), (1, 9), (9, 9)] {
+        let node = format!("ast.Name('x', lineno={line}, col_offset=0, end_lineno={end})");
+        let outcome = run_plugin(&format!("import ast; yield {node}, 'no'"));
+        assert_eq!(outcome.code, 2, "{line} {end} {}", outcome.err);
+        assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+}
+
+#[test]
+fn a_second_copy_of_a_recorded_violation_is_explained() {
+    let (folder, write) = recorded(BAN, "getattr(1, 'a')\n");
+    write("getattr(1, 'a')\ngetattr(1, 'a')\n");
+    assert_eq!(run(folder.path(), &["check"]).code, 1);
+    let outcome = run(folder.path(), &["baseline"]);
+    assert!(
+        outcome
+            .err
+            .contains("getattr(1, 'a') (1 recorded, 2 now)\n"),
+        "{}",
+        outcome.err
+    );
+}
+
 #[test]
 fn deleting_the_record_does_not_allow_recording_again() {
     let (folder, _) = recorded(BAN, "getattr(1, 'a')\n");
