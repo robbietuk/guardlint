@@ -41,7 +41,7 @@ use ty_python_semantic::{
 
 use crate::ast::token::Tokens;
 use crate::ast::{
-    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprRef, Identifier,
+    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, Identifier,
     StmtImportFrom,
 };
 use crate::config::{Config, Environment};
@@ -377,6 +377,10 @@ pub(crate) enum Bindings {
     Known {
         /// Where the imports are that bind it.
         imports: Vec<TextRange>,
+        /// Where anything else does.
+        others: Vec<TextRange>,
+        /// Whether a function assigns to it, with `global` or `nonlocal`.
+        in_functions: bool,
         /// Whether these are at the top level of the module.
         at_top_level: bool,
     },
@@ -767,6 +771,8 @@ impl<'db> OpenFile<'db> {
             return Bindings::Unknown;
         };
         let mut imports = Vec::new();
+        let mut others = Vec::new();
+        let mut in_functions = false;
         let mut only_global = false;
         for (id, scope) in index.visible_ancestor_scopes(start) {
             let table = index.place_table(id);
@@ -787,12 +793,12 @@ impl<'db> OpenFile<'db> {
                 .collect();
             for definition in &found {
                 let kind = definition.kind(db);
-                // Another function assigns to it, with `global` or `nonlocal`.
                 if matches!(kind, DefinitionKind::NestedBindings(_)) {
-                    return Bindings::Unknown;
-                }
-                if kind.is_import() {
+                    in_functions = true;
+                } else if kind.is_import() {
                     imports.push(kind.target_range(&self.module));
+                } else if kind.is_user_visible() {
+                    others.push(kind.target_range(&self.module));
                 }
             }
             let place = table.symbol(symbol);
@@ -803,44 +809,35 @@ impl<'db> OpenFile<'db> {
             if !found.is_empty() && is_final {
                 return Bindings::Known {
                     imports,
+                    others,
+                    in_functions,
                     at_top_level: id.is_global(),
                 };
             }
         }
         // Nothing binds it, such as in code that never runs.
-        Bindings::Unknown
+        if imports.is_empty() && others.is_empty() {
+            return Bindings::Unknown;
+        }
+        // Only the body of a class does. Before that, the name comes from outside the class.
+        Bindings::Known {
+            imports,
+            others,
+            in_functions,
+            at_top_level: true,
+        }
     }
 
-    /// Whether `name`, which the top level of the module binds, may still hold what a star import
-    /// at `star` gave it.
-    pub(crate) fn may_come_from_star(&self, name: &ExprName, star: TextRange) -> bool {
-        let db = self.model.db();
-        let index = semantic_index(db, self.model.program_file());
-        let top = FileScopeId::global();
-        let uses = index.use_def_map(db, top);
-        let here = index
-            .expression_place_use(ExprRef::Name(name))
-            .filter(|place| place.scope == top);
-        let replaced_by = |definition: Definition<'db>| {
-            let kind = definition.kind(db);
-            let at = kind.target_range(&self.module).start();
-            // A function may run before an assignment further down.
-            !kind.is_user_visible() || (star.start() < at && (here.is_some() || at < name.start()))
-        };
-        let bindings = if let Some(place) = here {
-            if name.start() < star.start() {
-                return false;
-            }
-            uses.bindings_at_use(place.use_id)
-        } else {
-            let Some(symbol) = index.place_table(top).symbol_id(name.id.as_str()) else {
-                return true;
-            };
-            uses.end_of_scope_symbol_bindings(symbol)
-        };
-        bindings
-            .into_iter()
-            .any(|binding| binding.binding.is_undefined_or(|found| !replaced_by(found)))
+    /// Whether `name` is read in a function, which may run after code further down.
+    pub(crate) fn is_in_function(&self, name: &ExprName) -> bool {
+        let index = semantic_index(self.model.db(), self.model.program_file());
+        self.model
+            .scope(AnyNodeRef::ExprName(name))
+            .is_some_and(|start| {
+                index.ancestor_scopes(start).any(|(_, scope)| {
+                    matches!(scope.kind(), ScopeKind::Function | ScopeKind::Lambda)
+                })
+            })
     }
 
     /// The type of an expression, unless ty knows nothing about it.

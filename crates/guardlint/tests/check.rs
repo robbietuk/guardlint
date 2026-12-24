@@ -1400,7 +1400,12 @@ fn check_marks_among(name: &str, others: &[(&str, &str)], source: &str) {
             ))
         })
         .collect();
-    assert_eq!(found, marked_lines(source), "{name}\n{}", outcome.err);
+    assert_eq!(
+        found,
+        marked_lines(source),
+        "{name}\n{source}\n{}",
+        outcome.err
+    );
 }
 
 #[test]
@@ -1524,6 +1529,68 @@ fn a_star_import_counts_until_the_name_is_surely_replaced() {
         "def get(): ...\nget()\nfrom nosuchpkg import *\n",
     ] {
         check_marks("nosuchpkg.get", "", source);
+    }
+}
+
+#[test]
+fn a_name_replaced_after_a_star_import_is_not_reported() {
+    let source = r"import json, sys
+from nosuchpkg import *
+for get in open('a'):
+    print([get + k for k in 'ab'])
+    sorted('b', key=lambda k: get)
+if __name__ == '__main__':
+    get()  # bad
+    get = json.loads
+    rows = [get(k) for k in 'ab']
+    get = json.load
+if json:
+    def get(): ...
+    def inside(): return get()
+    class A:
+        held = get
+    get()
+get()  # bad
+try:
+    get()  # bad
+except KeyError as get:
+    print([get for k in 'ab'])
+match sys.argv:
+    case [get]:
+        get()
+    case _:
+        get()  # bad
+while json:
+    get()  # bad
+    get = 1
+    get()
+get()  # bad
+class B:
+    get = 1
+    held = get
+    def f(self): get()  # bad
+";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "from nosuchpkg import *\nclass A:\n    get()  # bad\n    get = 1\n    held = get\n    \
+                  def f(self): get()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+    let ways_to_replace = [
+        "from lib import *",
+        "try:\n    from json import get\nexcept ImportError:\n    sys.exit('no json')",
+        "try:\n    from json import get\nexcept ImportError:\n    get = None",
+        "try:\n    x()\nfinally:\n    get = None",
+        "if x:\n    get = 1\nelif y:\n    raise ValueError\nelse:\n    get = 2",
+        "with x:\n    get = 1",
+        "while True:\n    get = 1\n    if get: break",
+        "match x:\n    case 1: get = 1\n    case get: pass",
+        "get = False\ndef enable():\n    global get\n    get = True",
+        "print(get := 1)",
+    ];
+    for replaced in ways_to_replace {
+        let source = format!(
+            "import sys\nfrom nosuchpkg import *\nx = y = 1\n{replaced}\nget()\ndef f(): get()\n"
+        );
+        check_marks("nosuchpkg.get", "def get(): ...\n", &source);
     }
 }
 

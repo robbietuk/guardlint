@@ -15,6 +15,7 @@ use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
+use crate::replaced::Replacements;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{
     Bindings, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
@@ -892,7 +893,10 @@ impl<'a> Walk<'a, '_> {
             return self.may_come_from(dotted, import);
         }
         match self.bindings(dotted) {
-            Bindings::Unknown => true,
+            Bindings::Unknown
+            | Bindings::Known {
+                in_functions: true, ..
+            } => true,
             Bindings::Known { imports, .. } => imports.iter().any(|range| {
                 import
                     .ranges
@@ -905,16 +909,26 @@ impl<'a> Walk<'a, '_> {
     /// Whether a name may come from `star`, an import such as `from package import *` that ty
     /// could not read.
     fn may_come_from(&self, dotted: &Dotted, star: &Import) -> bool {
-        match self.bindings(dotted) {
-            Bindings::Unknown => true,
-            Bindings::Known { at_top_level, .. } => {
-                *at_top_level
-                    && star
-                        .ranges
-                        .iter()
-                        .any(|&at| self.open.may_come_from_star(dotted.root, at))
-            }
-        }
+        let Bindings::Known {
+            imports,
+            others,
+            at_top_level,
+            ..
+        } = self.bindings(dotted)
+        else {
+            return true;
+        };
+        let never_ends = |expr: &Expr| self.open.is_unreachable(expr);
+        *at_top_level
+            && star.ranges.iter().any(|at| {
+                if dotted.root.start() < at.start() && !self.open.is_in_function(dotted.root) {
+                    return false;
+                }
+                let bindings = imports.iter().chain(others).map(Ranged::start);
+                let since = bindings.filter(|&binding| binding > at.start()).collect();
+                let suite = &self.file.module().body;
+                !Replacements::new(since, &never_ends).come_before(suite, dotted.root.range())
+            })
     }
 
     fn bindings<'d>(&self, dotted: &'d Dotted) -> &'d Bindings {
