@@ -140,7 +140,7 @@ formats code. guardlint is for what your project wants to ban and Ruff can't exp
 | --- | --- |
 | A type checker, such as ty, Pyrefly or mypy | It finds mistakes in types. `db.commit()` is not one, so it passes |
 | [Pylint](https://pylint.readthedocs.io) | It infers types and takes plugins, but it is much slower and each custom rule is a Python class |
-| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands, and the changes in a pull request, with packs of rules. guardlint checks whole Python projects, and its bans follow types |
+| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands, and the changes in a pull request, with packs of rules and your own. guardlint checks whole Python projects, and its bans follow types |
 
 **Speed.** On Pylint's own source, 53,819 lines, guardlint ran four checks in 0.15 seconds. Pylint
 took 4.70 seconds for the same four.
@@ -310,7 +310,7 @@ A lint should be complete, so a miss is a bug. These are known:
   ([#18](https://github.com/robbietuk/guardlint/issues/18)).
 - A banned module that is imported through a re-export.
 - Methods of a package that is not installed in your project's environment. guardlint warns, but
-  reports none of their calls, not even as possible.
+  reports no calls to them on an object, such as `session.post()`, not even as possible.
 
 A ban on one class's method depends on knowing the type of the object. Where nothing says
 what it is, guardlint reports the call as possible rather than drop it, unless the ban opts out or
