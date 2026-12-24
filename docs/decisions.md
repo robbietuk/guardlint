@@ -151,7 +151,7 @@ counted as handling the error. A call now counts only when it is a statement of 
 `log.warning(...)`, or when it is given the error. On six packages this added about 49 findings to 218.
 A call in a condition, a loop's header, `with` or `yield` does not count either: it only chooses or
 builds the fallback. On Django, networkx, Rich, httpx and Flask with what they need, that added 21
-findings to 865. A line with only `error` on it, or `_ = error`, is not a use of the error.
+findings to 864. A line with only `error` on it, or `_ = error`, is not a use of the error.
 **What this still misses:** `cache.clear(); return None`, since nothing says which calls record.
 **To change:** easy.
 
