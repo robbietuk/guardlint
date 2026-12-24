@@ -249,6 +249,7 @@ install it. To build and test it from a clone, see [CONTRIBUTING.md](CONTRIBUTIN
 | `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_site_packages`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
 | `salsa` | Remembering results between questions. ty is built on it |
 | `ignore`, `globset`, `regex` | Finding files, following `.gitignore`, and matching paths and text |
+| `encoding_rs` | Reading files in the encoding they declare |
 | `serde`, `serde_json`, `toml` | Reading settings, and writing JSON |
 | `clap`, `anyhow`, `tempfile` | Command line, errors and temporary files |
 
