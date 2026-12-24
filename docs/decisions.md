@@ -442,4 +442,6 @@ version tag, not in the pull request. The tag still builds, installs and runs ev
 before anything is uploaded.
 **The caches differ by system:** macOS and Windows keep the compiled dependencies as one archive.
 Linux packages are built in a container that the archive does not suit, so they use sccache.
+**When it is still slow:** the first run after an upgrade of Rust or a dependency finds no cache. It
+took 13 and a half minutes, nearly all on the Intel Mac.
 **To change:** easy: `PROFILE` in `package.yml`.
