@@ -1,5 +1,8 @@
 //! Names the place of a finding in a way that survives edits elsewhere in the file.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use ruff_source_file::UniversalNewlines;
 
 use crate::ast::token::TokenKind;
@@ -146,6 +149,9 @@ impl Places {
             })
             .collect::<Vec<_>>()
             .join(" ");
+        if !with_comments {
+            code = plain(&code);
+        }
         if code.is_empty() {
             return "(blank line)".to_string();
         }
@@ -156,6 +162,14 @@ impl Places {
         }
         code
     }
+}
+
+/// Code without what a formatter may change: spaces beside brackets, a comma before a closing one,
+/// and which quotes are used.
+fn plain(code: &str) -> String {
+    static BESIDE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\s*(?:([(\[{])\s*|,?\s*([)\]}]))").expect("the pattern is valid"));
+    BESIDE.replace_all(code, "$1$2").replace('\'', "\"")
 }
 
 fn lines_of(span: &Span) -> (usize, usize) {
