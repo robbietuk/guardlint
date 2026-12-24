@@ -233,7 +233,8 @@ struct Level {
     height: usize,
     /// The highest of what was finished before, and is beside it.
     beside: usize,
-    /// Whether the bracket after this value calls or indexes it.
+    /// The bracket that is open after this value, and whether it calls or indexes the value.
+    bracket: Option<TokenKind>,
     calls: bool,
 }
 
@@ -301,7 +302,8 @@ impl Heights {
         *beside = height.max(*beside);
     }
 
-    fn open(&mut self, calls: bool) {
+    fn open(&mut self, bracket: TokenKind, calls: bool) {
+        self.here.bracket = Some(bracket);
         self.here.calls = calls;
         let inside = Level {
             start: self.pending.len(),
@@ -310,8 +312,12 @@ impl Heights {
         self.outside.push(std::mem::replace(&mut self.here, inside));
     }
 
-    fn close(&mut self) {
-        let Some(outside) = self.outside.pop() else {
+    fn close(&mut self, bracket: TokenKind) {
+        // The parser reads on inside a bracket when the wrong one closes it.
+        let Some(outside) = self
+            .outside
+            .pop_if(|outside| outside.bracket == Some(bracket))
+        else {
             return;
         };
         self.finish(BARRIER);
@@ -373,14 +379,13 @@ fn too_deep(source: &str) -> Option<usize> {
             TokenKind::Comment | TokenKind::NonLogicalNewline => continue,
             TokenKind::Indent => blocks += 1,
             TokenKind::Dedent => blocks = blocks.saturating_sub(1),
-            TokenKind::Newline | TokenKind::Semi => heights = Heights::default(),
-            value if ends_value(value) => {
-                if matches!(value, TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace) {
-                    heights.close();
-                }
-            }
-            TokenKind::Lpar | TokenKind::Lsqb => heights.open(after_value),
-            TokenKind::Lbrace => heights.open(false),
+            TokenKind::Newline => heights = Heights::default(),
+            TokenKind::Lpar | TokenKind::Lsqb => heights.open(kind, after_value),
+            TokenKind::Lbrace => heights.open(kind, false),
+            TokenKind::Rpar => heights.close(TokenKind::Lpar),
+            TokenKind::Rsqb => heights.close(TokenKind::Lsqb),
+            TokenKind::Rbrace => heights.close(TokenKind::Lbrace),
+            value if ends_value(value) => {}
             TokenKind::Dot => heights.here.height += 1,
             TokenKind::Yield => heights.before_value(BARRIER),
             TokenKind::Lambda => heights.push(Kind::Lambda, BARRIER, 0),
@@ -436,7 +441,7 @@ fn too_deep(source: &str) -> Option<usize> {
                 heights.push(Kind::Operator, 13, heights.here.height);
             }
             TokenKind::Await => heights.before_value(14),
-            // A comma, an equals sign, or a keyword such as `for`.
+            // A comma, a semicolon, an equals sign, or a keyword such as `for`.
             _ => heights.separate(),
         }
         before = kind;
@@ -521,6 +526,8 @@ mod tests {
             "yield a, ".repeat(many),
             "a < not ".repeat(many),
             "a not in *".repeat(many),
+            "[; ".repeat(MAX_OPEN + 1),
+            "[) ".repeat(MAX_OPEN + 1),
             format!("x = [{}", "lambda a, b=1: ".repeat(many)),
             format!("(\n{}", ".b".repeat(many)),
         ] {
