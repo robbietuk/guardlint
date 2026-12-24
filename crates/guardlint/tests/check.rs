@@ -996,13 +996,24 @@ fn each_python_file_is_a_module_of_its_own() {
 
 #[test]
 fn what_a_python_rule_prints_is_kept() {
-    let outcome = run_plugin("print('the end', end=''); yield 1, 'bad'");
-    assert_eq!(outcome.code, 1, "{}", outcome.err);
-    assert_eq!(outcome.err, "the end");
-
-    // Closing it is odd, but nothing is wrong with the rule.
-    let outcome = run_plugin("import sys; sys.stdout.close(); yield 1, 'bad'");
-    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    let wrap = "import io, sys; sys.stdout = io.TextIOWrapper";
+    for (code, printed) in [
+        ("print('the end', end='')", "the end"),
+        (
+            "import sys; print('the end', end='', file=sys.stderr)",
+            "the end",
+        ),
+        // A common way to choose an encoding.
+        (&format!("{wrap}(sys.stdout.detach()); print('hi')"), "hi"),
+        (&format!("{wrap}(sys.stdout.buffer); print('hi')"), "hi"),
+        // Odd, but nothing is wrong with the rule.
+        ("import sys; sys.stdout.close()", ""),
+        ("import sys; sys.stdout = None", ""),
+    ] {
+        let outcome = run_plugin(&format!("{code}; yield 1, 'bad'"));
+        assert_eq!(outcome.code, 1, "{code}: {}", outcome.err);
+        assert_eq!(outcome.err.trim_end(), printed, "{code}");
+    }
 }
 
 #[test]

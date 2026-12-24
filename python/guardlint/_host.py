@@ -6,6 +6,7 @@ Requests and answers are one JSON object per line. The program starts this with
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import importlib.util
 import io
@@ -200,8 +201,10 @@ def main() -> None:
         except BaseException:
             result = json.dumps({"error": traceback.format_exc()})
         faulthandler.cancel_dump_traceback_later()
-        # The process ends without doing this. A plugin may have closed the output.
-        if not prints.closed:
-            prints.flush()
+        # The process ends without doing this.
+        for stream in (prints, sys.stdout, sys.stderr):
+            # guardlint: ignore[exceptions/no-swallowed-errors] a plugin may close or replace them
+            with contextlib.suppress(AttributeError, ValueError):
+                stream.flush()
         out.write(result + "\n")
         out.flush()
