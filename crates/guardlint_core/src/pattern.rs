@@ -162,6 +162,8 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
         AnyNodeRef::ExprName(name) => name.id.to_string(),
         AnyNodeRef::Identifier(name) => name.to_string(),
         AnyNodeRef::ExprStringLiteral(text) => text.value.to_str().to_string(),
+        // A plain string that is joined to an f-string.
+        AnyNodeRef::StringLiteral(text) => text.value.to_string(),
         // By value, so that `1_000` is `1000`.
         AnyNodeRef::ExprBytesLiteral(text) => text
             .value
@@ -196,6 +198,11 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
             u8::from(slice.lower.is_some()),
             u8::from(slice.upper.is_some()),
             u8::from(slice.step.is_some())
+        ),
+        AnyNodeRef::TypeParamTypeVar(variable) => format!(
+            "{}{}",
+            u8::from(variable.bound.is_some()),
+            u8::from(variable.default.is_some())
         ),
         AnyNodeRef::StmtFunctionDef(function) => marker(function.is_async),
         AnyNodeRef::StmtFor(stmt) => marker(stmt.is_async),
@@ -404,8 +411,7 @@ impl<'t> Search<'t> {
             Kind::Node(
                 NodeKind::StmtFunctionDef | NodeKind::StmtClassDef | NodeKind::ExprLambda,
             ) => self.definition(pattern, node, held),
-            // `f"{$X}"` says nothing about a conversion, so there may be one.
-            Kind::Node(NodeKind::InterpolatedElement) if pattern.detail.is_empty() => {
+            Kind::Node(NodeKind::InterpolatedElement) if shows_alike(pattern, node) => {
                 self.list(&patterns, &nodes, false, held)
             }
             _ if pattern.detail != node.detail => Vec::new(),
@@ -586,6 +592,16 @@ fn part_of(tree: &Tree) -> Part {
     }
 }
 
+/// Whether an f-string shows a value in the way the pattern says. `f"{$X}"` says nothing about it.
+fn shows_alike(pattern: &Tree, node: &Tree) -> bool {
+    // `{x=}` shows the `repr`, unless there is a format after it.
+    let is_repr = node.detail == "=" && node.children.len() == 1;
+    pattern
+        .detail
+        .chars()
+        .all(|part| node.detail.contains(part) || (part == 'r' && is_repr))
+}
+
 /// `$P` for a parameter holds its name, so that `$P` in the body is a use of it, whatever its
 /// type and default are.
 fn name_of_parameter(node: &Tree) -> &Tree {
@@ -702,6 +718,8 @@ mod tests {
             ("$A[$B:]", "a[:b]"),
             ("f(True)", "f(False)"),
             ("f('a')", "f('b')"),
+            ("f'{x}' 'b'", "f'{x}' 'c'"),
+            ("def f[T: int](): pass", "def f[T = int](): pass"),
             ("$X.get($Y)", "x.set(y)"),
             (
                 "for $X in $Y:\n    $Z",
@@ -769,11 +787,21 @@ mod tests {
 
     #[test]
     fn a_conversion_in_an_f_string_is_compared_when_the_pattern_has_one() {
-        for source in ["f'{x}'", "f'{x!s}'", "f'{x=}'"] {
+        for source in ["f'{x}'", "f'{x!s}'", "f'{x=!s}'"] {
             assert!(matches("f'{$X!r}'", source).is_empty(), "{source}");
         }
+        assert!(matches("f'{$X!r:>9}'", "f'{x=:>9}'").is_empty());
         assert!(matches("f'{$X=}'", "f'{x}'").is_empty());
-        assert_eq!(matches("f'{$X=}'", "f'{x = }'").len(), 1);
+        for (pattern, source) in [
+            ("f'{$X=}'", "f'{x = }'"),
+            ("f'{$X=}'", "f'{x=!r}'"),
+            ("f'{$X=}'", "f'{x=!s}'"),
+            ("f'{$X!r}'", "f'{x=}'"),
+            ("f'{$X!r}'", "f'{x=!r}'"),
+            ("f'{$X!r:>9}'", "f'{x=!r:>9}'"),
+        ] {
+            assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+        }
         for source in ["f'{x}'", "f'{x!r}'", "f'{x=}'"] {
             assert_eq!(matches("f'{$X}'", source).len(), 1, "{source}");
         }

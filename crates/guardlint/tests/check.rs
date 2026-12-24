@@ -914,6 +914,13 @@ fn a_python_rule_counts_lines_as_python_does() {
         let outcome = run_plugin_on(&source, "yield 4, 'bad'");
         assert!(outcome.err.contains("has no line"), "{}", outcome.err);
     }
+    let outcome = run_plugin_on("\u{feff}value = lambda: 1\n", find_lambda);
+    assert!(
+        outcome.out.starts_with("a.py:1:9: python/noisy: bad"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
 }
 
 #[test]

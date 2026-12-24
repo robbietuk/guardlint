@@ -96,7 +96,8 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
                 yield Found(item=index, span=None, message=message)
     if rule.check_file is not None:
         for index, item in enumerate(request.get("files", [])):
-            file = File(path=item["path"], source=item["source"])
+            # `ast` refuses the mark that some editors put at the start of a file.
+            file = File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
             for where, message in rule.check_file(file) or ():
                 yield Found(item=index, span=span_of(file, where), message=message)
 

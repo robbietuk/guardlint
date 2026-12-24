@@ -188,8 +188,10 @@ because each new one brings new lints, which would fail unrelated pull requests.
 ## 25. A pattern compares stars, `**` in a dictionary and f-string conversions
 
 **Why:** `lambda *a: 1` also matched `lambda **a: 1`, and `{a: b, **c}` matched `{**a, b: c}`,
-because the comparison dropped the difference. What a pattern does not mention can still be
-anything: `f"{$X}"` accepts `f"{x!r}"`, a plain `$A` accepts `*args`, and `**$$$X` in a dictionary
-takes any entries. Making those strict would have caused misses, as in decision 22.
-**What this still ignores:** the bare `*` and `/` between parameters.
+because the comparison dropped the difference. Leaving one of these out of a pattern still says
+nothing about it: `f"{$X}"` accepts `f"{x!r}"`, a plain `$A` accepts `*args`, and `**$$$X` in a
+dictionary takes any entries. Making those strict would have caused misses, as in decision 22.
+A format such as `:>10` does have to be in the pattern.
+**What this still ignores:** the bare `*` and `/` between parameters, and `lazy` on an import.
+`$$$X` in a dictionary can also stop between a key and its value (issue 40).
 **To change:** easy now, hard once projects have written patterns.
