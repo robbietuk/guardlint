@@ -23,8 +23,7 @@ impl Plugin for Comments {
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let compat = Phrases::new(
             r"(?i)\b(?:backwards?[\s-]compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
-            "legacy",
-            ["says", "that old behaviour is being kept"],
+            "may mean that old behaviour is being kept",
             describe(
                 "no-compat",
                 "Bans comments about backwards compatibility and legacy code.",
@@ -41,8 +40,7 @@ impl Plugin for Comments {
         );
         let unfinished = Phrases::new(
             r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
-            "hack|not implemented|placeholder|temporary|temporarily",
-            ["says", "that this is not finished"],
+            "may mean that this is not finished",
             describe(
                 "no-unfinished",
                 "Bans comments that admit the work is not finished.",
@@ -64,8 +62,7 @@ impl Plugin for Comments {
         );
         let change_notes = Phrases::new(
             r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
-            "no longer|previously",
-            ["describes", "a change, not the code"],
+            "may describe a change, not the code",
             describe(
                 "no-change-notes",
                 "Bans comments that narrate an edit.",
@@ -100,21 +97,16 @@ impl Plugin for Comments {
 struct Phrases {
     info: RuleInfo,
     regex: Regex,
-    /// The wording that often means something else. It is reported as possible.
-    doubtful: Regex,
-    /// What the wording says about the code: a verb, and the rest.
-    problem: [&'static str; 2],
+    problem: &'static str,
     /// Wording that the project allows.
     allowed: Vec<Regex>,
 }
 
 impl Phrases {
-    fn new(regex: &str, doubtful: &str, problem: [&'static str; 2], info: RuleInfo) -> Self {
-        let compile = |regex: &str| Regex::new(regex).expect("built-in patterns are valid");
+    fn new(regex: &str, problem: &'static str, info: RuleInfo) -> Self {
         Self {
             info,
-            regex: compile(regex),
-            doubtful: compile(&format!("(?i)^(?:{doubtful})$")),
+            regex: Regex::new(regex).expect("built-in patterns are valid"),
             problem,
             allowed: Vec::new(),
         }
@@ -123,22 +115,16 @@ impl Phrases {
     /// Leaves out what is found inside one of these phrases.
     fn allow(&mut self, phrases: &[String]) -> Result<()> {
         for phrase in phrases {
-            let words: Vec<String> = phrase
-                .trim_start_matches('#')
-                .split_whitespace()
-                .map(regex::escape)
-                .collect();
-            let allowed = Regex::new(&format!(
-                r"(?i)\b{{start-half}}{}\b{{end-half}}",
-                words.join(r"\s+")
-            ))?;
+            let phrase = phrase.trim_start_matches('#').trim();
+            let allowed = whole_phrase(phrase)?;
             // A phrase that allows nothing would be a mistake that nobody notices.
-            let comment = format!("# {} ", phrase.trim_start_matches('#').trim());
-            let used = self
+            let comment = format!("# {phrase} ");
+            let ranges = ranges(&allowed, &comment);
+            if !self
                 .regex
                 .find_iter(&comment)
-                .any(|found| within(&allowed, &comment, &wording(&found)));
-            if !used {
+                .any(|found| is_inside(&wording(&found), &ranges))
+            {
                 bail!(
                     "`allow` in [rules.\"comments/{}\"] has no wording that this rule reports: \"{phrase}\"",
                     self.info.name
@@ -146,7 +132,28 @@ impl Phrases {
             }
             self.allowed.push(allowed);
         }
+        let mut bad = std::mem::take(&mut self.info.bad);
+        // One that the rule misses anyway stays, so that `guardlint test` fails.
+        bad.retain(|snippet| !self.regex.is_match(snippet) || !self.find(snippet).is_empty());
+        self.info.bad = bad;
         Ok(())
+    }
+
+    /// What the project does not allow, and where its wording is.
+    fn find<'t>(&self, text: &'t str) -> Vec<(regex::Match<'t>, Range<usize>)> {
+        let mut found: Vec<_> = self
+            .regex
+            .find_iter(text)
+            .map(|found| (found, wording(&found)))
+            .collect();
+        for allowed in &self.allowed {
+            if found.is_empty() {
+                break;
+            }
+            let ranges = ranges(allowed, text);
+            found.retain(|(_, words)| !is_inside(words, &ranges));
+        }
+        found
     }
 }
 
@@ -164,25 +171,10 @@ impl Rule for Phrases {
         places.extend(comments.map(Ranged::range));
         for place in places {
             let text = file.text(place);
-            for found in self.regex.find_iter(text) {
-                let words = wording(&found);
-                if self
-                    .allowed
-                    .iter()
-                    .any(|allowed| within(allowed, text, &words))
-                {
-                    continue;
-                }
-                let shown = &text[words];
-                let [verb, problem] = self.problem;
-                let verb = if self.doubtful.is_match(shown) {
-                    format!("may {}", verb.trim_end_matches('s'))
-                } else {
-                    verb.to_string()
-                };
+            for (found, words) in self.find(text) {
                 report.report(
                     range_in(place, found),
-                    format!("“{shown}” {verb} {problem}"),
+                    format!("“{}” {}", &text[words], self.problem),
                 );
             }
         }
@@ -196,10 +188,34 @@ fn wording(found: &regex::Match) -> Range<usize> {
     start..start + words.trim_end().trim_end_matches(':').len()
 }
 
-fn within(allowed: &Regex, text: &str, words: &Range<usize>) -> bool {
-    allowed
-        .find_iter(text)
-        .any(|phrase| phrase.start() <= words.start && words.end <= phrase.end())
+/// Finds a phrase in any case and with any spacing, but not as part of a longer word.
+fn whole_phrase(phrase: &str) -> Result<Regex> {
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let words: Vec<String> = phrase.split_whitespace().map(regex::escape).collect();
+    let start = if is_word(phrase.chars().next()) {
+        r"\b"
+    } else {
+        ""
+    };
+    let end = if is_word(phrase.chars().next_back()) {
+        r"\b"
+    } else {
+        ""
+    };
+    Ok(Regex::new(&format!(
+        "(?i){start}{}{end}",
+        words.join(r"\s+")
+    ))?)
+}
+
+fn ranges(regex: &Regex, text: &str) -> Vec<Range<usize>> {
+    regex.find_iter(text).map(|found| found.range()).collect()
+}
+
+/// Whether one of `ranges`, which are in order and do not overlap, holds all of `words`.
+fn is_inside(words: &Range<usize>, ranges: &[Range<usize>]) -> bool {
+    let after = ranges.partition_point(|range| range.start <= words.start);
+    after > 0 && words.end <= ranges[after - 1].end
 }
 
 /// Every string that is a statement of its own: a docstring, or as good as one.
@@ -224,4 +240,23 @@ impl<'a> Visitor<'a> for Docstrings {
 
     // Statements hold every docstring, so there is nothing to find inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_allowed_phrase_removes_a_bad_example() {
+        let bad = |allow: &str| {
+            let info = describe("no-hack", "", "", &["# a hack", "# not matched"], &[]);
+            let mut rule = Phrases::new(r"hack", "", info);
+            rule.allow(&[allow.to_string()])
+                .expect("the phrase is reported");
+            rule.info.bad
+        };
+        // A rule that misses its own example must keep it, so that `guardlint test` fails.
+        assert_eq!(bad("nice hack"), ["# a hack", "# not matched"]);
+        assert_eq!(bad("a hack"), ["# not matched"]);
+    }
 }

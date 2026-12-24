@@ -93,7 +93,7 @@ impl Rule for DynamicAccess {
             .call
             .is_some_and(|call| looks_up_a_variable(name, &call.arguments))
         {
-            "uses an attribute whose name is not written out here"
+            "uses an attribute whose name is not a plain string"
         } else {
             "hides which attribute is used from the type checker"
         };
@@ -109,12 +109,15 @@ fn looks_up_a_variable(function: &str, arguments: &Arguments) -> bool {
         "operator.methodcaller" => 0..1,
         _ => 1..2,
     };
-    let positional = arguments.args.iter().take(names.end).enumerate();
-    positional.into_iter().any(|(index, argument)| {
+    let mut positional = arguments.args.iter().take(names.end).enumerate();
+    // The only one of them that takes the name as a keyword.
+    let mut keywords = arguments.keywords.iter().filter(|keyword| {
+        function == "inspect.getattr_static"
+            && keyword.arg.as_ref().is_none_or(|name| name == "attr")
+    });
+    positional.any(|(index, argument)| {
         argument.is_starred_expr() || index >= names.start && !argument.is_string_literal_expr()
-    }) || arguments
-        .find_keyword("attr")
-        .is_some_and(|name| !name.value.is_string_literal_expr())
+    }) || keywords.any(|keyword| !keyword.value.is_string_literal_expr())
 }
 
 /// The ways around [`DynamicAccess`].

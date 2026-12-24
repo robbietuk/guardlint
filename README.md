@@ -47,7 +47,7 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
 $ guardlint check accounts.py
 accounts.py:5:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
 accounts.py:9:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
-accounts.py:13:12: attributes/no-dynamic-access: `getattr` uses an attribute whose name is not written out here
+accounts.py:13:12: attributes/no-dynamic-access: `getattr` uses an attribute whose name is not a plain string
 
 How to fix:
   attributes/no-dynamic-access: Use the attribute directly. If the type is not certain, make it certain: add the attribute to the class, use a Protocol, or check with isinstance. If the name is a variable, keep the values in a dictionary and look the name up there.
