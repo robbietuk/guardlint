@@ -88,3 +88,20 @@ jobs:
   package:
     name: Package
     uses: ./.github/workflows/package.yml
+
+  # The one check that main requires before a merge, so a new job must be added to `needs`.
+  passed:
+    name: All checks passed
+    needs: [lint, oldest-rust, version, licenses, test, python, package]
+    # GitHub counts a skipped check as passed, so this has to run even when a job above failed.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then exit 1; fi
+          done
