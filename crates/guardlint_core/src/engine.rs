@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
 use crate::ast::{Expr, ExprAttribute, ExprCall, Stmt, StmtImport, StmtImportFrom};
-use crate::config::{Config, Environment, PluginConfig};
+use crate::config::{Config, Environment, PluginConfig, picked, picks};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
@@ -241,8 +241,41 @@ impl Engine {
         &self.notes
     }
 
+    /// What the settings keep from being reported: a line for each kind.
+    pub fn exceptions_in_settings(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        if !self.config.exclude.is_empty() {
+            let paths = self.config.exclude.join(", ");
+            found.push(format!("not checked: {paths}"));
+        }
+        let rules = || self.checker.rules.iter().chain(&self.unselected);
+        let off: Vec<&str> = rules()
+            .filter(|rule| self.config.turns_off(&rule.id, rule.info().default))
+            .map(|rule| rule.id.as_str())
+            .collect();
+        if !off.is_empty() {
+            found.push(format!("not running: {}", off.join(", ")));
+        }
+        for rule in rules().filter(|rule| !off.contains(&rule.id.as_str())) {
+            if let Some(options) = self.config.rules.get(&rule.id)
+                && !options.allow_in.is_empty()
+            {
+                let paths = options.allow_in.join(", ");
+                found.push(format!("{} is not running in: {paths}", rule.id));
+            }
+        }
+        found
+    }
+
     /// Checks `paths`, or the project when there are none.
     pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
+        // Without this, one line of settings would make every check pass.
+        if self.checker.rules.is_empty() {
+            bail!(
+                "no rule is running, so nothing would be found. Look at `select` and `ignore` in \
+                 the configuration, and at `guardlint rules`."
+            );
+        }
         let exclude = PathMatcher::new(&self.config.exclude)?;
         let default = if self.config.include.is_empty() {
             vec![PathBuf::from(".")]
@@ -929,11 +962,6 @@ fn choose(
     override_select: &[String],
     entries: Vec<RuleEntry>,
 ) -> Result<(Vec<RuleEntry>, Vec<RuleEntry>)> {
-    let picks = |selector: &String, id: &str| {
-        selector == "all" || selector == id || id.split('/').next() == Some(selector)
-    };
-    let picked =
-        |selectors: &[String], id: &str| selectors.iter().any(|selector| picks(selector, id));
     let selectors = [&config.extend_select, &config.ignore]
         .into_iter()
         .chain(&config.select)
@@ -945,16 +973,10 @@ fn choose(
         }
     }
     Ok(entries.into_iter().partition(|entry| {
-        if !override_select.is_empty() {
-            return picked(override_select, &entry.id);
+        if override_select.is_empty() {
+            config.runs(&entry.id, entry.info().default)
+        } else {
+            picked(override_select, &entry.id)
         }
-        // Rules the user wrote run unless they are ignored: writing one is choosing it.
-        let own = entry.id.starts_with("local/") || entry.id.starts_with("python/");
-        let base = match &config.select {
-            Some(select) => picked(select, &entry.id),
-            None => entry.info().default,
-        };
-        (own || base || picked(&config.extend_select, &entry.id))
-            && !picked(&config.ignore, &entry.id)
     }))
 }

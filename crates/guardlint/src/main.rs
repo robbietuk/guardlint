@@ -186,7 +186,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
-            let report = shared.engine(&here, &paths)?.check(&paths)?;
+            let engine = shared.engine(&here, &paths)?;
+            let report = engine.check(&paths)?;
             warn(&report.notes);
             for found in &report.exceptions {
                 let rules = found.rules.join(", ");
@@ -202,6 +203,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 "{count} in {}",
                 output::count(report.paths.len(), "file")
             )?;
+            let settings = engine.exceptions_in_settings();
             let mut missing = 0;
             for path in report.unreadable() {
                 eprintln!(
@@ -218,6 +220,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 )?;
             }
             writeln!(out)?;
+            if !settings.is_empty() {
+                writeln!(out, "\nIn the settings:")?;
+                for line in settings {
+                    writeln!(out, "  {line}")?;
+                }
+            }
             true
         }
         Command::Rules { shared } => {

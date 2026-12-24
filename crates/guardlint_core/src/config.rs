@@ -145,6 +145,22 @@ impl Config {
         Ok(Discovered { config, notes })
     }
 
+    /// Whether a rule runs, going by the settings alone.
+    pub(crate) fn runs(&self, id: &str, default: bool) -> bool {
+        // Rules the user wrote run unless they are ignored: writing one is choosing it.
+        let own = id.starts_with("local/") || id.starts_with("python/");
+        let base = match &self.select {
+            Some(select) => picked(select, id),
+            None => default,
+        };
+        (own || base || picked(&self.extend_select, id)) && !picked(&self.ignore, id)
+    }
+
+    /// Whether the settings stop a rule that would otherwise run.
+    pub(crate) fn turns_off(&self, id: &str, default: bool) -> bool {
+        !self.runs(id, default) && (default || picked(&self.ignore, id))
+    }
+
     pub fn from_file(path: &Path) -> Result<Self> {
         let folder = path.parent().unwrap_or(Path::new("."));
         let table = if path
@@ -201,13 +217,30 @@ impl Config {
 }
 
 /// The nearest file with settings, in `start` and the folders above it.
+/// Whether a selector names this rule: by itself, by its plugin, or as `all`.
+pub(crate) fn picks(selector: &str, id: &str) -> bool {
+    selector == "all" || selector == id || id.split('/').next() == Some(selector)
+}
+
+pub(crate) fn picked(selectors: &[String], id: &str) -> bool {
+    selectors.iter().any(|selector| picks(selector, id))
+}
+
 fn settings_file(start: &Path) -> Result<Option<PathBuf>> {
     for folder in start.ancestors() {
         let own = folder.join("guardlint.toml");
+        let pyproject = folder.join("pyproject.toml");
         if own.is_file() {
+            // A broken `pyproject.toml` is another tool's problem while these settings are used.
+            if pyproject.is_file() && matches!(pyproject_table(&pyproject), Ok(Some(_))) {
+                bail!(
+                    "{} has settings in both guardlint.toml and [tool.guardlint] in \
+                     pyproject.toml, and only one would be used. Keep one of them.",
+                    folder.display()
+                );
+            }
             return Ok(Some(own));
         }
-        let pyproject = folder.join("pyproject.toml");
         if pyproject.is_file() && pyproject_table(&pyproject)?.is_some() {
             return Ok(Some(pyproject));
         }

@@ -26,7 +26,9 @@ one anyway, name it on the command line. When guardlint checks the whole project
 patterns in `exclude` and `allow-in` that match nothing.
 
 A selector is a rule (`attributes/no-dynamic-access`), a plugin (`attributes`) or `all`.
-Rules you write yourself always run unless they are in `ignore`.
+Rules you write yourself always run unless they are in `ignore`. When no rule is left to run,
+`check` fails instead of passing. So does a folder with settings in both `guardlint.toml` and
+`pyproject.toml`, because one of them would be ignored.
 
 ### Rules that are off because something else has them
 
@@ -179,7 +181,7 @@ because a change in one file can change what a name means in another.
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Records today's violations |
-| `guardlint exceptions [paths]` | Lists inline exceptions with their reasons |
+| `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off |
 
 Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.

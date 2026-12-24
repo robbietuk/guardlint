@@ -266,7 +266,7 @@ x = 1  # guardlint: ignore[local/typo] no such rule
 #[test]
 fn exceptions_can_be_listed_with_their_reasons() {
     let folder = project(&[
-        ("guardlint.toml", BAN),
+        ("guardlint.toml", &BAN.replace("select = []", "")),
         (
             "a.py",
             "getattr(1, 'a')  # guardlint: ignore[local/dynamic] - plugin loading\n",
@@ -1009,7 +1009,7 @@ fn a_subproject_without_settings_uses_the_ones_above_it() {
         ("packages/a/a.py", "getattr(1, 'x')\n"),
         (
             "packages/b/pyproject.toml",
-            "[tool.guardlint]\nselect = []\n",
+            "[tool.guardlint]\nselect = [\"comments\"]\n",
         ),
         ("packages/b/b.py", "getattr(1, 'x')\n"),
     ]);
@@ -1256,7 +1256,7 @@ fn the_list_of_exceptions_says_which_files_are_missing_from_it() {
     assert!(
         outcome
             .out
-            .ends_with("1 exception in 2 files, and 1 file could not be checked\n"),
+            .contains("1 exception in 2 files, and 1 file could not be checked\n"),
         "{}",
         outcome.out
     );
@@ -1343,4 +1343,73 @@ fn hidden_and_linked_files_are_checked_only_when_named() {
         let out = run(folder.path(), &["check", path]).out;
         assert!(out.ends_with("1 problem in 1 file\n"), "{path}: {out}");
     }
+}
+
+#[test]
+fn settings_that_switch_every_rule_off_are_an_error() {
+    let ban = BAN.replace("select = []", "ignore = [\"all\"]");
+    for config in ["select = []\n", "ignore = [\"all\"]\n", &ban] {
+        let folder = project(&[("guardlint.toml", config), ("a.py", "getattr(1, 'a')\n")]);
+        for command in ["check", "baseline", "exceptions"] {
+            let outcome = run(folder.path(), &[command]);
+            assert_eq!(outcome.code, 2, "{command} {config}");
+            assert!(
+                outcome.err.contains("no rule is running"),
+                "{}",
+                outcome.err
+            );
+        }
+        assert_eq!(run(folder.path(), &["rules"]).code, 0);
+        let chosen = run(folder.path(), &["check", "--select", "attributes"]);
+        assert_eq!(chosen.code, 1, "{}", chosen.err);
+    }
+}
+
+#[test]
+fn two_places_with_settings_in_one_folder_are_an_error() {
+    let pyproject = "[tool.guardlint]\nselect = [\"attributes\"]\n";
+    let folder = project(&[
+        ("pyproject.toml", pyproject),
+        ("guardlint.toml", ""),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("sub/b.py", "getattr(1, 'a')\n"),
+    ]);
+    for arguments in [
+        &["check"][..],
+        &["check", "sub"],
+        &["check", "sub/b.py"],
+        &["rules"],
+    ] {
+        let outcome = run(folder.path(), arguments);
+        assert_eq!(outcome.code, 2, "{arguments:?}");
+        assert!(outcome.err.contains("in both"), "{}", outcome.err);
+    }
+    // Naming one is a choice.
+    let named = run(folder.path(), &["check", "--config", "guardlint.toml"]);
+    assert_eq!(named.code, 1, "{}", named.err);
+    // Other tools' settings are fine, and so are those of a folder further up.
+    fs::write(folder.path().join("pyproject.toml"), "[tool.ruff]\n").unwrap();
+    assert_eq!(run(folder.path(), &["check"]).code, 1);
+    fs::write(folder.path().join("pyproject.toml"), pyproject).unwrap();
+    fs::remove_file(folder.path().join("guardlint.toml")).unwrap();
+    fs::write(folder.path().join("sub/guardlint.toml"), "").unwrap();
+    assert_eq!(run(&folder.path().join("sub"), &["check"]).code, 1);
+}
+
+#[test]
+fn what_the_settings_switch_off_is_listed_with_the_exceptions() {
+    let config = r#"
+exclude = ["gen", "old.py"]
+ignore = ["comments", "attributes/no-dict-access"]
+[rules."attributes/no-dynamic-access"]
+allow-in = ["plugins"]
+"#;
+    let folder = project(&[("guardlint.toml", config), ("a.py", "")]);
+    let outcome = run(folder.path(), &["exceptions"]);
+    assert_eq!(
+        outcome.out,
+        "0 exceptions in 1 file\n\nIn the settings:\n  not checked: gen, old.py\n  \
+         not running: attributes/no-dict-access, comments/no-compat, comments/no-unfinished, \
+         comments/no-change-notes\n  attributes/no-dynamic-access is not running in: plugins\n"
+    );
 }
