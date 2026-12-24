@@ -7,7 +7,8 @@ You write down what your project has agreed on, and guardlint enforces it. It fo
 and types, so a ban on one class's method finds that method and leaves others with the same name alone.
 
 > **Status: early.** Settings and lints may still change between versions, and
-> [Known gaps](https://github.com/robbietuk/guardlint#known-gaps) lists what guardlint misses. Whether it makes agents write better code has
+> [Known gaps](https://github.com/robbietuk/guardlint#known-gaps) lists what guardlint misses.
+> Whether it makes agents write better code has
 > [not been tested yet](https://github.com/robbietuk/guardlint/issues/84). Much of guardlint is
 > written by Claude, Anthropic's AI model, for one maintainer.
 
@@ -93,6 +94,9 @@ These look for habits common in agent-written code. Seven are on by default:
 | `comments/no-change-notes` | Comments that narrate an edit |
 | `structure/max-file-lines` | Files longer than 1,000 lines |
 
+Ruff covers part of the first two: `B009` reports `getattr` with a fixed name, and `S110` reports
+`except` with only `pass`.
+
 Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
@@ -103,9 +107,6 @@ Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/d
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
-
-Ruff covers part of the first two: `B009` reports `getattr` with a fixed name, and `S110` reports
-`except` with only `pass`.
 
 **Expect findings that need no change.** On three real projects, Claude judged 24 of 53 findings from
 the lints that are on by default to be worth a code change. That leaves out `no-unexplained-ignore`,
