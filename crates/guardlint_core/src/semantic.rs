@@ -23,7 +23,7 @@ use ty_python_core::program::ProgramSettings;
 use ty_python_core::{Db as CoreDb, Program, ProgramFile};
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
-use ty_python_semantic::types::Type;
+use ty_python_semantic::types::{SpecialFormType, Type};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
@@ -467,6 +467,17 @@ impl<'db> OpenFile<'db> {
             lines: self.lines.clone(),
         };
         Some((inside, file))
+    }
+
+    /// Whether an expression is `typing.Literal` or `typing.Annotated`, under any name.
+    pub(crate) fn is_literal_or_annotated(&self, expr: &Expr) -> (bool, bool) {
+        match expr.inferred_type(&self.model) {
+            Some(Type::SpecialForm(form)) => (
+                form == SpecialFormType::Literal,
+                form == SpecialFormType::Annotated,
+            ),
+            _ => (false, false),
+        }
     }
 
     /// The type of an expression, unless ty knows nothing about it.

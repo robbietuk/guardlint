@@ -10,10 +10,10 @@ use anyhow::{Context, Result, bail};
 use ruff_python_parser::parse_parenthesized_expression_range;
 use serde::Serialize;
 
-use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
     Expr, ExprAttribute, ExprCall, ExprStringLiteral, ExprSubscript, Stmt, StmtImport,
-    StmtImportFrom,
+    StmtImportFrom, TypeParam,
 };
 use crate::config::{Config, Environment, PluginConfig};
 use crate::context::{FileContext, Reporter};
@@ -26,6 +26,9 @@ use crate::{Ranged, TextRange, TextSize};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
 const STACK_SIZE: usize = 16 * 1024 * 1024;
+
+/// Types in quotes are shorter than this many bytes, give or take a very rare one.
+const LONG_STRING: usize = 2000;
 
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
 const INTERNAL_ERROR: &str = "guardlint/internal-error";
@@ -756,6 +759,21 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
+    fn run_rules(&mut self, expr: &Expr) {
+        for &rule in self.expr_rules {
+            self.checker.rules[rule]
+                .rule
+                .on_expr(self.file, expr, &mut self.reporters[rule]);
+        }
+    }
+
+    fn is_type_alias(&self, annotation: &Expr) -> bool {
+        self.imported_names(annotation).iter().any(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(module, last)| is_typing(module) && last == "TypeAlias")
+        })
+    }
+
     /// Looks inside a string if it may be a type that names a target.
     fn look_in_string(&mut self, string: &ExprStringLiteral) {
         let text = string.value.to_str();
@@ -763,11 +781,15 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !self.may_name_target(text) {
             return;
         }
+        // A quoted `*args: "*tuple[int, ...]"` is not an expression on its own.
         let text = text.trim();
-        let whole = TextRange::up_to(TextSize::of(text));
-        let Ok(parsed) = parse_parenthesized_expression_range(text, whole) else {
+        let text = text.strip_prefix('*').unwrap_or(text);
+        let parse =
+            || parse_parenthesized_expression_range(text, TextRange::up_to(TextSize::of(text)));
+        // The parser runs out of stack on data like `((((`, so ty has to say that it is code first.
+        if text.len() <= LONG_STRING && parse().is_err() {
             return;
-        };
+        }
         if self.unread.is_none()
             && let Some((inside, open)) = self.open.enter_type(string)
         {
@@ -780,7 +802,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                 &open,
             );
             self.inside(&open, &file, None).visit_expr(inside.expr());
-        } else if self.in_type {
+        } else if self.in_type
+            && let Ok(parsed) = parse()
+        {
             // ty skips code that never runs, and strings such as `r"Any"` and `"A" "ny"`.
             let sent = RefCell::default();
             let unread = self.unread.unwrap_or(Unread {
@@ -822,11 +846,17 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
-    /// Visits what is inside an expression, keeping track of which strings are types.
-    fn walk_inside(&mut self, expr: &'a Expr) {
-        let in_type = self.in_type;
+    /// Visits an expression where a string would be a type.
+    fn visit_type(&mut self, expr: &'a Expr) {
+        let before = std::mem::replace(&mut self.in_type, true);
+        self.visit_expr(expr);
+        self.in_type = before;
+    }
+
+    /// Visits what is inside an expression where a string would be a type.
+    fn walk_type(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Subscript(subscript) if in_type => self.walk_type_arguments(subscript),
+            Expr::Subscript(subscript) => self.walk_type_arguments(subscript),
             Expr::Attribute(_)
             | Expr::BinOp(_)
             | Expr::List(_)
@@ -834,41 +864,99 @@ impl<'a, 'db> Walk<'a, 'db> {
             | Expr::Tuple(_) => walk_expr(self, expr),
             _ => {
                 self.in_type = false;
-                walk_expr(self, expr);
-                self.in_type = in_type;
+                self.walk_value(expr);
+                self.in_type = true;
             }
         }
     }
 
-    /// The strings in `Literal["a"]` are not types, and in `Annotated["a", "b"]` only the first is.
-    fn walk_type_arguments(&mut self, subscript: &'a ExprSubscript) {
-        let last = match &*subscript.value {
-            Expr::Name(name) => name.id.as_str(),
-            Expr::Attribute(attribute) => attribute.attr.as_str(),
-            _ => "",
-        };
-        let imported = self.imported_names(&subscript.value);
-        let is = |special: &str| {
-            last == special
-                || imported
-                    .iter()
-                    .any(|name| name.rsplit('.').next() == Some(special))
-        };
-        let (literal, annotated) = (is("Literal"), is("Annotated"));
-        self.visit_expr(&subscript.value);
-        match &*subscript.slice {
-            Expr::Tuple(arguments) if annotated => {
-                for (index, argument) in arguments.iter().enumerate() {
-                    self.in_type = index == 0;
+    /// Visits what is inside any other expression.
+    fn walk_value(&mut self, expr: &'a Expr) {
+        if let Expr::Call(call) = expr
+            && let Some(types) = self.types_in_call(call)
+        {
+            self.visit_expr(&call.func);
+            for (index, argument) in call.arguments.args.iter().enumerate() {
+                if types.positions.contains(&index) {
+                    self.visit_type(argument);
+                } else {
                     self.visit_expr(argument);
                 }
             }
-            slice => {
-                self.in_type = !literal;
-                self.visit_expr(slice);
+            for keyword in &call.arguments.keywords {
+                if keyword
+                    .arg
+                    .as_ref()
+                    .is_some_and(|name| types.keywords.contains(&name.as_str()))
+                {
+                    self.visit_type(&keyword.value);
+                } else {
+                    self.visit_expr(&keyword.value);
+                }
             }
+        } else {
+            walk_expr(self, expr);
+        }
+    }
+
+    /// Which arguments of a call are types, going by imports. ty misses some, such as `cast` in a
+    /// decorator.
+    fn types_in_call(&self, call: &ExprCall) -> Option<&'static TypesInCall> {
+        let first = match &*call.func {
+            Expr::Name(name) => name,
+            Expr::Attribute(attribute) => attribute.value.as_name_expr()?,
+            _ => return None,
+        };
+        // Nearly every call stops here, before anything is copied.
+        self.imports
+            .get(first.id.as_str())?
+            .iter()
+            .find(|name| name.starts_with("typing"))?;
+        self.imported_names(&call.func).iter().find_map(|name| {
+            let (module, function) = name.rsplit_once('.')?;
+            TYPES_IN_CALLS
+                .iter()
+                .find(|call| is_typing(module) && call.function == function)
+        })
+    }
+
+    /// The strings in `Literal["a"]` are not types, and in `Annotated["a", "b"]` only the first is.
+    fn walk_type_arguments(&mut self, subscript: &'a ExprSubscript) {
+        let arguments = match &*subscript.slice {
+            Expr::Tuple(tuple) => &*tuple.elts,
+            other => std::slice::from_ref(other),
+        };
+        // Which of the two it is matters only when a string could lead to a target.
+        let has_string = arguments.iter().any(|argument| {
+            matches!(argument, Expr::StringLiteral(string)
+                if self.may_name_target(string.value.to_str()))
+        });
+        let (literal, annotated) = if has_string {
+            self.is_literal_or_annotated(&subscript.value)
+        } else {
+            (false, false)
+        };
+        self.visit_expr(&subscript.value);
+        for (index, argument) in arguments.iter().enumerate() {
+            self.in_type = !literal && (!annotated || index == 0);
+            self.visit_expr(argument);
         }
         self.in_type = true;
+    }
+
+    fn is_literal_or_annotated(&self, expr: &Expr) -> (bool, bool) {
+        let imported = self.imported_names(expr);
+        let is = |special: &str| {
+            imported.iter().any(|name| {
+                name.rsplit_once('.')
+                    .is_some_and(|(module, last)| is_typing(module) && last == special)
+            })
+        };
+        let found = (is("Literal"), is("Annotated"));
+        if found == (false, false) && self.unread.is_none() {
+            return self.open.is_literal_or_annotated(expr);
+        }
+        found
     }
 
     /// The same walk, for the code inside a string.
@@ -972,12 +1060,49 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                 .rule
                 .on_stmt(self.file, stmt, &mut self.reporters[rule]);
         }
-        walk_stmt(self, stmt);
+        match stmt {
+            Stmt::ClassDef(class) => {
+                for decorator in &class.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                if let Some(params) = &class.type_params {
+                    self.visit_type_params(params);
+                }
+                for base in class.bases() {
+                    self.visit_type(base);
+                }
+                for keyword in class.keywords() {
+                    self.visit_keyword(keyword);
+                }
+                self.visit_body(&class.body);
+            }
+            Stmt::TypeAlias(alias) => {
+                self.visit_type(&alias.value);
+                if let Some(params) = &alias.type_params {
+                    self.visit_type_params(params);
+                }
+                self.visit_expr(&alias.name);
+            }
+            Stmt::AnnAssign(assign) if self.is_type_alias(&assign.annotation) => {
+                if let Some(value) = &assign.value {
+                    self.visit_type(value);
+                }
+                self.visit_annotation(&assign.annotation);
+                self.visit_expr(&assign.target);
+            }
+            // Text on its own, such as a docstring, is never a type.
+            Stmt::Expr(text) if text.value.is_string_literal_expr() => self.run_rules(&text.value),
+            _ => walk_stmt(self, stmt),
+        }
     }
 
     fn visit_annotation(&mut self, expr: &'a Expr) {
+        self.visit_type(expr);
+    }
+
+    fn visit_type_param(&mut self, param: &'a TypeParam) {
         let before = std::mem::replace(&mut self.in_type, true);
-        self.visit_expr(expr);
+        walk_type_param(self, param);
         self.in_type = before;
     }
 
@@ -992,16 +1117,50 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                 self.look_in_string(string);
             }
         }
-        for &rule in self.expr_rules {
-            self.checker.rules[rule]
-                .rule
-                .on_expr(self.file, expr, &mut self.reporters[rule]);
-        }
+        self.run_rules(expr);
         if let Expr::Call(call) = expr {
             self.call = Some(call);
         }
-        self.walk_inside(expr);
+        if self.in_type {
+            self.walk_type(expr);
+        } else {
+            self.walk_value(expr);
+        }
     }
+}
+
+/// The arguments that are types in calls to functions from `typing`.
+struct TypesInCall {
+    function: &'static str,
+    positions: std::ops::Range<usize>,
+    keywords: &'static [&'static str],
+}
+
+const TYPES_IN_CALLS: [TypesInCall; 4] = [
+    TypesInCall {
+        function: "cast",
+        positions: 0..1,
+        keywords: &["typ"],
+    },
+    TypesInCall {
+        function: "assert_type",
+        positions: 1..2,
+        keywords: &["typ"],
+    },
+    TypesInCall {
+        function: "NewType",
+        positions: 1..2,
+        keywords: &["tp"],
+    },
+    TypesInCall {
+        function: "TypeVar",
+        positions: 1..usize::MAX,
+        keywords: &["bound", "default"],
+    },
+];
+
+fn is_typing(module: &str) -> bool {
+    ["typing", "typing_extensions"].contains(&module)
 }
 
 /// Whether a ban on `banned` covers importing `module`: the module itself or one inside it.

@@ -666,15 +666,100 @@ def f():
     g: "t.Any" = 1
     h: "list['Any']" = 1
     i: t.Annotated["Any", 1] = 1
+    t.cast("Any", 1)
+    def j[T: "Any"](): ...
+def k(*l: "*tuple[Any, ...]"): ...
+t.cast(r"Any", 1)
+t.cast(typ=" Any", val=1)
+T = t.TypeVar("T", bound=r"Any")
+U = t.TypeVar("U", int, r"Any")
+V = t.NewType("V", r"Any")
+class W(t.List[r"Any"]): ...
+type X = r"Any"
+Y: t.TypeAlias = r"Any"
+@t.cast("Any", 1)
+def z(): ...
+try: ...
+except t.cast("Any", 1): ...
 "#;
-    let expected: Vec<String> = [3, 4, 5, 6, 9, 10, 11, 12]
-        .iter()
+    let expected: Vec<String> = (3..=6)
+        .chain(9..=23)
+        .chain([24, 27])
         .map(|line| format!("{line} local/any"))
         .collect();
     assert_eq!(
         findings(&[("guardlint.toml", BAN_ANY), ("a.py", source)]),
         expected
     );
+}
+
+#[test]
+fn a_literal_under_another_name_is_still_a_literal() {
+    let source = r#"from typing import Any
+from compat import Lit, Ann
+a: Lit["Any"] = "Any"
+b: Ann[int, "Any"] = 1
+c: "Lit['Any']" = "Any"
+d: Ann["Any", "Any"] = 1
+"#;
+    let compat = "from typing import Annotated as Ann, Literal as Lit\n";
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", BAN_ANY),
+            ("a.py", source),
+            ("compat.py", compat),
+        ]),
+        ["6 local/any"]
+    );
+}
+
+#[test]
+fn a_string_that_only_looks_like_deep_code_does_not_stop_the_run() {
+    let none: [&str; 0] = [];
+    for deep in ["(", "-"] {
+        let source = format!("a = \"{}Any\"\n", deep.repeat(60_000));
+        assert_eq!(
+            findings(&[("guardlint.toml", BAN_ANY), ("a.py", &source)]),
+            none
+        );
+    }
+}
+
+#[test]
+fn a_finding_in_quotes_can_be_excepted_and_its_call_can_be_read() {
+    let config = r#"
+select = []
+[python-plugins]
+paths = ["rules.py"]
+"#;
+    let rules = r#"
+from guardlint import rule
+@rule(uses=["mark.mark"], help="Do not.")
+def no_mark(use):
+    """Bans mark."""
+    yield ",".join(f"{a.text} {a.type}" for a in use.arguments)
+"#;
+    let source = r#"from typing import Annotated
+from mark import mark
+x = 1
+a: "Annotated[int, mark(x)]" = 1
+b: "Annotated[int, mark(x)]" = 1  # guardlint: ignore[python/no-mark] needed by the parser
+"#;
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("rules.py", rules),
+        ("mark.py", "def mark(x): ...\n"),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    let lines: Vec<&str> = outcome.out.lines().collect();
+    assert!(
+        lines[0].starts_with("a.py:4:20: python/no-mark: x "),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+    assert!(!outcome.out.contains("a.py:5"), "{}", outcome.out);
 }
 
 #[test]

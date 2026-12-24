@@ -185,11 +185,13 @@ is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
 
-## 26. A string counts as a type when ty reads it as one, or when it is an annotation
+## 26. A string counts as a type when ty reads it as one, or when it stands where a type goes
 
-**Why:** quoting a type was a way around any ban on it. ty knows which strings are types, also in
-`cast("Any", x)`, so `d["Any"]` and `Literal["Any"]` are left alone. But ty skips code that never
-runs, and strings that it refuses, such as `r"Any"`, which Python accepts. In an annotation, those
-are read by syntax, scope and imports alone, and reported at the whole string.
+**Why:** quoting a type was a way around any ban on it. ty knows which strings are types, so
+`d["Any"]` and `Literal["Any"]` are left alone. But ty skips code that never runs, some places such
+as `cast("Any", x)` in a decorator, and strings that it refuses, such as `r"Any"`, which Python
+accepts. So a string is also read when it stands in an annotation, a type alias, a base class, or an
+argument of `cast`, `NewType`, `TypeVar` or `assert_type`. Those go by scope and imports alone, and
+are reported at the whole string.
 Only strings that hold a word that could lead to a banned name are looked at, which keeps this fast.
 **To change:** easy.

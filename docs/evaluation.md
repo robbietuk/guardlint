@@ -77,8 +77,9 @@ code may be different. `no-change-notes` was narrowed because of this table.
 
 ## Known gaps
 
-- In code that never runs, a type in quotes outside an annotation, such as `cast("Any", x)`, is
-  missed. Patterns do not look inside quotes at all.
+- A type in quotes is missed in a plain assignment such as `Rows = List["Any"]` when the code never
+  runs, when the string is one that ty refuses, such as `r"Any"`, or when `List` is not installed.
+- Patterns do not look inside quotes.
 - A target reached through an attribute that renames it is missed. See decision 9.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
