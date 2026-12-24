@@ -6,7 +6,7 @@
 [![Python version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Frobbietuk%2Fguardlint%2Fmain%2Fpyproject.toml)](https://github.com/robbietuk/guardlint/blob/main/pyproject.toml)
 [![Licence](https://img.shields.io/github/license/robbietuk/guardlint?label=licence)](https://github.com/robbietuk/guardlint/blob/main/LICENSE)
 
-guardlint is a Python linter for agentic workflows. It checks code as AI agents write it,
+guardlint is a Python linter for agentic workflows. It checks the code AI agents write,
 and tells them what to look at again before a person has to.
 
 You write down what your project has agreed on, and guardlint enforces it. It follows aliases, imports
@@ -101,8 +101,8 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
 **Deal with what it finds**
 
 - Say what to do instead, in your own words.
-- Keep an [exception](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#exceptions) on the line with its reason, and list them all for
-  review. One without a reason, or that no longer matches anything, fails the check.
+- Keep an [exception](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#exceptions) on the line, or right above it, with its reason, and
+  list them all for review. One without a reason, or that no longer matches anything, fails the check.
 - [Record old violations](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#starting-on-code-that-already-has-violations), so that only
   new ones and changed ones fail.
 - [Switch a lint off for some folders](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#settings-for-one-rule), or
@@ -202,11 +202,12 @@ guardlint's lints are simple on purpose. Each looks for one thing and aims to re
 guessing whether it is justified. A false alarm costs a moment's thought, but nobody finds out about a
 silent miss. The agent, or a person, then decides about each finding: fix it, or say why it stays.
 
-This one stays, and the reason is on the line for a reviewer to read:
+This one stays, and the reason is right above it for a reviewer to read:
 
 ```python
 def load_handler(module: ModuleType, handler_name: str) -> Handler:
-    return getattr(module, handler_name)  # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
+    # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
+    return getattr(module, handler_name)
 ```
 
 ### In an agent's loop
@@ -294,7 +295,7 @@ It is written for coding agents. To have yours use it, put this in your project'
 
 ```markdown
 Run `guardlint check` before you finish. For each finding, fix the code, or add
-`# guardlint: ignore[plugin/rule] reason` if the rule does not apply there.
+`# guardlint: ignore[plugin/rule] reason` on the line above if the rule does not apply there.
 To add a lint, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
 ```
 
@@ -307,6 +308,8 @@ A lint should be complete, so a miss is a bug. These are known:
 - Calls to a banned function through an attribute that renames it, such as `Box.grab`
   after `grab = getattr` in the class
   ([#18](https://github.com/robbietuk/guardlint/issues/18)).
+- A banned module that is imported through a re-export.
+- Code that a pattern describes, when it is written with an alias. Patterns compare spelling.
 
 A ban on one class's method depends on knowing the type of the object. Where nothing says
 what it is, guardlint reports the call as possible rather than drop it, unless the ban opts out.
