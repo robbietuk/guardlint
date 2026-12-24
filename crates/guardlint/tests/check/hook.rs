@@ -100,3 +100,24 @@ fn a_hook_leaves_recorded_violations_out() {
     let input = edit(&folder.path().join("a.py"));
     assert_eq!(hook(folder.path(), None, &input).0, 0);
 }
+
+#[test]
+fn a_hook_reads_only_what_it_needs() {
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let input = r#"{"tool_input": {"file_path": "a.py", "new_string": "\ud83d"}, "x": [1]}"#;
+    assert_eq!(hook(folder.path(), None, input).0, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_finds_the_record_through_a_link() {
+    let folder = project(&[("real/a.py", "x: int = getattr(1, 'a')\n")]);
+    let (real, link) = (folder.path().join("real"), folder.path().join("link"));
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let outcome = super::run(&real, &["baseline", "--allow-more"]);
+    assert!(outcome.out.contains("recorded 1"), "{}", outcome.out);
+    for (project, file) in [(&real, &link), (&link, &real), (&link, &link)] {
+        let input = edit(&file.join("a.py"));
+        assert_eq!(hook(project, Some(project), &input), (0, String::new()));
+    }
+}

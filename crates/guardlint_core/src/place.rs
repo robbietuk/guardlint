@@ -173,8 +173,16 @@ pub(crate) fn key(place: &str) -> String {
     match place.rsplit_once(CUT) {
         // Where the code was cut depends on its layout, and the hash does not.
         Some((shown, hash)) if is_hash(hash) => {
-            let scope = shown.split_once(": ").map_or("", |(scope, _)| scope);
-            format!("{}#{hash}", without_layout(scope))
+            // Code outside of a function has no name in front, but can have a `: ` too.
+            let is_name = |text: &&str| {
+                text.chars()
+                    .all(|it| it.is_alphanumeric() || "_.".contains(it))
+            };
+            let scope = shown
+                .split_once(": ")
+                .map(|(scope, _)| scope)
+                .filter(is_name);
+            format!("{}#{hash}", scope.unwrap_or_default())
         }
         _ => without_layout(place),
     }

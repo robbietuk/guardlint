@@ -205,7 +205,9 @@ pub(crate) fn find(
             Some(_) => next_statement(&tokens[index..], &span_of).unwrap_or(own_line),
         };
         let first_line = match below {
-            None => opened_on(&tokens[..index], &span_of).unwrap_or(line),
+            None => opened_on(&tokens[..index], &span_of)
+                .or_else(|| wrapped_on(tokens, index, &span_of))
+                .unwrap_or(line),
             Some(_) => line,
         };
         found.push(Ignore {
@@ -266,6 +268,35 @@ fn opened_on(before: &[Token], span_of: impl Fn(TextRange) -> Span) -> Option<us
         end = bracket;
     }
     first
+}
+
+/// The line where the brackets opened that hold nothing but the line of the comment at `index`. That
+/// is what a formatter makes of `name: Type = None  # ...` when it is too long.
+fn wrapped_on(
+    tokens: &[Token],
+    index: usize,
+    span_of: impl Fn(TextRange) -> Span,
+) -> Option<usize> {
+    let is_line_end = |token: &Token| token.kind() == TokenKind::NonLogicalNewline;
+    let after = tokens[index + 1..].iter().find(|token| !is_line_end(token));
+    if after.is_none_or(|token| token.kind() != TokenKind::Rpar) {
+        return None;
+    }
+    let bracket = tokens[..index]
+        .iter()
+        .rposition(is_line_end)
+        .and_then(|line_end| line_end.checked_sub(1))?;
+    // After a name or another bracket, it is a call, and what is called is not about the comment.
+    let is_wrapper = tokens[bracket].kind() == TokenKind::Lpar
+        && tokens[..bracket].last().is_some_and(|before| {
+            let kind = before.kind();
+            matches!(kind, TokenKind::Equal | TokenKind::Return)
+                || kind.as_augmented_assign_operator().is_some()
+        });
+    is_wrapper.then(|| {
+        opened_on(&tokens[..bracket], &span_of)
+            .unwrap_or_else(|| span_of(tokens[bracket].range()).line)
+    })
 }
 
 fn between_statements(kind: TokenKind) -> bool {

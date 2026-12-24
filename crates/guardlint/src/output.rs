@@ -88,8 +88,13 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
             writeln!(
                 out,
                 "{rule}: {} more that may be something else. `--format json` lists them. If most of \
-                 these are, leave them out with `unknown = \"ignore\"`.",
-                seen - POSSIBLE
+                 these are, leave them out with {}.",
+                seen - POSSIBLE,
+                if rule.starts_with("python/") {
+                    "`unknown=False` in `@rule`"
+                } else {
+                    "`unknown = \"ignore\"` in the ban"
+                }
             )?;
         }
     }

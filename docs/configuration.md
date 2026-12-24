@@ -212,7 +212,8 @@ value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access]
 ```
 
 At the end of a line that starts with a closing bracket, a comment covers everything from the line where
-that bracket opened. So it still works after a formatter has split the line.
+that bracket opened. So it still works after a formatter has split the line. The same goes for
+a value that a formatter put between brackets, with the comment on its line.
 
 A comment on its own line covers the statement below it, however many lines that takes. For a
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
@@ -297,7 +298,8 @@ because Claude Code passes on only what is on standard error, and only with exit
 
 If guardlint is not on the `PATH`, write `uv run guardlint hook`.
 
-- It says nothing about files that are clean, not Python or outside the project.
+- It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
+  unless they belong to another project with settings of its own.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.

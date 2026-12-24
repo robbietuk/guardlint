@@ -551,13 +551,11 @@ impl<'db> Resolver<'db> {
             })?;
             let given = asked.value.inferred_type(&self.calls)?;
             let is_known = given != Type::Never && !may_be_dynamic(self.db, given);
-            // ty gives an attribute that does not exist an unknown type. It finds no definitions in
-            // a final class such as that of coroutines, so having none is not enough.
-            let has_type = asked
-                .inferred_type(&self.calls)
-                .is_some_and(|held| !may_be_dynamic(self.db, held));
-            let is_defined = !definitions_for_attribute(&self.calls, asked).is_empty();
-            Some(is_known && !has_type && !is_defined)
+            // A base class that is not known may have it, and so may whatever an `object` is.
+            let is_missing = static_member_type_for_attribute(&self.calls, asked).is_none();
+            let environment = self.calls.program_environment();
+            let is_object = given.display(self.db, &environment).to_string() == "object";
+            Some(is_known && is_missing && !is_object)
         };
         *self
             .lacks

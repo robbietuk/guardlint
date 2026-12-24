@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use guardlint_core::is_python;
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::output::{self, Format};
 use crate::{Shared, compare};
@@ -17,6 +17,19 @@ use crate::{Shared, compare};
 const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
 const TELL_PERSON: u8 = 1;
+
+/// Only what is needed here, so that nothing else in the input matters.
+#[derive(Deserialize)]
+struct Input {
+    #[serde(default)]
+    tool_input: ToolInput,
+}
+
+#[derive(Deserialize, Default)]
+struct ToolInput {
+    file_path: Option<PathBuf>,
+    notebook_path: Option<PathBuf>,
+}
 
 pub(crate) fn run(here: &Path) -> ExitCode {
     match check(here) {
@@ -31,22 +44,25 @@ pub(crate) fn run(here: &Path) -> ExitCode {
 
 /// Whether there is nothing to tell.
 fn check(here: &Path) -> Result<bool> {
-    let input: Value = serde_json::from_reader(std::io::stdin().lock())
+    let Input { tool_input } = serde_json::from_reader(std::io::stdin().lock())
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
-    let project = std::env::var_os("CLAUDE_PROJECT_DIR")
+    let mut project = std::env::var_os("CLAUDE_PROJECT_DIR")
         .map(PathBuf::from)
         .filter(|folder| folder.is_dir())
         .unwrap_or_else(|| here.to_path_buf());
-    let edited = ["file_path", "notebook_path"]
-        .iter()
-        .find_map(|key| input["tool_input"][key].as_str());
-    let Some(edited) = edited.map(|path| here.join(path)) else {
+    let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) else {
         return Ok(true);
     };
+    let mut edited = here.join(edited);
     let is_notebook = edited.extension().is_some_and(|kind| kind == "ipynb");
     if !edited.is_file() || !(is_notebook || is_python(&edited)) {
         return Ok(true);
+    }
+    if !edited.starts_with(&project) {
+        // One of them may go through a link.
+        edited = edited.canonicalize()?;
+        project = project.canonicalize()?;
     }
     let paths = [edited];
     let shared = Shared {
@@ -55,10 +71,7 @@ fn check(here: &Path) -> Result<bool> {
     };
     let engine = shared.engine(&project, &paths, Format::Text)?;
     // Scratch files elsewhere have not agreed to anything.
-    if !paths[0]
-        .canonicalize()?
-        .starts_with(engine.root().canonicalize()?)
-    {
+    if !paths[0].starts_with(engine.root()) {
         return Ok(true);
     }
     let report = engine.check(&paths)?;

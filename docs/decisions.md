@@ -461,7 +461,8 @@ nobody can assess that many. Now a ban leaves out two kinds, unless it sets `unk
 Several names of one ban in one place are one finding. As text, only the first 20 possible findings of
 a rule are printed, with the number of the others. They still count, and JSON has them all.
 **What this misses:** `json = load("json")` followed by `json.dumps()`, and a wrapper that makes an
-ordinary method awaitable without type hints.
+ordinary method awaitable without type hints. A result with an unknown base class, or that is just an
+`object`, counts as one that may be awaited.
 **What it does not solve:** 1,877 possible findings are left there, all for `requests.Session.get`. Only
 `unknown = "ignore"` helps with a name as common as `get`, so the documentation and the output say so.
 Leaving them out by default would hide real uses: in Datasette, about half of the possible ones were.
@@ -486,9 +487,12 @@ third of the recorded violations in six packages of the standard library new.
   another finding between them, as an exception above the statement does.
 - Recorded code is compared without white space, round brackets, backslashes, a comma before a closing
   bracket, and the kind of quotes. The record still holds the code as it was written, so people can read
-  it and records from 0.1.0 still work, apart from code over 200 characters. With every rule on, 3 of 736
-  violations in those packages came back after formatting.
-- What opens a block is recorded as a whole, since a formatter may put brackets around a condition.
+  it. With every rule on, 3 of 736 violations in those packages came back after formatting.
+- What opens a block is recorded as a whole, since a formatter may put brackets around a condition. This
+  and code over 200 characters are recorded differently from 0.1.0. In ten packages, 855 of 7,124
+  violations recorded by 0.1.0 counted as new, most of them in the headers of functions. Reading both
+  forms was the alternative. It is not worth its code, because 0.1.0 was a few hours old.
 
 **What this misses:** swapping a violation for another one that differs only in those characters.
+And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.

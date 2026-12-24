@@ -374,6 +374,9 @@ fn an_exception_still_works_after_a_formatter_split_its_line() {
         "value = {\n    'key': getattr(\n        module, name\n    ),IGNORE\n}\n",
         "value = call(\n    [\n        getattr(module, name),\n    ]\n)IGNORE\n",
         "assert first(\n    getattr(module, name)\n) == second(\n    other\n)IGNORE\n",
+        "getattr(module, name)[key] = (\n    valueIGNORE\n)\n",
+        "first[getattr(module, name)] += (\n    valueIGNORE\n)\n",
+        "first[\n    getattr(module, name)\n] = (\n    valueIGNORE\n)\n",
     ];
     for statement in statements {
         let reason = "  # guardlint: ignore[local/dynamic] the name comes from the settings";
@@ -400,6 +403,9 @@ call(
         1
     ),  # guardlint: ignore[local/dynamic] nothing here needs it
 )
+getattr(1, 'd')(
+    1  # guardlint: ignore[local/dynamic] nothing here needs it
+)
 ";
     assert_eq!(
         findings(&[("guardlint.toml", BAN), ("a.py", source)]),
@@ -408,7 +414,9 @@ call(
             "5 guardlint/unused-ignore",
             "6 local/dynamic",
             "8 local/dynamic",
-            "11 guardlint/unused-ignore"
+            "11 guardlint/unused-ignore",
+            "13 local/dynamic",
+            "14 guardlint/unused-ignore"
         ]
     );
 }

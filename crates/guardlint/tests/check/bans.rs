@@ -1213,6 +1213,8 @@ fn an_awaited_call_is_not_possibly_a_method_whose_result_cannot_be_awaited() {
     let library = "import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from not_installed import Base
+class Query(Base): ...
 class Db:
     def execute(self) -> int: ...
     async def fetch(self) -> int: ...
@@ -1222,6 +1224,8 @@ class Db:
     async def open(self) -> AsyncIterator[int]: ...
     def later(self) -> asyncio.Future[int]: ...
     def anything(self): return undefined()
+    def query(self) -> Query: ...
+    def thing(self) -> object: ...
     def items(self) -> list[int]: ...
 ";
     let source = "async def f(db, wrap):
@@ -1236,7 +1240,7 @@ class Db:
 ";
     let others = [("library.py", library)];
     check_marks_among("library.Db.execute", &others, source);
-    for name in ["fetch", "later", "anything"] {
+    for name in ["fetch", "later", "anything", "query", "thing"] {
         let source = format!("async def f(db):\n    await db.{name}()  # possible\n");
         check_marks_among(&format!("library.Db.{name}"), &others, &source);
     }
