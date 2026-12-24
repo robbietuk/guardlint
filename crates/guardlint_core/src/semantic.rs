@@ -14,6 +14,7 @@ use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::{SourceText, line_index, source_text};
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
+use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
 use tempfile::TempDir;
 use ty_module_resolver::{Db as ModuleDb, FallibleStrategy, SearchPathSettings};
@@ -33,8 +34,8 @@ use ty_python_semantic::{
 use crate::Ranged;
 use crate::ast::token::Tokens;
 use crate::ast::{
-    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, Identifier,
-    StmtImportFrom,
+    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
+    Identifier, ModExpression, StmtImportFrom,
 };
 use crate::config::{Config, Environment};
 
@@ -380,6 +381,24 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
+    /// Like [`Self::name_is`], for a name inside a string that ty did not read as a type.
+    pub(crate) fn name_in_string_is(
+        &self,
+        file: &OpenFile<'db>,
+        name: &ExprName,
+        string: &ExprStringLiteral,
+        targets: &[usize],
+    ) -> Vec<usize> {
+        // ty knows the string, but not the name, so the string says where to look from.
+        let found = definitions_for_name(
+            &file.model,
+            name.id.as_str(),
+            AnyNodeRef::ExprStringLiteral(string),
+            ImportAliasResolution::ResolveAliases,
+        );
+        self.matching(&found, targets)
+    }
+
     pub(crate) fn attribute_is(
         &self,
         file: &OpenFile<'db>,
@@ -432,6 +451,22 @@ impl<'db> Resolver<'db> {
 impl<'db> OpenFile<'db> {
     pub(crate) fn tokens(&self) -> &Tokens {
         self.module.tokens(self.model.db())
+    }
+
+    /// Reads a string that ty takes for a type. The code in it is not part of the file's tree, so
+    /// only the `OpenFile` that comes with it can answer questions about that code.
+    pub(crate) fn enter_type(
+        &self,
+        string: &ExprStringLiteral,
+    ) -> Option<(Parsed<ModExpression>, Self)> {
+        let (inside, model) = self.model.enter_string_annotation(string)?;
+        let file = Self {
+            model,
+            module: self.module.clone(),
+            source: self.source.clone(),
+            lines: self.lines.clone(),
+        };
+        Some((inside, file))
     }
 
     /// The type of an expression, unless ty knows nothing about it.

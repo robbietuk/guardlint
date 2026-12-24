@@ -587,6 +587,106 @@ def f():
     );
 }
 
+const BAN_ANY: &str = r#"
+select = []
+[[ban]]
+id = "any"
+names = ["typing.Any"]
+message = "Write the real type."
+"#;
+
+#[test]
+fn quoting_a_type_does_not_hide_it() {
+    let source = r#"import typing as t
+from typing import Annotated, Any, Any as Whatever, List, Optional, TypeVar, cast
+a: "Any" = 1
+def f(b: "dict[str, t.Any]", *c: "Whatever") -> "Any | None": ...
+class D(List["Any"]):
+    e: Optional["Any"]
+g = cast("Any", 1)
+H = TypeVar("H", bound="Any")
+i: "list['Any']"
+j: Annotated["Any", 1]
+k: """
+    dict[
+        str, Any]
+"""
+type L = "Any"
+M: t.TypeAlias = "Any"
+"#;
+    let expected: Vec<String> = [3, 4, 4, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16]
+        .iter()
+        .map(|line| format!("{line} local/any"))
+        .collect();
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN_ANY), ("a.py", source)]),
+        expected
+    );
+}
+
+#[test]
+fn a_string_that_is_not_a_type_is_left_alone() {
+    let source = r#""Any"
+from typing import Annotated, Any, Literal
+import typing as t
+a: Literal["Any"] = "Any"
+b: Annotated[int, "Any"] = 1
+c: "Literal['Any']" = "Any"
+d = {"Any": "Any"}
+print("Any", d["Any"])
+def f():
+    "Any"
+def g():
+    class Any: ...
+    e: "Any" = Any()
+def h():
+    return 1
+    i: Literal["Any"] = "Any"
+    j: t.Literal["Any"] = "Any"
+    k: Annotated[int, "Any"] = 1
+"#;
+    let none: [&str; 0] = [];
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN_ANY), ("a.py", source)]),
+        none
+    );
+}
+
+#[test]
+fn a_quoted_type_that_ty_does_not_read_is_still_checked() {
+    let source = r#"import typing as t
+from typing import Any
+a: r"Any" = 1
+b: "A" "ny" = 1
+c: "\x41ny" = 1
+d: " Any" = 1
+def f():
+    return 1
+    e: "Any" = 1
+    g: "t.Any" = 1
+    h: "list['Any']" = 1
+    i: t.Annotated["Any", 1] = 1
+"#;
+    let expected: Vec<String> = [3, 4, 5, 6, 9, 10, 11, 12]
+        .iter()
+        .map(|line| format!("{line} local/any"))
+        .collect();
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN_ANY), ("a.py", source)]),
+        expected
+    );
+}
+
+#[test]
+fn a_quoted_type_from_a_package_that_is_not_installed_is_reported() {
+    let config = BAN_ANY.replace("typing.Any", "nowhere.Thing");
+    let source = "import nowhere as n\nfrom nowhere import Thing as T\na: \"n.Thing\"\nb: \"T\"\nc: \"Thing\"\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", &config), ("a.py", source)]),
+        ["3 local/any", "4 local/any"]
+    );
+}
+
 #[test]
 fn a_method_on_a_partly_known_object_is_reported_as_possible() {
     let config = r#"

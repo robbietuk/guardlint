@@ -45,7 +45,7 @@ attrs, Flask, httpx, networkx, pydantic and Rich: 855 `.py` files and 307,675 li
 
 - **No crashes** on any file, and at most 0.3 s and 129 MB for one package.
 - **Nothing missed by spelling.** A separate script found no `getattr`, `cast`, `Any` or empty
-  handler that guardlint had missed, apart from the string annotations below.
+  handler that guardlint had missed, apart from string annotations, which are found now.
 - **Speed holds.** On httpx and networkx it was 41 and 66 times faster than Pylint. The two do not
   report the same number of findings: Pylint skips folders without an `__init__.py`, and does not
   accept `setup_method` as a place to create attributes.
@@ -77,7 +77,8 @@ code may be different. `no-change-notes` was narrowed because of this table.
 
 ## Known gaps
 
-- Names inside string annotations, such as `x: "Any"`, are not checked.
+- In code that never runs, a type in quotes outside an annotation, such as `cast("Any", x)`, is
+  missed. Patterns do not look inside quotes at all.
 - A target reached through an attribute that renames it is missed. See decision 9.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.

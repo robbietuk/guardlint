@@ -184,3 +184,12 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 26. A string counts as a type when ty reads it as one, or when it is an annotation
+
+**Why:** quoting a type was a way around any ban on it. ty knows which strings are types, also in
+`cast("Any", x)`, so `d["Any"]` and `Literal["Any"]` are left alone. But ty skips code that never
+runs, and strings that it refuses, such as `r"Any"`, which Python accepts. In an annotation, those
+are read by syntax, scope and imports alone, and reported at the whole string.
+Only strings that hold a word that could lead to a banned name are looked at, which keeps this fast.
+**To change:** easy.

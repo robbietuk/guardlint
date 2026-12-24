@@ -8,4 +8,5 @@ The first version, which will be 0.1.0.
 
 - The `check`, `baseline`, `exceptions`, `rules` and `test` commands.
 - 13 built-in rules. Three are off by default, because Ruff or Pyrefly has them.
+- Bans also cover types in quotes, such as `x: "Any"`.
 - Bans, patterns and text rules in configuration, and rules written in Python.

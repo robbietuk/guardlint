@@ -1,14 +1,20 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
+use ruff_python_parser::parse_parenthesized_expression_range;
 use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use crate::ast::{Expr, ExprAttribute, ExprCall, Stmt, StmtImport, StmtImportFrom};
+use crate::ast::{
+    Expr, ExprAttribute, ExprCall, ExprStringLiteral, ExprSubscript, Stmt, StmtImport,
+    StmtImportFrom,
+};
 use crate::config::{Config, Environment, PluginConfig};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
@@ -16,7 +22,7 @@ use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
-use crate::{Ranged, TextRange};
+use crate::{Ranged, TextRange, TextSize};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
 const STACK_SIZE: usize = 16 * 1024 * 1024;
@@ -413,9 +419,11 @@ impl Checker {
             expr_rules: &expr_rules,
             active: &active,
             reporters: &mut reporters,
-            aliases: HashMap::new(),
-            imports: HashMap::new(),
+            aliases: Rc::default(),
+            imports: Rc::default(),
             call: None,
+            in_type: false,
+            unread: None,
         };
         walk.read_imports();
         walk.visit_body(&file.module().body);
@@ -580,15 +588,26 @@ struct Walk<'a, 'db> {
     active: &'a [bool],
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
-    aliases: HashMap<&'a str, Vec<usize>>,
+    aliases: Rc<HashMap<&'a str, Vec<usize>>>,
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
-    imports: HashMap<&'a str, Vec<String>>,
+    imports: Rc<HashMap<&'a str, Vec<String>>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
+    /// Whether a string here is a type in quotes, going by the syntax alone.
+    in_type: bool,
+    /// Set inside a string that ty did not read, although it is a type.
+    unread: Option<Unread<'a>>,
 }
 
-impl<'a> Walk<'a, '_> {
+#[derive(Clone, Copy)]
+struct Unread<'a> {
+    string: &'a ExprStringLiteral,
+    /// The targets reported so far. All are reported at the string, so once each is enough.
+    sent: &'a RefCell<BTreeSet<usize>>,
+}
+
+impl<'a, 'db> Walk<'a, 'db> {
     /// Reads every import first, since a function may use one that comes later in the file.
     fn read_imports(&mut self) {
         let names = &self.checker.names;
@@ -641,14 +660,17 @@ impl<'a> Walk<'a, '_> {
                     .resolver
                     .import_is(self.open, import, symbol, &names.all_symbols);
                 if !found.is_empty() {
-                    self.aliases.entry(bound).or_default().extend(found);
+                    Rc::make_mut(&mut self.aliases)
+                        .entry(bound)
+                        .or_default()
+                        .extend(found);
                 }
             }
         }
     }
 
     fn see_import(&mut self, bound: &'a str, stands_for: String) {
-        let all = self.imports.entry(bound).or_default();
+        let all = Rc::make_mut(&mut self.imports).entry(bound).or_default();
         if !all.contains(&stands_for) {
             all.push(stands_for);
         }
@@ -693,6 +715,10 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
+        if let Some(unread) = self.unread {
+            self.look_up_unread(expr, unread);
+            return;
+        }
         let names = &self.checker.names;
         match expr {
             Expr::Name(name) if name.ctx.is_load() => {
@@ -728,6 +754,159 @@ impl<'a> Walk<'a, '_> {
                 }
             }
         }
+    }
+
+    /// Looks inside a string if it may be a type that names a target.
+    fn look_in_string(&mut self, string: &ExprStringLiteral) {
+        let text = string.value.to_str();
+        // Asking ty is slow, so first rule out what needs no types: most strings are text.
+        if !self.may_name_target(text) {
+            return;
+        }
+        let text = text.trim();
+        let whole = TextRange::up_to(TextSize::of(text));
+        let Ok(parsed) = parse_parenthesized_expression_range(text, whole) else {
+            return;
+        };
+        if self.unread.is_none()
+            && let Some((inside, open)) = self.open.enter_type(string)
+        {
+            let file = FileContext::new(
+                self.file.path(),
+                self.file.source(),
+                self.file.module(),
+                self.file.tokens(),
+                open.lines.clone(),
+                &open,
+            );
+            self.inside(&open, &file, None).visit_expr(inside.expr());
+        } else if self.in_type {
+            // ty skips code that never runs, and strings such as `r"Any"` and `"A" "ny"`.
+            let sent = RefCell::default();
+            let unread = self.unread.unwrap_or(Unread {
+                string,
+                sent: &sent,
+            });
+            let mut walk = self.inside(self.open, self.file, Some(unread));
+            walk.visit_expr(parsed.expr());
+        }
+    }
+
+    /// [`Self::look_up`] without types: by scope for a name, and by imports for `typing.Any`.
+    fn look_up_unread(&mut self, expr: &Expr, unread: Unread) {
+        let names = &self.checker.names;
+        let imported = self.imported_names(expr);
+        let by_import = |ids: &[usize]| -> Vec<usize> {
+            ids.iter()
+                .copied()
+                .filter(|&id| imported.contains(&names.all[id]))
+                .collect()
+        };
+        let found = match expr {
+            Expr::Name(name) => {
+                self.resolver
+                    .name_in_string_is(self.open, name, unread.string, &names.all_symbols)
+            }
+            Expr::Attribute(_) => by_import(&names.all_symbols),
+            _ => return,
+        };
+        for (ids, resolution) in [
+            (found, Resolution::Definition),
+            (by_import(&names.by_import), Resolution::ImportName),
+        ] {
+            for id in ids {
+                if unread.sent.borrow_mut().insert(id) {
+                    self.send(id, unread.string.range(), resolution, None);
+                }
+            }
+        }
+    }
+
+    /// Visits what is inside an expression, keeping track of which strings are types.
+    fn walk_inside(&mut self, expr: &'a Expr) {
+        let in_type = self.in_type;
+        match expr {
+            Expr::Subscript(subscript) if in_type => self.walk_type_arguments(subscript),
+            Expr::Attribute(_)
+            | Expr::BinOp(_)
+            | Expr::List(_)
+            | Expr::Starred(_)
+            | Expr::Tuple(_) => walk_expr(self, expr),
+            _ => {
+                self.in_type = false;
+                walk_expr(self, expr);
+                self.in_type = in_type;
+            }
+        }
+    }
+
+    /// The strings in `Literal["a"]` are not types, and in `Annotated["a", "b"]` only the first is.
+    fn walk_type_arguments(&mut self, subscript: &'a ExprSubscript) {
+        let last = match &*subscript.value {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => "",
+        };
+        let imported = self.imported_names(&subscript.value);
+        let is = |special: &str| {
+            last == special
+                || imported
+                    .iter()
+                    .any(|name| name.rsplit('.').next() == Some(special))
+        };
+        let (literal, annotated) = (is("Literal"), is("Annotated"));
+        self.visit_expr(&subscript.value);
+        match &*subscript.slice {
+            Expr::Tuple(arguments) if annotated => {
+                for (index, argument) in arguments.iter().enumerate() {
+                    self.in_type = index == 0;
+                    self.visit_expr(argument);
+                }
+            }
+            slice => {
+                self.in_type = !literal;
+                self.visit_expr(slice);
+            }
+        }
+        self.in_type = true;
+    }
+
+    /// The same walk, for the code inside a string.
+    fn inside<'s>(
+        &'s mut self,
+        open: &'s OpenFile<'db>,
+        file: &'s FileContext<'s>,
+        unread: Option<Unread<'s>>,
+    ) -> Walk<'s, 'db> {
+        Walk {
+            checker: self.checker,
+            resolver: self.resolver,
+            open,
+            file,
+            stmt_rules: &[],
+            expr_rules: &[],
+            active: self.active,
+            reporters: self.reporters,
+            aliases: self.aliases.clone(),
+            imports: self.imports.clone(),
+            call: None,
+            in_type: true,
+            unread,
+        }
+    }
+
+    /// Whether any word in a string could lead to a target.
+    fn may_name_target(&self, text: &str) -> bool {
+        let names = &self.checker.names;
+        // Python reads some other letters as plain ones, so only plain text can be ruled out.
+        !text.is_ascii()
+            || text
+                .split(|letter: char| letter != '_' && !letter.is_ascii_alphanumeric())
+                .any(|word| {
+                    names.symbols.contains_key(word)
+                        || self.aliases.contains_key(word)
+                        || (!names.by_import.is_empty() && self.imports.contains_key(word))
+                })
     }
 
     /// Looks for targets among `candidates`, whose last part is the attribute's name.
@@ -796,6 +975,12 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         walk_stmt(self, stmt);
     }
 
+    fn visit_annotation(&mut self, expr: &'a Expr) {
+        let before = std::mem::replace(&mut self.in_type, true);
+        self.visit_expr(expr);
+        self.in_type = before;
+    }
+
     fn visit_expr(&mut self, expr: &'a Expr) {
         let call = self
             .call
@@ -803,6 +988,9 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             .filter(|call| std::ptr::eq(&raw const *call.func, expr));
         if !self.checker.names.all.is_empty() {
             self.look_up(expr, call);
+            if let Expr::StringLiteral(string) = expr {
+                self.look_in_string(string);
+            }
         }
         for &rule in self.expr_rules {
             self.checker.rules[rule]
@@ -812,7 +1000,7 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         if let Expr::Call(call) = expr {
             self.call = Some(call);
         }
-        walk_expr(self, expr);
+        self.walk_inside(expr);
     }
 }
 
