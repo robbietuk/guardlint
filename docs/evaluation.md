@@ -77,8 +77,10 @@ code may be different. `no-change-notes` was narrowed because of this table.
 
 ## Known gaps
 
-- A type in quotes is missed in a plain assignment such as `Rows = List["Any"]` when the code never
-  runs, when the string is one that ty refuses, such as `r"Any"`, or when `List` is not installed.
+- A type in quotes is missed outside annotations, base classes and the like, as in
+  `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
+- In an annotation, `Float["Any"]` is reported when `Float` is from a package that is not installed,
+  because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
 - A target reached through an attribute that renames it is missed. See decision 9.
 - A banned method on an object with no known type is reported as possible, so code without

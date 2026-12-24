@@ -21,7 +21,9 @@ use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
-use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
+use crate::semantic::{
+    Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
+};
 use crate::{Ranged, TextRange, TextSize};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
@@ -775,6 +777,7 @@ impl<'a, 'db> Walk<'a, 'db> {
     }
 
     /// Looks inside a string if it may be a type that names a target.
+    #[inline(never)]
     fn look_in_string(&mut self, string: &ExprStringLiteral) {
         let text = string.value.to_str();
         // Asking ty is slow, so first rule out what needs no types: most strings are text.
@@ -853,49 +856,44 @@ impl<'a, 'db> Walk<'a, 'db> {
         self.in_type = before;
     }
 
-    /// Visits what is inside an expression where a string would be a type.
-    fn walk_type(&mut self, expr: &'a Expr) {
+    /// Visits what is inside an expression, keeping track of where a string would be a type.
+    fn walk_inside(&mut self, expr: &'a Expr) {
+        let before = self.in_type;
         match expr {
-            Expr::Subscript(subscript) => self.walk_type_arguments(subscript),
+            Expr::Subscript(subscript) => {
+                if let Some(brackets) = self.brackets(subscript) {
+                    self.walk_brackets(subscript, brackets);
+                    return;
+                }
+            }
             Expr::Attribute(_)
             | Expr::BinOp(_)
             | Expr::List(_)
             | Expr::Starred(_)
-            | Expr::Tuple(_) => walk_expr(self, expr),
-            _ => {
-                self.in_type = false;
-                self.walk_value(expr);
-                self.in_type = true;
-            }
+            | Expr::Tuple(_) => {}
+            _ => self.in_type = false,
         }
-    }
-
-    /// Visits what is inside any other expression.
-    fn walk_value(&mut self, expr: &'a Expr) {
         if let Expr::Call(call) = expr
             && let Some(types) = self.types_in_call(call)
         {
-            self.visit_expr(&call.func);
-            for (index, argument) in call.arguments.args.iter().enumerate() {
-                if types.positions.contains(&index) {
-                    self.visit_type(argument);
-                } else {
-                    self.visit_expr(argument);
-                }
-            }
-            for keyword in &call.arguments.keywords {
-                if keyword
-                    .arg
-                    .as_ref()
-                    .is_some_and(|name| types.keywords.contains(&name.as_str()))
-                {
-                    self.visit_type(&keyword.value);
-                } else {
-                    self.visit_expr(&keyword.value);
-                }
-            }
+            self.walk_typing_call(call, types);
         } else {
             walk_expr(self, expr);
+        }
+        self.in_type = before;
+    }
+
+    #[inline(never)]
+    fn walk_typing_call(&mut self, call: &'a ExprCall, types: &TypesInCall) {
+        self.visit_expr(&call.func);
+        for (index, argument) in call.arguments.args.iter().enumerate() {
+            self.in_type = types.positions.contains(&index);
+            self.visit_expr(argument);
+        }
+        for keyword in &call.arguments.keywords {
+            let name = keyword.arg.as_ref();
+            self.in_type = name.is_some_and(|name| types.keywords.contains(&name.as_str()));
+            self.visit_expr(&keyword.value);
         }
     }
 
@@ -920,43 +918,54 @@ impl<'a, 'db> Walk<'a, 'db> {
         })
     }
 
-    /// The strings in `Literal["a"]` are not types, and in `Annotated["a", "b"]` only the first is.
-    fn walk_type_arguments(&mut self, subscript: &'a ExprSubscript) {
-        let arguments = match &*subscript.slice {
-            Expr::Tuple(tuple) => &*tuple.elts,
-            other => std::slice::from_ref(other),
-        };
-        // Which of the two it is matters only when a string could lead to a target.
-        let has_string = arguments.iter().any(|argument| {
-            matches!(argument, Expr::StringLiteral(string)
-                if self.may_name_target(string.value.to_str()))
-        });
-        let (literal, annotated) = if has_string {
-            self.is_literal_or_annotated(&subscript.value)
-        } else {
-            (false, false)
-        };
-        self.visit_expr(&subscript.value);
-        for (index, argument) in arguments.iter().enumerate() {
-            self.in_type = !literal && (!annotated || index == 0);
-            self.visit_expr(argument);
+    /// What the brackets hold, or `None` when nothing in them could be a target in quotes.
+    #[inline(never)]
+    fn brackets(&self, subscript: &ExprSubscript) -> Option<Brackets> {
+        // What ty did not read has no place of its own in the file, and ty knows nothing about it.
+        let unread = self.unread.is_some();
+        if !unread {
+            let text = self.file.text(&*subscript.slice);
+            if !text.contains(['"', '\'']) || !self.may_name_target(text) {
+                return None;
+            }
         }
-        self.in_type = true;
+        for name in self.imported_names(&subscript.value) {
+            match name.rsplit_once('.') {
+                Some((module, "Literal")) if is_typing(module) => return Some(Brackets::Values),
+                Some((module, "Annotated")) if is_typing(module) => {
+                    return Some(Brackets::TypeThenValues);
+                }
+                _ => {}
+            }
+        }
+        Some(if unread {
+            Brackets::Unknown
+        } else {
+            self.open.brackets(&subscript.value)
+        })
     }
 
-    fn is_literal_or_annotated(&self, expr: &Expr) -> (bool, bool) {
-        let imported = self.imported_names(expr);
-        let is = |special: &str| {
-            imported.iter().any(|name| {
-                name.rsplit_once('.')
-                    .is_some_and(|(module, last)| is_typing(module) && last == special)
-            })
+    #[inline(never)]
+    fn walk_brackets(&mut self, subscript: &'a ExprSubscript, brackets: Brackets) {
+        let before = self.in_type;
+        self.visit_expr(&subscript.value);
+        let arguments = match &*subscript.slice {
+            Expr::Tuple(tuple) => {
+                self.run_rules(&subscript.slice);
+                &*tuple.elts
+            }
+            other => std::slice::from_ref(other),
         };
-        let found = (is("Literal"), is("Annotated"));
-        if found == (false, false) && self.unread.is_none() {
-            return self.open.is_literal_or_annotated(expr);
+        for (index, argument) in arguments.iter().enumerate() {
+            self.in_type = match brackets {
+                Brackets::Types => true,
+                Brackets::TypeThenValues => index == 0,
+                Brackets::Values => false,
+                Brackets::Unknown => before,
+            };
+            self.visit_expr(argument);
         }
-        found
+        self.in_type = before;
     }
 
     /// The same walk, for the code inside a string.
@@ -1121,11 +1130,7 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         if let Expr::Call(call) = expr {
             self.call = Some(call);
         }
-        if self.in_type {
-            self.walk_type(expr);
-        } else {
-            self.walk_value(expr);
-        }
+        self.walk_inside(expr);
     }
 }
 

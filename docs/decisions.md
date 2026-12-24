@@ -190,8 +190,9 @@ because each new one brings new lints, which would fail unrelated pull requests.
 **Why:** quoting a type was a way around any ban on it. ty knows which strings are types, so
 `d["Any"]` and `Literal["Any"]` are left alone. But ty skips code that never runs, some places such
 as `cast("Any", x)` in a decorator, and strings that it refuses, such as `r"Any"`, which Python
-accepts. So a string is also read when it stands in an annotation, a type alias, a base class, or an
-argument of `cast`, `NewType`, `TypeVar` or `assert_type`. Those go by scope and imports alone, and
+accepts. So a string is also read when it stands in an annotation, a type alias, a base class, an
+argument of `cast`, `NewType`, `TypeVar` or `assert_type`, or in the brackets of a class or a form
+from `typing`, but not of an enum. Those go by scope and imports alone, and
 are reported at the whole string.
 Only strings that hold a word that could lead to a banned name are looked at, which keeps this fast.
 **To change:** easy.

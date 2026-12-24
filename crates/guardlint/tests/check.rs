@@ -714,6 +714,41 @@ d: Ann["Any", "Any"] = 1
 }
 
 #[test]
+fn what_is_in_brackets_is_a_type_only_after_something_generic() {
+    let source = r#"from enum import Enum
+from typing import Annotated, Any, List, TypeAlias, Union
+registry: dict[str, type] = {}
+class Color(Enum):
+    Any = 1
+a: Annotated[str, ["Any", 1]]
+b: Annotated[str, ("Any", 1)]
+c: Annotated[str, registry["Any"]]
+d: "Annotated[str, ['Any']]"
+class E(registry["Any"]): ...
+F: TypeAlias = registry["Any"]
+g = Color["Any"]
+def deco(*a): return lambda f: f
+class Box[T]: ...
+@deco(List["Any"])
+def h(): ...
+@deco(Union[int, "Any"], Box["Any"])
+def i(): ...
+j = List[r"Any"]
+k = list[" Any"]()
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN_ANY), ("a.py", source)]),
+        [
+            "15 local/any",
+            "17 local/any",
+            "17 local/any",
+            "19 local/any",
+            "20 local/any"
+        ]
+    );
+}
+
+#[test]
 fn a_string_that_only_looks_like_deep_code_does_not_stop_the_run() {
     let none: [&str; 0] = [];
     for deep in ["(", "-"] {

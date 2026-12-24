@@ -448,6 +448,18 @@ impl<'db> Resolver<'db> {
     }
 }
 
+/// What stands in the brackets of `thing[...]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Brackets {
+    /// As in `list["Thing"]`.
+    Types,
+    /// As in `Annotated["Thing", "text"]`.
+    TypeThenValues,
+    /// As in `Literal["text"]` and `dictionary["key"]`.
+    Values,
+    Unknown,
+}
+
 impl<'db> OpenFile<'db> {
     pub(crate) fn tokens(&self) -> &Tokens {
         self.module.tokens(self.model.db())
@@ -469,14 +481,22 @@ impl<'db> OpenFile<'db> {
         Some((inside, file))
     }
 
-    /// Whether an expression is `typing.Literal` or `typing.Annotated`, under any name.
-    pub(crate) fn is_literal_or_annotated(&self, expr: &Expr) -> (bool, bool) {
+    /// What the brackets after an expression hold.
+    pub(crate) fn brackets(&self, expr: &Expr) -> Brackets {
         match expr.inferred_type(&self.model) {
-            Some(Type::SpecialForm(form)) => (
-                form == SpecialFormType::Literal,
-                form == SpecialFormType::Annotated,
-            ),
-            _ => (false, false),
+            Some(Type::SpecialForm(SpecialFormType::Literal)) => Brackets::Values,
+            Some(Type::SpecialForm(SpecialFormType::Annotated)) => Brackets::TypeThenValues,
+            Some(Type::SpecialForm(_)) => Brackets::Types,
+            // `Color["RED"]` is a member of an enum.
+            Some(Type::ClassLiteral(_))
+                if self.has_attribute(expr, "__members__") == Some(true) =>
+            {
+                Brackets::Values
+            }
+            Some(Type::ClassLiteral(_)) => Brackets::Types,
+            // A dictionary, for example.
+            Some(Type::NominalInstance(_)) => Brackets::Values,
+            _ => Brackets::Unknown,
         }
     }
 
