@@ -31,8 +31,8 @@ NOT_SHIPPED = {
     "fortanix-sgx-abi",
     "vex-sdk",
     "wasip1",
-    "wasip2-1.0.2+wasi",
-    "wasip3-0.4.0+wasi-0.3.0-rc-2026-01",
+    "wasip2",
+    "wasip3",
     "wasm-encoder",
     "wasm-metadata",
     "wasmparser",
@@ -107,7 +107,7 @@ def standard_library() -> list[tuple[str, list[str]]]:
     found = [("The Rust standard library", [re.sub(r"\n\s*\n+", "\n\n", intro)])]
     for name, body in zip(crates[::2], crates[1::2], strict=True):
         texts = [html.unescape(text) for text in re.findall(r"(?s)<pre>(.*?)</pre>", body)]
-        if not texts and name.rpartition("-")[0] not in NOT_SHIPPED:
+        if not texts and re.split(r"-\d", name)[0] not in NOT_SHIPPED:
             sys.exit(f"{name}, used by the Rust standard library, has no licence text")
         found.append((f"{name} (used by the Rust standard library)", texts))
     return found
