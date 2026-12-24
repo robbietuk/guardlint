@@ -1,6 +1,7 @@
 use std::cell::OnceCell;
 
 use ruff_source_file::LineIndex;
+use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
 use crate::ast::{Expr, ModModule};
@@ -8,7 +9,7 @@ use crate::finding::Span;
 use crate::ignores;
 use crate::pattern::Tree;
 use crate::semantic::FileTypes;
-use crate::{Ranged, TextRange};
+use crate::{Ranged, TextRange, TextSize};
 
 /// Everything a rule can see about one file.
 pub struct FileContext<'a> {
@@ -56,6 +57,16 @@ impl<'a> FileContext<'a> {
 
     pub fn source(&self) -> &'a str {
         self.source
+    }
+
+    /// Where the text of the file is: all of it, except for a byte order mark.
+    pub fn text_range(&self) -> TextRange {
+        let mark = if self.source.starts_with('\u{feff}') {
+            '\u{feff}'.text_len()
+        } else {
+            TextSize::default()
+        };
+        TextRange::new(mark, self.source.text_len())
     }
 
     pub fn module(&self) -> &'a ModModule {

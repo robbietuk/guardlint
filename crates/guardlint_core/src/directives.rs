@@ -24,7 +24,7 @@ static CHECKER: LazyLock<Regex> = LazyLock::new(|| {
 /// Instructions to tools that check no types and no style, such as coverage.
 static OTHER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"#\s*(?:pragma:\s*no\s?(?:cover|branch)|nosec\b(?:[:,\s]*B\d+)*|fmt:\s*\w+|isort:\s*\w+)",
+        r"#\s*(?:pragma:\s*no\s?(?:cover|branch)|nosec\b(?:[:,\s]*B\d+)*|(?:fmt|isort|yapf|autopep8|pyformat):\s*\w+|noinspection\s+\w+)",
     )
     .expect("the pattern is valid")
 });

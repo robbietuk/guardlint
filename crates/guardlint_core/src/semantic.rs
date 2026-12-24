@@ -7,9 +7,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, bail};
+use regex::Regex;
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files, system_path_to_file};
@@ -20,7 +21,7 @@ use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
 use tempfile::TempDir;
-use ty_module_resolver::{Db as ModuleDb, FallibleStrategy, SearchPathSettings};
+use ty_module_resolver::{Db as ModuleDb, FallibleStrategy, SearchPath, SearchPathSettings};
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::place::ScopedPlaceId;
 use ty_python_core::platform::PythonPlatform;
@@ -48,6 +49,16 @@ use crate::ast::{
 use crate::config::{Config, Environment};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange};
+
+/// ty's mark for a type that is defined by itself. Where it appears depends on which thread got
+/// there first, so a rule that sees it could differ from run to run. A class of the user's own with
+/// this exact name is not told apart.
+static UNSETTLED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bDivergent\b").expect("the pattern is valid"));
+/// The text in types such as `Literal["a"]`.
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"#).expect("the pattern is valid")
+});
 
 #[salsa::db]
 #[derive(Clone)]
@@ -175,6 +186,9 @@ pub(crate) struct Project {
     db: Database,
     probe: SystemPathBuf,
     pub kinds: Vec<TargetKind>,
+    /// Targets in the standard library that a file of the project hides, as in a project with its
+    /// own `operator.py`. They are compared by import name.
+    pub hidden: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -237,6 +251,7 @@ impl Project {
             db,
             probe,
             kinds: Vec::new(),
+            hidden: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names)?;
@@ -295,15 +310,26 @@ impl Project {
         }
 
         let resolver = self.resolver()?;
-        for (name, (kind, definitions)) in
-            names.iter().zip(self.kinds.iter().zip(&resolver.targets))
+        let mut hidden = Vec::new();
+        for (index, (name, (kind, definitions))) in names
+            .iter()
+            .zip(self.kinds.iter().zip(&resolver.targets))
+            .enumerate()
         {
             if matches!(kind, TargetKind::Symbol(_)) && definitions.is_empty() {
+                if self.db.hides_standard_library(&model, name) {
+                    hidden.push(index);
+                    continue;
+                }
                 bail!(
                     "`{name}` does not exist, so a rule about it would never match. \
                      Check the spelling, and use the full name, such as `builtins.getattr`."
                 );
             }
+        }
+        for index in hidden {
+            self.kinds[index] = TargetKind::ImportName;
+            self.hidden.push(names[index].to_string());
         }
         Ok(())
     }
@@ -314,6 +340,7 @@ impl Project {
             db: self.db.clone(),
             probe: self.probe.clone(),
             kinds: self.kinds.clone(),
+            hidden: self.hidden.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }
@@ -334,6 +361,7 @@ impl Project {
             .collect();
         Ok(Resolver {
             db: &self.db,
+            probe: model,
             targets,
             ancestors: RefCell::default(),
         })
@@ -346,11 +374,49 @@ impl Database {
             .map_err(|error| anyhow::anyhow!("could not read {path}: {error}"))?;
         Ok(SemanticModel::new(self, self.program_file(file)))
     }
+
+    /// Whether `name` is in the standard library, but its module has the same name as one of the
+    /// project.
+    fn hides_standard_library(&self, model: &SemanticModel, name: &str) -> bool {
+        let first = name.split('.').next().unwrap_or(name);
+        let is_own = model
+            .resolve_module(Some(first), 0)
+            .and_then(|module| module.search_path(self))
+            .is_some_and(SearchPath::is_first_party);
+        is_own && self.is_in_standard_library(name)
+    }
+
+    /// Goes by the text of the stub, since ty can't open a module that the project hides.
+    fn is_in_standard_library(&self, name: &str) -> bool {
+        let mut folder = "stdlib".to_string();
+        let mut stub = None;
+        for part in name.split('.') {
+            let found = [
+                format!("{folder}/{part}.pyi"),
+                format!("{folder}/{part}/__init__.pyi"),
+            ]
+            .iter()
+            .find_map(|path| self.vendored.read_to_string(path).ok());
+            if found.is_none() {
+                let words = |text: String| {
+                    text.contains("import *")
+                        || text
+                            .split(|letter: char| letter != '_' && !letter.is_alphanumeric())
+                            .any(|word| word == part)
+                };
+                return stub.is_some_and(words);
+            }
+            stub = found;
+            folder = format!("{folder}/{part}");
+        }
+        true
+    }
 }
 
 /// One thread's view of the project, with every target already resolved.
 pub(crate) struct Resolver<'db> {
     db: &'db Database,
+    probe: SemanticModel<'db>,
     targets: Vec<Vec<ResolvedDefinition<'db>>>,
     /// The classes that each class looks in, once they are worked out.
     ancestors: RefCell<HashMap<Definition<'db>, Rc<[Ancestor<'db>]>>>,
@@ -429,6 +495,9 @@ impl<'db> Resolver<'db> {
             return matched;
         }
         if let Some(held) = name.inferred_type(&file.model) {
+            if held == Type::Never {
+                self.add_assigned(file, &mut found);
+            }
             add_definitions_of_value(&file.model, held, &mut found);
         }
         self.matching(&found, targets)
@@ -450,6 +519,54 @@ impl<'db> Resolver<'db> {
             ImportAliasResolution::ResolveAliases,
         );
         self.matching(&found, targets)
+    }
+
+    /// Adds what the names in `found` were assigned. ty gives code that never runs no type, so
+    /// there the assignments are all that says what a name may hold.
+    fn add_assigned(&self, file: &OpenFile<'db>, found: &mut Vec<ResolvedDefinition<'db>>) {
+        let mut next = 0;
+        while let Some(resolved) = found.get(next) {
+            next += 1;
+            let Some(definition) = resolved.definition() else {
+                continue;
+            };
+            if definition.program_file(self.db) != file.model.program_file() {
+                continue;
+            }
+            let Some(value) = definition.kind(self.db).value(&file.module) else {
+                continue;
+            };
+            let mut more = Vec::new();
+            match (value, value.inferred_type(&file.model)) {
+                (_, Some(held)) if held != Type::Never => {
+                    add_definitions_of_value(&file.model, held, &mut more);
+                }
+                (Expr::Name(name), _) => {
+                    more = definitions_of_name(&file.model, name);
+                    // In `getattr = getattr`, the second one is the builtin.
+                    if definition.name(self.db).as_deref() == Some(name.id.as_str()) {
+                        more.extend(self.builtin(name));
+                    }
+                }
+                _ => {}
+            }
+            for definition in more {
+                if !found.contains(&definition) {
+                    found.push(definition);
+                }
+            }
+        }
+    }
+
+    /// The builtin with this name. The probe file assigns to no names, so it sees every builtin.
+    fn builtin(&self, name: &ExprName) -> Vec<ResolvedDefinition<'db>> {
+        let module = parsed_module(self.db, self.probe.python_file()).load(self.db);
+        definitions_for_name(
+            &self.probe,
+            name.id.as_str(),
+            AnyNodeRef::from(module.syntax()),
+            ImportAliasResolution::ResolveAliases,
+        )
     }
 
     pub(crate) fn attribute_is(
@@ -926,7 +1043,8 @@ impl FileTypeSource for OpenFile<'_> {
     fn type_name(&self, expr: &Expr) -> Option<String> {
         let found = self.known_type(expr)?;
         let environment = self.model.program_environment();
-        Some(found.display(self.model.db(), &environment).to_string())
+        let shown = found.display(self.model.db(), &environment).to_string();
+        (!UNSETTLED.is_match(&QUOTED.replace_all(&shown, ""))).then_some(shown)
     }
 
     fn is_unknown(&self, expr: &Expr) -> bool {

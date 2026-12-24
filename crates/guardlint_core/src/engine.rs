@@ -19,7 +19,7 @@ use crate::config::{Config, Environment, PluginConfig, picked, picks};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
-use crate::ignores::{self, Ignore};
+use crate::ignores::{self, Ignore, Run};
 use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
@@ -68,6 +68,8 @@ pub(crate) struct Job {
 pub struct Report {
     /// The files that were checked, relative to the project root.
     pub paths: Vec<String>,
+    /// Whether this was a run on the whole project.
+    pub(crate) is_whole: bool,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
     /// Things the user should know that are not findings.
@@ -125,6 +127,7 @@ impl Report {
 /// The rules, the project they run on, and everything resolved once at the start.
 pub struct Engine {
     config: Config,
+    exclude: PathMatcher,
     project: Project,
     checker: Checker,
     /// The rules that exist but were not selected.
@@ -214,12 +217,21 @@ impl Engine {
         let missing: BTreeSet<&str> = names
             .by_import
             .keys()
+            .filter(|name| !project.hidden.contains(name))
             .filter_map(|name| name.split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
             |prefix| format!("looked in {}", prefix.display()),
         );
+        let hidden = project.hidden.iter().map(|name| {
+            let module = name.split('.').next().unwrap_or(name);
+            format!(
+                "the project has its own module `{module}`, which hides the one in the standard \
+                 library, so rules about `{name}` only match by import name, and its spelling is not \
+                 fully checked"
+            )
+        });
         let notes = missing
             .into_iter()
             .map(|package| {
@@ -229,6 +241,7 @@ impl Engine {
                      configuration to the project's environment."
                 )
             })
+            .chain(hidden)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -236,6 +249,7 @@ impl Engine {
                 rules,
                 names,
             },
+            exclude: PathMatcher::new(&config.exclude).context("in `exclude`")?,
             config,
             project,
             unselected,
@@ -297,19 +311,19 @@ impl Engine {
                  the configuration, and at `guardlint rules`."
             );
         }
-        let exclude = PathMatcher::new(&self.config.exclude)?;
         let default = if self.config.include.is_empty() {
             vec![PathBuf::from(".")]
         } else {
             self.config.include.clone()
         };
+        let is_whole = paths.is_empty();
         let root = &self.config.root;
-        let whole = paths.is_empty()
+        let shows_all = is_whole
             || paths
                 .iter()
                 .any(|path| files::absolute(root, path) == *root);
-        let paths = if paths.is_empty() { &default } else { paths };
-        let found = files::find(root, paths, &self.config.include, &exclude)?;
+        let paths = if is_whole { &default } else { paths };
+        let found = files::find(root, paths, &self.config.include, &self.exclude)?;
         let jobs: Vec<Job> = found
             .files
             .into_iter()
@@ -328,18 +342,24 @@ impl Engine {
             );
         }
         let mut report = self.run(&jobs)?;
+        report.is_whole = is_whole;
         report.notes = found.notes;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
-        if whole {
-            report.notes.extend(self.unused_patterns(&exclude));
+        if shows_all {
+            report.notes.extend(self.unused_patterns());
         }
         Ok(report)
     }
 
+    /// Whether the configuration excludes a file, given relative to the project root.
+    pub(crate) fn excludes(&self, path: &str) -> bool {
+        self.exclude.matches(path)
+    }
+
     /// Says which patterns match nothing in the project, now that its files were looked at.
-    fn unused_patterns(&self, exclude: &PathMatcher) -> Vec<String> {
+    fn unused_patterns(&self) -> Vec<String> {
         let root = &self.config.root;
-        let mut lists = vec![("`exclude`".to_string(), exclude)];
+        let mut lists = vec![("`exclude`".to_string(), &self.exclude)];
         for rule in &self.checker.rules {
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
@@ -401,6 +421,7 @@ impl Engine {
             .collect();
         Ok(Report {
             paths,
+            is_whole: false,
             exceptions,
             notes: Vec::new(),
             findings,
@@ -572,7 +593,7 @@ impl Checker {
         }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
-            result.long_strings = ignores::long_strings(file.tokens(), |range| file.span(range));
+            result.runs = ignores::runs(source, file.tokens(), |range| file.span(range));
         }
         Ok(())
     }
@@ -632,9 +653,10 @@ impl Checker {
         let mut findings = result.problems;
         for found in result.found {
             let entry = &self.rules[found.rule];
+            let lines = ignores::places(&found.span, &result.runs);
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &found.span, &result.long_strings) {
+                if ignore.covers(&entry.id, &found.span, &lines) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -706,7 +728,7 @@ struct FileResult {
     found: Vec<Found>,
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
-    long_strings: Vec<(usize, usize)>,
+    runs: Vec<Run>,
     /// Only when a rule found or set aside something.
     places: Option<Places>,
     problems: Vec<Finding>,

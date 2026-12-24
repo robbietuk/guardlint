@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 /// A set of glob patterns, relative to the project root. A folder also matches what is inside it.
+/// `*` stays within one folder, as in a shell, and `**` does not.
 #[derive(Debug, Clone, Default)]
 pub struct PathMatcher {
     /// Two for each pattern: itself, and what is inside it.
@@ -24,7 +25,11 @@ impl PathMatcher {
         for pattern in patterns {
             let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
             for glob in [pattern.to_string(), format!("{pattern}/**")] {
-                set.add(Glob::new(&glob).with_context(|| format!("bad path pattern `{pattern}`"))?);
+                let glob = GlobBuilder::new(&glob)
+                    .literal_separator(true)
+                    .build()
+                    .with_context(|| format!("bad path pattern `{pattern}`"))?;
+                set.add(glob);
             }
             seen.push((pattern.to_string(), AtomicBool::new(false)));
         }

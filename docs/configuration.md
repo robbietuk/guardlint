@@ -70,6 +70,9 @@ allow-in = ["src/plugins", "tests/**/test_loader.py"]   # the rule does not appl
 message = "Use the attribute, or add a Protocol."       # replaces the rule's help
 ```
 
+In `exclude` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
+`pkg/deep/b.py`, but `pkg/**/*.py` does. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
+
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
 
 ### Allowing what is normal in your project
@@ -149,8 +152,9 @@ message = "Handle the error, or let it propagate."
 twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
 
-- **Arguments.** Named arguments match in any order, and `$$$X` takes the rest. So
-  `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is.
+- **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
+  `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the
+  named parts of a class in a `case`.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any.
@@ -187,8 +191,11 @@ lists them all with their reasons, for review.
 
 Some findings have no code on their line:
 
-- **A comment.** Put the exception above it, or at the end of it.
+- **A comment.** Put the exception right above it, or at the end of it. An exception above
+  several comments covers only the first.
 - **Text inside a long string or docstring.** Put it above the string, or after its last line.
+- **A line that ends with a backslash.** Put it above the first of the joined lines. For the lines
+  after the first, the end of the last one works too.
 - **A whole file.** Put it anywhere before the first code.
 
 ## Starting on code that already has violations
