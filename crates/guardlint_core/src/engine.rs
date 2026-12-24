@@ -677,6 +677,9 @@ impl<'a> Walk<'a, '_> {
                 }
             }
         }
+        for import in self.imports.values_mut().flatten() {
+            import.ranges.sort_unstable_by_key(Ranged::start);
+        }
     }
 
     fn see_import(&mut self, bound: &'a str, range: TextRange, stands_for: &str, asks_for: &str) {

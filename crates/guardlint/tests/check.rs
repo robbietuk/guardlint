@@ -1516,3 +1516,91 @@ fn a_module_ban_holds_where_the_package_may_be_something_else() {
     let source = "from os import *\npath.join('a')  # bad\ndef f(path): path.join\n";
     check_marks("os.path", "", source);
 }
+
+#[test]
+fn both_ways_to_import_a_missing_module_count_under_one_name() {
+    let source = r"from nosuchpkg import api
+def f():
+    api.get()  # bad
+def g():
+    import nosuchpkg.api as api
+    api.get()  # bad
+";
+    check_marks("nosuchpkg.api.get", "", source);
+}
+
+#[test]
+fn a_class_for_another_platform_keeps_its_bases() {
+    let source = r"import sqlite3, sys
+from sqlite3 import Connection
+class Repo:
+    def commit(self): ...
+if sys.platform == 'no-such-platform':
+    class A(sqlite3.Connection):
+        def commit(self):
+            super().commit()  # bad
+        def save(self):
+            super().commit()  # bad
+    class B(Connection):
+        def save(self):
+            self.commit()  # bad
+            self.commit = print  # bad
+    class C(Repo):
+        def save(self):
+            self.commit()
+            super().commit()
+";
+    check_marks("sqlite3.Connection.commit", "", source);
+    let source = r"import sys
+class Browser:
+    def __init__(self): self.name = 'x'
+if sys.platform == 'no-such-platform':
+    class Edge(Browser):
+        def show(self): return self.name
+";
+    check_marks("threading.Thread.name", "", source);
+}
+
+#[test]
+fn super_follows_a_base_class_that_is_a_value() {
+    let library = "class User:\n    limit = 1\n    def save(self): ...\n\
+                   def model() -> type[User]: ...\nMade = type('Made', (User,), {})\n";
+    let source = r"import lib
+from collections import namedtuple
+from typing import TypeVar
+T = TypeVar('T')
+class A(lib.model()):
+    def f(self): super().save()  # bad
+def known(cls: type[lib.User]):
+    class B(cls):
+        def f(self): super().save()  # bad
+def unknown(cls: type[T]):
+    class C(cls):
+        def f(self): super().save()  # possible
+class D(lib.Made):
+    def f(self): super().save()  # bad
+class E(namedtuple('E', 'x')):
+    def f(self): super()._replace()
+";
+    check_marks("lib.User.save", library, source);
+    let source = "import lib\nclass D(lib.Made):\n    def f(self): super().limit  # possible\n";
+    check_marks("lib.User.limit", library, source);
+}
+
+#[test]
+fn an_attribute_that_one_base_assigns_may_come_from_the_next() {
+    let source = r"import threading
+class P:
+    def __init__(self): self.name = 'x'
+class Q(P, threading.Thread):
+    def f(self): return self.name  # bad
+class R:
+    count: int
+    def f(self): self.count = 1
+    def g(self): self.count += 1
+";
+    check_marks("threading.Thread.name", "", source);
+    let source = "class R:\n    count: int\n    def f(self): self.count = 1\n    \
+                  def g(self): self.count += 1  # bad\n";
+    check_marks("a.R.count", "", source);
+}

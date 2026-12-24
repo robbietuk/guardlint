@@ -31,7 +31,7 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
-use ty_python_semantic::types::{Type, TypeDefinition};
+use ty_python_semantic::types::{Type, TypeDefinition, TypeVarKind};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
@@ -435,17 +435,25 @@ impl<'db> Resolver<'db> {
             return self.super_attribute_is(file, attribute, pivot, targets);
         }
         let found = definitions_for_attribute(model, attribute);
+        let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
-            return AttributeUse {
-                targets: Vec::new(),
-                may_be_inherited: !matches!(receiver, Some(Type::ModuleLiteral(_)))
-                    && static_member_type_for_attribute(model, attribute)
-                        .is_some_and(|held| may_be_unknown(self.db, held)),
+            let may_be_inherited = !matches!(receiver, Some(Type::ModuleLiteral(_)))
+                && static_member_type_for_attribute(model, attribute)
+                    .is_some_and(|held| may_be_unknown(self.db, held));
+            return match class {
+                // This knows more than ty about a class in code that never runs here.
+                Some(class) if may_be_inherited => {
+                    self.search(&self.ancestors(class), attribute, targets, true)
+                }
+                _ => AttributeUse {
+                    targets: Vec::new(),
+                    may_be_inherited,
+                },
             };
         }
         let targets_here = self.matching(&found, targets);
         if targets_here.is_empty() {
-            return self.assigned_over(file, attribute, &found, targets);
+            return self.assigned_over(file, attribute, class, &found, targets);
         }
         // The assignment that creates the attribute is what the target's name refers to.
         if attribute.ctx.is_store() && file.creates(&found, attribute) {
@@ -462,6 +470,7 @@ impl<'db> Resolver<'db> {
         &self,
         file: &OpenFile<'db>,
         attribute: &ExprAttribute,
+        object: Option<Definition<'db>>,
         found: &[ResolvedDefinition<'db>],
         targets: &[usize],
     ) -> AttributeUse {
@@ -476,19 +485,34 @@ impl<'db> Resolver<'db> {
         let Some(class) = class else {
             return AttributeUse::default();
         };
-        // The first is the class itself.
-        let found = self.search(&self.ancestors(class)[1..], attribute, targets, true);
-        // After `self.save = other`, reading `self.save` gives `other`, not the method.
-        if !found.targets.is_empty()
-            && attribute.ctx.is_load()
-            && matches!(
-                static_member_type_for_attribute(&file.model, attribute),
-                Some(Type::FunctionLiteral(_))
-            )
-        {
-            return AttributeUse::default();
+        let classes = self.after(class, object.unwrap_or(class));
+        let mut found = self.search(&classes, attribute, targets, true);
+        if attribute.ctx.is_load() {
+            // The assignment says what the object holds, and was reported itself.
+            found.may_be_inherited = false;
+            // After `self.save = other`, reading `self.save` gives `other`, not the method.
+            if !found.targets.is_empty()
+                && matches!(
+                    static_member_type_for_attribute(&file.model, attribute),
+                    Some(Type::FunctionLiteral(_))
+                )
+            {
+                found.targets.clear();
+            }
         }
         found
+    }
+
+    /// The classes that come after `class` for an object of the class `object`.
+    fn after(&self, class: Definition<'db>, object: Definition<'db>) -> Vec<Ancestor<'db>> {
+        let classes = self.ancestors(object);
+        let at = classes
+            .iter()
+            .position(|&other| other == Ancestor::Known(class));
+        match at {
+            Some(at) => classes[at + 1..].to_vec(),
+            None => self.ancestors(class)[1..].to_vec(),
+        }
     }
 
     /// Resolves an attribute of `super()`, which looks in the classes that come after `pivot`.
@@ -500,28 +524,16 @@ impl<'db> Resolver<'db> {
         targets: &[usize],
     ) -> AttributeUse {
         let model = &file.model;
+        let mut found = AttributeUse::default();
         if let Some(pivot) = class_of(model, pivot) {
             // `super(Parent, self)` goes by the classes of `self`.
-            let owner = file
-                .class_around(attribute)
-                .map(|class| self.ancestors(class));
-            let after = |classes: Rc<[Ancestor<'db>]>| {
-                let at = classes
-                    .iter()
-                    .position(|&class| class == Ancestor::Known(pivot))?;
-                Some(classes[at + 1..].to_vec())
-            };
-            let classes = owner
-                .and_then(after)
-                .unwrap_or_else(|| self.ancestors(pivot)[1..].to_vec());
-            let found = self.search(&classes, attribute, targets, false);
-            if !found.targets.is_empty() || found.may_be_inherited {
-                return found;
-            }
+            let object = file.class_around(attribute).unwrap_or(pivot);
+            found = self.search(&self.after(pivot, object), attribute, targets, false);
         }
         // `object`, and classes made by a call, are not among those.
-        if let Some(held @ (Type::FunctionLiteral(_) | Type::BoundMethod(_))) =
-            attribute.inferred_type(model)
+        if found.targets.is_empty()
+            && let Some(held @ (Type::FunctionLiteral(_) | Type::BoundMethod(_))) =
+                attribute.inferred_type(model)
             && let Some(definition) = held
                 .definition(self.db, &model.program_environment())
                 .and_then(|definition| definition.definition())
@@ -531,7 +543,7 @@ impl<'db> Resolver<'db> {
                 may_be_inherited: false,
             };
         }
-        AttributeUse::default()
+        found
     }
 
     /// Finds the first of `classes` that has the attribute. An assignment such as
@@ -658,17 +670,12 @@ impl<'db> OpenFile<'db> {
     /// nothing there, as for a submodule that this file does not import.
     pub(crate) fn is_module(&self, attribute: &ExprAttribute, name: &str) -> Option<bool> {
         let db = self.model.db();
-        // The second type is only right for reading, and the first does not see into a union.
-        let held = [
-            static_member_type_for_attribute(&self.model, attribute),
-            attribute
-                .inferred_type(&self.model)
-                .filter(|_| attribute.ctx.is_load()),
-        ];
-        if held
-            .into_iter()
-            .flatten()
-            .any(|held| holds_module(&self.model, held, name))
+        let holds = |held: Option<Type<'db>>| {
+            held.is_some_and(|held| holds_module(&self.model, held, name))
+        };
+        // The first type is only right for reading, and the second does not see into a union.
+        if (attribute.ctx.is_load() && holds(attribute.inferred_type(&self.model)))
+            || holds(static_member_type_for_attribute(&self.model, attribute))
         {
             return Some(true);
         }
@@ -709,9 +716,38 @@ impl<'db> OpenFile<'db> {
                     own_definitions(db, class, attribute.attr.as_str(), true)
                         .iter()
                         .filter_map(ResolvedDefinition::definition)
-                        .any(|own| own.kind(db).target_range(&self.module) == attribute.range())
+                        .any(|own| {
+                            let kind = own.kind(db);
+                            // `self.count += 1` needs it to exist already.
+                            !matches!(kind, DefinitionKind::AugmentedAssignment(_))
+                                && kind.target_range(&self.module) == attribute.range()
+                        })
                 })
             })
+    }
+
+    /// The class of the object that `attribute` is read from, when it is a single known one.
+    fn class_of_object(
+        &self,
+        attribute: &ExprAttribute,
+        object: Type<'db>,
+    ) -> Option<Definition<'db>> {
+        let db = self.model.db();
+        match object {
+            Type::NominalInstance(_) => object
+                .definition(db, &self.model.program_environment())?
+                .definition()
+                .filter(|definition| definition.kind(db).as_class().is_some()),
+            Type::TypeVar(variable)
+                if matches!(
+                    variable.typevar(db).kind(db),
+                    TypeVarKind::TypingSelf { .. }
+                ) =>
+            {
+                self.class_around(attribute)
+            }
+            _ => None,
+        }
     }
 
     /// The class whose method holds this code.
@@ -869,7 +905,7 @@ fn definitions_of_name<'db>(
 fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definition<'db>> {
     let db = model.db();
     match held {
-        Type::ClassLiteral(_) | Type::GenericAlias(_) => held
+        Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => held
             .definition(db, &model.program_environment())?
             .definition()
             .filter(|definition| definition.kind(db).as_class().is_some()),
@@ -885,26 +921,72 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
     let model = SemanticModel::new(db, class.program_file(db));
     let module = parsed_module(db, class.python_file(db)).load(db);
     let mut bases = Vec::new();
-    let mut add = |held: Type<'db>| {
-        let base = if let Some(class) = class_of(&model, held) {
-            Ancestor::Known(class)
-        } else if may_be_unknown(db, held) {
-            Ancestor::Unknown
-        } else {
-            return;
-        };
-        if !bases.contains(&base) {
-            bases.push(base);
-        }
-    };
     for base in node.node(&module).bases() {
-        match base.inferred_type(&model) {
-            Some(Type::Union(union)) => union.elements(db).iter().copied().for_each(&mut add),
-            Some(held) => add(held),
-            None => {}
+        let found = match base.inferred_type(&model) {
+            Some(Type::Union(union)) => union
+                .elements(db)
+                .iter()
+                .filter_map(|&part| base_of(&model, part))
+                .collect(),
+            // ty gives code that never runs here no type, such as code for another platform.
+            None | Some(Type::Never) => {
+                vec![class_by_name(&model, base).map_or(Ancestor::Unknown, Ancestor::Known)]
+            }
+            Some(held) => base_of(&model, held).into_iter().collect(),
+        };
+        for base in found {
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
         }
     }
     bases
+}
+
+/// What a base class of this type is. `None` for one that has nothing to inherit, such as
+/// `Generic[T]`, and for an `Any` that someone wrote, as `Mock` has.
+fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<'db>> {
+    if let Some(class) = class_of(model, held) {
+        return Some(Ancestor::Known(class));
+    }
+    match held {
+        Type::SpecialForm(_) | Type::KnownInstance(_) => None,
+        Type::Dynamic(_) if !held.is_unknown() => None,
+        _ if held.is_none(model.db()) => None,
+        _ => Some(Ancestor::Unknown),
+    }
+}
+
+/// The class that `Name` or `module.Name` refers to, going by definitions and not by types.
+fn class_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Definition<'db>> {
+    let db = model.db();
+    let found = match expr {
+        Expr::Name(name) => definitions_of_name(model, name),
+        Expr::Attribute(attribute) => {
+            let Expr::Name(package) = &*attribute.value else {
+                return None;
+            };
+            let module = definitions_of_name(model, package)
+                .into_iter()
+                .find_map(|found| match found {
+                    ResolvedDefinition::Module(file) => Some(file),
+                    _ => None,
+                })?;
+            let parsed = parsed_module(db, module.python_file(db)).load(db);
+            definitions_for_name(
+                &SemanticModel::new(db, module),
+                attribute.attr.as_str(),
+                AnyNodeRef::from(parsed.syntax()),
+                ImportAliasResolution::ResolveAliases,
+            )
+        }
+        Expr::Subscript(generic) => return class_by_name(model, &generic.value),
+        _ => return None,
+    };
+    found
+        .iter()
+        .filter_map(ResolvedDefinition::definition)
+        .find(|definition| definition.kind(db).as_class().is_some())
 }
 
 /// Where a class itself defines `name`: in its body, or else as `self.name` when `on_instance`.

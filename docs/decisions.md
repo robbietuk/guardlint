@@ -192,9 +192,10 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 - What a base class with no known type may define is reported as possible. A base that is written
   as `Any` does not count, since every `Mock()` in a test has one.
 - Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
-  in the class that has the attribute are not, because they create it.
+  in the class that has the attribute are not, because they create it. After assigning over a base
+  class with no known type, reading `self.name` is not reported again.
 - One report for the import of a banned module is enough, so its uses are reported only where no
-  import names it.
+  import names it. For a package that is not installed, both are reported.
 
 **What this misses:** a banned module that another project file imports under a new name, and
 `self.save()` after a class only sometimes does `self.save = other`.
