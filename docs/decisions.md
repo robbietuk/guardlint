@@ -379,3 +379,15 @@ nearly all of them. The files are modules of one test program, so the build link
 the helpers are shared. Unit tests stay in the file they test until they get in the way of
 reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
 **To change:** easy.
+
+## 39. Each wheel is built and run on the kind of machine it is for
+
+**Why:** `pip install` fails where there is no wheel, because there is no source package (decision
+17). There are now wheels for Linux and Alpine on x86-64 and ARM, macOS on Intel and ARM, and
+Windows on x86-64. GitHub has a machine of each kind for public repositories, so every wheel is
+tested where it will run, and nothing is compiled for one system on another. The Alpine wheels are
+tested in a container.
+**On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
+took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s.
+**What has no wheel:** Windows on ARM, and Linux older than glibc 2.17 or musl 1.2.
+**To change:** easy. Each system is a line in `package.yml`.
