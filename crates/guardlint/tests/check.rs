@@ -1379,11 +1379,14 @@ for _ in []:
 
 /// Checks `source` against its own marks, next to the library `lib.py`.
 fn check_marks(name: &str, library: &str, source: &str) {
-    let folder = project(&[
-        ("guardlint.toml", &bans(&[name])),
-        ("lib.py", library),
-        ("a.py", source),
-    ]);
+    check_marks_among(name, &[("lib.py", library)], source);
+}
+
+fn check_marks_among(name: &str, others: &[(&str, &str)], source: &str) {
+    let config = bans(&[name]);
+    let mut files = vec![("guardlint.toml", config.as_str()), ("a.py", source)];
+    files.extend(others);
+    let folder = project(&files);
     let outcome = run(folder.path(), &["check", "a.py"]);
     let found: Vec<String> = outcome
         .out
@@ -1506,6 +1509,25 @@ fn a_star_import_replaces_what_came_before_it() {
 }
 
 #[test]
+fn a_star_import_counts_until_the_name_is_surely_replaced() {
+    for source in [
+        "from nosuchpkg import *\nget = wrap(get)  # bad\nget()\n",
+        "from nosuchpkg import *\nif x:\n    get = None\nget()  # bad\n",
+        "from nosuchpkg import *\nif x:\n    get = None\nelse:\n    get = 1\nget()\n",
+        "from nosuchpkg import *\ntry:\n    get  # bad\nexcept NameError:\n    get = None\n\
+         get()  # bad\n",
+        "from nosuchpkg import *\nfor get in x:\n    get()\nget()  # bad\n",
+        "from nosuchpkg import *\ndef f():\n    get()  # bad\nif x:\n    get = None\n",
+        "from nosuchpkg import *\ndef get(): ...\ndef f():\n    get()\n",
+        "from nosuchpkg import *\nwith x as get:\n    get()\nget()\n",
+        "from nosuchpkg import *\nif x:\n    from json import get\n    get()\n",
+        "def get(): ...\nget()\nfrom nosuchpkg import *\n",
+    ] {
+        check_marks("nosuchpkg.get", "", source);
+    }
+}
+
+#[test]
 fn a_module_ban_holds_where_the_package_may_be_something_else() {
     let source = "try:\n    import json\nexcept ImportError:\n    json = None\n\
                   json.decoder  # bad\n";
@@ -1559,6 +1581,73 @@ if sys.platform == 'no-such-platform':
         def show(self): return self.name
 ";
     check_marks("threading.Thread.name", "", source);
+}
+
+#[test]
+fn a_class_for_another_platform_finds_its_bases_through_packages() {
+    let sub = "class Base:\n    def save(self): ...\nclass Plain: ...\n";
+    let source = r"import pkg.sub
+import pkg.sub as short
+import sys
+from pkg import sub
+from typing import Generic, List, NamedTuple, Protocol, TypeVar
+T = TypeVar('T')
+if sys.platform == 'no-such-platform':
+    class A(sub.Base):
+        def f(self): super().save()  # bad
+    class B(pkg.sub.Base):
+        def f(self): super().save()  # bad
+    class C(short.Base):
+        def f(self): super().save()  # bad
+    class D(sub.Plain):
+        def f(self): super().save()
+    class E(Generic[T]):
+        def f(self): super().save()
+    class F(Protocol[T]):
+        def f(self): super().save()
+    class G(List[int]):
+        def f(self): super().save()
+    class H(NamedTuple):
+        def f(self): super().save()
+    class I(sub.missing):
+        def f(self): super().save()  # possible
+    def inside():
+        class J(sub.Base):
+            def f(self): super().save()  # bad
+    def shadowed(sub):
+        class K(sub.Base):
+            def f(self): super().save()  # possible
+";
+    for init in ["", "from .sub import Plain\n", "from . import sub\n"] {
+        let package = [("pkg/__init__.py", init), ("pkg/sub.py", sub)];
+        check_marks_among("pkg.sub.Base.save", &package, source);
+    }
+}
+
+#[test]
+fn a_base_class_that_was_tested_keeps_its_type() {
+    let library = "class User:\n    limit = 1\n    def save(self): ...\nclass Plain: ...\n";
+    let source = r"try:
+    from lib import Plain, User
+except ImportError:
+    Plain = User = None
+if Plain:
+    class A(Plain):
+        def f(self): super().save()
+if User:
+    class B(User):
+        def f(self): super().save()  # bad
+if hasattr(Plain, 'x'):
+    class C(Plain):
+        def f(self): super().save()
+class D(Plain or object):
+    def f(self): super().save()
+def f(unknown):
+    if unknown:
+        class E(unknown):
+            def f(self): super().save()  # possible
+";
+    check_marks("lib.User.save", library, source);
 }
 
 #[test]

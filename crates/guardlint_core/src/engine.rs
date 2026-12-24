@@ -903,31 +903,18 @@ impl<'a> Walk<'a, '_> {
     }
 
     /// Whether a name may come from `star`, an import such as `from package import *` that ty
-    /// could not read. It replaces what the module defined before it.
+    /// could not read.
     fn may_come_from(&self, dotted: &Dotted, star: &Import) -> bool {
-        let Bindings::Known {
-            imports,
-            others,
-            at_top_level,
-        } = self.bindings(dotted)
-        else {
-            return true;
-        };
-        *at_top_level
-            && star.ranges.iter().any(|at| {
-                // One inside a `try` may fail, and one inside an `if` may not run.
-                let always_runs = self
-                    .file
-                    .module()
-                    .body
-                    .iter()
-                    .any(|stmt| stmt.is_import_from_stmt() && stmt.range().contains_range(*at));
-                let mut bindings = imports.iter().chain(others);
-                !always_runs
-                    || !bindings.any(|binding| {
-                        at.start() < binding.start() && binding.start() < dotted.root.start()
-                    })
-            })
+        match self.bindings(dotted) {
+            Bindings::Unknown => true,
+            Bindings::Known { at_top_level, .. } => {
+                *at_top_level
+                    && star
+                        .ranges
+                        .iter()
+                        .any(|&at| self.open.may_come_from_star(dotted.root, at))
+            }
+        }
     }
 
     fn bindings<'d>(&self, dotted: &'d Dotted) -> &'d Bindings {

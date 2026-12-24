@@ -195,7 +195,8 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
   in the class that has the attribute are not, because they create it. After assigning over a base
   class with no known type, reading `self.name` is not reported again.
 - One report for the import of a banned module is enough, so its uses are reported only where no
-  import names it. For a package that is not installed, both are reported.
+  import names it. For a package that is not installed, uses are reported too, because
+  `from package import name` does not say whether `name` is a module.
 
 **What this misses:** a banned module that another project file imports under a new name, and
 `self.save()` after a class only sometimes does `self.save = other`.
