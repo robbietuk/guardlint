@@ -51,7 +51,7 @@ def main() -> None:
         config.write_text("")
         ours = [program, "check", "--config", str(config), "--format", "json"]
         ours_time, ours_out = best([*ours, "--select", ",".join(SAME), target], runs=5)
-        everything, _ = best([*ours, target], runs=5)
+        defaults, _ = best([*ours, target], runs=5)
 
     theirs = ["pylint", f"-j{cores}", "--output-format=json", "--rcfile=/dev/null", "--recursive=y"]
     theirs += [
@@ -66,7 +66,7 @@ def main() -> None:
     theirs_count = Counter(finding["symbol"] for finding in json.loads(theirs_out))
     print("| Run | Seconds |\n| --- | --- |")
     print(f"| guardlint, the four checks | {ours_time:.2f} |")
-    print(f"| guardlint, every built-in rule | {everything:.2f} |")
+    print(f"| guardlint, the default rules | {defaults:.2f} |")
     print(f"| Pylint, the four checks | {theirs_time:.2f} |")
     print(f"\nguardlint is {theirs_time / ours_time:.0f} times faster on the same checks.\n")
     print("| Check | guardlint | Pylint |\n| --- | --- | --- |")

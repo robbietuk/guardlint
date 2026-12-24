@@ -1025,6 +1025,31 @@ fn a_subproject_without_settings_uses_the_ones_above_it() {
 }
 
 #[test]
+fn a_name_that_may_be_either_of_two_banned_functions_is_both() {
+    let config = r#"
+select = []
+[[ban]]
+id = "either"
+names = ["builtins.open", "os.open"]
+message = "Use the storage helper."
+"#;
+    let source = "import builtins, sys
+from os import open
+if sys.argv:
+    open = builtins.open
+open('x')
+";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    let last: Vec<&str> = outcome
+        .out
+        .lines()
+        .filter(|line| line.starts_with("a.py:5:"))
+        .collect();
+    assert_eq!(last.len(), 2, "{}", outcome.out);
+}
+
+#[test]
 fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
     let cases: [(&str, &[usize]); 9] = [
         (
