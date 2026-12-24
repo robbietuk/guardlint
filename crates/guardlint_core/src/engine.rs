@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -15,7 +16,9 @@ use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
-use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
+use crate::semantic::{
+    Bindings, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
+};
 use crate::{Ranged, TextRange};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
@@ -130,7 +133,8 @@ struct Names {
     modules: Vec<usize>,
     /// Modules inside a package by their last part, since `os.path` needs no import of its own.
     submodules: HashMap<String, Vec<usize>>,
-    by_import: Vec<usize>,
+    /// Names in packages that are not installed.
+    by_import: BTreeMap<String, usize>,
 }
 
 impl Names {
@@ -167,7 +171,9 @@ impl Names {
                     self.modules.push(id);
                     self.submodules.entry(last).or_default().push(id);
                 }
-                TargetKind::ImportName => self.by_import.push(id),
+                TargetKind::ImportName => {
+                    self.by_import.insert(name.clone(), id);
+                }
             }
         }
     }
@@ -187,8 +193,8 @@ impl Engine {
 
         let missing: BTreeSet<&str> = names
             .by_import
-            .iter()
-            .filter_map(|&id| names.all[id].split('.').next())
+            .keys()
+            .filter_map(|name| name.split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
@@ -574,13 +580,20 @@ impl FileResult {
     }
 }
 
-/// One name that an import brings into the file.
+/// What imports bring into the file under one name.
 struct Import {
-    range: TextRange,
     /// The full name of what it holds: `xml` after `import xml.etree`.
     stands_for: String,
     /// The full name of what the statement asks for: `xml.etree` in that example.
     asks_for: String,
+    /// Each place in the file that imports this under the same name, in order.
+    ranges: Vec<TextRange>,
+}
+
+impl Import {
+    fn is_star(&self) -> bool {
+        self.asks_for.ends_with('*')
+    }
 }
 
 /// The single pass over one file that serves every rule.
@@ -667,23 +680,31 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn see_import(&mut self, bound: &'a str, range: TextRange, stands_for: &str, asks_for: &str) {
-        self.imports.entry(bound).or_default().push(Import {
-            range,
-            stands_for: stands_for.to_string(),
-            asks_for: asks_for.to_string(),
-        });
+        let all = self.imports.entry(bound).or_default();
+        if let Some(same) = all
+            .iter_mut()
+            .find(|import| import.stands_for == stands_for && import.asks_for == asks_for)
+        {
+            same.ranges.push(range);
+        } else {
+            all.push(Import {
+                stands_for: stands_for.to_string(),
+                asks_for: asks_for.to_string(),
+                ranges: vec![range],
+            });
+        }
     }
 
     fn see_module(&mut self, module: &str, range: TextRange) {
         let names = &self.checker.names;
-        for (ids, resolution) in [
-            (&names.modules, Resolution::Definition),
-            (&names.by_import, Resolution::ImportName),
-        ] {
-            for &id in ids {
-                if covers_module(&names.all[id], module) {
-                    self.send(id, range, resolution, None);
-                }
+        let installed = names.modules.iter().map(|id| (id, Resolution::Definition));
+        let missing = names
+            .by_import
+            .values()
+            .map(|id| (id, Resolution::ImportName));
+        for (&id, resolution) in installed.chain(missing) {
+            if covers_module(&names.all[id], module) {
+                self.send(id, range, resolution, None);
             }
         }
     }
@@ -732,6 +753,17 @@ impl<'a> Walk<'a, '_> {
                         self.send(id, expr.range(), Resolution::Definition, call);
                     }
                 }
+                // `from os import *` brings in `path` without naming it.
+                if let Some(modules) = names.submodules.get(name.id.as_str())
+                    && self.imports.contains_key("*")
+                    && !self.imports.contains_key(name.id.as_str())
+                {
+                    for &id in modules {
+                        if self.open.name_is_module(name, &names.all[id]) {
+                            self.send(id, expr.range(), Resolution::Definition, None);
+                        }
+                    }
+                }
             }
             // Assigning to `os.environ`, or deleting it, is a use too.
             Expr::Attribute(attribute) => {
@@ -747,10 +779,17 @@ impl<'a> Walk<'a, '_> {
         if !names.by_import.is_empty()
             && let Some(dotted) = Dotted::read(expr)
         {
-            for &id in &names.by_import {
-                if self.is_imported(&dotted, &names.all[id]) {
-                    self.send(id, expr.range(), Resolution::ImportName, call);
-                }
+            let mut found: Vec<usize> = self
+                .imported_names(&dotted)
+                .filter_map(|(name, import)| {
+                    let id = *names.by_import.get(&name)?;
+                    self.refers_to(&dotted, import).then_some(id)
+                })
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            for id in found {
+                self.send(id, expr.range(), Resolution::ImportName, call);
             }
         }
     }
@@ -801,8 +840,13 @@ impl<'a> Walk<'a, '_> {
             let banned = &self.checker.names.all[id];
             // `import os.path` was reported already.
             let reported = dotted.as_ref().is_some_and(|dotted| {
-                self.imports_of(dotted.root)
-                    .any(|import| covers_module(banned, &import.asks_for))
+                self.imports
+                    .get(dotted.name())
+                    .into_iter()
+                    .flatten()
+                    .any(|import| {
+                        covers_module(banned, &import.asks_for) && self.refers_to(dotted, import)
+                    })
             });
             if reported {
                 continue;
@@ -818,33 +862,75 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// The imports that `name` may refer to, other than star imports.
-    fn imports_of(&self, name: &'a ExprName) -> impl Iterator<Item = &Import> {
-        self.imports
-            .get(name.id.as_str())
-            .into_iter()
-            .flatten()
-            .filter(|import| self.open.may_be_import(name, Some(import.range)))
+    /// The full names that code such as `rq.get`, after `import requests as rq`, can stand for,
+    /// going by the text of the imports alone.
+    fn imported_names<'s>(
+        &'s self,
+        dotted: &'s Dotted<'a>,
+    ) -> impl Iterator<Item = (String, &'s Import)> {
+        let name = dotted.name();
+        let imports_of = |bound: &str| self.imports.get(bound).into_iter().flatten();
+        let explicit = imports_of(name)
+            .map(|import| (format!("{}{}", import.stands_for, dotted.rest), import));
+        let from_stars = imports_of("*")
+            .map(move |star| (format!("{}.{name}{}", star.stands_for, dotted.rest), star));
+        explicit.chain(from_stars)
     }
 
-    /// Whether code such as `rq.get`, after `import requests as rq`, can stand for the full name
-    /// `wanted`, going by imports alone.
-    fn is_imported(&self, dotted: &Dotted, wanted: &str) -> bool {
-        let name = dotted.root.id.as_str();
-        // Comparing text is cheap, so it comes before asking what the name refers to.
-        let explicit = self.imports.get(name).into_iter().flatten().any(|import| {
-            wanted.strip_prefix(import.stands_for.as_str()) == Some(dotted.rest.as_str())
-                && self.open.may_be_import(dotted.root, Some(import.range))
-        });
-        explicit
-            || self.imports.get("*").into_iter().flatten().any(|import| {
-                wanted
-                    .strip_prefix(import.stands_for.as_str())
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .and_then(|rest| rest.strip_prefix(name))
-                    == Some(dotted.rest.as_str())
-                    && self.open.may_be_import(dotted.root, None)
+    fn is_imported(&self, dotted: &Dotted<'a>, wanted: &str) -> bool {
+        self.imported_names(dotted)
+            .any(|(name, import)| name == wanted && self.refers_to(dotted, import))
+    }
+
+    /// Whether a name may refer to this import, rather than to a parameter or a variable with the
+    /// same name.
+    fn refers_to(&self, dotted: &Dotted, import: &Import) -> bool {
+        if import.is_star() {
+            return self.may_come_from(dotted, import);
+        }
+        match self.bindings(dotted) {
+            Bindings::Unknown => true,
+            Bindings::Known { imports, .. } => imports.iter().any(|range| {
+                import
+                    .ranges
+                    .binary_search_by_key(&range.start(), Ranged::start)
+                    .is_ok()
+            }),
+        }
+    }
+
+    /// Whether a name may come from `star`, an import such as `from package import *` that ty
+    /// could not read. It replaces what the module defined before it.
+    fn may_come_from(&self, dotted: &Dotted, star: &Import) -> bool {
+        let Bindings::Known {
+            imports,
+            others,
+            at_top_level,
+        } = self.bindings(dotted)
+        else {
+            return true;
+        };
+        *at_top_level
+            && star.ranges.iter().any(|at| {
+                // One inside a `try` may fail, and one inside an `if` may not run.
+                let always_runs = self
+                    .file
+                    .module()
+                    .body
+                    .iter()
+                    .any(|stmt| stmt.is_import_from_stmt() && stmt.range().contains_range(*at));
+                let mut bindings = imports.iter().chain(others);
+                !always_runs
+                    || !bindings.any(|binding| {
+                        at.start() < binding.start() && binding.start() < dotted.root.start()
+                    })
             })
+    }
+
+    fn bindings<'d>(&self, dotted: &'d Dotted) -> &'d Bindings {
+        dotted
+            .bindings
+            .get_or_init(|| self.open.bindings(dotted.root))
     }
 }
 
@@ -852,14 +938,21 @@ impl<'a> Walk<'a, '_> {
 struct Dotted<'a> {
     root: &'a ExprName,
     rest: String,
+    /// What the name refers to, once something asks.
+    bindings: OnceCell<Bindings>,
 }
 
 impl<'a> Dotted<'a> {
+    fn name(&self) -> &'a str {
+        self.root.id.as_str()
+    }
+
     fn read(expr: &'a Expr) -> Option<Self> {
         match expr {
             Expr::Name(root) => Some(Self {
                 root,
                 rest: String::new(),
+                bindings: OnceCell::new(),
             }),
             Expr::Attribute(attribute) => {
                 let mut dotted = Self::read(&attribute.value)?;
