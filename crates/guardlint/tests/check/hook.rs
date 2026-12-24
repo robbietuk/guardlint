@@ -79,6 +79,13 @@ fn a_hook_leaves_files_outside_the_project_alone() {
     let scratch = project(&[("a.py", "getattr(1, 'a')\n")]);
     let input = edit(&scratch.path().join("a.py"));
     assert_eq!(hook(folder.path(), None, &input).0, 0);
+
+    let both = project(&[
+        ("in/guardlint.toml", BAN),
+        ("out/a.py", "getattr(1, 'a')\n"),
+    ]);
+    let input = edit(Path::new("../out/a.py"));
+    assert_eq!(hook(&both.path().join("in"), None, &input).0, 0);
 }
 
 #[test]

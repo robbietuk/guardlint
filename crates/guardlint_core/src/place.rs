@@ -173,14 +173,15 @@ pub(crate) fn key(place: &str) -> String {
     match place.rsplit_once(CUT) {
         // Where the code was cut depends on its layout, and the hash does not.
         Some((shown, hash)) if is_hash(hash) => {
-            // Code outside of a function has no name in front, but can have a `: ` too.
+            // Code outside of a function has no name in front, but can have a colon too, and a formatter
+            // may move the spaces beside it.
             let is_name = |text: &&str| {
                 text.chars()
                     .all(|it| it.is_alphanumeric() || "_.".contains(it))
             };
             let scope = shown
-                .split_once(": ")
-                .map(|(scope, _)| scope)
+                .split_once(':')
+                .map(|(scope, _)| scope.trim())
                 .filter(is_name);
             format!("{}#{hash}", scope.unwrap_or_default())
         }

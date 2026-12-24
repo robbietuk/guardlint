@@ -3,7 +3,7 @@
 //! The codes and streams are those of <https://code.claude.com/docs/en/hooks>: with exit code 2, the
 //! agent sees what is on standard error. With any other code, only the person does.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -59,7 +59,8 @@ fn check(here: &Path) -> Result<bool> {
     if !edited.is_file() || !(is_notebook || is_python(&edited)) {
         return Ok(true);
     }
-    if !edited.starts_with(&project) {
+    let goes_up = edited.components().any(|part| part == Component::ParentDir);
+    if goes_up || !edited.starts_with(&project) {
         // One of them may go through a link.
         edited = edited.canonicalize()?;
         project = project.canonicalize()?;

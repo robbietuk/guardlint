@@ -492,13 +492,16 @@ fn a_record_from_the_first_version_still_counts() {
 
 #[test]
 fn a_long_violation_outside_a_function_stays_recorded_after_formatting() {
-    let one_line = format!(
-        "{{'k':getattr(x, 'a'), {}}}\n",
-        "'some text':1, ".repeat(30)
-    );
-    let split = one_line
-        .replace('\'', "\"")
-        .replace(':', ": ")
-        .replace(", ", ",\n    ");
-    assert_recorded(BAN, &one_line, &split, true);
+    for start in ["", "y:dict=", "y : dict=", "y.z:dict="] {
+        let one_line = format!(
+            "{start}{{'k':getattr(x, 'a'), {}}}\n",
+            "'some text':1, ".repeat(30)
+        );
+        let split = one_line
+            .replace(" :", ":")
+            .replace('\'', "\"")
+            .replace(':', ": ")
+            .replace(", ", ",\n    ");
+        assert_recorded(BAN, &one_line, &split, true);
+    }
 }
