@@ -1787,3 +1787,6 @@ fn choose(
         }
     }))
 }
+
+#[cfg(test)]
+mod tests;
