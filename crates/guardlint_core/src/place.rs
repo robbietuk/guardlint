@@ -3,7 +3,7 @@
 use ruff_source_file::UniversalNewlines;
 
 use crate::ast::token::TokenKind;
-use crate::ast::visitor::{Visitor, walk_except_handler, walk_stmt};
+use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{ExceptHandler, Expr, Pattern, Stmt};
 use crate::context::FileContext;
 use crate::finding::Span;
@@ -255,6 +255,7 @@ impl<'a> Visitor<'a> for Finder<'a> {
             last: span.end_line,
             head: span.line.max(body - 1),
         });
-        walk_except_handler(self, handler);
+        // The type it catches is part of that already.
+        self.visit_body(&inner.body);
     }
 }

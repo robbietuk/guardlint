@@ -747,10 +747,12 @@ fn the_whole_statement_around_a_violation_is_recorded() {
 #[test]
 fn the_whole_handler_is_recorded() {
     let config = "select = [\"exceptions\"]\n";
-    let before = "try:\n    x()\nexcept OSError:\n    return_value = None\n";
-    let other = before.replace("None", "'admin'");
-    assert_recorded(config, before, &format!("y = 1\n{before}"), true);
-    assert_recorded(config, before, &other, false);
+    for caught in ["OSError", "(\n    KeyError,\n    OSError,\n)"] {
+        let before = format!("try:\n    x()\nexcept {caught}:\n    result = None\n");
+        let other = before.replace("None", "'admin'");
+        assert_recorded(config, &before, &format!("y = 1\n{before}"), true);
+        assert_recorded(config, &before, &other, false);
+    }
 }
 
 #[test]
