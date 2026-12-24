@@ -48,6 +48,7 @@ use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
     Identifier, ModExpression, StmtImportFrom,
 };
+use crate::before::Before;
 use crate::config::{Config, Environment};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange};
@@ -213,16 +214,24 @@ impl Project {
     ///
     /// The names are written to a small Python file and resolved by ty like any other code,
     /// so `requests.get` leads to the same definition here as it does in the user's files.
+    ///
+    /// With `before`, this is the project as it was then. A name that did not exist yet is no error.
     pub(crate) fn open(
         config: &Config,
         environment: Option<PythonEnvironment>,
         names: &[&str],
+        before: Option<Arc<Before>>,
     ) -> Result<Self> {
+        let is_old = before.is_some();
         let root = utf8(&config.root)?;
-        let system = PythonFiles::new(&root);
+        let system = PythonFiles::new(&root, before);
         let vendored = ty_vendored::file_system().clone();
         let mut roots = Vec::new();
-        for path in config.source_roots()? {
+        let is_dir = |path: &Path| match SystemPath::from_std_path(path) {
+            Some(path) => system.is_directory(path),
+            None => path.is_dir(),
+        };
+        for path in config.source_roots(is_dir)? {
             roots.push(utf8(&path)?);
         }
         let mut search = SearchPathSettings::new(roots);
@@ -273,11 +282,11 @@ impl Project {
             only_folders: Vec::new(),
             probe_folder: Arc::new(folder),
         };
-        project.write_probe(names)?;
+        project.write_probe(names, is_old)?;
         Ok(project)
     }
 
-    fn write_probe(&mut self, names: &[&str]) -> Result<()> {
+    fn write_probe(&mut self, names: &[&str], is_old: bool) -> Result<()> {
         // An empty file is enough to ask which part of each name is a module.
         let empty = utf8(&self.probe_folder.path().canonicalize()?)?.join("guardlint_modules.py");
         std::fs::write(empty.as_std_path(), "")?;
@@ -356,7 +365,7 @@ impl Project {
                     hidden.push(index);
                     continue;
                 }
-                if self.db.is_only_a_folder(&model, name) {
+                if is_old || self.db.is_only_a_folder(&model, name) {
                     only_folders.push(index);
                     continue;
                 }

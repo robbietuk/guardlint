@@ -209,12 +209,12 @@ impl Config {
         Ok(config)
     }
 
-    /// Folders that imports start from, as absolute paths that exist.
-    pub(crate) fn source_roots(&self) -> Result<Vec<PathBuf>> {
+    /// Folders that imports start from, as absolute paths that exist, which `is_dir` tells.
+    pub(crate) fn source_roots(&self, is_dir: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
         if self.src.is_empty() {
             let src = self.root.join("src");
             let mut roots = Vec::new();
-            if src.is_dir() {
+            if is_dir(&src) {
                 roots.push(src);
             }
             roots.push(self.root.clone());
@@ -224,7 +224,7 @@ impl Config {
             .iter()
             .map(|path| {
                 let path = crate::files::absolute(&self.root, path);
-                if !path.is_dir() {
+                if !is_dir(&path) {
                     bail!(
                         "`src` names a folder that does not exist: {}",
                         path.display()

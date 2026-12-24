@@ -4,6 +4,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **`guardlint check --since origin/main`** reports only what is new since that commit. See
+  [the configuration guide](docs/configuration.md#checking-only-what-a-change-adds).
 - **`guardlint hook`** tells Claude Code about each file it edits. See
   [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
 - **An exception at the end of a line** still works after a formatter has split that line.

@@ -1,10 +1,10 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use ruff_python_parser::parse_parenthesized_expression_range;
@@ -15,6 +15,7 @@ use crate::ast::{
     Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt,
     StmtImportFrom, TypeParam,
 };
+use crate::before::{Before, was_checked};
 use crate::config::{Config, Environment, PluginConfig, picked, picks};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
@@ -111,18 +112,18 @@ impl Report {
         self.paths
             .iter()
             .zip(&self.findings)
-            .filter(move |(_, findings)| {
-                readable
-                    != findings
-                        .iter()
-                        .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
-            })
+            .filter(move |(_, findings)| readable != findings.iter().any(could_not_check))
             .map(|(path, _)| path.as_str())
     }
 
     pub(crate) fn findings_of(&self, job: usize) -> impl Iterator<Item = &Finding> {
         self.findings[job].iter()
     }
+}
+
+/// Whether this says that a file could not be checked.
+pub(crate) fn could_not_check(finding: &Finding) -> bool {
+    [SYNTAX_ERROR, INTERNAL_ERROR].contains(&finding.rule.as_str())
 }
 
 /// The rules, the project they run on, and everything resolved once at the start.
@@ -140,7 +141,7 @@ pub struct Engine {
 struct Checker {
     root: PathBuf,
     /// The rules that run.
-    rules: Vec<RuleEntry>,
+    rules: Arc<[RuleEntry]>,
     names: Names,
 }
 
@@ -231,7 +232,7 @@ impl Engine {
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let project = Project::open(&config, python, &borrowed)?;
+        let project = Project::open(&config, python, &borrowed, None)?;
         names.group_by_kind(&project.kinds);
 
         let missing: BTreeSet<&str> = names
@@ -283,7 +284,7 @@ impl Engine {
         Ok(Self {
             checker: Checker {
                 root: config.root.clone(),
-                rules,
+                rules: rules.into(),
                 names,
             },
             exclude: PathMatcher::new(&config.exclude).context("in `exclude`")?,
@@ -328,7 +329,7 @@ impl Engine {
         if !off.is_empty() {
             found.push(format!("not running: {}", off.join(", ")));
         }
-        for rule in &self.checker.rules {
+        for rule in self.checker.rules.iter() {
             if let Some(options) = self.config.rules.get(&rule.id)
                 && !options.allow_in.is_empty()
             {
@@ -397,7 +398,7 @@ impl Engine {
     fn unused_patterns(&self) -> Vec<String> {
         let root = &self.config.root;
         let mut lists = vec![("`exclude`".to_string(), &self.exclude)];
-        for rule in &self.checker.rules {
+        for rule in self.checker.rules.iter() {
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
         if lists
@@ -427,10 +428,13 @@ impl Engine {
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
-        let mut results = self.read_all(jobs)?;
-        self.checker.finish(&mut results)?;
-        let known: BTreeSet<&str> = self
-            .checker
+        self.run_on(&self.project, &self.checker, jobs)
+    }
+
+    fn run_on(&self, project: &Project, checker: &Checker, jobs: &[Job]) -> Result<Report> {
+        let mut results = Self::read_all(project, checker, jobs)?;
+        checker.finish(&mut results)?;
+        let known: BTreeSet<&str> = checker
             .rules
             .iter()
             .chain(&self.unselected)
@@ -454,7 +458,7 @@ impl Engine {
         let paths = results.iter().map(|result| result.path.clone()).collect();
         let findings = results
             .into_iter()
-            .map(|result| self.checker.settle(result, &known))
+            .map(|result| checker.settle(result, &known))
             .collect();
         Ok(Report {
             paths,
@@ -466,7 +470,7 @@ impl Engine {
     }
 
     /// Runs the per-file part of every rule, on all cores.
-    fn read_all(&self, jobs: &[Job]) -> Result<Vec<FileResult>> {
+    fn read_all(project: &Project, checker: &Checker, jobs: &[Job]) -> Result<Vec<FileResult>> {
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(jobs.len());
@@ -475,8 +479,8 @@ impl Engine {
         std::thread::scope(|scope| -> Result<()> {
             let mut threads = Vec::new();
             for _ in 0..workers {
-                let project = self.project.share();
-                let (checker, next, done) = (&self.checker, &next, &done);
+                let project = project.share();
+                let (next, done) = (&next, &done);
                 let work = move || -> Result<()> {
                     let resolver = project.resolver()?;
                     let mut mine = Vec::new();
@@ -505,6 +509,52 @@ impl Engine {
         let mut done = done.into_inner().expect("no thread panics here");
         done.sort_by_key(|(index, _)| *index);
         Ok(done.into_iter().map(|(_, result)| result).collect())
+    }
+
+    /// The findings that `paths`, given relative to the project root, had before a change. Those of a
+    /// renamed file are given with its new path. The settings and rules are today's.
+    pub(crate) fn findings_before(
+        &self,
+        before: Before,
+        paths: &BTreeSet<&str>,
+    ) -> Result<Vec<Finding>> {
+        let root = &self.config.root;
+        let mut jobs = Vec::new();
+        let mut new_paths = Vec::new();
+        for new in paths {
+            let path = files::absolute(root, Path::new(new));
+            if let Some(old) = before.old_path(&path)
+                && was_checked(root, old, &path, &self.config.include, &self.exclude)
+            {
+                jobs.push(Job {
+                    path: old.to_path_buf(),
+                    only: None,
+                });
+                new_paths.push(*new);
+            }
+        }
+        if jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut names = Names::wanted(&self.checker.rules);
+        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
+        let (_, python) = find_environment(&self.config)?;
+        let project = Project::open(&self.config, python, &borrowed, Some(Arc::new(before)))?;
+        names.group_by_kind(&project.kinds);
+        let checker = Checker {
+            root: root.clone(),
+            rules: self.checker.rules.clone(),
+            names,
+        };
+        let report = self.run_on(&project, &checker, &jobs)?;
+        let mut findings = Vec::new();
+        for (found, path) in report.findings.into_iter().zip(new_paths) {
+            findings.extend(found.into_iter().map(|finding| Finding {
+                path: path.to_string(),
+                ..finding
+            }));
+        }
+        Ok(findings)
     }
 }
 
@@ -720,6 +770,7 @@ impl Checker {
             .collect();
         for (ignore, used) in result.ignores.iter().zip(used) {
             let mut report = |rule: &str, message: String, help: &str| {
+                let place = format!("{message}: {}", ignore.reason);
                 findings.push(Finding {
                     path: result.path.clone(),
                     span: ignore.span,
@@ -727,7 +778,7 @@ impl Checker {
                     message,
                     certain: true,
                     help: help.to_string(),
-                    place: String::new(),
+                    place,
                 });
             };
             let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";

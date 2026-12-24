@@ -280,7 +280,8 @@ Then run `pre-commit install`. This hook runs the guardlint on your `PATH`, so a
 environment before you commit. Otherwise it fails with "Executable `guardlint` not found".
 
 If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
-that only new ones fail. In CI, run `guardlint check` on the whole project, because a change in one file can
+that only new ones fail. Or have a pull request report only what it adds, with
+[`guardlint check --since origin/main`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#checking-only-what-a-change-adds). In CI, run `guardlint check` on the whole project, because a change in one file can
 affect another.
 
 ## Add your own lints

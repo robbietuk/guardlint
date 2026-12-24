@@ -1,13 +1,15 @@
 //! Reads files the way Python does, for guardlint's own use and for ty's.
 
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use encoding_rs::{Encoding, ISO_2022_JP};
 use regex::bytes::Regex;
+use ruff_db::file_revision::FileRevision;
 use ruff_db::system::walk_directory::WalkDirectoryBuilder;
 use ruff_db::system::{
-    Command, CommandExecutor, DirectoryEntry, Metadata, OsSystem, System, SystemPath,
+    Command, CommandExecutor, DirectoryEntry, FileType, Metadata, OsSystem, System, SystemPath,
     SystemPathBuf, SystemVirtualPath, WhichResult, WritableSystem,
 };
 use ruff_notebook::{Notebook, NotebookError};
@@ -15,6 +17,7 @@ use ruff_python_parser::Mode;
 use ruff_python_parser::lexer::lex;
 
 use crate::TokenKind;
+use crate::before::{Before, Old};
 
 /// How many operators may be inside each other, as each `+` in `a + b + c` is. Python 3.13
 /// can't compile that many either. Reading such code takes more stack for each level, and running out
@@ -30,17 +33,41 @@ pub const STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// The operating system's files, decoded as they declare, without those that nest too deeply.
 #[derive(Debug, Clone)]
-pub(crate) struct PythonFiles(OsSystem);
+pub(crate) struct PythonFiles {
+    disk: OsSystem,
+    /// What was different at an earlier commit, to read the project as it was then.
+    before: Option<Arc<Before>>,
+}
 
 impl PythonFiles {
-    pub(crate) fn new(folder: impl AsRef<SystemPath>) -> Self {
-        Self(OsSystem::new(folder))
+    pub(crate) fn new(folder: impl AsRef<SystemPath>, before: Option<Arc<Before>>) -> Self {
+        Self {
+            disk: OsSystem::new(folder),
+            before,
+        }
+    }
+
+    fn read(&self, path: &SystemPath) -> Result<Vec<u8>> {
+        match self.old_file(path) {
+            Some(Old::Text(text)) => Ok(text.clone()),
+            Some(Old::Absent) => Err(ErrorKind::NotFound.into()),
+            None => std::fs::read(path.as_std_path()),
+        }
+    }
+
+    /// See [`Before::file`].
+    fn old_file(&self, path: &SystemPath) -> Option<&Old> {
+        self.before.as_ref()?.file(path.as_std_path())
+    }
+
+    fn old_folder(&self, path: &SystemPath) -> Option<&BTreeMap<String, bool>> {
+        self.before.as_ref()?.inside(path.as_std_path())
     }
 }
 
 impl System for PythonFiles {
     fn read_to_string(&self, path: &SystemPath) -> Result<String> {
-        let source = decode(std::fs::read(path.as_std_path())?)?;
+        let source = decode(self.read(path)?)?;
         if let Some(line) = too_deep(&source) {
             return Err(invalid(format!(
                 "the code on line {line} is nested too deeply"
@@ -49,63 +76,102 @@ impl System for PythonFiles {
         Ok(source)
     }
 
-    // Everything else is as it was.
     fn path_metadata(&self, path: &SystemPath) -> Result<Metadata> {
-        self.0.path_metadata(path)
+        let old = |kind| Metadata::new(FileRevision::new(0), None, kind);
+        match self.old_file(path) {
+            Some(Old::Text(_)) => Ok(old(FileType::File)),
+            Some(Old::Absent) if !path.as_std_path().is_dir() => Err(ErrorKind::NotFound.into()),
+            _ if self.old_folder(path).is_some() => Ok(old(FileType::Directory)),
+            _ => self.disk.path_metadata(path),
+        }
     }
     fn canonicalize_path(&self, path: &SystemPath) -> Result<SystemPathBuf> {
-        self.0.canonicalize_path(path)
+        let is_gone = self.old_file(path).is_some() || self.old_folder(path).is_some();
+        match self.disk.canonicalize_path(path) {
+            Err(_) if is_gone => Ok(path.to_path_buf()),
+            result => result,
+        }
     }
     fn is_same_file(&self, first: &SystemPath, second: &SystemPath) -> Result<bool> {
-        self.0.is_same_file(first, second)
+        self.disk.is_same_file(first, second)
     }
     fn which(&self, name: &str) -> WhichResult {
-        self.0.which(name)
+        self.disk.which(name)
     }
     fn run_command(&self, command: Command) -> Result<std::process::Output> {
-        self.0.run_command(command)
+        self.disk.run_command(command)
     }
     fn command_executor(&self) -> Option<&dyn CommandExecutor> {
-        self.0.command_executor()
+        self.disk.command_executor()
     }
     fn read_to_notebook(&self, path: &SystemPath) -> std::result::Result<Notebook, NotebookError> {
-        self.0.read_to_notebook(path)
+        if self.old_file(path).is_none() {
+            return self.disk.read_to_notebook(path);
+        }
+        let text = String::from_utf8(self.read(path)?).map_err(|_| invalid("not UTF-8".into()))?;
+        Notebook::from_source_code(&text)
     }
     fn read_virtual_path_to_string(&self, path: &SystemVirtualPath) -> Result<String> {
-        self.0.read_virtual_path_to_string(path)
+        self.disk.read_virtual_path_to_string(path)
     }
     fn read_virtual_path_to_notebook(
         &self,
         path: &SystemVirtualPath,
     ) -> std::result::Result<Notebook, NotebookError> {
-        self.0.read_virtual_path_to_notebook(path)
+        self.disk.read_virtual_path_to_notebook(path)
     }
     fn path_exists(&self, path: &SystemPath) -> bool {
-        self.0.path_exists(path)
+        self.path_metadata(path).is_ok()
     }
     fn current_directory(&self) -> &SystemPath {
-        self.0.current_directory()
+        self.disk.current_directory()
     }
     fn user_config_directory(&self) -> Option<SystemPathBuf> {
-        self.0.user_config_directory()
+        self.disk.user_config_directory()
     }
     fn cache_dir(&self) -> Option<SystemPathBuf> {
-        self.0.cache_dir()
+        self.disk.cache_dir()
     }
     fn read_directory<'a>(
         &'a self,
         path: &SystemPath,
     ) -> Result<Box<dyn Iterator<Item = Result<DirectoryEntry>> + 'a>> {
-        self.0.read_directory(path)
+        if self.before.is_none() {
+            return self.disk.read_directory(path);
+        }
+        let old = self.old_folder(path);
+        let on_disk = match self.disk.read_directory(path) {
+            Err(_) if old.is_some() => None,
+            result => Some(result?),
+        };
+        // What `old` names comes from there, and what was not there yet is left out.
+        let is_same = move |entry: &DirectoryEntry| {
+            let name = entry.path().file_name().unwrap_or_default();
+            old.is_none_or(|old| !old.contains_key(name)) && self.old_file(entry.path()).is_none()
+        };
+        let folder = path.to_path_buf();
+        let old = old.into_iter().flatten().map(move |(name, is_folder)| {
+            let kind = if *is_folder {
+                FileType::Directory
+            } else {
+                FileType::File
+            };
+            Ok(DirectoryEntry::new(folder.join(name), kind))
+        });
+        let same = on_disk
+            .into_iter()
+            .flatten()
+            .filter(move |entry| entry.as_ref().map_or(true, is_same));
+        Ok(Box::new(same.chain(old)))
     }
     fn walk_directory(&self, path: &SystemPath) -> WalkDirectoryBuilder {
-        self.0.walk_directory(path)
+        self.disk.walk_directory(path)
     }
     fn env_var(&self, name: &str) -> std::result::Result<String, std::env::VarError> {
-        self.0.env_var(name)
+        self.disk.env_var(name)
     }
     fn as_writable(&self) -> Option<&dyn WritableSystem> {
-        self.0.as_writable()
+        self.disk.as_writable()
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self

@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+
+use crate::git;
 
 /// A set of glob patterns, relative to the project root. A folder also matches what is inside it.
 /// `*` stays within one folder, as in a shell, and `**` does not.
@@ -169,28 +170,20 @@ fn runs_python(path: &Path) -> std::io::Result<bool> {
 /// Files that are in the repository although `.gitignore` lists them. Git checks them in, and
 /// pre-commit names them, so they are part of the project.
 fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
-    let output = Command::new("git")
-        // These could start a program that the repository's own git settings name.
-        .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
-        .args(["--cached", "--ignored", "--exclude-standard"])
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .current_dir(folder)
-        // Set inside a git hook, and relative to another folder.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_PREFIX")
-        .stdin(Stdio::null())
-        .output()
-        .context("could not run git")?;
-    if !output.status.success() {
-        let problem = String::from_utf8_lossy(&output.stderr);
-        bail!("{}", problem.lines().next().unwrap_or("it gave no reason"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .split('\0')
+    let output = git::output(
+        git::command(folder)
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--ignored",
+                "--exclude-standard",
+            ])
+            .env("GIT_NO_LAZY_FETCH", "1"),
+    )?;
+    Ok(git::names(&output)
         // Hidden files are skipped, tracked or not.
-        .filter(|name| !name.is_empty() && !name.split('/').any(|part| part.starts_with('.')))
+        .filter(|name| !name.split('/').any(|part| part.starts_with('.')))
         .map(|name| folder.join(name))
         .collect())
 }

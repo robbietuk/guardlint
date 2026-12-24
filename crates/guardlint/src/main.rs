@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use guardlint_core::{Baseline, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE};
+use guardlint_core::{Baseline, Commit, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE};
 use output::{Format, warn};
 
 /// The one that comes with musl makes threads wait for each other, which takes four times as long.
@@ -40,6 +40,10 @@ enum Command {
         /// Fail when recorded violations are gone too, so that the record has to shrink. For CI.
         #[arg(long)]
         exact_baseline: bool,
+        /// Report only what is new since this commit, such as origin/main. That is where the current
+        /// branch left it, so what others did there later does not count.
+        #[arg(long, value_name = "COMMIT")]
+        since: Option<String>,
         #[command(flatten)]
         shared: Shared,
     },
@@ -152,14 +156,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             paths,
             format,
             exact_baseline,
+            since,
             shared,
         } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, format)?;
+            let since = since
+                .map(|name| Commit::find(engine.root(), &name))
+                .transpose()?;
             let report = engine.check(&paths)?;
             warn(format, &report.notes);
             let files = report.paths.len();
-            let compared = compare(&engine, report)?;
+            let mut compared = compare(&engine, report)?;
+            if let Some(commit) = &since {
+                compared = compared.since(&engine, commit)?;
+            }
             if compared.gone > 0 {
                 let level = if exact_baseline { "error" } else { "note" };
                 let verb = if compared.gone == 1 { "is" } else { "are" };

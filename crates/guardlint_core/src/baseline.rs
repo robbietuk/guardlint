@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::before::{Before, Commit};
 use crate::config::picks;
-use crate::engine::{Engine, Report};
+use crate::engine::{Engine, Report, could_not_check};
 use crate::finding::Finding;
 use crate::place::key;
 
@@ -36,6 +37,60 @@ pub struct Compared {
     pub recorded: usize,
     /// How many recorded violations are gone, so that the record can shrink.
     pub gone: usize,
+    /// How many findings were there before the change, when only a change was asked about.
+    pub older: Option<Older>,
+}
+
+#[derive(Debug)]
+pub struct Older {
+    /// The commit, as the user wrote it.
+    pub since: String,
+    pub count: usize,
+}
+
+impl Compared {
+    /// Takes out what was found at an earlier commit too, in the same way as recorded violations.
+    pub fn since(mut self, engine: &Engine, commit: &Commit) -> Result<Self> {
+        let paths: BTreeSet<&str> = self.new.iter().map(|found| found.path.as_str()).collect();
+        // Most runs find nothing, and then there is no need to read anything twice.
+        let old = if paths.is_empty() {
+            Vec::new()
+        } else {
+            engine
+                .findings_before(Before::read(commit)?, &paths)
+                .with_context(|| format!("while checking the code at `{}`", commit.name))?
+        };
+        let (before, now) = (places(&old), places(&self.new));
+        let is_new: Vec<bool> = self
+            .new
+            .iter()
+            .map(|finding| {
+                let place = place(finding);
+                // Nothing says what else is in a file that can't be checked.
+                could_not_check(finding) || now.get(&place) > before.get(&place)
+            })
+            .collect();
+        let count = is_new.iter().filter(|&&is_new| !is_new).count();
+        let mut each = is_new.into_iter();
+        self.new.retain(|_| each.next().unwrap_or(true));
+        self.older = Some(Older {
+            since: commit.name.clone(),
+            count,
+        });
+        Ok(self)
+    }
+}
+
+fn place(finding: &Finding) -> (&str, &str, String) {
+    (&finding.path, &finding.rule, key(&finding.place))
+}
+
+fn places(findings: &[Finding]) -> Counts<'_> {
+    let mut counts = Counts::new();
+    for finding in findings {
+        *counts.entry(place(finding)).or_default() += 1;
+    }
+    counts
 }
 
 impl Baseline {

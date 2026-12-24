@@ -268,6 +268,37 @@ To keep agents from getting around the record:
   List `guardlint.toml` even if you have none, because adding one replaces the settings in
   `pyproject.toml`.
 
+## Checking only what a change adds
+
+`guardlint check --since origin/main` reports what is new since the current branch left
+`origin/main`, and nothing has to be recorded first. Any commit works, as in `--since HEAD` for what is not
+committed yet. What has not been committed or added to git counts as part of the change.
+
+In GitHub Actions, for a pull request:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0  # without this, the older commit is missing, and guardlint stops with exit code 2
+- run: guardlint check --since "origin/${{ github.base_ref }}" --format github
+```
+
+guardlint reads the old version of each file that has findings, and compares the two as it compares with
+[the record](#starting-on-code-that-already-has-violations): by rule, file, function and code. So:
+
+- A finding on a line that did not change is reported when the change caused it, for example by giving
+  a function in another file a new return type.
+- Code that only moved within its function is not new. Code that was edited, or moved to
+  another function or file, is. In a renamed file, findings are not new if git sees the rename. For that,
+  use `git mv` or `git add`.
+- Both versions are checked with today's settings, rules and environment. A rule that the change
+  adds is therefore silent about old code, and so is a file that the change takes out of `exclude`.
+- A file that can't be read is always reported. If only its old version can't be, all its findings are new.
+- Findings in a git submodule, or in a file that git ignores, are always new.
+
+Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
+person review those.
+
 ## pre-commit
 
 The [README](../README.md#add-it-to-pre-commit) has the steps. Keep `verbose: true` in the hook:
@@ -310,7 +341,7 @@ If guardlint is not on the `PATH`, write `uv run guardlint hook`.
 
 | Command | What it does |
 | --- | --- |
-| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone |
+| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the file it just edited](#telling-an-agent-after-each-edit) |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |

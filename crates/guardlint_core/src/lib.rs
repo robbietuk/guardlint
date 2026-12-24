@@ -7,6 +7,7 @@
 //! and ask questions about names and types through [`FileContext`].
 
 mod baseline;
+mod before;
 mod config;
 mod context;
 pub mod directives;
@@ -14,6 +15,7 @@ mod engine;
 mod examples;
 mod files;
 mod finding;
+mod git;
 mod ignores;
 mod imports;
 mod pattern;
@@ -23,7 +25,8 @@ mod rule;
 mod semantic;
 mod source;
 
-pub use baseline::{Baseline, Compared};
+pub use baseline::{Baseline, Compared, Older};
+pub use before::Commit;
 pub use config::{Config, Discovered, Environment, PluginConfig, RuleOptions};
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};

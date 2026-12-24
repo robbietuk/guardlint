@@ -32,7 +32,8 @@ pub struct Finding {
     /// What to do instead.
     pub help: String,
     /// The function or class around it, and the code of its statement. This is what gets recorded, since
-    /// line numbers change with every edit. Empty for problems with the file or its exceptions.
+    /// line numbers change with every edit. For a problem with an exception, the reason that the
+    /// exception gives. Empty for a file that could not be checked.
     #[serde(skip)]
     pub place: String,
 }

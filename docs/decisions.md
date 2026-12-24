@@ -499,3 +499,26 @@ third of the recorded violations in six packages of the standard library new.
 **What this misses:** swapping a violation for another one that differs only in those characters.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
+
+## 47. `check --since` compares the findings of two versions
+
+**Why:** filtering by changed line is simpler, but misses what a change causes on a line it did not
+touch, such as a call that now returns a banned type. So the old version is checked too, and compared
+as recorded violations are.
+
+- **The old version is never checked out.** It is the files on disk, with what git had stored in place of those
+  that changed. It therefore uses the same environment and the same generated files that git ignores, and
+  nothing is written to the project or its repository.
+- **It starts where the branch left the given commit,** as a pull request on GitHub does. Otherwise a
+  finding that somebody fixed on `main` meanwhile would look new.
+- **Today's settings and rules hold for both.** A project can then add a rule without recording old
+  violations first.
+- **Only files with findings are read again,** so a clean run takes no longer. On a project of 78
+  files with about 120 findings, `--since` took 0.4 s instead of 0.15 s.
+- **A commit that is missing is an error** that says what to fetch, since CI often clones only the latest one.
+
+**Checked:** for 24 pairs of commits of that project, with every rule on, the result was the same as
+recording the old version's violations and checking the new version against them.
+**What this misses:** weaker settings, and an old finding that is swapped for one with the same
+rule, function and code.
+**To change:** easy.
