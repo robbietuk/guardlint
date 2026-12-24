@@ -419,3 +419,14 @@ and a rule that changes the tree changes it for the others.
 **Also:** each folder of rules is a package of its own, so two folders can both have a
 `_helpers.py`.
 **To change:** easy, but rules may come to rely on relative imports.
+
+## 42. A version tag starts a release, and a person approves the upload
+
+**Why:** a version on PyPI can't be replaced, only hidden. So the tag runs all of CI first, and the
+packages uploaded are the ones CI built and installed. The approval is a setting of the `pypi`
+environment. GitHub creates an environment that is missing without any protection, so the workflow
+checks for the approval first and stops without it.
+**What is pinned:** every action that runs before the upload, by commit, because any job of the run
+can replace the packages. So is maturin. Release builds don't use the compiler cache. The images
+that the Linux packages are built in are not pinned.
+**To change:** easy.
