@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Engine, Report, picks};
+use crate::config::picks;
+use crate::engine::{Engine, Report};
 use crate::finding::Finding;
 
 const FILE: &str = "guardlint-baseline.json";
