@@ -252,6 +252,7 @@ install it. To build and test it from a clone, see [CONTRIBUTING.md](CONTRIBUTIN
 | `encoding_rs` | Reading files in the encoding they declare |
 | `serde`, `serde_json`, `toml` | Reading settings, and writing JSON |
 | `clap`, `anyhow`, `tempfile` | Command line, errors and temporary files |
+| `mimalloc` | Handing out memory, on Alpine and other Linux systems with musl only |
 
 Ruff's and ty's libraries change without notice, so they and `salsa` are pinned to exact versions
 in [`Cargo.toml`](Cargo.toml), and upgraded together. `Cargo.lock` fixes all the others.

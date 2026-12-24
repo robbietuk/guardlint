@@ -11,6 +11,11 @@ use clap::{Args, Parser, Subcommand};
 use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry, STACK_SIZE};
 use output::Format;
 
+/// The one that comes with musl makes threads wait for each other, which takes four times as long.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Exit codes: 0 when clean, 1 when a rule was broken or the record is stale, 2 when guardlint could not run.
 const BROKEN: u8 = 1;
 const FAILED: u8 = 2;
