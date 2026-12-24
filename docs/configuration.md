@@ -36,10 +36,26 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 `check` fails instead of passing. So does a folder with settings in both `guardlint.toml` and
 `pyproject.toml`, because one of them would be ignored.
 
-### Rules that are off because something else has them
+### Rules that are off by default
 
-guardlint runs beside Ruff and a type checker, and does not repeat them. These three stay
-available for projects that use neither, with `extend-select`:
+Six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
+are not checked.
+
+**Three have findings that seldom lead to a change.** Turn them on where they suit your code:
+
+| Off by default | It suits |
+| --- | --- |
+| `attributes/no-dict-access` | Code where nothing should reach attributes by name |
+| `comments/no-unfinished` | Code where `TODO` and the like must not be merged |
+| `structure/max-instance-attributes` | Code with few large data classes |
+
+```toml
+extend-select = ["comments/no-unfinished"]
+```
+
+**Three repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+projects that use neither:
 
 | Off by default | Use instead |
 | --- | --- |
@@ -47,7 +63,7 @@ available for projects that use neither, with `extend-select`:
 | `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
 | `typing/no-cast` | Ruff's `TID251` |
 
-All three are off in Pyrefly and Ruff too, until you ask for them:
+Those checks are off in Pyrefly and Ruff too, until you ask for them:
 
 ```toml
 [tool.pyrefly.errors]
@@ -85,7 +101,7 @@ of them until you say which are fine:
 [rules."exceptions/no-silent-fallback"]
 allow = ["KeyError", "json.JSONDecodeError"]   # errors that may have a fallback
 
-[rules."comments/no-compat"]                   # also no-unfinished and no-change-notes
+[rules."comments/no-compat"]                   # also no-change-notes, and no-unfinished if it is on
 allow = ["legacy Windows"]                     # wording that is fine in a comment
 
 [rules."structure/max-file-lines"]
@@ -188,7 +204,7 @@ A comment on its own line covers the statement below it, however many lines that
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
 Between the lines of a statement, it covers the next line. Exceptions go by line, so other code on
 a covered line is covered too. An exception with no rule or no reason is an error, and so is one
-that no longer matches anything. A reason has at least four letters, also after another tool's
+that no longer matches anything, while its rule runs. A reason has at least four letters, also after another tool's
 comment such as `# noqa: E501`. `guardlint exceptions`
 lists them all with their reasons, for review.
 
@@ -211,6 +227,9 @@ deleting the file does not help.
 
 After adding a rule, name it, as in `guardlint baseline --allow-more local/no-print`. New
 violations of the other rules are then still refused.
+
+`guardlint baseline` also takes out the violations of rules that are off. To turn such a rule
+on again, record its violations with `--allow-more` and the rule's name.
 
 Each violation is recorded by its code and the function or class around it. Its code is the
 lines of the whole statement, of the whole `except` block, or of the condition or other

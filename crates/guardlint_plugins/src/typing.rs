@@ -6,7 +6,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, Use, directives,
 };
 
-use crate::{covered_elsewhere, describe};
+use crate::{describe, off_by_default};
 
 pub(crate) struct Typing;
 
@@ -18,7 +18,7 @@ impl Plugin for Typing {
     fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         Ok(vec![
             Box::new(BannedName {
-                info: covered_elsewhere(describe(
+                info: off_by_default(describe(
                     "no-any",
                     "Bans typing.Any.",
                     "Write the real type. If it is not known here, use `object` and check it with \
@@ -39,7 +39,7 @@ impl Plugin for Typing {
                 targets: vec![Target::new("typing.Any")],
             }),
             Box::new(BannedName {
-                info: covered_elsewhere(describe(
+                info: off_by_default(describe(
                     "no-cast",
                     "Bans typing.cast.",
                     "Narrow the type with isinstance or an assert, which are checked when the code \
