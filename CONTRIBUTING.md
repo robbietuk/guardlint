@@ -59,6 +59,12 @@ module in `guardlint_plugins`. Every rule needs:
 Report every match: whether it applies is decided afterwards. Record choices that someone
 might question in [docs/decisions.md](docs/decisions.md).
 
+## Merging
+
+A pull request can be merged when the *All checks passed* check is green. It is the last job in
+`ci.yml` and needs all the others, so add a new job to its `needs`. Renaming that one job
+blocks every merge until the rule for `main` in the repository settings has the new name.
+
 ## Rust lints
 
 They are in `Cargo.toml`, and a warning fails CI: Clippy's default and `pedantic` groups, no
