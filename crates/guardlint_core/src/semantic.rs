@@ -484,18 +484,18 @@ impl<'db> OpenFile<'db> {
     /// What the brackets after an expression hold.
     pub(crate) fn brackets(&self, expr: &Expr) -> Brackets {
         match expr.inferred_type(&self.model) {
-            Some(Type::SpecialForm(SpecialFormType::Literal)) => Brackets::Values,
             Some(Type::SpecialForm(SpecialFormType::Annotated)) => Brackets::TypeThenValues,
-            Some(Type::SpecialForm(_)) => Brackets::Types,
+            // An instance is a dictionary, for example.
+            Some(Type::SpecialForm(SpecialFormType::Literal) | Type::NominalInstance(_)) => {
+                Brackets::Values
+            }
             // `Color["RED"]` is a member of an enum.
             Some(Type::ClassLiteral(_))
                 if self.has_attribute(expr, "__members__") == Some(true) =>
             {
                 Brackets::Values
             }
-            Some(Type::ClassLiteral(_)) => Brackets::Types,
-            // A dictionary, for example.
-            Some(Type::NominalInstance(_)) => Brackets::Values,
+            Some(Type::SpecialForm(_) | Type::ClassLiteral(_)) => Brackets::Types,
             _ => Brackets::Unknown,
         }
     }
