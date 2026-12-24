@@ -361,6 +361,29 @@ fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
 }
 
 #[test]
+fn rules_that_seldom_lead_to_a_change_are_off_until_asked_for() {
+    let source = r"class Row:
+    def __init__(self):
+        self.a = self.b = self.c = self.d = 1
+        self.e = self.f = self.g = self.h = 1
+vars(row)  # TODO: read the columns
+";
+    let rules = [
+        "1 structure/max-instance-attributes",
+        "5 attributes/no-dict-access",
+        "5 comments/no-unfinished",
+    ];
+    let with = |config: &str| findings(&[("guardlint.toml", config), ("a.py", source)]);
+    assert_eq!(with(""), Vec::<String>::new());
+    for finding in rules {
+        let rule = &finding[2..];
+        assert_eq!(with(&format!("extend-select = [\"{rule}\"]")), [finding]);
+    }
+    let settings = "[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
+    assert_eq!(with(settings), Vec::<String>::new());
+}
+
+#[test]
 fn the_reason_of_an_exception_is_not_a_comment_about_the_code() {
     let source = r#"getattr(1, "a")  # guardlint: ignore[attributes/no-dynamic-access] legacy plugins need it
 getattr(1, "a")  # legacy  # guardlint: ignore[attributes/no-dynamic-access] set at run time

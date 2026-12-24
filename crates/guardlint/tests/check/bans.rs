@@ -124,6 +124,82 @@ fn a_ban_on_a_package_that_is_not_installed_uses_import_names_and_says_so() {
 }
 
 #[test]
+fn a_folder_with_the_name_of_a_package_is_not_the_package() {
+    let config = r#"
+select = []
+[[ban]]
+id = "client"
+names = ["docker.from_env", "docker.errors.APIError", "acme.other.Client.get"]
+message = "Do not."
+"#;
+    let source = "import docker, acme.other
+docker.from_env()
+raise docker.errors.APIError()
+acme.other.Client.get()
+";
+    let mut files = vec![
+        ("guardlint.toml", config),
+        ("docker/Dockerfile", "FROM scratch\n"),
+        ("acme/mine/__init__.py", "def f(): ...\n"),
+        ("a.py", source),
+    ];
+    let folder = project(&files);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.contains("3 problems"), "{}", outcome.out);
+    for warning in [
+        "nothing in it is called `docker.from_env` or `docker.errors.APIError`",
+        "nothing in it is called `acme.other.Client.get`",
+    ] {
+        assert!(outcome.err.contains(warning), "{}", outcome.err);
+    }
+
+    // Where there is a module, a name that is not in it is a mistake.
+    let config = config.replace("acme.other.Client.get", "acme.mine.g");
+    files[0].1 = &config;
+    let outcome = run(project(&files).path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("`acme.mine.g` does not exist"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_package_somewhere_in_the_project_is_found_once_src_names_its_folder() {
+    let ban = "[[ban]]\nid = 'old'\nnames = ['billing.api.Client.send']\nmessage = 'No.'\n";
+    let config = format!("select = []\n{ban}");
+    let mut files = vec![
+        ("guardlint.toml", config.as_str()),
+        ("packages/billing/src/billing/__init__.py", ""),
+        ("tests/billing.py", ""),
+        (
+            "packages/billing/src/billing/api.py",
+            "class Client:\n    def send(self): ...\ndef make() -> Client: ...\n",
+        ),
+        (
+            "packages/web/src/web.py",
+            "from billing.api import make\nmake().send()\n",
+        ),
+    ];
+    let folder = project(&files);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome
+            .err
+            .contains("add \"packages/billing/src\" to `src`"),
+        "{}",
+        outcome.err
+    );
+    let config = format!("src = [\"packages/billing/src\"]\n{config}");
+    files[0].1 = &config;
+    let outcome = run(project(&files).path(), &["check"]);
+    assert_eq!(outcome.err, "");
+    assert!(outcome.out.contains("web.py:2:"), "{}", outcome.out);
+}
+
+#[test]
 fn a_ban_on_a_package_in_the_project_environment_follows_types() {
     let config =
         "select = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n";

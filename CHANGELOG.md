@@ -7,7 +7,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 The first version, which will be 0.1.0.
 
 - The `check`, `baseline`, `exceptions`, `rules` and `test` commands.
-- 13 built-in rules. Three are off by default, because Ruff or Pyrefly has them.
+- 13 built-in rules. Six are off by default: three because Ruff or Pyrefly has them, and three
+  because their findings seldom led to a change.
 - A record of old violations that new ones can't slip into, and `check --exact-baseline` for CI.
 - `allow` for errors that may have a fallback and for wording in comments, and `count = "code"` for
   the length of files.

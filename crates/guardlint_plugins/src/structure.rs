@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::attributes::methods;
 use crate::comments::standalone_strings;
-use crate::{describe, last_name};
+use crate::{describe, last_name, off_by_default};
 
 pub(crate) struct Structure;
 
@@ -157,13 +157,13 @@ impl MaxInstanceAttributes {
             .replace("@dataclass\n", "")
             .replace("class A:", "class A(TypedDict):")
             .replace("import ClassVar", "import ClassVar, TypedDict");
-        let info = describe(
+        let info = off_by_default(describe(
             "max-instance-attributes",
             &format!("Bans classes with more than {max} attributes."),
             "Group attributes that change together into their own class, and hold one of those.",
             &[&class(max + 1), &fields(max + 1)],
             &[&class(max), &fields(max), &keys],
-        );
+        ));
         Self { info, max }
     }
 }
