@@ -179,7 +179,7 @@ match, such as one inside a string, is now an error.
 ## 23. The middle number of the version rises when guardlint can find more
 
 **Why:** for a linter, new findings are what an upgrade breaks. Projects can then accept `0.2.*`
-without getting any. Ruff uses its middle number in much the same way. The version is written
+without getting any, apart from exceptions that a fixed false alarm leaves unused. Ruff uses its middle number in much the same way. The version is written
 once, in `Cargo.toml`.
 **To change:** easy before the first release.
 
@@ -333,3 +333,20 @@ not count. Threads get 64 MB of stack, which is only used when needed. Counting 
 a run.
 **What this still misses:** nesting inside a string annotation is not counted.
 **To change:** easy.
+
+## 34. What is left out is kept as narrow as possible
+
+**Why:** skipping too much is a silent miss, and skipping too little shows up as a finding. So `*`
+in `exclude` and `allow-in` no longer crosses folders, and an exception above several comments
+covers only the first: before, a TODO added below it later would have passed. One at the end of a
+long string no longer covers other code on the string's first line.
+**To change:** easy before the first release, hard after.
+
+## 35. Two findings that look like false alarms stay
+
+**Why:** `return lambda: error` in an `except` is still a silent fallback, because Python deletes
+`error` when the handler ends, so calling that function fails. A lambda given to a call, or with
+`error=error`, does use it. And after `global print; print = len`, a later `print(2)` is still
+reported, because ty gives every use in the file the new meaning. Believing it would miss the uses
+before the assignment.
+**To change:** easy for the first, hard for the second.

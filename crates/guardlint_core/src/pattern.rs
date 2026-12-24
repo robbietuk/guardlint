@@ -5,7 +5,8 @@
 //!
 //! Both the pattern and the file become plain trees of nodes, which are then compared.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
@@ -272,14 +273,19 @@ impl Pattern {
     fn find_in(&self, tree: &Tree, source: &str) -> Vec<Match> {
         let mut found = Vec::new();
         let mut waiting = vec![tree];
+        let mut texts = Texts::new(source);
+        let mut left_in_file = MOST_STEPS_IN_FILE;
         while let Some(node) = waiting.pop() {
             if node.kind == self.tree.kind {
                 let mut search = Search {
-                    source,
+                    texts: &mut texts,
+                    lists: HashMap::new(),
                     repeated: &self.repeated,
                     steps: 0,
+                    most_steps: left_in_file.clamp(FEWEST_STEPS, MOST_STEPS),
                 };
                 let ways = search.same(&self.tree, node, &Held::new());
+                left_in_file = left_in_file.saturating_sub(search.steps);
                 // Code that was not fully compared must not look like code that is fine.
                 if !ways.is_empty() || search.gave_up() {
                     found.push(Match {
@@ -338,50 +344,133 @@ fn blank_of(tree: &Tree) -> Option<Blank<'_>> {
         Kind::Node(NodeKind::Decorator) | Kind::Unpacked if tree.children.len() == 1 => {
             blank_of(&tree.children[0]).filter(|blank| matches!(blank, Blank::Many(_)))
         }
+        // In the same way, `with $$$X:` is any number of items, `def f[$$$X]():` of type
+        // parameters, and `f(**$$$X)` of named arguments. An alias, as in `type A[$$$X] = B`, may
+        // have no brackets at all.
+        Kind::Node(
+            NodeKind::WithItem
+            | NodeKind::TypeParamTypeVar
+            | NodeKind::TypeParams
+            | NodeKind::Keyword,
+        ) if tree.children.len() == 1 => {
+            blank_of(&tree.children[0]).filter(|blank| matches!(blank, Blank::Many(_)))
+        }
         _ => None,
     }
 }
 
-/// What each blank that is used more than once holds. `$$$X` can hold several things, or none.
-type Held<'t> = BTreeMap<&'t str, Vec<&'t str>>;
+/// What each blank that is used more than once holds, as a number from [`Search::lists`]. `$$$X`
+/// can hold several things, or none.
+type Held<'t> = BTreeMap<&'t str, usize>;
 
 /// How much work one piece of code may take. Ordinary patterns need a few steps for each node, but
 /// one with many `$$$X` that are each used twice can match long code in millions of ways.
-const MOST_STEPS: usize = 200_000;
+const MOST_STEPS: usize = 1_000_000;
+
+/// How much work a whole file may take. After that, each piece of code gets only a little, so that
+/// a long file full of code that takes many steps is not slow either.
+const MOST_STEPS_IN_FILE: usize = 30 * MOST_STEPS;
+const FEWEST_STEPS: usize = 10_000;
+
+/// Gives equal texts the same number, so that each is read once and not at every comparison.
+struct Texts<'t> {
+    source: &'t str,
+    by_place: HashMap<TextRange, usize>,
+    by_text: HashMap<Text<'t>, usize>,
+}
+
+impl<'t> Texts<'t> {
+    fn new(source: &'t str) -> Self {
+        Self {
+            source,
+            by_place: HashMap::new(),
+            by_text: HashMap::new(),
+        }
+    }
+
+    fn number(&mut self, node: &Tree) -> usize {
+        let next = self.by_text.len();
+        *self.by_place.entry(node.range).or_insert_with(|| {
+            *self
+                .by_text
+                .entry(Text(&self.source[node.range]))
+                .or_insert(next)
+        })
+    }
+}
+
+/// Text of which only so much is hashed, since blanks can hold long code inside longer code.
+#[derive(PartialEq, Eq)]
+struct Text<'t>(&'t str);
+
+impl Hash for Text<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        const END: usize = 2048;
+        let bytes = self.0.as_bytes();
+        bytes.len().hash(state);
+        if bytes.len() <= 2 * END {
+            bytes.hash(state);
+        } else {
+            bytes[..END].hash(state);
+            bytes[bytes.len() - END..].hash(state);
+        }
+    }
+}
 
 /// Compares one pattern with one piece of code.
 ///
 /// A choice made early, such as which argument a blank holds, may turn out wrong later. So each
 /// step returns every way in which it can match, and the next step goes on from all of them. Ways
 /// that hold the same are one way, which is what keeps this fast.
-struct Search<'t> {
-    source: &'t str,
+struct Search<'t, 's> {
+    texts: &'s mut Texts<'t>,
+    /// Gives equal lists of texts the same number.
+    lists: HashMap<Vec<usize>, usize>,
     /// The names of blanks that are used more than once. What others hold makes no difference.
     repeated: &'t BTreeSet<String>,
+    /// Counts everything that can be long, so that the limit on it is a limit on time.
     steps: usize,
+    most_steps: usize,
 }
 
-impl<'t> Search<'t> {
+impl<'t> Search<'t, '_> {
     fn gave_up(&self) -> bool {
-        self.steps >= MOST_STEPS
+        self.steps >= self.most_steps
     }
 
     fn is_repeated(&self, name: &str) -> bool {
         self.repeated.contains(name)
     }
 
-    fn hold(&mut self, name: &'t str, nodes: &[&'t Tree], held: &Held<'t>) -> Option<Held<'t>> {
+    fn hold(
+        &mut self,
+        pattern: &Tree,
+        name: &'t str,
+        nodes: &[&'t Tree],
+        held: &Held<'t>,
+    ) -> Vec<Held<'t>> {
+        self.steps += held.len();
         if !self.is_repeated(name) {
-            return Some(held.clone());
+            return vec![held.clone()];
         }
-        self.steps += nodes.len();
-        let texts: Vec<&str> = nodes.iter().map(|node| &self.source[node.range]).collect();
-        if let Some(before) = held.get(name) {
-            return (*before == texts).then(|| held.clone());
+        // Elsewhere the same may be written with what is around it, as in `g($$$X)`, or without,
+        // as in `{**$$$X}`, so either will do.
+        let mut ways = BTreeSet::new();
+        for nodes in [Some(nodes.to_vec()), contents(pattern, nodes)]
+            .into_iter()
+            .flatten()
+        {
+            self.steps += nodes.len();
+            let list: Vec<usize> = nodes.iter().map(|node| self.texts.number(node)).collect();
+            let next = self.lists.len();
+            let number = *self.lists.entry(list).or_insert(next);
+            if held.get(name).is_none_or(|&before| before == number) {
+                let mut held = held.clone();
+                held.insert(name, number);
+                ways.insert(held);
+            }
         }
-        let mut held = held.clone();
-        held.insert(name, texts);
-        Some(held)
+        ways.into_iter().collect()
     }
 
     fn same(&mut self, pattern: &'t Tree, node: &'t Tree, held: &Held<'t>) -> Vec<Held<'t>> {
@@ -393,18 +482,18 @@ impl<'t> Search<'t> {
             if !can_fill(pattern, node) {
                 return Vec::new();
             }
-            return self
-                .hold(name, &[name_of_parameter(node)], held)
-                .into_iter()
-                .collect();
+            return self.hold(pattern, name, &[name_of_parameter(node)], held);
         }
         if pattern.kind != node.kind {
             return Vec::new();
         }
+        self.steps += node.children.len() / 8;
         let patterns: Vec<&Tree> = pattern.children.iter().collect();
         let nodes: Vec<&Tree> = node.children.iter().collect();
         match pattern.kind {
-            Kind::Node(NodeKind::Arguments) => self.arguments(&patterns, &nodes, false, held),
+            Kind::Node(NodeKind::Arguments | NodeKind::PatternArguments) => {
+                self.arguments(&patterns, &nodes, false, held)
+            }
             Kind::Node(
                 NodeKind::StmtFunctionDef | NodeKind::StmtClassDef | NodeKind::ExprLambda,
             ) => self.definition(pattern, node, held),
@@ -443,9 +532,11 @@ impl<'t> Search<'t> {
             for held in &ways {
                 next.extend(match part {
                     Part::Bases => self.arguments(&inside(&patterns), &inside(&nodes), true, held),
-                    Part::Parameters => self.list(&inside(&patterns), &inside(&nodes), false, held),
+                    Part::Parameters | Part::TypeParameters => {
+                        self.list(&inside(&patterns), &inside(&nodes), false, held)
+                    }
                     Part::Decorators => self.list(&patterns, &nodes, true, held),
-                    Part::Name | Part::TypeParameters | Part::Result | Part::Body => {
+                    Part::Name | Part::Result | Part::Body => {
                         self.list(&patterns, &nodes, false, held)
                     }
                 });
@@ -455,8 +546,9 @@ impl<'t> Search<'t> {
         ways
     }
 
-    /// Arguments given by name mean the same in any order, so each is looked for anywhere. What
-    /// is left has to match in order, where `$$$X` takes positional and named arguments alike.
+    /// Arguments given by name mean the same in any order, and so does `**x`, so each is looked
+    /// for anywhere. What is left has to match in order, where `$$$X` takes positional and named
+    /// arguments alike.
     fn arguments(
         &mut self,
         patterns: &[&'t Tree],
@@ -464,26 +556,78 @@ impl<'t> Search<'t> {
         others_allowed: bool,
         held: &Held<'t>,
     ) -> Vec<Held<'t>> {
-        let named = |tree: &Tree| {
-            tree.kind == Kind::Node(NodeKind::Keyword)
-                && tree
-                    .children
-                    .first()
-                    .is_some_and(|name| name.kind == Kind::Node(NodeKind::Identifier))
-        };
-        let Some(at) = patterns.iter().position(|pattern| named(pattern)) else {
+        let (mut named, rest): (Vec<&Tree>, Vec<&Tree>) = patterns
+            .iter()
+            .partition(|pattern| is_named(pattern) && !is_many(pattern));
+        if named.is_empty() || !can_fit(patterns, nodes.len(), others_allowed) {
             return self.list(patterns, nodes, others_allowed, held);
-        };
-        let rest = [&patterns[..at], &patterns[at + 1..]].concat();
-        let mut ways = BTreeSet::new();
-        for (index, node) in nodes.iter().enumerate().filter(|(_, node)| named(node)) {
-            for held in self.same(patterns[at], node, held) {
-                self.steps += nodes.len();
-                let others = [&nodes[..index], &nodes[index + 1..]].concat();
-                ways.extend(self.arguments(&rest, &others, others_allowed, &held));
-            }
         }
-        ways.into_iter().collect()
+        // Those that fit the fewest arguments go first, which leaves the fewest ways to try.
+        named.sort_by_key(|pattern| {
+            let any_name = pattern.children.iter().any(|part| blank_of(part).is_some());
+            (self.takes_anything(pattern), any_name)
+        });
+        let rest_repeats = rest
+            .iter()
+            .flat_map(|pattern| blank_names(pattern))
+            .any(|name| self.is_repeated(name));
+
+        // Which nodes were used up, and what the blanks hold by then. The order in which nodes
+        // were used up makes no difference.
+        let mut ways = BTreeSet::from([(BTreeSet::new(), held.clone())]);
+        for pattern in named {
+            // `$K=$V` holds nothing that matters, and neither does the rest. So of named
+            // arguments next to each other, it makes no difference which one is taken.
+            let one_is_enough = !rest_repeats && self.takes_anything(pattern);
+            let mut next = BTreeSet::new();
+            for (used, held) in &ways {
+                let mut taken_here = false;
+                for (index, node) in nodes.iter().enumerate() {
+                    if !is_named(node) {
+                        taken_here = false;
+                        continue;
+                    }
+                    if used.contains(&index) || (taken_here && one_is_enough) {
+                        continue;
+                    }
+                    for held in self.same(pattern, node, held) {
+                        taken_here = true;
+                        self.steps += used.len() + held.len();
+                        let mut used = used.clone();
+                        used.insert(index);
+                        next.insert((used, held));
+                    }
+                    if self.gave_up() {
+                        return Vec::new();
+                    }
+                }
+            }
+            ways = next;
+        }
+        let mut found = BTreeSet::new();
+        for (used, held) in &ways {
+            self.steps += nodes.len();
+            if self.gave_up() {
+                return Vec::new();
+            }
+            let left: Vec<&Tree> = nodes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !used.contains(index))
+                .map(|(_, node)| *node)
+                .collect();
+            found.extend(self.list(&rest, &left, others_allowed, held));
+        }
+        found.into_iter().collect()
+    }
+
+    /// Whether a pattern for a named argument is `$K=$V` or `**$V`, with blanks that are not used
+    /// anywhere else.
+    fn takes_anything(&self, pattern: &Tree) -> bool {
+        pattern
+            .children
+            .iter()
+            .all(|part| matches!(blank_of(part), Some(Blank::One(name)) if !self.is_repeated(name)))
     }
 
     /// Compares things that come in order. With `others_allowed`, there may be more of them
@@ -500,14 +644,14 @@ impl<'t> Search<'t> {
             pattern.kind == Kind::Node(NodeKind::ExprName)
                 && matches!(blank_of(pattern), Some(Blank::Many(_)))
         });
+        if !can_fit(patterns, nodes.len(), others_allowed) {
+            return Vec::new();
+        }
         // How many nodes were used up, and what the blanks hold by then.
         let mut ways = BTreeSet::from([(0, held.clone())]);
         for (index, pattern) in patterns.iter().enumerate() {
             let rest = &patterns[index + 1..];
-            let needed = rest
-                .iter()
-                .filter(|pattern| !matches!(blank_of(pattern), Some(Blank::Many(_))))
-                .count();
+            let needed = rest.iter().filter(|pattern| !is_many(pattern)).count();
             let Some(limit) = nodes.len().checked_sub(needed) else {
                 return Vec::new();
             };
@@ -528,10 +672,11 @@ impl<'t> Search<'t> {
                             if must_finish && end < nodes.len() {
                                 continue;
                             }
-                            if let Some(held) = self.hold(name, &nodes[start..end], held)
-                                && !next.insert((end, held))
-                                && !self.is_repeated(name)
-                            {
+                            let mut is_new = false;
+                            for held in self.hold(pattern, name, &nodes[start..end], held) {
+                                is_new |= next.insert((end, held));
+                            }
+                            if !is_new && !self.is_repeated(name) {
                                 // Another way got here before, and went on from here too.
                                 break;
                             }
@@ -560,6 +705,25 @@ impl<'t> Search<'t> {
             .collect();
         ways.into_iter().collect()
     }
+}
+
+fn is_many(pattern: &Tree) -> bool {
+    matches!(blank_of(pattern), Some(Blank::Many(_)))
+}
+
+/// `k=x` or `**x` in a call, and `k=x` in a `case`.
+fn is_named(tree: &Tree) -> bool {
+    matches!(
+        tree.kind,
+        Kind::Node(NodeKind::Keyword | NodeKind::PatternKeyword)
+    )
+}
+
+/// Whether there are as many nodes as the pattern needs, and no more than it can take.
+fn can_fit(patterns: &[&Tree], nodes: usize, others_allowed: bool) -> bool {
+    let needed = patterns.iter().filter(|pattern| !is_many(pattern)).count();
+    let any_more = others_allowed || needed < patterns.len();
+    nodes == needed || (nodes > needed && any_more)
 }
 
 /// The parts of a function, class or lambda, in the order they are written.
@@ -621,6 +785,26 @@ fn name_of_parameter(node: &Tree) -> &Tree {
     }
 }
 
+/// What is inside the nodes that `$$$X` stands for, when the pattern has something around it: `x`
+/// for `**x`, the name for `*args`, and the parameters for the brackets of a `type`.
+fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Option<Vec<&'t Tree>> {
+    let inside = match pattern.kind {
+        Kind::Node(NodeKind::TypeParams) => nodes.iter().flat_map(|node| &node.children).collect(),
+        Kind::Node(NodeKind::Keyword) => nodes
+            .iter()
+            .map(|node| match node.children.as_slice() {
+                [value] => value,
+                _ => node,
+            })
+            .collect(),
+        Kind::Node(NodeKind::Parameter) => {
+            nodes.iter().map(|node| name_of_parameter(node)).collect()
+        }
+        _ => return None,
+    };
+    Some(inside)
+}
+
 /// A blank in the place of a statement holds a statement, and one in the place of an
 /// expression holds an expression. Anything else would match across the grammar.
 fn can_fill(pattern: &Tree, node: &Tree) -> bool {
@@ -646,7 +830,16 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
             matches!(kind, NodeKind::Parameter | NodeKind::ParameterWithDefault)
                 && (takes_many || pattern.detail.is_empty() || pattern.detail == node.detail)
         }
-        Kind::Node(NodeKind::PatternMatchAs) => format!("{kind:?}").starts_with("PatternMatch"),
+        Kind::Node(NodeKind::PatternMatchAs) => {
+            format!("{kind:?}").starts_with("PatternMatch")
+                || (kind == NodeKind::PatternKeyword && is_many(pattern))
+        }
+        Kind::Node(NodeKind::TypeParamTypeVar) => matches!(
+            kind,
+            NodeKind::TypeParamTypeVar
+                | NodeKind::TypeParamParamSpec
+                | NodeKind::TypeParamTypeVarTuple
+        ),
         pattern => pattern == node.kind,
     }
 }
@@ -980,6 +1173,160 @@ mod tests {
         let found = pattern.find_in(&Tree::of_module(&module, &source), &source);
         assert_eq!(found.len(), 1);
         assert!(!found[0].certain);
+    }
+
+    #[test]
+    fn named_arguments_do_not_have_to_be_tried_in_every_order() {
+        let source = format!(
+            "f({})",
+            (0..200).map(|i| format!("a{i}={i}, ")).collect::<String>()
+        );
+        let certain = |pattern: &str| -> Vec<bool> {
+            let module = ruff_python_parser::parse_module(&source)
+                .unwrap()
+                .into_syntax();
+            Pattern::parse(pattern)
+                .unwrap()
+                .find_in(&Tree::of_module(&module, &source), &source)
+                .iter()
+                .map(|found| found.certain)
+                .collect()
+        };
+        let pairs = "$A=$B, $C=$D, $E=$F, $G=$H, $I=$J, $K=$L, $M=$N, $O=$P";
+        // The call has far more arguments than this pattern, so it can't match.
+        assert!(certain(&format!("f({pairs})")).is_empty());
+        assert_eq!(certain(&format!("f($$$_, {pairs})")), [true]);
+        assert_eq!(certain(&format!("f($$$_, {pairs}, a7=$_)")), [true]);
+        assert!(certain(&format!("f($$$_, {pairs}, zz=1)")).is_empty());
+        assert!(certain(&format!("f($$$_, {pairs}, $Q=$R, $_='x')")).is_empty());
+        assert!(certain(&format!("f(1, $$$_, {pairs})")).is_empty());
+        assert!(certain(&format!("f(*$_, $$$_, {pairs})")).is_empty());
+        assert_eq!(certain(&format!("f($_, $$$_, {pairs})")), [true]);
+    }
+
+    #[test]
+    fn unpacked_and_named_arguments_match_in_any_order() {
+        for source in ["f(**a, b=1)", "f(b=1, **a)", "f(c, *d, **a)", "f(**a, **b)"] {
+            assert_eq!(matches("$F($$$_, **$X)", source).len(), 1, "{source}");
+        }
+        assert!(matches("$F($$$_, **$X)", "f(a, b=1)").is_empty());
+        assert_eq!(matches("f(b=1, **$X)", "f(**a, b=1)").len(), 1);
+        // Which argument a blank takes matters when the blank is used again.
+        assert_eq!(
+            matches("h(f($$$_, **$X), $X)", "h(f(**a, **b), b)").len(),
+            1
+        );
+        assert_eq!(
+            matches("h(f($$$A, $K=$V), $$$A)", "h(f(1, a=2, b=3), 1, a=2)").len(),
+            1
+        );
+        for source in ["f()", "f(a=1)", "f(a=1, **b)"] {
+            assert_eq!(matches("f(**$$$X)", source).len(), 1, "{source}");
+        }
+        assert!(matches("f(**$$$X)", "f(1)").is_empty());
+    }
+
+    #[test]
+    fn many_holds_the_same_whatever_is_around_it() {
+        for (pattern, source) in [
+            ("$F(**$$$K) == {**$$$K}", "f(**a) == {**a}"),
+            ("type $A[$$$T] = tuple[$$$T]", "type A[B] = tuple[B]"),
+            ("type $A[$$$T] = $B[$$$T]", "type A[B] = C[B]"),
+            (
+                "def $F(*$$$A, **$$$K): return $G(*$$$A, **$$$K)",
+                "def f(*args: int, **kwargs): return g(*args, **kwargs)",
+            ),
+            (
+                "def $F($$$A): return $G($$$A)",
+                "def f(a, *b): return g(a, *b)",
+            ),
+            ("def $F(*$$$A): return $G($$$A)", "def f(*b): return g(*b)"),
+            ("(f(**$$$K), g($$$K))", "(f(k=1), g(k=1))"),
+            ("(f(**$$$K), g($$$K))", "(f(**a, k=1), g(**a, k=1))"),
+            ("(g($$$K), f(**$$$K))", "(g(**a), f(**a))"),
+            ("(f(**$$$K), g($$$K), {**$$$K})", "(f(), g(), {})"),
+        ] {
+            assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+        }
+        assert!(matches("$F(**$$$K) == {**$$$K}", "f(**a) == {**b}").is_empty());
+        assert!(matches("(f($$$K), g($$$K))", "(f(**a), g(a))").is_empty());
+    }
+
+    #[test]
+    fn long_lists_and_long_files_are_compared_fully() {
+        let names = |count| (0..count).map(|i| format!("name{i}, ")).collect::<String>();
+        let twice = "[$$$_, $X, $$$_, $X, $$$_]";
+        assert!(matches(twice, &format!("[{}]", names(400))).is_empty());
+        let source = format!("[{}]\n", names(30)).repeat(2000);
+        assert!(matches(twice, &source).is_empty());
+        assert_eq!(
+            matches("f([$$$_, 3])", &format!("f([{}3])", "1, ".repeat(50_000))).len(),
+            1
+        );
+        // Long texts that differ only in the middle.
+        let ends = "x".repeat(40);
+        let source: String = (0..5_000)
+            .map(|i| format!("'{ends}{i:06}{ends}' == 1\n"))
+            .collect();
+        assert!(matches("$X == $X", &source).is_empty());
+    }
+
+    #[test]
+    fn named_parts_of_a_case_are_arguments_too() {
+        let code = |case: &str| format!("match v:\n    case {case}:\n        pass");
+        for (pattern, case) in [
+            ("C($$$X)", "C(1, 2, x=1)"),
+            ("C($$$X)", "C()"),
+            ("C($$$X, y=1)", "C(0, y=1, x=2)"),
+            ("C(x=$A, y=$B)", "C(y=1, x=2)"),
+        ] {
+            assert_eq!(
+                matches(&code(pattern), &code(case)).len(),
+                1,
+                "{pattern}: {case}"
+            );
+        }
+        for (pattern, case) in [
+            ("C($$$X, y=1)", "C(y=2)"),
+            ("C($X)", "C(x=1)"),
+            ("[$$$X]", "C(x=1)"),
+        ] {
+            assert!(
+                matches(&code(pattern), &code(case)).is_empty(),
+                "{pattern}: {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_takes_any_number_of_with_items_and_type_parameters() {
+        let with = "with $$$_:\n    $$$_";
+        for items in ["a", "a, b", "a as b, c", "(a as b, c as d)"] {
+            assert_eq!(
+                matches(with, &format!("with {items}:\n    c()")).len(),
+                1,
+                "{items}"
+            );
+        }
+        assert!(matches("with $$$_, lock:\n    $$$_", "with a, b:\n    c()").is_empty());
+        assert_eq!(
+            matches("with $$$_, lock:\n    $$$_", "with a, b, lock:\n    c()").len(),
+            1
+        );
+        for (pattern, kept) in [
+            ("def $F[$$$_]($$$_):\n    $$$_", "(a):\n    pass"),
+            ("class $F[$$$_]:\n    $$$_", ":\n    pass"),
+        ] {
+            let word = pattern.split(' ').next().unwrap();
+            for parameters in ["", "[T]", "[T, U: int]", "[T, *Ts, **P]"] {
+                let source = format!("{word} f{parameters}{kept}");
+                assert_eq!(matches(pattern, &source).len(), 1, "{source}");
+            }
+        }
+        assert!(matches("def $F[$T]():\n    pass", "def f(): pass").is_empty());
+        for source in ["type A = int", "type A[T, U] = int"] {
+            assert_eq!(matches("type $A[$$$_] = $B", source).len(), 1, "{source}");
+        }
     }
 
     #[test]

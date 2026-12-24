@@ -61,7 +61,9 @@ impl Config {
     /// Finds the nearest settings in `start` and the folders above it.
     ///
     /// A `pyproject.toml` without settings does not end the search, since a package inside a
-    /// larger project has one too. The nearest is the project only when there are no settings.
+    /// larger project has one too. The nearest is the project only when there are no settings. One
+    /// that can't be read as TOML is an error only when it mentions guardlint, because it may
+    /// belong to something else that this project happens to be in.
     pub fn discover(start: &Path) -> Result<Self> {
         if let Some(file) = settings_file(start, &mut HashMap::new())? {
             refuse_two_places(&file)?;
@@ -282,14 +284,22 @@ fn settings_file(
     Ok(None)
 }
 
+/// The file with settings in this folder. A `pyproject.toml` that can't be read as TOML is an error
+/// only when it mentions guardlint.
 fn settings_in(folder: &Path) -> Result<Option<PathBuf>> {
     let own = folder.join("guardlint.toml");
     if own.is_file() {
         return Ok(Some(own));
     }
     let pyproject = folder.join("pyproject.toml");
-    let has_settings = pyproject.is_file() && pyproject_table(&pyproject)?.is_some();
-    Ok(has_settings.then_some(pyproject))
+    if !pyproject.is_file() {
+        return Ok(None);
+    }
+    let table = match pyproject_table(&pyproject) {
+        Err(error) if mentions_guardlint(&pyproject)? => return Err(error),
+        found => found.unwrap_or_default(),
+    };
+    Ok(table.map(|_| pyproject))
 }
 
 fn read_toml(path: &Path) -> Result<toml::Table> {
@@ -297,6 +307,13 @@ fn read_toml(path: &Path) -> Result<toml::Table> {
         .with_context(|| format!("could not read {}", path.display()))?;
     text.parse()
         .with_context(|| format!("could not read {}", path.display()))
+}
+
+fn mentions_guardlint(path: &Path) -> Result<bool> {
+    let text = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    // Without the zeros, UTF-16 can be searched too.
+    let text: Vec<u8> = text.into_iter().filter(|&byte| byte != 0).collect();
+    Ok(String::from_utf8_lossy(&text).contains("guardlint"))
 }
 
 fn pyproject_table(path: &Path) -> Result<Option<toml::Table>> {

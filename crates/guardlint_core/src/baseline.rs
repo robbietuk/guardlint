@@ -150,10 +150,18 @@ impl Baseline {
     /// kept, since nothing says which one is new.
     pub fn compare(&self, engine: &Engine, report: Report) -> Compared {
         let ran: BTreeSet<&str> = engine.rules().iter().map(|rule| rule.id.as_str()).collect();
-        // A file that is gone has no violations left, whichever paths this run was given.
-        let gone = |path: &&String| !engine.root().join(path).exists();
-        let mut checked: BTreeSet<String> = self.violations.keys().filter(gone).cloned().collect();
-        checked.extend(report.readable().map(ToString::to_string));
+        let mut checked: BTreeSet<String> = report.readable().map(ToString::to_string).collect();
+        let seen: BTreeSet<&str> = report.paths.iter().map(String::as_str).collect();
+        for path in self.violations.keys() {
+            // A file that is gone or excluded has no violations left, whichever paths this run was
+            // given. Nor does one that a run on the whole project passed over.
+            if !engine.root().join(path).exists()
+                || engine.excludes(path)
+                || (report.is_whole && !seen.contains(path.as_str()))
+            {
+                checked.insert(path.clone());
+            }
+        }
         self.take_out(report.into_findings(), &checked, &ran)
     }
 

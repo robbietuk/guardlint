@@ -3,11 +3,12 @@
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+use ruff_source_file::UniversalNewlines;
 
 use crate::ast::token::{Token, TokenKind, Tokens};
 use crate::directives;
 use crate::finding::Span;
-use crate::{Ranged, TextRange};
+use crate::{Ranged, TextRange, TextSize};
 
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"#\s*guardlint:\s*ignore(?:\[(?<rules>[^\]]*)\])?(?<reason>.*)")
@@ -24,58 +25,113 @@ pub(crate) struct Ignore {
     pub line: usize,
     /// The last line of the statement below an exception that has a line to itself.
     last_line: usize,
+    /// The comment right below an exception that has its own line.
+    comment: Option<usize>,
     /// Whether no code comes before it, so that it can speak for the whole file.
     at_top: bool,
 }
 
 impl Ignore {
     /// An exception covers a finding that starts or ends on its line. One above the code covers
-    /// what starts in the statement below it, and the comments in between, which have no other
-    /// place for it.
+    /// what starts in the statement below it, and the comment right below it, which may have no
+    /// other place for one.
     ///
-    /// `strings` holds the lines of each string that spans several. A comment can't go inside
-    /// one, so what is found there counts as being on its first and last line too.
-    pub(crate) fn covers(&self, rule: &str, span: &Span, strings: &[(usize, usize)]) -> bool {
+    /// `places` are the lines where an exception for the finding can be.
+    pub(crate) fn covers(&self, rule: &str, span: &Span, places: &[usize]) -> bool {
         if !self.rules.iter().any(|name| name == rule) {
             return false;
         }
-        let own_line = self.span.line.min(self.line);
-        let covered = own_line..=self.last_line;
-        covered.contains(&span.line)
+        (span.is_whole_file() && self.at_top)
+            || (self.line..=self.last_line).contains(&span.line)
             // Not the whole statement, since what surrounds it may end where it does.
-            || (own_line..=self.line).contains(&span.end_line)
-            || (span.is_whole_file() && self.at_top)
-            || strings.iter().any(|(first, last)| {
-                (*first..=*last).contains(&span.line)
-                    && (covered.contains(first) || covered.contains(last))
+            || places.iter().any(|&line| {
+                line == self.line || line == self.span.line || Some(line) == self.comment
             })
     }
 }
 
-/// The first and last line of each string that spans several lines. An f-string is many tokens,
-/// and can hold another.
-pub(crate) fn long_strings(
-    tokens: &Tokens,
-    span_of: impl Fn(TextRange) -> Span,
-) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
+/// The lines that a finding is on. Where a comment can't go, as inside a long string, that
+/// includes the first and last line of the whole run.
+pub(crate) fn places(found: &Span, runs: &[Run]) -> Vec<usize> {
+    let mut places = vec![found.line, found.end_line];
+    // They are in order and do not overlap.
+    let at = runs.partition_point(|run| run.last < found.line);
+    if let Some(run) = runs.get(at)
+        && run.has_no_other_place(found)
+    {
+        places.extend([run.first, run.last]);
+    }
+    places
+}
+
+/// Lines that belong together because each but the last ends inside a string or with a backslash,
+/// so that only the last can end with a comment.
+#[derive(Debug)]
+pub(crate) struct Run {
+    first: usize,
+    last: usize,
+    /// Each string in it that spans lines.
+    strings: Vec<Span>,
+}
+
+impl Run {
+    /// Whether a finding is on a line that can't have an exception, or in a long string. Code on
+    /// the first or last line can be told apart, since each has its own place for one.
+    fn has_no_other_place(&self, found: &Span) -> bool {
+        let start = (found.line, found.column);
+        (self.first < found.line && found.line < self.last)
+            || self.strings.iter().any(|string| {
+                (string.line, string.column) <= start
+                    && start < (string.end_line, string.end_column)
+            })
+    }
+}
+
+pub(crate) fn runs(source: &str, tokens: &Tokens, span_of: impl Fn(TextRange) -> Span) -> Vec<Run> {
+    let mut found: Vec<Run> = Vec::new();
+    // An f-string is many tokens, and can hold another.
     let mut open = Vec::new();
+    let mut before = TextSize::default();
     for token in tokens {
-        let range = match token.kind() {
-            TokenKind::String => token.range(),
+        let string = match token.kind() {
+            TokenKind::String => Some(token.range()),
             TokenKind::FStringStart | TokenKind::TStringStart => {
                 open.push(token.start());
-                continue;
+                None
             }
             TokenKind::FStringEnd | TokenKind::TStringEnd => {
-                let Some(start) = open.pop() else { continue };
-                TextRange::new(start, token.end())
+                open.pop().map(|start| TextRange::new(start, token.end()))
             }
-            _ => continue,
+            _ => None,
         };
-        let span = span_of(range);
-        if span.line != span.end_line {
-            found.push((span.line, span.end_line));
+        let is_line_end = matches!(
+            token.kind(),
+            TokenKind::Newline | TokenKind::NonLogicalNewline
+        );
+        // What comes between two tokens is spaces, and backslashes at the ends of lines.
+        let end = if is_line_end && open.is_empty() {
+            token.start()
+        } else {
+            token.end()
+        };
+        let from_last = TextRange::new(before, end);
+        before = token.end();
+        if source[from_last].contains(['\n', '\r']) {
+            let span = span_of(from_last);
+            match found.last_mut() {
+                Some(run) if run.last == span.line => run.last = span.end_line,
+                _ => found.push(Run {
+                    first: span.line,
+                    last: span.end_line,
+                    strings: Vec::new(),
+                }),
+            }
+        }
+        if let Some(string) = string.map(&span_of)
+            && string.line != string.end_line
+            && let Some(run) = found.last_mut()
+        {
+            run.strings.push(string);
         }
     }
     found
@@ -110,6 +166,7 @@ pub(crate) fn find(
     let mut found = Vec::new();
     let mut at_top = true;
     let mut in_statement = false;
+    let below_each_line = below_each_line(source);
     for (index, token) in tokens.iter().enumerate() {
         if token.kind() != TokenKind::Comment {
             // A docstring is not code yet.
@@ -129,18 +186,16 @@ pub(crate) fn find(
             captures["reason"].trim_matches(|c: char| c.is_whitespace() || "-:,".contains(c));
         let span = span_of(token.range());
         let start = usize::from(token.range().start());
-        let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
-        let alone = source[line_start..start]
-            .trim_start_matches('\u{feff}')
-            .trim()
-            .is_empty();
-        let (line, last_line) = if !alone {
-            (span.line, span.line)
-        } else if in_statement {
-            let line = next_code_line(source, span.line);
-            (line, line)
-        } else {
-            next_statement(&tokens[index..], &span_of).unwrap_or((span.line, span.line))
+        let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
+        let before = &source[line_start..start];
+        let alone = before.trim_start_matches('\u{feff}').trim().is_empty();
+        let below = alone.then(|| below_each_line[span.line]);
+        let own_line = (span.line, span.line);
+        let (line, last_line) = match below {
+            None => own_line,
+            // Inside a statement, a comment is about one line.
+            Some(below) if in_statement => below.code.map_or(own_line, |line| (line, line)),
+            Some(_) => next_statement(&tokens[index..], &span_of).unwrap_or(own_line),
         };
         found.push(Ignore {
             rules,
@@ -151,6 +206,7 @@ pub(crate) fn find(
             },
             line,
             last_line,
+            comment: below.and_then(|below| below.comment),
             span,
             at_top,
         });
@@ -191,15 +247,34 @@ fn next_statement(tokens: &[Token], span_of: impl Fn(TextRange) -> Span) -> Opti
     }
 }
 
-/// The next line that holds code. Used inside a statement, where a comment is about one line.
-fn next_code_line(source: &str, comment_line: usize) -> usize {
-    source
-        .lines()
-        .enumerate()
-        .skip(comment_line)
-        .find(|(_, text)| {
-            let text = text.trim();
-            !text.is_empty() && !text.starts_with('#')
-        })
-        .map_or(comment_line, |(index, _)| index + 1)
+/// What an exception on its own line can be about.
+#[derive(Clone, Copy, Default)]
+struct Below {
+    /// The next line of code.
+    code: Option<usize>,
+    /// The next line that is not blank and not another exception.
+    comment: Option<usize>,
+}
+
+/// What is below each line, counted from 1.
+fn below_each_line(source: &str) -> Vec<Below> {
+    let lines: Vec<&str> = source
+        .universal_newlines()
+        .map(|line| line.as_str())
+        .collect();
+    let mut found = vec![Below::default(); lines.len() + 1];
+    for line in (1..lines.len()).rev() {
+        let mut below = found[line + 1];
+        let text = lines[line].trim();
+        if !text.is_empty() {
+            if !text.starts_with('#') {
+                below.code = Some(line + 1);
+            }
+            if COMMENT.find(text).is_none_or(|found| found.start() > 0) {
+                below.comment = Some(line + 1);
+            }
+        }
+        found[line] = below;
+    }
+    found
 }

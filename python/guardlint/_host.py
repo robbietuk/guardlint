@@ -182,6 +182,22 @@ def main() -> None:
     # Ctrl-C reaches this process too. Python would only raise an error, which a rule can catch.
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        serve()
+    # guardlint: ignore[exceptions/no-swallowed-errors] it was stopped, so nobody waits
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        try:
+            sys.stderr.flush()
+        finally:
+            # A thread that a plugin started would otherwise keep guardlint waiting.
+            os._exit(0)
+
+
+def serve() -> None:
     # A plugin may print, so keep the real output for answers and send prints to stderr.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
