@@ -460,8 +460,8 @@ first looks at the syntax:
   and only those that may do so are parsed.
 - A file that has none of the wording of a rule about comments is not searched comment by comment.
 
-Each of these may say "maybe" too often, which costs time, but must never say "no" wrongly, which
-would lose a finding. When the syntax can't tell, as with a star import, ty is asked as before.
+Each of these may say "maybe" too often, which costs time, but must never say "no" wrongly. That
+would lose a finding or, for a name that the file binds, report one that is not there. When the syntax can't tell, as with a star import, ty is asked as before.
 **Also:** `mimalloc` hands out memory on every system, and the database of ty is not taken apart
 before the program ends.
 **Result:** 5,282 files took 2.0 s instead of 4.0 s, and the standard library 0.24 s instead of

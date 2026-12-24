@@ -192,3 +192,72 @@ pub(crate) fn names_that_may_be_bound(module: &ModModule) -> HashSet<&str> {
     finder.visit_body(&module.body);
     finder.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::PySourceType;
+
+    #[test]
+    fn the_text_of_an_import_shows_what_it_binds() {
+        let cases = [
+            "from a import b as target",
+            "import a, target",
+            "import a; from b import target",
+            "from a import (\n    b,  # not ) the end\n    target,\n)",
+            "from a import \\\n    b, \\\n    target",
+            "from a import(target)",
+            "from a import \\\n(\nb, target)",
+            "from a import b, \\\r\n    target",
+            // These can't be told, so any name may be bound.
+            "from a import *",
+            "from a import (b, # c\r target)",
+            "from a import é, target",
+        ];
+        for source in cases {
+            let found = words_in_imports(source);
+            assert!(found.is_none_or(|words| words.contains("target")), "{source}");
+        }
+        let found = words_in_imports("from a import b\ntarget = 1\n").unwrap();
+        assert_eq!(found, HashSet::from(["b"]));
+    }
+
+    #[test]
+    fn every_way_to_bind_a_name_is_seen() {
+        let cases = [
+            "target = 1",
+            "target: int",
+            "target += 1",
+            "a, (*target, b) = c",
+            "del target",
+            "(target := 1)",
+            "[1 for target in a]",
+            "for target in a: ...",
+            "with a as target: ...",
+            "try: ...\nexcept A as target: ...",
+            "import target.a",
+            "import a as target",
+            "from a import target",
+            "def target(): ...",
+            "class target: ...",
+            "def f(target): ...",
+            "def f(*target): ...",
+            "def f(**target): ...",
+            "lambda target: 1",
+            "def f():\n    global target",
+            "def f[target](): ...",
+            "type target = int",
+            "match a:\n    case target: ...",
+            "match a:\n    case [*target]: ...",
+            "match a:\n    case {**target}: ...",
+            "match a:\n    case A() as target: ...",
+        ];
+        for source in cases {
+            let parsed = ruff_python_parser::parse_unchecked_source(source, PySourceType::Python);
+            assert!(parsed.errors().is_empty(), "{source}");
+            assert!(names_that_may_be_bound(parsed.syntax()).contains("target"), "{source}");
+        }
+        let parsed = ruff_python_parser::parse_unchecked_source("f(target)", PySourceType::Python);
+        assert!(!names_that_may_be_bound(parsed.syntax()).contains("target"));
+    }
+}
