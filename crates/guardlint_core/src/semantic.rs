@@ -372,8 +372,13 @@ impl<'db> Resolver<'db> {
         targets: &[usize],
     ) -> Vec<usize> {
         let mut found = definitions_of_name(&file.model, name);
+        let matched = self.matching(&found, targets);
         // Once a file assigns to `print`, that lookup gives only the assignment. The type still
-        // tells what the name holds here, such as the builtin in `print = partial(print)`.
+        // tells what the name holds here, such as the builtin in `print = partial(print)`. Working
+        // it out is slow, and has nothing to add when every target matched already.
+        if matched.len() == targets.len() {
+            return matched;
+        }
         if let Some(held) = name.inferred_type(&file.model) {
             add_definitions_of_value(&file.model, held, &mut found);
         }
