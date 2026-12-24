@@ -432,6 +432,8 @@ impl Checker {
             active: &active,
             reporters: &mut reporters,
             aliases: HashMap::new(),
+            stars: Vec::new(),
+            starred: HashSet::new(),
             imports: HashMap::new(),
             reads_from_star: RefCell::default(),
             call: None,
@@ -656,6 +658,9 @@ struct Walk<'a, 'db> {
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
     aliases: HashMap<&'a str, Vec<usize>>,
+    stars: Vec<&'a StmtImportFrom>,
+    /// Names that the star imports were asked for already.
+    starred: HashSet<&'a str>,
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
     imports: HashMap<&'a str, Vec<Import>>,
@@ -715,7 +720,11 @@ impl<'a> Walk<'a, '_> {
                         &full,
                     );
                 }
-                if symbol == "*" || names.all_symbols.is_empty() {
+                if names.all_symbols.is_empty() {
+                    continue;
+                }
+                if symbol == "*" {
+                    self.stars.push(import);
                     continue;
                 }
                 let found = self
@@ -728,6 +737,47 @@ impl<'a> Walk<'a, '_> {
         }
         for import in self.imports.values_mut().flatten() {
             import.ranges.sort_unstable_by_key(Ranged::start);
+        }
+    }
+
+    /// Asks each star import whether it brings `name`, and what that is. The module it reads from
+    /// may have imported a target under this name.
+    fn see_starred(&mut self, name: &'a str) {
+        let targets = &self.checker.names.all_symbols;
+        if self.stars.is_empty() || targets.is_empty() || !self.starred.insert(name) {
+            return;
+        }
+        for import in &self.stars {
+            let found = self.resolver.import_is(self.open, import, name, targets);
+            if !found.is_empty() {
+                self.aliases.entry(name).or_default().extend(found);
+            }
+        }
+    }
+
+    /// Reports `importlib.import_module("subprocess")` and `__import__("subprocess")` like the
+    /// import statement. A name that is not written out can't be known.
+    fn see_import_call(&mut self, call: &'a ExprCall) {
+        let names = &self.checker.names;
+        if names.modules.is_empty() && names.by_import.is_empty() {
+            return;
+        }
+        let Some(Expr::StringLiteral(module)) = call.arguments.find_argument_value("name", 0)
+        else {
+            return;
+        };
+        let Some(function) = Dotted::read(&call.func) else {
+            return;
+        };
+        let builtin = function.root.id.as_str() == "__import__"
+            && function.rest.is_empty()
+            && matches!(self.bindings(&function), Bindings::Unknown);
+        if builtin
+            || self.is_imported(&function, "importlib.import_module")
+            || self.is_imported(&function, "importlib.__import__")
+            || self.is_imported(&function, "builtins.__import__")
+        {
+            self.see_module(module.value.to_str(), call.range());
         }
     }
 
@@ -789,6 +839,7 @@ impl<'a> Walk<'a, '_> {
         let names = &self.checker.names;
         match expr {
             Expr::Name(name) if name.ctx.is_load() => {
+                self.see_starred(name.id.as_str());
                 // Resolving is the slow part, so only try names that could be a target.
                 let mut candidates = names
                     .symbols
@@ -1063,6 +1114,9 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             .filter(|call| std::ptr::eq(&raw const *call.func, expr));
         if !self.checker.names.all.is_empty() {
             self.look_up(expr, call);
+            if let Expr::Call(call) = expr {
+                self.see_import_call(call);
+            }
         }
         for &rule in self.expr_rules {
             self.checker.rules[rule]

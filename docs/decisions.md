@@ -279,6 +279,8 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 - Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
   in the class that has the attribute are not, because they create it. After assigning over a base
   class with no known type, reading `self.name` is not reported again.
+- A star import also brings the banned names that the other module imported under a new name.
+- `importlib.import_module("subprocess")` and `__import__("subprocess")` count as imports.
 - One report for the import of a banned module is enough, so its uses are reported only where no
   import names it. For a package that is not installed, uses are reported too, because
   `from package import name` does not say whether `name` is a module.
@@ -289,4 +291,6 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 **What this misses:** a banned module that another project file imports under a new name,
 `self.save()` after a class only sometimes does `self.save = other`, and, for names from such a
 star import, `name += 1` and a function inside a function that uses `global`.
+Also `import_module` calls with a computed or relative name, with `fromlist`, or where the file does
+not import `import_module` or `importlib` by name.
 **To change:** easy.
