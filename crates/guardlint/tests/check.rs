@@ -1574,6 +1574,29 @@ class B:
     let source = "from nosuchpkg import *\nclass A:\n    get()  # bad\n    get = 1\n    held = get\n    \
                   def f(self): get()  # bad\n";
     check_marks("nosuchpkg.get", "", source);
+    let source = r"from nosuchpkg import *
+import json, re
+x = y = 1
+if x:
+    pass
+elif get := re.match('a', 'b'):
+    get.group()
+else:
+    get()
+z = [get.group() for k in 'ab' if (get := re.match('a', k))]
+";
+    check_marks("nosuchpkg.get", "", source);
+    let source = r"from contextlib import suppress
+from nosuchpkg import *
+x = y = 1
+class get(get):  # bad
+    held = get.x  # bad
+    other: get
+    def f(self) -> get: get()
+if x and (get := y):
+    get()
+";
+    check_marks("nosuchpkg.get", "", source);
     let ways_to_replace = [
         "from lib import *",
         "try:\n    from json import get\nexcept ImportError:\n    sys.exit('no json')",
@@ -1585,12 +1608,40 @@ class B:
         "match x:\n    case 1: get = 1\n    case get: pass",
         "get = False\ndef enable():\n    global get\n    get = True",
         "print(get := 1)",
+        "while True:\n    try:\n        get = int(input())\n        break\n    except ValueError:\n        pass",
+        "for k in x:\n    pass\nelse:\n    get = 1",
+        "if x:\n    get = 1\nelse:\n    assert False",
+        "assert (get := x)",
     ];
     for replaced in ways_to_replace {
         let source = format!(
             "import sys\nfrom nosuchpkg import *\nx = y = 1\n{replaced}\nget()\ndef f(): get()\n"
         );
         check_marks("nosuchpkg.get", "def get(): ...\n", &source);
+    }
+}
+
+#[test]
+fn a_name_that_is_only_sometimes_replaced_still_counts() {
+    let ways_to_keep = [
+        "with suppress(ImportError):\n    from json import get",
+        "while True:\n    if x:\n        get = 1\n    else:\n        break",
+        "while True:\n    if x: break\n    get = 1",
+        "while x:\n    get = 1",
+        "if x and (get := y): pass",
+        "z = (get := 1) if x else 2",
+        "x or (get := 1)",
+        "try:\n    get = y()\nexcept ValueError:\n    pass",
+        "match x:\n    case 1: get = 1",
+        "for k in x:\n    get = 1\n    break\nelse:\n    pass",
+        "get: int",
+    ];
+    for kept in ways_to_keep {
+        let source = format!(
+            "from contextlib import suppress\nfrom nosuchpkg import *\nx = y = 1\n{kept}\n\
+             get()  # bad\ndef f(): get()  # bad\n"
+        );
+        check_marks("nosuchpkg.get", "", &source);
     }
 }
 

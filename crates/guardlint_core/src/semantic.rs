@@ -828,18 +828,6 @@ impl<'db> OpenFile<'db> {
         }
     }
 
-    /// Whether `name` is read in a function, which may run after code further down.
-    pub(crate) fn is_in_function(&self, name: &ExprName) -> bool {
-        let index = semantic_index(self.model.db(), self.model.program_file());
-        self.model
-            .scope(AnyNodeRef::ExprName(name))
-            .is_some_and(|start| {
-                index.ancestor_scopes(start).any(|(_, scope)| {
-                    matches!(scope.kind(), ScopeKind::Function | ScopeKind::Lambda)
-                })
-            })
-    }
-
     /// The type of an expression, unless ty knows nothing about it.
     fn known_type(&self, expr: &Expr) -> Option<Type<'db>> {
         expr.inferred_type(&self.model)

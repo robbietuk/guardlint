@@ -1,5 +1,5 @@
-use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,12 +15,12 @@ use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
-use crate::replaced::Replacements;
+use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{
     Bindings, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
 };
-use crate::{Ranged, TextRange};
+use crate::{Ranged, TextRange, TextSize};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
 const STACK_SIZE: usize = 16 * 1024 * 1024;
@@ -427,6 +427,7 @@ impl Checker {
             reporters: &mut reporters,
             aliases: HashMap::new(),
             imports: HashMap::new(),
+            reads_from_star: RefCell::default(),
             call: None,
         };
         walk.read_imports();
@@ -612,6 +613,7 @@ struct Walk<'a, 'db> {
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
     imports: HashMap<&'a str, Vec<Import>>,
+    reads_from_star: RefCell<ReadsFromStar<'a>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
 }
@@ -888,7 +890,7 @@ impl<'a> Walk<'a, '_> {
 
     /// Whether a name may refer to this import, rather than to a parameter or a variable with the
     /// same name.
-    fn refers_to(&self, dotted: &Dotted, import: &Import) -> bool {
+    fn refers_to(&self, dotted: &Dotted<'a>, import: &Import) -> bool {
         if import.is_star() {
             return self.may_come_from(dotted, import);
         }
@@ -908,7 +910,7 @@ impl<'a> Walk<'a, '_> {
 
     /// Whether a name may come from `star`, an import such as `from package import *` that ty
     /// could not read.
-    fn may_come_from(&self, dotted: &Dotted, star: &Import) -> bool {
+    fn may_come_from(&self, dotted: &Dotted<'a>, star: &Import) -> bool {
         let Bindings::Known {
             imports,
             others,
@@ -918,17 +920,26 @@ impl<'a> Walk<'a, '_> {
         else {
             return true;
         };
-        let never_ends = |expr: &Expr| self.open.is_unreachable(expr);
-        *at_top_level
-            && star.ranges.iter().any(|at| {
-                if dotted.root.start() < at.start() && !self.open.is_in_function(dotted.root) {
-                    return false;
-                }
-                let bindings = imports.iter().chain(others).map(Ranged::start);
-                let since = bindings.filter(|&binding| binding > at.start()).collect();
-                let suite = &self.file.module().body;
-                !Replacements::new(since, &never_ends).come_before(suite, dotted.root.range())
-            })
+        if !at_top_level {
+            return false;
+        }
+        let mut bindings: Vec<TextSize> = imports.iter().chain(others).map(Ranged::start).collect();
+        bindings.sort_unstable();
+        let name = dotted.root;
+        star.ranges.iter().any(|&at| {
+            let mut known = self.reads_from_star.borrow_mut();
+            let key = (name.id.as_str(), at.start(), bindings.clone());
+            let reads = known.entry(key).or_insert_with(|| {
+                // In code that never runs, ty says this of every expression.
+                let never_ends = |expr: &Expr| {
+                    self.open.is_unreachable(expr)
+                        && matches!(expr, Expr::Call(call) if !self.open.is_unreachable(&call.func))
+                };
+                let module = &self.file.module().body;
+                reads_from_star(module, &name.id, at, &bindings, &never_ends)
+            });
+            reads.contains(&name.start())
+        })
     }
 
     fn bindings<'d>(&self, dotted: &'d Dotted) -> &'d Bindings {
@@ -937,6 +948,10 @@ impl<'a> Walk<'a, '_> {
             .get_or_init(|| self.open.bindings(dotted.root))
     }
 }
+
+/// Where a name may hold what a star import gave it, by the name, where the import is, and what
+/// else binds the name.
+type ReadsFromStar<'a> = HashMap<(&'a str, TextSize, Vec<TextSize>), HashSet<TextSize>>;
 
 /// A name and the attributes read from it: `rq` and `.api.get` in `rq.api.get`.
 struct Dotted<'a> {
