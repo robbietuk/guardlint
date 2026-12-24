@@ -41,9 +41,9 @@ def shorten(text: str) -> str:
     return text if len(text) <= LONGEST_PART else text[:LONGEST_PART] + "\n(cut off here)"
 
 
-def without_mentions(text: str) -> str:
-    """Keeps `@name` from notifying whoever has that name on GitHub."""
-    return re.sub(r"@(?=\w)", "@\u200b", text)
+def harmless(text: str) -> str:
+    """Keeps `@name` from notifying whoever has that name on GitHub, and images from loading."""
+    return re.sub(r"@(?=\w)", "@\u200b", text).replace("![", "[").replace("<img", "&lt;img")
 
 
 def fenced(text: str, language: str) -> str:
@@ -74,15 +74,17 @@ def investigation(answer: dict[str, Any], skipped: str) -> tuple[str, str, bool]
         "one-off": "This looks like a one-off: run the failed jobs again.",
         "outside": "The cause is outside this repository.",
     }
-    diagnosis = without_mentions(shorten(found["diagnosis"]))
-    title = without_mentions(" ".join(found["title"].split()))[:100]
+    diagnosis = shorten(found["diagnosis"])
+    title = harmless(" ".join(found["title"].split()))[:100]
     text = f"**{kinds[found['kind']]}**\n\n{diagnosis}\n\n{used}"
     return f"CI fails on main: {title}", text, True
 
 
-def propose(patch: Path, title: str, issue: str) -> str:
+def propose(patch: Path, issue: str) -> str:
     """Opens a pull request with the fix. Returns what to add to the issue."""
     commit = os.environ["HEAD_SHA"]
+    # Not Claude's words: in a commit on main, text such as "closes #1" would close that issue.
+    title = f"Fix the CI failure in #{issue}"
     branch = f"main-failure/{os.environ['RUN_ID']}-{os.environ['RUN_ATTEMPT']}"
     folder = patch.parent / "fix"
     by_hand = f"Claude's fix:\n\n{fenced(shorten(read(patch)), 'diff')}"
@@ -94,7 +96,7 @@ def propose(patch: Path, title: str, issue: str) -> str:
     bot = "github-actions[bot]"
     run("git", "config", "user.name", bot, folder=folder)
     run("git", "config", "user.email", f"41898282+{bot}@users.noreply.github.com", folder=folder)
-    run("git", "commit", "--message", f"{title}\n\nFixes #{issue}", folder=folder)
+    run("git", "commit", "--message", title, folder=folder)
     run("git", "push", "origin", branch, folder=folder)
     body = (
         f"Fixes #{issue}, which explains the failure and this change. Claude wrote both, "
@@ -130,13 +132,18 @@ def main(report: Path) -> None:
         run("gh", "issue", "comment", existing, "--body", f"It failed again. {jobs}")
         return
     skipped = read(report / "skipped.txt").strip()
-    title, found, finished = investigation(read_json(report / "claude.json"), skipped)
+    try:
+        title, found, finished = investigation(read_json(report / "claude.json"), skipped)
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        title = "CI fails on main"
+        found = f"Claude's answer could not be read ({type(error).__name__})."
+        finished = False
     description = "CI failed on main. While one is open, Claude does not investigate another"
     run(
         "gh", "label", "create", LABEL, "--force", "--color", "B60205", "--description", description
     )
     ending = "Close this once main passes: until then, new failures only get a comment here."
-    body = f"{jobs}\n\n{found}\n\n{ending}"
+    body = harmless(f"{shorten(jobs)}\n\n{shorten(found)}\n\n{ending}")
     create = ("gh", "issue", "create", "--title", title, "--body", body, "--label", LABEL)
     address = run(*create, "--assignee", os.environ["GITHUB_REPOSITORY_OWNER"])
     issue = address.rsplit("/", 1)[-1]
@@ -145,7 +152,7 @@ def main(report: Path) -> None:
     if not finished or not read(patch):
         return
     try:
-        note = propose(patch, title.replace("CI fails on main: ", "Fix CI: "), issue)
+        note = propose(patch, issue)
     except subprocess.CalledProcessError as error:
         note = (
             f"Claude's fix could not be pushed ({error}).\n\n{fenced(shorten(read(patch)), 'diff')}"
