@@ -143,10 +143,7 @@ pub(crate) fn find(
     }
     let mut found = Vec::new();
     let mut at_top = true;
-    let lines: Vec<&str> = source
-        .universal_newlines()
-        .map(|line| line.as_str())
-        .collect();
+    let below_each_line = below_each_line(source);
     for token in tokens {
         if token.kind() != TokenKind::Comment {
             // A docstring is not code yet.
@@ -174,6 +171,7 @@ pub(crate) fn find(
         let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
         let before = &source[line_start..start];
         let alone = before.trim_start_matches('\u{feff}').trim().is_empty();
+        let below = alone.then(|| below_each_line[span.line]);
         found.push(Ignore {
             rules,
             reason: if directives::gives_reason(reason) {
@@ -181,18 +179,8 @@ pub(crate) fn find(
             } else {
                 String::new()
             },
-            line: if alone {
-                next_line(&lines, span.line, |text| !text.starts_with('#')).unwrap_or(span.line)
-            } else {
-                span.line
-            },
-            comment: if alone {
-                next_line(&lines, span.line, |text| {
-                    COMMENT.find(text).is_none_or(|found| found.start() > 0)
-                })
-            } else {
-                None
-            },
+            line: below.map_or(span.line, |below| below.code.unwrap_or(span.line)),
+            comment: below.and_then(|below| below.comment),
             span,
             at_top,
         });
@@ -200,11 +188,34 @@ pub(crate) fn find(
     found
 }
 
-/// The next line after `line` that is not blank and that `wanted` accepts.
-fn next_line(lines: &[&str], line: usize, wanted: impl Fn(&str) -> bool) -> Option<usize> {
-    let below = lines.iter().zip(1..).skip(line);
-    below
-        .map(|(text, number)| (text.trim(), number))
-        .find(|(text, _)| !text.is_empty() && wanted(text))
-        .map(|(_, number)| number)
+/// What an exception on its own line can be about.
+#[derive(Clone, Copy, Default)]
+struct Below {
+    /// The next line of code.
+    code: Option<usize>,
+    /// The next line that is not blank and not another exception.
+    comment: Option<usize>,
+}
+
+/// What is below each line, counted from 1.
+fn below_each_line(source: &str) -> Vec<Below> {
+    let lines: Vec<&str> = source
+        .universal_newlines()
+        .map(|line| line.as_str())
+        .collect();
+    let mut found = vec![Below::default(); lines.len() + 1];
+    for line in (1..lines.len()).rev() {
+        let mut below = found[line + 1];
+        let text = lines[line].trim();
+        if !text.is_empty() {
+            if !text.starts_with('#') {
+                below.code = Some(line + 1);
+            }
+            if COMMENT.find(text).is_none_or(|found| found.start() > 0) {
+                below.comment = Some(line + 1);
+            }
+        }
+        found[line] = below;
+    }
+    found
 }

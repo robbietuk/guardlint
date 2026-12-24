@@ -391,24 +391,29 @@ impl<'t> Search<'t, '_> {
         name: &'t str,
         nodes: &[&'t Tree],
         held: &Held<'t>,
-    ) -> Option<Held<'t>> {
+    ) -> Vec<Held<'t>> {
         self.steps += held.len();
         if !self.is_repeated(name) {
-            return Some(held.clone());
+            return vec![held.clone()];
         }
-        self.steps += nodes.len();
-        let list: Vec<usize> = contents(pattern, nodes)
+        // Elsewhere the same may be written with what is around it, as in `g($$$X)`, or without,
+        // as in `{**$$$X}`, so either will do.
+        let mut ways = BTreeSet::new();
+        for nodes in [Some(nodes.to_vec()), contents(pattern, nodes)]
             .into_iter()
-            .map(|node| self.texts.number(node))
-            .collect();
-        let next = self.lists.len();
-        let number = *self.lists.entry(list).or_insert(next);
-        if let Some(before) = held.get(name) {
-            return (*before == number).then(|| held.clone());
+            .flatten()
+        {
+            self.steps += nodes.len();
+            let list: Vec<usize> = nodes.iter().map(|node| self.texts.number(node)).collect();
+            let next = self.lists.len();
+            let number = *self.lists.entry(list).or_insert(next);
+            if held.get(name).is_none_or(|&before| before == number) {
+                let mut held = held.clone();
+                held.insert(name, number);
+                ways.insert(held);
+            }
         }
-        let mut held = held.clone();
-        held.insert(name, number);
-        Some(held)
+        ways.into_iter().collect()
     }
 
     fn same(&mut self, pattern: &'t Tree, node: &'t Tree, held: &Held<'t>) -> Vec<Held<'t>> {
@@ -420,10 +425,7 @@ impl<'t> Search<'t, '_> {
             if !can_fill(pattern, node) {
                 return Vec::new();
             }
-            return self
-                .hold(pattern, name, &[name_of_parameter(node)], held)
-                .into_iter()
-                .collect();
+            return self.hold(pattern, name, &[name_of_parameter(node)], held);
         }
         if pattern.kind != node.kind {
             return Vec::new();
@@ -605,10 +607,11 @@ impl<'t> Search<'t, '_> {
                             if must_finish && end < nodes.len() {
                                 continue;
                             }
-                            if let Some(held) = self.hold(pattern, name, &nodes[start..end], held)
-                                && !next.insert((end, held))
-                                && !self.is_repeated(name)
-                            {
+                            let mut is_new = false;
+                            for held in self.hold(pattern, name, &nodes[start..end], held) {
+                                is_new |= next.insert((end, held));
+                            }
+                            if !is_new && !self.is_repeated(name) {
                                 // Another way got here before, and went on from here too.
                                 break;
                             }
@@ -701,10 +704,10 @@ fn name_of_parameter(node: &Tree) -> &Tree {
     }
 }
 
-/// What `$$$X` holds when it has something around it: `x` for `**x`, the parameters without their
-/// brackets for `[T, U]`, and the name of `*args`. Then it is the same wherever else it is used.
-fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Vec<&'t Tree> {
-    match pattern.kind {
+/// What is inside the nodes that `$$$X` stands for, when the pattern has something around it: `x`
+/// for `**x`, the name for `*args`, and the parameters for the brackets of a `type`.
+fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Option<Vec<&'t Tree>> {
+    let inside = match pattern.kind {
         Kind::Node(NodeKind::TypeParams) => nodes.iter().flat_map(|node| &node.children).collect(),
         Kind::Node(NodeKind::Keyword) => nodes
             .iter()
@@ -716,8 +719,9 @@ fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Vec<&'t Tree> {
         Kind::Node(NodeKind::Parameter) => {
             nodes.iter().map(|node| name_of_parameter(node)).collect()
         }
-        _ => nodes.to_vec(),
-    }
+        _ => return None,
+    };
+    Some(inside)
 }
 
 /// A blank in the place of a statement holds a statement, and one in the place of an
@@ -1055,10 +1059,16 @@ mod tests {
                 "def $F($$$A): return $G($$$A)",
                 "def f(a, *b): return g(a, *b)",
             ),
+            ("def $F(*$$$A): return $G($$$A)", "def f(*b): return g(*b)"),
+            ("(f(**$$$K), g($$$K))", "(f(k=1), g(k=1))"),
+            ("(f(**$$$K), g($$$K))", "(f(**a, k=1), g(**a, k=1))"),
+            ("(g($$$K), f(**$$$K))", "(g(**a), f(**a))"),
+            ("(f(**$$$K), g($$$K), {**$$$K})", "(f(), g(), {})"),
         ] {
             assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
         }
         assert!(matches("$F(**$$$K) == {**$$$K}", "f(**a) == {**b}").is_empty());
+        assert!(matches("(f($$$K), g($$$K))", "(f(**a), g(a))").is_empty());
     }
 
     #[test]

@@ -40,7 +40,8 @@ use crate::ast::{
 use crate::config::{Config, Environment};
 
 /// ty's mark for a type that is defined by itself. Where it appears depends on which thread got
-/// there first, so a rule that sees it could differ from run to run.
+/// there first, so a rule that sees it could differ from run to run. A class of the user's own with
+/// this exact name is not told apart.
 static UNSETTLED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bDivergent\b").expect("the pattern is valid"));
 /// The text in types such as `Literal["a"]`.

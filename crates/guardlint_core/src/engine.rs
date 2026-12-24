@@ -197,7 +197,8 @@ impl Engine {
             let module = name.split('.').next().unwrap_or(name);
             format!(
                 "the project has its own module `{module}`, which hides the one in the standard \
-                 library, so rules about `{name}` only match by import name"
+                 library, so rules about `{name}` only match by import name, and its spelling is not \
+                 fully checked"
             )
         });
         let notes = missing

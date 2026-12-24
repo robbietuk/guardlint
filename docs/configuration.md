@@ -54,8 +54,8 @@ allow-in = ["src/plugins", "tests/**/test_loader.py"]   # the rule does not appl
 message = "Use the attribute, or add a Protocol."       # replaces the rule's help
 ```
 
-In `exclude` and `allow-in`, `*` stays within one folder: `pkg/*.py` leaves out `pkg/deep/b.py`, and
-`pkg/**/*.py` does not. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
+In `exclude` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
+`pkg/deep/b.py`, but `pkg/**/*.py` does. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
 
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
 
