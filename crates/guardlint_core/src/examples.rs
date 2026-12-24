@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use anyhow::Result;
 
 use crate::engine::{Engine, Job};
@@ -32,14 +30,14 @@ impl Engine {
         let mut jobs = Vec::new();
         let mut cases = Vec::new();
         for (index, entry) in self.rules().iter().enumerate() {
-            if entry.info().bad.is_empty() {
+            let info = entry.info();
+            if info.bad.is_empty() {
                 report.untested.push(entry.id.clone());
             }
-            let info = entry.info();
             let bad = info.bad.iter().map(|snippet| (snippet, true));
             let good = info.good.iter().map(|snippet| (snippet, false));
             for (snippet, is_bad) in bad.chain(good) {
-                let path: PathBuf = base.join(format!("example_{}.py", jobs.len()));
+                let path = base.join(format!("example_{}.py", jobs.len()));
                 std::fs::write(&path, snippet)?;
                 jobs.push(Job {
                     path,

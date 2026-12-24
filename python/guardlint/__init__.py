@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cached_property
 
 __all__ = ["Argument", "File", "Rule", "Use", "file_rule", "rule"]
@@ -94,24 +94,22 @@ class Rule:  # guardlint: ignore[structure/max-instance-attributes] one per deco
     check_file: FileCheck | None = None
     uses: Sequence[str] = ()
     unknown: bool = True
-    bad: Sequence[str] = field(default=())
-    good: Sequence[str] = field(default=())
+    bad: Sequence[str] = ()
+    good: Sequence[str] = ()
 
 
 registered: list[Rule] = []
 
 
+@dataclass(frozen=True)
 class _Decorator:
     """Holds the options until the function arrives."""
 
-    def __init__(
-        self, help: str, uses: Sequence[str], unknown: bool, bad: Sequence[str], good: Sequence[str]
-    ) -> None:
-        self.help = help
-        self.uses = uses
-        self.unknown = unknown
-        self.bad = bad
-        self.good = good
+    help: str
+    uses: Sequence[str]
+    unknown: bool
+    bad: Sequence[str]
+    good: Sequence[str]
 
     def add(self, name: str, doc: str | None, use: UseCheck | None, file: FileCheck | None) -> None:
         if not doc:

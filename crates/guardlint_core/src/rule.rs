@@ -1,4 +1,5 @@
 use anyhow::Result;
+use serde::Deserialize;
 
 use crate::TextRange;
 use crate::ast::{Expr, ExprCall, Stmt};
@@ -80,7 +81,7 @@ pub struct Deferred {
 }
 
 /// A finding about something that was set aside.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Decision {
     /// Its index in the list given to [`Rule::finish`].
     pub item: usize,

@@ -34,8 +34,8 @@ checks, over three runs of the benchmark on each of the first two.
 One real project passes Pyrefly in strict mode with no errors. The first version of
 guardlint, with every rule on, reported 47 findings in the 43 files under `src`, `scripts` and
 `packaging`: 20 dynamic attribute accesses, 8 hidden errors, 6 large classes, 6 casts, 5
-unexplained ignores, one use of `Any` and one of `vars`. All of them match what their rules ban. Whether each should
-change is for the project to decide.
+unexplained ignores, one use of `Any` and one of `vars`. All of them match what their rules
+ban. Whether each should change is for the project to decide.
 
 An earlier version had one false alarm: the rule about comments that narrate an edit matched
 "new values may need wider tiles". That word was removed from the rule.
