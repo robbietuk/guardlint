@@ -15,7 +15,7 @@ use crate::ast::{
     Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt,
     StmtImportFrom, TypeParam,
 };
-use crate::before::{Before, Commit, was_checked};
+use crate::before::{Before, Commit};
 use crate::config::{Config, Environment, PluginConfig, picked, picks};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
@@ -530,13 +530,16 @@ impl Engine {
             .iter()
             .map(|path| files::absolute(root, Path::new(path)))
             .collect();
-        let before = Before::read(commit, &new)?;
+        let wanted: Vec<&Path> = new
+            .iter()
+            .chain(&self.config.file)
+            .map(PathBuf::as_path)
+            .collect();
+        let before = Before::read(commit, &wanted)?;
         let mut jobs = Vec::new();
         let mut new_paths = Vec::new();
         for (new, shown) in new.iter().zip(paths) {
-            if let Some(old) = before.old_path(new)
-                && was_checked(root, &old, new, &self.config.include, &self.exclude)
-            {
+            if let Some(old) = before.old_path(new, &self.config, &self.exclude)? {
                 jobs.push(Job {
                     path: old,
                     only: None,
@@ -793,7 +796,6 @@ impl Checker {
                 None => String::new(),
             };
             let mut report = |rule: &str, message: String, help: &str| {
-                let place = format!("{message}: {code}");
                 findings.push(Finding {
                     path: result.path.clone(),
                     span: ignore.span,
@@ -801,7 +803,7 @@ impl Checker {
                     message,
                     certain: true,
                     help: help.to_string(),
-                    place,
+                    place: code.clone(),
                 });
             };
             let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";

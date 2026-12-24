@@ -84,12 +84,21 @@ impl Compared {
     }
 }
 
-fn place(finding: &Finding) -> (&str, &str, String) {
-    (&finding.path, &finding.rule, key(&finding.place))
+/// The file, the rule, what is wrong if that is with an exception, and [`key`] of the place.
+type Place<'a> = (&'a str, &'a str, &'a str, String);
+
+fn place(finding: &Finding) -> Place<'_> {
+    // One exception can be wrong in several ways. Other messages may change without the code.
+    let message = if finding.rule.starts_with("guardlint/") {
+        &finding.message
+    } else {
+        ""
+    };
+    (&finding.path, &finding.rule, message, key(&finding.place))
 }
 
-fn places(findings: &[Finding]) -> Counts<'_> {
-    let mut counts = Counts::new();
+fn places(findings: &[Finding]) -> BTreeMap<Place<'_>, usize> {
+    let mut counts = BTreeMap::new();
     for finding in findings {
         *counts.entry(place(finding)).or_default() += 1;
     }

@@ -227,12 +227,14 @@ impl Project {
         let system = PythonFiles::new(&root, before);
         let vendored = ty_vendored::file_system().clone();
         let mut roots = Vec::new();
-        let is_dir = |path: &Path| match SystemPath::from_std_path(path) {
-            Some(path) => system.is_directory(path),
-            None => path.is_dir(),
+        let was_dir = |path: &Path| {
+            SystemPath::from_std_path(path).is_some_and(|path| system.is_directory(path))
         };
-        for path in config.source_roots(is_dir)? {
-            roots.push(utf8(&path)?);
+        // A folder that is new was not there in an old project, which is no mistake in the settings.
+        for path in config.source_roots(|path| path.is_dir() || was_dir(path))? {
+            if was_dir(&path) || !path.is_dir() {
+                roots.push(utf8(&path)?);
+            }
         }
         let mut search = SearchPathSettings::new(roots);
         let mut version = PythonVersionWithSource::default();

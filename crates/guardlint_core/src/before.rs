@@ -10,7 +10,8 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 
-use crate::files;
+use crate::config::Config;
+use crate::files::{self, PathMatcher};
 use crate::git;
 
 /// Where a change began.
@@ -127,11 +128,15 @@ pub(crate) struct Before {
     renamed: HashMap<PathBuf, PathBuf>,
     /// Every file that was there.
     existed: HashSet<PathBuf>,
+    /// The top folder of each other repository inside this one.
+    submodules: Vec<PathBuf>,
+    /// Files that git does not track, at the path of one that was there.
+    replaced: HashSet<PathBuf>,
 }
 
 impl Before {
-    /// `wanted` are the files that will be checked.
-    pub(crate) fn read(commit: &Commit, wanted: &[PathBuf]) -> Result<Self> {
+    /// `wanted` are the files to compare, of whichever kind.
+    pub(crate) fn read(commit: &Commit, wanted: &[&Path]) -> Result<Self> {
         let top = &commit.places.top;
         let mut before = Self {
             places: commit.places.clone(),
@@ -175,7 +180,9 @@ impl Before {
                 before.changed.entry(to.clone()).or_insert(None);
                 before.renamed.insert(to, from.clone());
             }
-            if mode == LINK {
+            if before.submodules.iter().any(|top| from.starts_with(top)) {
+                // Nothing says what was in it, so what replaced it stands for that.
+            } else if mode == LINK {
                 old_links.push(from);
             } else if mode.starts_with(FILE) {
                 if is_wanted {
@@ -195,9 +202,6 @@ impl Before {
             "-z",
             "--others",
             "--exclude-standard",
-            "--",
-            "*.py",
-            "*.pyi",
         ]))
         .context("could not list the files that git does not track")?;
         for name in git::names(&new) {
@@ -205,9 +209,14 @@ impl Before {
             let is_installed = name
                 .split('/')
                 .any(|part| ["site-packages", "dist-packages"].contains(&part));
-            if !is_installed {
-                before.changed.entry(top.join(name)).or_insert(None);
+            if is_installed {
+                continue;
             }
+            let path = top.join(name);
+            if before.existed.contains(&path) {
+                before.replaced.insert(path.clone());
+            }
+            before.changed.entry(path).or_insert(None);
         }
         before.list_folders(&old_links);
         Ok(before)
@@ -230,6 +239,8 @@ impl Before {
                 links.push((path, id.to_string()));
             } else if about.starts_with(FILE) {
                 self.existed.insert(path);
+            } else {
+                self.submodules.push(path);
             }
         }
         for (path, target) in contents(top, links)? {
@@ -299,14 +310,65 @@ impl Before {
         Old::Same(self.places.shown(&path))
     }
 
-    /// Where a file was. `None` when it is new.
-    pub(crate) fn old_path(&self, path: &Path) -> Option<PathBuf> {
-        if self.existed.contains(&self.follow(path)) {
-            return Some(path.to_path_buf());
+    /// Where a file was. `None` when it is new, or was not checked there. `config` has today's settings.
+    pub(crate) fn old_path(
+        &self,
+        path: &Path,
+        config: &Config,
+        exclude: &PathMatcher,
+    ) -> Result<Option<PathBuf>> {
+        let followed = self.follow(path);
+        if self.existed.contains(&followed) {
+            return Ok(Some(path.to_path_buf()));
         }
-        let old = self.renamed.get(&self.places.real(path))?;
-        // Another file there now stands for the old one.
-        (!old.exists()).then(|| self.places.shown(old))
+        let renamed = self.renamed.get(&self.places.real(path));
+        let Some(old) = renamed.or_else(|| self.renamed.get(&followed)) else {
+            return Ok(None);
+        };
+        // Another file that is there now stands for the old one.
+        if self.replaced.contains(old) || !old.starts_with(&self.places.real_root) {
+            return Ok(None);
+        }
+        let old = self.places.shown(old);
+        // The settings may have moved along with the file.
+        let was_checked = match self.settings(config) {
+            Some(then) => {
+                let excluded = PathMatcher::new(&then.exclude)?;
+                self.was_checked(&old, path, (&then, &excluded), config)
+            }
+            None => self.was_checked(&old, path, (config, exclude), config),
+        };
+        Ok(was_checked.then_some(old))
+    }
+
+    /// The settings as they were, if they have changed and could be read.
+    fn settings(&self, config: &Config) -> Option<Config> {
+        let file = config.file.as_ref()?;
+        let text = self.changed.get(&self.follow(file))?.as_ref()?;
+        let table = std::str::from_utf8(text).ok()?.parse().ok()?;
+        Config::from_document(file, table).ok()
+    }
+
+    /// Whether a file that is checked at `new` was checked at `old`, going by the settings then.
+    fn was_checked(
+        &self,
+        old: &Path,
+        new: &Path,
+        (then, excluded): (&Config, &PathMatcher),
+        now: &Config,
+    ) -> bool {
+        let is_included = |path: &Path, config: &Config| {
+            let path = self.follow(path);
+            let folders = &config.include;
+            let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
+            folders.len() == 0 || folders.any(|folder| path.starts_with(self.follow(&folder)))
+        };
+        let shown = |path| files::display_path(&now.root, path);
+        let is_hidden = |path| shown(path).split('/').any(|part| part.starts_with('.'));
+        // A file that is outside `include` or hidden is checked when it is named.
+        !excluded.matches(&shown(old))
+            && (is_included(old, then) || !is_included(new, now))
+            && (!is_hidden(old) || is_hidden(new))
     }
 }
 
@@ -360,31 +422,4 @@ fn contents(top: &Path, wanted: Vec<(PathBuf, String)>) -> Result<Vec<(PathBuf, 
     let _ = writer.join();
     git.wait()?;
     Ok(found)
-}
-
-/// Whether a file that is checked at `new` would have been checked at `old` with the same settings.
-pub(crate) fn was_checked(
-    root: &Path,
-    old: &Path,
-    new: &Path,
-    include: &[PathBuf],
-    exclude: &files::PathMatcher,
-) -> bool {
-    if old == new {
-        return true;
-    }
-    let is_included = |path: &Path| {
-        include.is_empty()
-            || include
-                .iter()
-                .any(|folder| path.starts_with(files::absolute(root, folder)))
-    };
-    let is_hidden = |path: &Path| {
-        files::display_path(root, path)
-            .split('/')
-            .any(|part| part.starts_with('.'))
-    };
-    !exclude.matches(&files::display_path(root, old))
-        && (is_included(old) || !is_included(new))
-        && (!is_hidden(old) || is_hidden(new))
 }

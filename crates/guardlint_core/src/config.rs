@@ -12,6 +12,9 @@ pub struct Config {
     /// The folder that every other path is relative to.
     #[serde(skip)]
     pub root: PathBuf,
+    /// Where the settings come from, if anywhere.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
     /// What to check when no path is given. Defaults to the whole project.
     pub include: Vec<PathBuf>,
     pub exclude: Vec<String>,
@@ -181,17 +184,22 @@ impl Config {
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
+        Self::from_document(path, read_toml(path)?)
+    }
+
+    /// The settings that a file held when it was `table`.
+    pub(crate) fn from_document(path: &Path, table: toml::Table) -> Result<Self> {
         let folder = path.parent().unwrap_or(Path::new("."));
-        let table = if path
-            .file_name()
-            .is_some_and(|name| name == "pyproject.toml")
-        {
-            pyproject_table(path)?
+        let table = if path.ends_with("pyproject.toml") {
+            own_table(path, table)?
                 .with_context(|| format!("{} has no [tool.guardlint]", path.display()))?
         } else {
-            read_toml(path)?
+            table
         };
-        Self::from_table(table, folder).with_context(|| format!("in {}", path.display()))
+        let mut config =
+            Self::from_table(table, folder).with_context(|| format!("in {}", path.display()))?;
+        config.file = Some(path.to_path_buf());
+        Ok(config)
     }
 
     pub fn from_table(mut table: toml::Table, root: &Path) -> Result<Self> {
@@ -317,7 +325,11 @@ fn mentions_guardlint(path: &Path) -> Result<bool> {
 }
 
 fn pyproject_table(path: &Path) -> Result<Option<toml::Table>> {
-    let mut table = read_toml(path)?;
+    own_table(path, read_toml(path)?)
+}
+
+/// The part of a `pyproject.toml` that is for guardlint.
+fn own_table(path: &Path, mut table: toml::Table) -> Result<Option<toml::Table>> {
     let Some(toml::Value::Table(mut tool)) = table.remove("tool") else {
         return Ok(None);
     };
