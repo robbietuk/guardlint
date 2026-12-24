@@ -13,7 +13,7 @@ use regex::Regex;
 use ruff_python_ast::NodeKind;
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, TraversalSignal};
 
-use crate::ast::{AnyNodeRef, ModModule, Stmt};
+use crate::ast::{AnyNodeRef, ExprDict, ModModule, Parameters, Stmt};
 use crate::context::FileContext;
 use crate::{Ranged, TextRange};
 
@@ -29,6 +29,8 @@ enum Kind {
     Node(NodeKind),
     /// The statements inside something, so that a loop's body and its `else` stay apart.
     Block,
+    /// `**x` in a dictionary, so that it is not taken for a key or a value.
+    Unpacked,
 }
 
 #[derive(Debug, Clone)]
@@ -93,7 +95,13 @@ impl<'a> SourceOrderVisitor<'a> for Builder<'_> {
         TraversalSignal::Traverse
     }
 
-    fn leave_node(&mut self, _: AnyNodeRef<'a>) {
+    fn leave_node(&mut self, node: AnyNodeRef<'a>) {
+        let tree = self.stack.last_mut().expect("the root is never popped");
+        match node {
+            AnyNodeRef::Parameters(parameters) => mark_stars(tree, parameters),
+            AnyNodeRef::ExprDict(dict) => wrap_unpacked(tree, dict),
+            _ => {}
+        }
         self.close();
     }
 
@@ -113,11 +121,49 @@ impl<'a> SourceOrderVisitor<'a> for Builder<'_> {
     }
 }
 
+/// `*args` and `**kwargs` are the only parameters that can't have a default, and only their list
+/// knows which is which.
+fn mark_stars(tree: &mut Tree, parameters: &Parameters) {
+    let double = parameters.kwarg.as_ref().map(|kwarg| kwarg.range());
+    for child in &mut tree.children {
+        if child.kind == Kind::Node(NodeKind::Parameter) {
+            let stars = if double == Some(child.range) {
+                "**"
+            } else {
+                "*"
+            };
+            child.detail = stars.to_string();
+        }
+    }
+}
+
+fn wrap_unpacked(tree: &mut Tree, dict: &ExprDict) {
+    let mut at = 0;
+    for item in &dict.items {
+        if item.key.is_some() {
+            at += 2;
+            continue;
+        }
+        let child = &mut tree.children[at];
+        let unpacked = Tree {
+            kind: Kind::Unpacked,
+            detail: String::new(),
+            range: child.range,
+            children: Vec::new(),
+        };
+        let value = std::mem::replace(child, unpacked);
+        child.children.push(value);
+        at += 1;
+    }
+}
+
 fn detail(node: AnyNodeRef, source: &str) -> String {
     match node {
         AnyNodeRef::ExprName(name) => name.id.to_string(),
         AnyNodeRef::Identifier(name) => name.to_string(),
         AnyNodeRef::ExprStringLiteral(text) => text.value.to_str().to_string(),
+        // A plain string that is joined to an f-string.
+        AnyNodeRef::StringLiteral(text) => text.value.to_string(),
         // By value, so that `1_000` is `1000`.
         AnyNodeRef::ExprBytesLiteral(text) => text
             .value
@@ -126,8 +172,18 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
             .escape_ascii()
             .to_string(),
         AnyNodeRef::ExprNumberLiteral(number) => format!("{:?}", number.value),
-        AnyNodeRef::ExprBooleanLiteral(_) | AnyNodeRef::InterpolatedStringLiteralElement(_) => {
-            source[node.range()].to_string()
+        AnyNodeRef::ExprBooleanLiteral(_)
+        | AnyNodeRef::PatternMatchSingleton(_)
+        | AnyNodeRef::InterpolatedStringLiteralElement(_) => source[node.range()].to_string(),
+        // `=r:` for `f"{x=!r:>9}"`.
+        AnyNodeRef::InterpolatedElement(element) => {
+            let shows_code = element.debug_text.as_ref().map(|_| '=');
+            let has_format = element.format_spec.as_ref().map(|_| ':');
+            shows_code
+                .into_iter()
+                .chain(element.conversion.to_char())
+                .chain(has_format)
+                .collect()
         }
         AnyNodeRef::ExprBinOp(op) => op.op.to_string(),
         AnyNodeRef::ExprUnaryOp(op) => op.op.to_string(),
@@ -277,8 +333,9 @@ fn blank_of(tree: &Tree) -> Option<Blank<'_>> {
             | NodeKind::PatternMatchAs
             | NodeKind::Alias,
         ) if tree.children.len() == 1 => blank_of(&tree.children[0]),
-        // `@$$$X` is any number of decorators, but `@$X` is one, with its `@` around it.
-        Kind::Node(NodeKind::Decorator) if tree.children.len() == 1 => {
+        // `@$$$X` is any number of decorators, but `@$X` is one, with its `@` around it. The same
+        // goes for `**$$$X` in a dictionary, which is any number of entries.
+        Kind::Node(NodeKind::Decorator) | Kind::Unpacked if tree.children.len() == 1 => {
             blank_of(&tree.children[0]).filter(|blank| matches!(blank, Blank::Many(_)))
         }
         _ => None,
@@ -351,6 +408,9 @@ impl<'t> Search<'t> {
             Kind::Node(
                 NodeKind::StmtFunctionDef | NodeKind::StmtClassDef | NodeKind::ExprLambda,
             ) => self.definition(pattern, node, held),
+            Kind::Node(NodeKind::InterpolatedElement) if shows_alike(pattern, node) => {
+                self.list(&patterns, &nodes, false, held)
+            }
             _ if pattern.detail != node.detail => Vec::new(),
             _ => self.list(&patterns, &nodes, false, held),
         }
@@ -435,6 +495,11 @@ impl<'t> Search<'t> {
         others_allowed: bool,
         held: &Held<'t>,
     ) -> Vec<Held<'t>> {
+        // `{$$$K: $V}` is any dictionary with something in it, also one that ends in `**x`.
+        let any_entries = patterns.iter().any(|pattern| {
+            pattern.kind == Kind::Node(NodeKind::ExprName)
+                && matches!(blank_of(pattern), Some(Blank::Many(_)))
+        });
         // How many nodes were used up, and what the blanks hold by then.
         let mut ways = BTreeSet::from([(0, held.clone())]);
         for (index, pattern) in patterns.iter().enumerate() {
@@ -475,7 +540,12 @@ impl<'t> Search<'t> {
                             }
                         }
                     } else if start < limit {
-                        for held in self.same(pattern, nodes[start], held) {
+                        let mut node = nodes[start];
+                        if any_entries && node.kind == Kind::Unpacked && blank_of(pattern).is_some()
+                        {
+                            node = &node.children[0];
+                        }
+                        for held in self.same(pattern, node, held) {
                             next.insert((start + 1, held));
                         }
                     }
@@ -525,8 +595,19 @@ fn part_of(tree: &Tree) -> Part {
         Kind::Node(NodeKind::Parameters) => Part::Parameters,
         // The only expression in a function or class itself. For a lambda, this is the body.
         Kind::Node(_) => Part::Result,
-        Kind::Block => Part::Body,
+        Kind::Block | Kind::Unpacked => Part::Body,
     }
+}
+
+/// Whether an f-string shows a value in the way the pattern says. `f"{$X}"` says nothing about it.
+fn shows_alike(pattern: &Tree, node: &Tree) -> bool {
+    pattern.detail.chars().all(|part| match part {
+        // The format itself is compared as part of the children.
+        ':' => true,
+        // `{x=}` shows the `repr` too, unless there is a format, even an empty one.
+        'r' if node.detail == "=" => true,
+        _ => node.detail.contains(part),
+    })
 }
 
 /// `$P` for a parameter holds its name, so that `$P` in the body is a use of it, whatever its
@@ -543,16 +624,27 @@ fn name_of_parameter(node: &Tree) -> &Tree {
 /// A blank in the place of a statement holds a statement, and one in the place of an
 /// expression holds an expression. Anything else would match across the grammar.
 fn can_fill(pattern: &Tree, node: &Tree) -> bool {
-    let Kind::Node(kind) = node.kind else {
-        return false;
+    let takes_many = matches!(blank_of(pattern), Some(Blank::Many(_)));
+    let kind = match node.kind {
+        Kind::Node(kind) => kind,
+        Kind::Unpacked => {
+            return takes_many
+                && matches!(
+                    pattern.kind,
+                    Kind::Unpacked | Kind::Node(NodeKind::ExprName)
+                );
+        }
+        Kind::Block => return false,
     };
     let is_statement = |kind: NodeKind| format!("{kind:?}").starts_with("Stmt");
     let is_expression = |kind: NodeKind| format!("{kind:?}").starts_with("Expr");
     match pattern.kind {
         Kind::Node(NodeKind::StmtExpr) => is_statement(kind),
         Kind::Node(NodeKind::ExprName) => is_expression(kind) || kind == NodeKind::Keyword,
+        Kind::Unpacked => is_expression(kind),
         Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) => {
             matches!(kind, NodeKind::Parameter | NodeKind::ParameterWithDefault)
+                && (takes_many || pattern.detail.is_empty() || pattern.detail == node.detail)
         }
         Kind::Node(NodeKind::PatternMatchAs) => format!("{kind:?}").starts_with("PatternMatch"),
         pattern => pattern == node.kind,
@@ -634,6 +726,7 @@ mod tests {
             ("$A[$B:]", "a[:b]"),
             ("f(True)", "f(False)"),
             ("f('a')", "f('b')"),
+            ("f'{x}' 'b'", "f'{x}' 'c'"),
             ("$X.get($Y)", "x.set(y)"),
             (
                 "for $X in $Y:\n    $Z",
@@ -650,6 +743,94 @@ mod tests {
             );
         }
         assert_eq!(matches("f('a')", "f(\"a\")").len(), 1);
+    }
+
+    #[test]
+    fn stars_on_parameters_are_compared() {
+        for (pattern, source) in [
+            ("lambda *a: 1", "lambda **a: 1"),
+            ("lambda **a: 1", "lambda *a: 1"),
+            ("lambda *$A: 1", "lambda **a: 1"),
+            ("lambda **$A: 1", "lambda a: 1"),
+            ("def f(*a): pass", "def f(**a): pass"),
+        ] {
+            assert!(matches(pattern, source).is_empty(), "{pattern}: {source}");
+        }
+        assert_eq!(matches("lambda *$A: 1", "lambda *a: 1").len(), 1);
+        for source in ["lambda a: 1", "lambda *a: 1", "lambda **a: 1"] {
+            assert_eq!(matches("lambda $A: 1", source).len(), 1, "{source}");
+        }
+        for any in ["def f($$$_): pass", "def f(*$$$_): pass"] {
+            assert_eq!(matches(any, "def f(a, *b, c, **d): pass").len(), 1);
+        }
+    }
+
+    #[test]
+    fn unpacked_dictionaries_are_compared() {
+        for (pattern, source) in [
+            ("f({a: b, **c})", "f({**a, b: c})"),
+            ("f({**a, **b})", "f({a: b})"),
+            ("f({$K: $V})", "f({**a, **b})"),
+            ("f({**$A, **$B})", "f({a: b})"),
+            ("f({$K: $V, **$$$_})", "f({**a, **b})"),
+        ] {
+            assert!(matches(pattern, source).is_empty(), "{pattern}: {source}");
+        }
+        assert_eq!(matches("f({a: b, **$C})", "f({a: b, **c})").len(), 1);
+        assert_eq!(matches("$X | {**$X}", "a | {**a}\na | {**b}").len(), 1);
+        for pattern in ["f({$$$K: $V})", "f({$K: $$$V})", "f({$$$K: $$$V})"] {
+            for source in ["f({a: 1})", "f({a: 1, **b})", "f({**b, a: 1})"] {
+                assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+            }
+        }
+        for pattern in ["f({a: $X, **$$$_})", "f({a: $X, $$$_: $$$_})"] {
+            for source in ["f({a: 1})", "f({a: 1, b: 2})", "f({a: 1, **b, c: 2})"] {
+                assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+            }
+        }
+    }
+
+    #[test]
+    fn constants_in_cases_are_compared() {
+        let code = |constant: &str| format!("match x:\n    case {constant}:\n        pass");
+        for (one, other) in [("None", "True"), ("True", "False"), ("False", "None")] {
+            assert_eq!(matches(&code(one), &code(one)).len(), 1);
+            assert!(matches(&code(one), &code(other)).is_empty(), "{one}");
+        }
+    }
+
+    #[test]
+    fn a_conversion_in_an_f_string_is_compared_when_the_pattern_has_one() {
+        for source in ["f'{x}'", "f'{x!s}'", "f'{x=!s}'", "f'{x=:}'"] {
+            assert!(matches("f'{$X!r}'", source).is_empty(), "{source}");
+        }
+        assert!(matches("f'{$X!r:>9}'", "f'{x=:>9}'").is_empty());
+        assert!(matches("f'{$X=}'", "f'{x}'").is_empty());
+        for (pattern, source) in [
+            ("f'{$X=}'", "f'{x = }'"),
+            ("f'{$X=}'", "f'{x=!r}'"),
+            ("f'{$X=}'", "f'{x=!s}'"),
+            ("f'{$X=}'", "f'{x=:}'"),
+            ("f'{$X:}'", "f'{x}'"),
+            ("f'{$X!r}'", "f'{x=}'"),
+            ("f'{$X!r}'", "f'{x=!r}'"),
+            ("f'{$X!r:>9}'", "f'{x=!r:>9}'"),
+        ] {
+            assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+        }
+        for source in ["f'{x}'", "f'{x!r}'", "f'{x=}'"] {
+            assert_eq!(matches("f'{$X}'", source).len(), 1, "{source}");
+        }
+        assert_eq!(matches("f'{$X!r}'", "f'{x!r}'").len(), 1);
+    }
+
+    #[test]
+    fn a_type_parameter_can_leave_its_bound_open() {
+        let pattern = "def $F[$T: $$$_]($$$_): $$$_";
+        for given in ["T", "T: int", "T = int", "T: int = str"] {
+            let source = format!("def f[{given}](): pass");
+            assert_eq!(matches(pattern, &source).len(), 1, "{source}");
+        }
     }
 
     #[test]
@@ -835,6 +1016,7 @@ mod tests {
             "f('$X')",
             "f(b'$X')",
             "f'a{b}$X'",
+            "f'a{b}' '$X'",
             "my$X()",
         ] {
             assert!(Pattern::parse(text).is_err(), "{text:?} was accepted");

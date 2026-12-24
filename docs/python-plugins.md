@@ -35,6 +35,8 @@ other, and the first line of its docstring is its summary.
   [the package](../python/guardlint/__init__.py) for what it is given.
 - **`@file_rule`** calls the function with each whole file. Yield a line number, or a node of
   `file.tree`, with a message. Every file is parsed again in Python, so this is slower.
+  Lines are counted as Python counts them. `file.source.split("\n")` agrees with that for most
+  files, but `splitlines()` also splits at form feeds and a few other characters.
 
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
 import anything the project can. `print` is safe and goes to the error output. A rule that
