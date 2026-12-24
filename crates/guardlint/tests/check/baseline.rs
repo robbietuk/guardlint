@@ -362,3 +362,47 @@ fn a_record_with_nothing_left_in_a_file_says_so() {
         assert!(outcome.err.contains("is gone"), "{config}: {}", outcome.err);
     }
 }
+
+#[test]
+fn a_bad_exception_is_not_recorded() {
+    let source = "getattr(1, 'a')  # guardlint: ignore[local/dynamic]\n";
+    let (folder, _) = recorded(BAN, source);
+    let record = fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+    assert!(!record.contains("guardlint/"), "{record}");
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.out.contains("guardlint/bad-ignore"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_parsed_keeps_its_record() {
+    let (folder, write) = recorded(BAN, "getattr(1, 'a')\n");
+    let record = || fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+    let before = record();
+    write("getattr(1, 'a')\ndef (\n");
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.out.contains("guardlint/syntax-error"),
+        "{}",
+        outcome.out
+    );
+    // Nobody knows whether the violation is gone.
+    assert!(
+        !outcome.err.contains("guardlint baseline"),
+        "{}",
+        outcome.err
+    );
+    let outcome = run(folder.path(), &["baseline", "--allow-more"]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("a.py could not be checked"),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(record(), before);
+}

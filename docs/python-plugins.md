@@ -37,7 +37,7 @@ other, and the first line of its docstring is its summary.
 - **`@file_rule`** calls the function with each whole file. Yield a line number, or a node of
   `file.tree`, with a message. This is slower, because every file is parsed again in Python.
   That happens once for all these rules: on Django, with 909 files, one rule that looks at every
-  node took 1.4 s and ten took 4.5 s. The rules share `file.tree`, so do not change it.
+  node took 1.3 s and ten took 5 s. The rules share `file.tree`, so do not change it.
   `file.lines` has the lines as Python counts them. `file.source.splitlines()` also splits at
   form feeds and a few other characters.
 - **`run(*args, **options)`** gives a rule two arguments without a `keyword`, whose `text` is

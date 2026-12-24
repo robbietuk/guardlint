@@ -96,8 +96,7 @@ class File:
         return tuple(io.StringIO(self.source, newline=None))
 
 
-# Written this way because this line runs, and the project may use Python 3.9.
-Where = Union[int, ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias]  # noqa: UP007
+Where = Union[int, ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias]  # noqa: UP007  # `|` needs 3.10
 """A line number, or a node of :attr:`File.tree` that has a position."""
 
 UseCheck = Callable[[Use], "Iterable[str] | str | None"]

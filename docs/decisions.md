@@ -380,10 +380,22 @@ the helpers are shared. Unit tests stay in the file they test until they get in 
 reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
 **To change:** easy.
 
+## 39. Each wheel is built and run on the kind of machine it is for
+
+**Why:** `pip install` fails where there is no wheel, because there is no source package (decision
+17). There are now wheels for Linux and Alpine on x86-64 and ARM, macOS on Intel and ARM, and
+Windows on x86-64. GitHub has a machine of each kind for public repositories, so every wheel is
+built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
+The trial release does not install those from TestPyPI.
+**On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
+took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s.
+**What has no wheel:** Windows on ARM, and Linux older than glibc 2.17 or musl 1.2.
+**To change:** easy. Each system is a line in `package.yml`.
+
 ## 40. Rules in Python share each file, and get the project in parts
 
 **Why:** each rule used to get its own copy of every file and parse it again, so ten rules took
-10.6 s on Django. Now a file is parsed once for all of them. That takes 4.5 s, mostly for the
+10.6 s on Django. Now a file is parsed once for all of them. That takes 5 s, mostly for the
 rules' own work. The syntax trees of a large project would not all fit in memory, so the rules
 check 8 MB of source at a time.
 **What it costs:** the rule that uses `file.tree` first pays for the parsing within its time limit,

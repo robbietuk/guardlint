@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 OUTPUT = Path("THIRD-PARTY-LICENSES.txt")
-# For crates that are published without their repository's licence: a copy of it, named by commit.
+# Licences that neither the crates nor Rust come with. Those of crates are named by commit.
 COPIES = Path(".github/licenses")
 # What wheels are built for, or may be soon. Other systems pull in crates that are never shipped.
 TARGETS = [
@@ -40,6 +40,14 @@ NOT_SHIPPED = {
     "wit-component",
     "wit-parser",
 }
+# C libraries that Rust adds to programs for musl. Its own notices leave them out.
+MUSL_LIBRARIES = {
+    "musl 1.2.5 (used on Alpine)": "musl-1.2.5.txt",
+    "LLVM's libunwind (used on Alpine)": "llvm-libunwind.txt",
+}
+# The Rust that adds those versions. For another one, look for `MUSL=` in its
+# src/ci/docker/scripts/musl.sh, and update the texts above if it differs.
+MUSL_LIBRARIES_OF_RUST = "1.100"
 RULE = "=" * 80
 
 HEADER = """\
@@ -113,6 +121,16 @@ def standard_library() -> list[tuple[str, list[str]]]:
     return found
 
 
+def musl_libraries() -> list[tuple[str, list[str]]]:
+    version = output("rustc", "--version").split()[1]
+    if version.rpartition(".")[0] != MUSL_LIBRARIES_OF_RUST:
+        sys.exit(f"Rust is now {version}. See MUSL_LIBRARIES_OF_RUST in this script.")
+    return [
+        (name, [(COPIES / file).read_text(encoding="utf-8")])
+        for name, file in MUSL_LIBRARIES.items()
+    ]
+
+
 def notices() -> str:
     entries = [
         (f"{crate['name']} {crate['version']} ({crate['license']})", crate_texts(crate))
@@ -121,7 +139,7 @@ def notices() -> str:
     # Many crates share a text word for word, so each text is given once, after all its users.
     users: dict[str, list[str]] = {}
     texts: dict[str, str] = {}
-    for name, crate_licenses in entries + standard_library():
+    for name, crate_licenses in entries + standard_library() + musl_libraries():
         for text in crate_licenses:
             key = " ".join(text.split())
             texts.setdefault(key, text)

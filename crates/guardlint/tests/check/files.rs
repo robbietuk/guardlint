@@ -265,3 +265,19 @@ fn naming_each_file_finds_the_same_as_checking_the_project() {
     assert_eq!(only_outside.code, 0, "{}", only_outside.out);
     assert_eq!(run(folder.path(), &["check", "tests"]).code, 1);
 }
+
+#[test]
+fn stubs_and_windows_scripts_are_checked() {
+    let code = "getattr(1, 'a')\n";
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.pyi", code),
+        ("b.pyw", code),
+        ("c.txt", code),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    for file in ["a.pyi:1:1:", "b.pyw:1:1:"] {
+        assert!(outcome.out.contains(file), "{}", outcome.out);
+    }
+    assert!(outcome.out.ends_with("2 problems in 2 files\n"));
+}
