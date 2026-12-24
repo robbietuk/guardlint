@@ -130,9 +130,11 @@ impl SilentFallback {
         );
         // An allowed error is no longer a bad example.
         info.bad.retain(|snippet| {
-            !allow
-                .iter()
-                .any(|name| snippet.contains(&format!("except {name}")))
+            !allow.iter().any(|name| {
+                [":", " as "]
+                    .iter()
+                    .any(|after| snippet.contains(&format!("except {name}{after}")))
+            })
         });
         Ok(Self { info, allow })
     }
@@ -271,4 +273,23 @@ fn header(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> TextRange
         handler.start() + size(text.find(':').unwrap_or(text.len()))
     });
     TextRange::new(handler.start(), end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_allowed_error_removes_a_bad_example() {
+        let bad = |allow: &str| {
+            SilentFallback::new(vec![allow.to_string()])
+                .expect("the name is valid")
+                .info
+                .bad
+        };
+        let all = bad("Unused");
+        assert_eq!(bad("Key"), all);
+        assert_eq!(bad("KeyError").len(), all.len() - 2);
+        assert_eq!(bad("Exception").len(), all.len() - 3);
+    }
 }

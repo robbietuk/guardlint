@@ -133,7 +133,8 @@ impl Phrases {
             self.allowed.push(allowed);
         }
         let mut bad = std::mem::take(&mut self.info.bad);
-        bad.retain(|snippet| !self.find(snippet).is_empty());
+        // One that the rule misses anyway stays, so that `guardlint test` fails.
+        bad.retain(|snippet| !self.regex.is_match(snippet) || !self.find(snippet).is_empty());
         self.info.bad = bad;
         Ok(())
     }
@@ -239,4 +240,23 @@ impl<'a> Visitor<'a> for Docstrings {
 
     // Statements hold every docstring, so there is nothing to find inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_allowed_phrase_removes_a_bad_example() {
+        let bad = |allow: &str| {
+            let info = describe("no-hack", "", "", &["# a hack", "# not matched"], &[]);
+            let mut rule = Phrases::new(r"hack", "", info);
+            rule.allow(&[allow.to_string()])
+                .expect("the phrase is reported");
+            rule.info.bad
+        };
+        // A rule that misses its own example must keep it, so that `guardlint test` fails.
+        assert_eq!(bad("nice hack"), ["# a hack", "# not matched"]);
+        assert_eq!(bad("a hack"), ["# not matched"]);
+    }
 }
