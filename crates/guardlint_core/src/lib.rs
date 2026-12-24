@@ -20,9 +20,10 @@ mod place;
 mod replaced;
 mod rule;
 mod semantic;
+mod source;
 
 pub use baseline::{Baseline, Compared};
-pub use config::{Config, Environment, PluginConfig, RuleOptions};
+pub use config::{Config, Discovered, Environment, PluginConfig, RuleOptions};
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};
 pub use examples::{ExampleFailure, ExampleReport};
@@ -30,6 +31,8 @@ pub use files::PathMatcher;
 pub use finding::{Finding, Span};
 pub use pattern::{Match, Pattern};
 pub use rule::{Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
+
+pub use source::STACK_SIZE;
 
 pub use ruff_python_ast as ast;
 pub use ruff_python_ast::token::TokenKind;

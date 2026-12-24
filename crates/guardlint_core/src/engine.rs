@@ -26,10 +26,8 @@ use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{
     Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
 };
+use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
-
-/// ty recurses deeply on some code, so worker threads get more than the default stack.
-const STACK_SIZE: usize = 16 * 1024 * 1024;
 
 /// Types in quotes are shorter than this many bytes, give or take a very rare one.
 const LONG_STRING: usize = 2000;
@@ -72,6 +70,8 @@ pub struct Report {
     pub paths: Vec<String>,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
+    /// Things the user should know that are not findings.
+    pub notes: Vec<String>,
     findings: Vec<Vec<Finding>>,
 }
 
@@ -96,13 +96,23 @@ impl Report {
 
     /// The files that could be checked.
     pub fn readable(&self) -> impl Iterator<Item = &str> {
+        self.paths_where(true)
+    }
+
+    /// The files that could not be checked.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> {
+        self.paths_where(false)
+    }
+
+    fn paths_where(&self, readable: bool) -> impl Iterator<Item = &str> {
         self.paths
             .iter()
             .zip(&self.findings)
-            .filter(|(_, findings)| {
-                !findings
-                    .iter()
-                    .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
+            .filter(move |(_, findings)| {
+                readable
+                    != findings
+                        .iter()
+                        .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
             })
             .map(|(path, _)| path.as_str())
     }
@@ -260,8 +270,12 @@ impl Engine {
         } else {
             self.config.include.clone()
         };
-        let paths = if paths.is_empty() { &default } else { paths };
         let root = &self.config.root;
+        let whole = paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| files::absolute(root, path) == *root);
+        let paths = if paths.is_empty() { &default } else { paths };
         let jobs: Vec<Job> = files::find(root, paths, &exclude)?
             .into_iter()
             .map(|path| Job { path, only: None })
@@ -278,7 +292,45 @@ impl Engine {
                  configuration, and at .gitignore."
             );
         }
-        self.run(&jobs)
+        let mut report = self.run(&jobs)?;
+        // Only a run on the whole project can tell that a pattern matches nothing in it.
+        if whole {
+            report.notes = self.unused_patterns(&exclude);
+        }
+        Ok(report)
+    }
+
+    /// Says which patterns match nothing in the project, now that its files were looked at.
+    fn unused_patterns(&self, exclude: &PathMatcher) -> Vec<String> {
+        let root = &self.config.root;
+        let mut lists = vec![("`exclude`".to_string(), exclude)];
+        for rule in &self.checker.rules {
+            lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
+        }
+        if lists
+            .iter()
+            .any(|(_, list)| list.unused(root).next().is_some())
+        {
+            // A pattern can be about something that was not looked at, for several reasons.
+            for path in files::with_skipped(root) {
+                for (_, list) in &lists {
+                    list.matches(&path);
+                    // What is in it was not listed, and `folder/**` is about that.
+                    list.matches(&format!("{path}/_"));
+                }
+            }
+        }
+        lists
+            .iter()
+            .flat_map(|(name, list)| {
+                list.unused(root).map(move |pattern| {
+                    format!(
+                        "{name} has `{pattern}`, which matches nothing in the project. Check the \
+                         spelling."
+                    )
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -314,6 +366,7 @@ impl Engine {
         Ok(Report {
             paths,
             exceptions,
+            notes: Vec::new(),
             findings,
         })
     }

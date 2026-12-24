@@ -10,10 +10,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+encoding_rs.workspace = true
 globset.workspace = true
 ignore.workspace = true
 regex.workspace = true
 ruff_db.workspace = true
+ruff_notebook.workspace = true
 ruff_python_ast.workspace = true
 ruff_python_parser.workspace = true
 ruff_source_file.workspace = true

@@ -12,5 +12,6 @@ The first version, which will be 0.1.0.
 - `allow` for errors that may have a fallback and for wording in comments, and `count = "code"` for
   the length of files.
 - Bans also cover types in quotes, such as `x: "Any"`.
+- Files are read in the encoding they declare.
 - Bans, patterns and text rules in configuration, and rules written in Python.
 - A time limit for rules written in Python, `time-limit`, of 60 seconds unless it is set.

@@ -304,4 +304,29 @@ argument of `cast`, `NewType`, `TypeVar` or `assert_type`, or in the brackets of
 from `typing`, but not of an enum. Those go by scope and imports alone, and
 are reported at the whole string.
 Only strings that hold a word that could lead to a banned name are looked at, which keeps this fast.
+
+## 31. One run uses one settings file, and says which when that is not obvious
+
+**Why:** `guardlint check project` from outside the project used to ignore its settings. Paths
+outside the current folder's project now bring their own. Inside it, the project's settings still
+hold everywhere, even for a folder with its own: otherwise pre-commit would judge a file by which
+other files changed with it. For the same reason, paths that need different settings are an
+error. guardlint names the settings that a named path has and that are not used.
+**To change:** easy.
+
+## 32. An exception above a statement covers the statement, but not a body
+
+**Why:** formatters split long statements, and the exception should not stop working. Covering the
+body of a function or class would hide findings that nobody looked at.
+**To change:** easy.
+
+## 33. Code that is nested too deeply is not parsed
+
+**Why:** the parser, ty and the rules all need more stack for each level, and Rust can't recover when
+it runs out, so one such file stopped the whole run. Operators and brackets inside each other are
+now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 can't compile such
+code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
+not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
+a run.
+**What this still misses:** nesting inside a string annotation is not counted.
 **To change:** easy.
