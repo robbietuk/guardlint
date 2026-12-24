@@ -29,10 +29,6 @@ static OTHER: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the pattern is valid")
 });
 
-/// With its `#`, since that is what makes it an exception.
-static EXCEPTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"#\s*guardlint:\s*ignore\b").expect("the pattern is valid"));
-
 /// Letters that show as nothing.
 const BLANK_LETTERS: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
 
@@ -42,15 +38,6 @@ pub fn switched_off(comment: &str) -> Option<&str> {
         .captures(comment)
         .and_then(|found| found.name("what"))
         .map(|what| what.as_str())
-}
-
-/// The comment up to an exception for guardlint. The exception's own reason is checked and
-/// listed with it, so it is not a comment about the code.
-pub fn before_exception(comment: &str) -> &str {
-    let end = EXCEPTION
-        .find(comment)
-        .map_or(comment.len(), |found| found.start());
-    &comment[..end]
 }
 
 /// Whether a comment says anything to a person, besides its instructions to tools. Four letters

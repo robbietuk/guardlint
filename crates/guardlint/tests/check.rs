@@ -995,10 +995,19 @@ def g():
 #[test]
 fn only_a_real_exception_hides_the_wording_after_it() {
     let config = "select = [\"comments/no-unfinished\"]";
-    let source = "x = 1  # see guardlint: ignore[comments/no-unfinished] TODO: handle errors\n";
+    let source = r"x = 1  # see guardlint: ignore[comments/no-unfinished] TODO: handle errors
+# The next rule exists and is off, so nothing would say that its exception is useless.
+x = 1  # guardlint: ignore[typing/no-any] TODO: handle errors
+x = 1  # guardlint: ignore TODO: handle errors
+";
     assert_eq!(
         findings(&[("guardlint.toml", config), ("a.py", source)]),
-        ["1 comments/no-unfinished"]
+        [
+            "1 comments/no-unfinished",
+            "3 comments/no-unfinished",
+            "4 guardlint/bad-ignore",
+            "4 comments/no-unfinished",
+        ]
     );
 }
 
@@ -1288,8 +1297,9 @@ getattr(1, "a")  # legacy  # guardlint: ignore[attributes/no-dynamic-access] set
 def f():
     """Say guardlint: ignore[a/b] in a comment. TODO: explain."""
 "#;
+    let config = "select = [\"comments\", \"attributes\"]";
     assert_eq!(
-        built_in("comments", source),
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
         ["2 comments/no-compat", "4 comments/no-unfinished"]
     );
 }

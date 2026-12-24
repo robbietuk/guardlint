@@ -5,6 +5,7 @@ use ruff_source_file::LineIndex;
 use crate::ast::token::Tokens;
 use crate::ast::{Expr, ModModule};
 use crate::finding::Span;
+use crate::ignores;
 use crate::pattern::Tree;
 use crate::semantic::FileTypes;
 use crate::{Ranged, TextRange};
@@ -17,6 +18,8 @@ pub struct FileContext<'a> {
     tokens: &'a Tokens,
     lines: LineIndex,
     types: FileTypes<'a>,
+    /// The rules that check this file.
+    active: Vec<&'a str>,
     tree: OnceCell<Tree>,
 }
 
@@ -28,6 +31,7 @@ impl<'a> FileContext<'a> {
         tokens: &'a Tokens,
         lines: LineIndex,
         types: FileTypes<'a>,
+        active: Vec<&'a str>,
     ) -> Self {
         Self {
             path,
@@ -36,6 +40,7 @@ impl<'a> FileContext<'a> {
             tokens,
             lines,
             types,
+            active,
             tree: OnceCell::new(),
         }
     }
@@ -59,6 +64,13 @@ impl<'a> FileContext<'a> {
 
     pub fn text(&self, ranged: impl Ranged) -> &'a str {
         &self.source[ranged.range()]
+    }
+
+    /// A comment without its exception for guardlint. The reason in it is listed for review, so it
+    /// is not a comment about the code. An exception for rules that do not check this file is
+    /// left in, since nothing would tell that it is useless.
+    pub fn without_exception<'t>(&self, comment: &'t str) -> &'t str {
+        ignores::without_exception(comment, &self.active)
     }
 
     /// The type of an expression as ty would print it, or `None` when it is not known.

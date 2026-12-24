@@ -378,6 +378,10 @@ impl Checker {
         let open = resolver.open(&job.path)?;
         let source = open.source.as_str();
         let parsed = &open.module;
+        let active_ids = result
+            .active
+            .iter()
+            .map(|&rule| self.rules[rule].id.as_str());
         let file = FileContext::new(
             &result.path,
             source,
@@ -385,6 +389,7 @@ impl Checker {
             open.tokens(),
             open.lines.clone(),
             &open,
+            active_ids.collect(),
         );
         if let Some(error) = parsed.errors().first() {
             let line = file.span(error.range()).line;
