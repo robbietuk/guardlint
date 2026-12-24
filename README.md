@@ -87,15 +87,15 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
 
 **Find what you ban**
 
-- [Ban a function, class, method or module](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#bans-a-function-class-method-or-module),
-  also under another name, through a re-export or on a subclass.
+- [Ban a function, class or method](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#bans-a-function-class-method-or-module),
+  also under another name, through a re-export or on a subclass. Or ban a module wherever it is imported.
 - [Match a shape of code](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#patterns-a-shape-of-code), such as `subprocess.run`
-  with `shell=True`.
+  with `shell=True`. This compares spelling, so an alias is missed.
 - [Match text](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#text-a-regular-expression) in comments, strings or whole files
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints).
+- Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
 
 **Deal with what it finds**
 
@@ -103,8 +103,9 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
 - Keep an [exception](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#exceptions) on the line with its reason, and list them all for
   review. One without a reason, or that no longer matches anything, fails the check.
 - [Record old violations](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#starting-on-code-that-already-has-violations), so that only
-  new ones fail.
-- Switch a lint off for some folders, or allow what is normal in your project.
+  new ones and changed ones fail.
+- [Switch a lint off for some folders](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#settings-for-one-rule), or
+  [allow what is normal in your project](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#allowing-what-is-normal-in-your-project).
 
 **Fit into your project**
 
@@ -118,7 +119,7 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
   ([#106](https://github.com/robbietuk/guardlint/issues/106)). `unknown = "ignore"` leaves out the uncertain ones.
 - Keep exceptions ([#96](https://github.com/robbietuk/guardlint/issues/96)) and recorded violations
   ([#110](https://github.com/robbietuk/guardlint/issues/110)) working whenever a formatter changes the layout.
-  An exception on the line above the code does survive.
+  An exception on the line above a statement usually survives.
 
 It does not fix code for you, or check languages other than Python.
 
