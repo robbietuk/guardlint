@@ -29,8 +29,9 @@ static OTHER: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the pattern is valid")
 });
 
+/// With its `#`, since that is what makes it an exception.
 static EXCEPTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"guardlint:\s*ignore\b").expect("the pattern is valid"));
+    LazyLock::new(|| Regex::new(r"#\s*guardlint:\s*ignore\b").expect("the pattern is valid"));
 
 /// Letters that show as nothing.
 const BLANK_LETTERS: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];

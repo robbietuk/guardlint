@@ -993,6 +993,16 @@ def g():
 }
 
 #[test]
+fn only_a_real_exception_hides_the_wording_after_it() {
+    let config = "select = [\"comments/no-unfinished\"]";
+    let source = "x = 1  # see guardlint: ignore[comments/no-unfinished] TODO: handle errors\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["1 comments/no-unfinished"]
+    );
+}
+
+#[test]
 fn checking_nothing_is_an_error_unless_the_paths_were_given() {
     let folder = project(&[("guardlint.toml", "exclude = [\"*\"]"), ("a.py", "x = 1\n")]);
     let outcome = run(folder.path(), &["check"]);

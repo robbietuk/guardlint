@@ -158,7 +158,7 @@ value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access]
 
 A comment on its own line covers the next line of code. An exception with no rule or no
 reason is an error, and so is one that no longer matches anything. A reason has at least
-four letters. `guardlint exceptions`
+four letters, also after another tool's comment such as `# noqa: E501`. `guardlint exceptions`
 lists them all with their reasons, for review.
 
 Some findings have no code on their line:
