@@ -861,13 +861,17 @@ def noisy(file):
 "#;
 
 fn run_plugin(code: &str) -> Outcome {
+    run_plugin_on("x = 1\n", code)
+}
+
+fn run_plugin_on(source: &str, code: &str) -> Outcome {
     let folder = project(&[
         (
             "guardlint.toml",
             "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
         ),
         ("rules.py", &PLUGIN.replace("CODE", code)),
-        ("a.py", "x = 1\n"),
+        ("a.py", source),
     ]);
     let outcome = run(folder.path(), &["check", "a.py"]);
     assert!(!folder.path().join("__pycache__").exists());
@@ -888,6 +892,26 @@ fn a_python_rule_cannot_hang_the_run_or_leave_the_file() {
     for line in ["0", "-1", "3"] {
         let outcome = run_plugin(&format!("yield {line}, 'bad'"));
         assert_eq!(outcome.code, 2, "{line}");
+        assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+}
+
+#[test]
+fn a_python_rule_counts_lines_as_python_does() {
+    let find_lambda = "\n    import ast\n    for node in ast.walk(file.tree):\n        \
+                       if isinstance(node, ast.Lambda): yield node, 'bad'";
+    // Python does not end a line at a form feed, or at the other characters that `splitlines` does.
+    for before in ["x = 1\n\u{c}y = 2\n", "x = '\u{2028}'\r\ny = 2\r\n"] {
+        let source = format!("{before}value = lambda: 1\n");
+        let outcome = run_plugin_on(&source, find_lambda);
+        assert!(
+            outcome.out.starts_with("a.py:3:9: python/noisy: bad"),
+            "{source:?}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+        assert_eq!(run_plugin_on(&source, "yield 3, 'bad'").code, 1);
+        let outcome = run_plugin_on(&source, "yield 4, 'bad'");
         assert!(outcome.err.contains("has no line"), "{}", outcome.err);
     }
 }

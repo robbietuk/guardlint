@@ -184,3 +184,12 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 25. A pattern compares stars, `**` in a dictionary and f-string conversions
+
+**Why:** `lambda *a: 1` also matched `lambda **a: 1`, and `{a: b, **c}` matched `{**a, b: c}`,
+because the comparison dropped the difference. What a pattern does not mention can still be
+anything: `f"{$X}"` accepts `f"{x!r}"`, a plain `$A` accepts `*args`, and `**$$$X` in a dictionary
+takes any entries. Making those strict would have caused misses, as in decision 22.
+**What this still ignores:** the bare `*` and `/` between parameters.
+**To change:** easy now, hard once projects have written patterns.

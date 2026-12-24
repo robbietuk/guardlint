@@ -7,6 +7,7 @@ Requests and answers are one JSON object per line. The program starts this with
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -123,7 +124,8 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
 
 
 def span_of(file: File, where: Where) -> Span:
-    lines = file.source.splitlines()
+    # `str.splitlines` also splits at form feeds and a few others, which `ast` does not.
+    lines = list(io.StringIO(file.source, newline=None))
     if isinstance(where, int):
         if not 1 <= where <= max(1, len(lines)):
             raise ValueError(f"{file.path} has no line {where}")
