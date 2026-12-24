@@ -2,14 +2,19 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
+use ruff_python_parser::parse_parenthesized_expression_range;
 use serde::Serialize;
 
-use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use crate::ast::{Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtImport, StmtImportFrom};
+use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
+use crate::ast::{
+    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt, StmtImport,
+    StmtImportFrom, TypeParam,
+};
 use crate::config::{Config, Environment, PluginConfig};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
@@ -19,12 +24,15 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{
-    Bindings, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
+    Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
 };
 use crate::{Ranged, TextRange, TextSize};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
 const STACK_SIZE: usize = 16 * 1024 * 1024;
+
+/// Types in quotes are shorter than this many bytes, give or take a very rare one.
+const LONG_STRING: usize = 2000;
 
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
 const INTERNAL_ERROR: &str = "guardlint/internal-error";
@@ -431,12 +439,15 @@ impl Checker {
             expr_rules: &expr_rules,
             active: &active,
             reporters: &mut reporters,
-            aliases: HashMap::new(),
+            aliases: Rc::default(),
             stars: Vec::new(),
             starred: HashSet::new(),
-            imports: HashMap::new(),
+            imports: Rc::default(),
             reads_from_star: RefCell::default(),
             call: None,
+            in_type: false,
+            in_string: false,
+            unread: None,
         };
         walk.read_imports();
         walk.visit_body(&file.module().body);
@@ -631,6 +642,7 @@ impl FileResult {
 }
 
 /// What imports bring into the file under one name.
+#[derive(Clone)]
 struct Import {
     /// The full name of what it holds: `xml` after `import xml.etree`.
     stands_for: String,
@@ -657,19 +669,32 @@ struct Walk<'a, 'db> {
     active: &'a [bool],
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
-    aliases: HashMap<&'a str, Vec<usize>>,
+    aliases: Rc<HashMap<&'a str, Vec<usize>>>,
     stars: Vec<&'a StmtImportFrom>,
     /// Names that the star imports were asked for already.
     starred: HashSet<&'a str>,
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
-    imports: HashMap<&'a str, Vec<Import>>,
+    imports: Rc<HashMap<&'a str, Vec<Import>>>,
     reads_from_star: RefCell<ReadsFromStar<'a>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
+    /// Whether a string here is a type in quotes, going by the syntax alone.
+    in_type: bool,
+    /// Whether this is the code inside such a string.
+    in_string: bool,
+    /// Set inside a string that ty did not read, although it is a type.
+    unread: Option<Unread<'a>>,
 }
 
-impl<'a> Walk<'a, '_> {
+#[derive(Clone, Copy)]
+struct Unread<'a> {
+    string: &'a ExprStringLiteral,
+    /// The targets reported so far. All are reported at the string, so once each is enough.
+    sent: &'a RefCell<BTreeSet<usize>>,
+}
+
+impl<'a, 'db> Walk<'a, 'db> {
     /// Reads every import first, since a function may use one that comes later in the file.
     fn read_imports(&mut self) {
         let names = &self.checker.names;
@@ -731,11 +756,14 @@ impl<'a> Walk<'a, '_> {
                     .resolver
                     .import_is(self.open, import, symbol, &names.all_symbols);
                 if !found.is_empty() {
-                    self.aliases.entry(bound).or_default().extend(found);
+                    Rc::make_mut(&mut self.aliases)
+                        .entry(bound)
+                        .or_default()
+                        .extend(found);
                 }
             }
         }
-        for import in self.imports.values_mut().flatten() {
+        for import in Rc::make_mut(&mut self.imports).values_mut().flatten() {
             import.ranges.sort_unstable_by_key(Ranged::start);
         }
     }
@@ -750,7 +778,22 @@ impl<'a> Walk<'a, '_> {
         for import in &self.stars {
             let found = self.resolver.import_is(self.open, import, name, targets);
             if !found.is_empty() {
-                self.aliases.entry(name).or_default().extend(found);
+                Rc::make_mut(&mut self.aliases)
+                    .entry(name)
+                    .or_default()
+                    .extend(found);
+            }
+        }
+    }
+
+    /// Asks for every word of a string that may be a type in quotes.
+    fn see_starred_in(&mut self, text: &'a str) {
+        let is_code = |text: &str| {
+            parse_parenthesized_expression_range(text, TextRange::up_to(TextSize::of(text))).is_ok()
+        };
+        if !self.stars.is_empty() && text.len() <= LONG_STRING && is_code(text) {
+            for word in words(text) {
+                self.see_starred(word);
             }
         }
     }
@@ -759,7 +802,7 @@ impl<'a> Walk<'a, '_> {
     /// import statement. A name that is not written out can't be known.
     fn see_import_call(&mut self, call: &'a ExprCall) {
         let names = &self.checker.names;
-        if names.modules.is_empty() && names.by_import.is_empty() {
+        if self.in_string || (names.modules.is_empty() && names.by_import.is_empty()) {
             return;
         }
         let Some(Expr::StringLiteral(module)) = call.arguments.find_argument_value("name", 0)
@@ -782,7 +825,7 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn see_import(&mut self, bound: &'a str, range: TextRange, stands_for: &str, asks_for: &str) {
-        let all = self.imports.entry(bound).or_default();
+        let all = Rc::make_mut(&mut self.imports).entry(bound).or_default();
         if let Some(same) = all
             .iter_mut()
             .find(|import| import.stands_for == stands_for && import.asks_for == asks_for)
@@ -836,6 +879,10 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
+        if let Some(unread) = self.unread {
+            self.look_up_unread(expr, unread);
+            return;
+        }
         let names = &self.checker.names;
         match expr {
             Expr::Name(name) if name.ctx.is_load() => {
@@ -895,6 +942,260 @@ impl<'a> Walk<'a, '_> {
                 self.send(id, expr.range(), Resolution::ImportName, call);
             }
         }
+    }
+
+    fn run_rules(&mut self, expr: &Expr) {
+        for &rule in self.expr_rules {
+            self.checker.rules[rule]
+                .rule
+                .on_expr(self.file, expr, &mut self.reporters[rule]);
+        }
+    }
+
+    fn is_type_alias(&self, annotation: &Expr) -> bool {
+        self.names_by_text(annotation).iter().any(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(module, last)| is_typing(module) && last == "TypeAlias")
+        })
+    }
+
+    /// Looks inside a string if it may be a type that names a target.
+    #[inline(never)]
+    fn look_in_string(&mut self, string: &'a ExprStringLiteral) {
+        let text = string.value.to_str();
+        self.see_starred_in(text);
+        // Asking ty is slow, so first rule out what needs no types: most strings are text.
+        if !self.may_name_target(text) {
+            return;
+        }
+        // A quoted `*args: "*tuple[int, ...]"` is not an expression on its own.
+        let text = text.trim();
+        let text = text.strip_prefix('*').unwrap_or(text);
+        let parse =
+            || parse_parenthesized_expression_range(text, TextRange::up_to(TextSize::of(text)));
+        // The parser runs out of stack on data like `((((`, so ty has to say that it is code first.
+        if text.len() <= LONG_STRING && parse().is_err() {
+            return;
+        }
+        if self.unread.is_none()
+            && let Some((inside, open)) = self.open.enter_type(string)
+        {
+            let file = FileContext::new(
+                self.file.path(),
+                self.file.source(),
+                self.file.module(),
+                self.file.tokens(),
+                open.lines.clone(),
+                &open,
+                self.file.active(),
+            );
+            self.inside(&open, &file, None).visit_expr(inside.expr());
+        } else if self.in_type
+            && let Ok(parsed) = parse()
+        {
+            // ty skips code that never runs, and strings such as `r"Any"` and `"A" "ny"`.
+            let sent = RefCell::default();
+            let unread = self.unread.unwrap_or(Unread {
+                string,
+                sent: &sent,
+            });
+            let mut walk = self.inside(self.open, self.file, Some(unread));
+            walk.visit_expr(parsed.expr());
+        }
+    }
+
+    /// [`Self::look_up`] without types: by scope for a name, and by imports for `typing.Any`.
+    fn look_up_unread(&mut self, expr: &Expr, unread: Unread) {
+        let names = &self.checker.names;
+        let imported = self.names_by_text(expr);
+        let by_import = |ids: &[usize]| -> Vec<usize> {
+            ids.iter()
+                .copied()
+                .filter(|&id| imported.contains(&names.all[id]))
+                .collect()
+        };
+        let missing: Vec<usize> = names.by_import.values().copied().collect();
+        let found = match expr {
+            Expr::Name(name) => {
+                self.resolver
+                    .name_in_string_is(self.open, name, unread.string, &names.all_symbols)
+            }
+            Expr::Attribute(_) => by_import(&names.all_symbols),
+            _ => return,
+        };
+        for (ids, resolution) in [
+            (found, Resolution::Definition),
+            (by_import(&missing), Resolution::ImportName),
+        ] {
+            for id in ids {
+                if unread.sent.borrow_mut().insert(id) {
+                    self.send(id, unread.string.range(), resolution, None);
+                }
+            }
+        }
+    }
+
+    /// Visits an expression where a string would be a type.
+    fn visit_type(&mut self, expr: &'a Expr) {
+        let before = std::mem::replace(&mut self.in_type, true);
+        self.visit_expr(expr);
+        self.in_type = before;
+    }
+
+    /// Visits what is inside an expression, keeping track of where a string would be a type.
+    fn walk_inside(&mut self, expr: &'a Expr) {
+        let before = self.in_type;
+        match expr {
+            Expr::Subscript(subscript) => {
+                if let Some(brackets) = self.brackets(subscript) {
+                    self.walk_brackets(subscript, brackets);
+                    return;
+                }
+            }
+            Expr::Attribute(_)
+            | Expr::BinOp(_)
+            | Expr::List(_)
+            | Expr::Starred(_)
+            | Expr::Tuple(_) => {}
+            _ => self.in_type = false,
+        }
+        if let Expr::Call(call) = expr
+            && let Some(types) = self.types_in_call(call)
+        {
+            self.walk_typing_call(call, types);
+        } else {
+            walk_expr(self, expr);
+        }
+        self.in_type = before;
+    }
+
+    #[inline(never)]
+    fn walk_typing_call(&mut self, call: &'a ExprCall, types: &TypesInCall) {
+        self.visit_expr(&call.func);
+        for (index, argument) in call.arguments.args.iter().enumerate() {
+            self.in_type = types.positions.contains(&index);
+            self.visit_expr(argument);
+        }
+        for keyword in &call.arguments.keywords {
+            let name = keyword.arg.as_ref();
+            self.in_type = name.is_some_and(|name| types.keywords.contains(&name.as_str()));
+            self.visit_expr(&keyword.value);
+        }
+    }
+
+    /// Which arguments of a call are types, going by imports. ty misses some, such as `cast` in a
+    /// decorator.
+    fn types_in_call(&self, call: &ExprCall) -> Option<&'static TypesInCall> {
+        let first = match &*call.func {
+            Expr::Name(name) => name,
+            Expr::Attribute(attribute) => attribute.value.as_name_expr()?,
+            _ => return None,
+        };
+        // Nearly every call stops here, before anything is copied.
+        [first.id.as_str(), "*"]
+            .iter()
+            .filter_map(|bound| self.imports.get(bound))
+            .flatten()
+            .find(|import| import.stands_for.starts_with("typing"))?;
+        self.names_by_text(&call.func).iter().find_map(|name| {
+            let (module, function) = name.rsplit_once('.')?;
+            TYPES_IN_CALLS
+                .iter()
+                .find(|call| is_typing(module) && call.function == function)
+        })
+    }
+
+    /// What the brackets hold, or `None` when nothing in them could be a target in quotes.
+    #[inline(never)]
+    fn brackets(&mut self, subscript: &'a ExprSubscript) -> Option<Brackets> {
+        // What ty did not read has no place of its own in the file, and ty knows nothing about it.
+        let unread = self.unread.is_some();
+        if !unread {
+            let text = self.file.text(&*subscript.slice);
+            self.see_starred_in(text);
+            if !text.contains(['"', '\'']) || !self.may_name_target(text) {
+                return None;
+            }
+        }
+        for name in self.names_by_text(&subscript.value) {
+            match name.rsplit_once('.') {
+                Some((module, "Literal")) if is_typing(module) => return Some(Brackets::Values),
+                Some((module, "Annotated")) if is_typing(module) => {
+                    return Some(Brackets::TypeThenValues);
+                }
+                _ => {}
+            }
+        }
+        Some(if unread {
+            Brackets::Unknown
+        } else {
+            self.open.brackets(&subscript.value)
+        })
+    }
+
+    #[inline(never)]
+    fn walk_brackets(&mut self, subscript: &'a ExprSubscript, brackets: Brackets) {
+        let before = self.in_type;
+        self.visit_expr(&subscript.value);
+        let arguments = match &*subscript.slice {
+            Expr::Tuple(tuple) => {
+                self.run_rules(&subscript.slice);
+                &*tuple.elts
+            }
+            other => std::slice::from_ref(other),
+        };
+        for (index, argument) in arguments.iter().enumerate() {
+            self.in_type = match brackets {
+                Brackets::Types => true,
+                Brackets::TypeThenValues => index == 0,
+                Brackets::Values => false,
+                Brackets::Unknown => before,
+            };
+            self.visit_expr(argument);
+        }
+        self.in_type = before;
+    }
+
+    /// The same walk, for the code inside a string.
+    fn inside<'s>(
+        &'s mut self,
+        open: &'s OpenFile<'db>,
+        file: &'s FileContext<'s>,
+        unread: Option<Unread<'s>>,
+    ) -> Walk<'s, 'db> {
+        Walk {
+            checker: self.checker,
+            resolver: self.resolver,
+            open,
+            file,
+            stmt_rules: &[],
+            expr_rules: &[],
+            active: self.active,
+            reporters: self.reporters,
+            aliases: self.aliases.clone(),
+            stars: self.stars.clone(),
+            starred: HashSet::new(),
+            imports: self.imports.clone(),
+            reads_from_star: RefCell::default(),
+            call: None,
+            in_type: true,
+            in_string: true,
+            unread,
+        }
+    }
+
+    /// Whether any word in a string could lead to a target.
+    fn may_name_target(&self, text: &str) -> bool {
+        let names = &self.checker.names;
+        let has_star = self.imports.contains_key("*");
+        // Python reads some other letters as plain ones, so only plain text can be ruled out.
+        !text.is_ascii()
+            || words(text).any(|word| {
+                names.symbols.contains_key(word)
+                    || self.aliases.contains_key(word)
+                    || (!names.by_import.is_empty() && self.imports.contains_key(word))
+                    || (has_star && names.by_import.keys().any(|name| last_part(name) == word))
+            })
     }
 
     /// Looks for targets among `candidates`, whose last part is the attribute's name.
@@ -969,7 +1270,7 @@ impl<'a> Walk<'a, '_> {
     /// going by the text of the imports alone.
     fn imported_names<'s>(
         &'s self,
-        dotted: &'s Dotted<'a>,
+        dotted: &'s Dotted<'s>,
     ) -> impl Iterator<Item = (String, &'s Import)> {
         let name = dotted.name();
         let imports_of = |bound: &str| self.imports.get(bound).into_iter().flatten();
@@ -978,6 +1279,14 @@ impl<'a> Walk<'a, '_> {
         let from_stars = imports_of("*")
             .map(move |star| (format!("{}.{name}{}", star.stands_for, dotted.rest), star));
         explicit.chain(from_stars)
+    }
+
+    /// The same without asking what the name refers to, for code that ty did not read.
+    fn names_by_text(&self, expr: &Expr) -> Vec<String> {
+        Dotted::read(expr).map_or_else(Vec::new, |dotted| {
+            let names = self.imported_names(&dotted);
+            names.map(|(name, _)| name).collect()
+        })
     }
 
     fn is_imported(&self, dotted: &Dotted<'a>, wanted: &str) -> bool {
@@ -1020,6 +1329,13 @@ impl<'a> Walk<'a, '_> {
         if !at_top_level {
             return false;
         }
+        if self.in_string {
+            // It is read when something asks for the type, after the whole file has run.
+            return star
+                .ranges
+                .iter()
+                .any(|at| !self.is_replaced_after(*at, others, imports));
+        }
         let mut bindings: Vec<TextSize> = imports.iter().chain(others).map(Ranged::start).collect();
         bindings.sort_unstable();
         let name = dotted.root;
@@ -1037,6 +1353,31 @@ impl<'a> Walk<'a, '_> {
                 reads_from_star(module, &name.id, at, &bindings, &never_ends)
             });
             reads.contains(&name.start())
+        })
+    }
+
+    /// Whether a statement that always runs binds the name below `star`.
+    fn is_replaced_after(
+        &self,
+        star: TextRange,
+        others: &[TextRange],
+        imports: &[TextRange],
+    ) -> bool {
+        self.file.module().body.iter().any(|stmt| {
+            let always_runs = matches!(
+                stmt,
+                Stmt::ClassDef(_)
+                    | Stmt::FunctionDef(_)
+                    | Stmt::Assign(_)
+                    | Stmt::Import(_)
+                    | Stmt::ImportFrom(_)
+            );
+            always_runs
+                && stmt.start() > star.start()
+                && others
+                    .iter()
+                    .chain(imports)
+                    .any(|binding| stmt.range().contains_range(*binding))
         })
     }
 
@@ -1104,7 +1445,50 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                 .rule
                 .on_stmt(self.file, stmt, &mut self.reporters[rule]);
         }
-        walk_stmt(self, stmt);
+        match stmt {
+            Stmt::ClassDef(class) => {
+                for decorator in &class.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                if let Some(params) = &class.type_params {
+                    self.visit_type_params(params);
+                }
+                for base in class.bases() {
+                    self.visit_type(base);
+                }
+                for keyword in class.keywords() {
+                    self.visit_keyword(keyword);
+                }
+                self.visit_body(&class.body);
+            }
+            Stmt::TypeAlias(alias) => {
+                self.visit_type(&alias.value);
+                if let Some(params) = &alias.type_params {
+                    self.visit_type_params(params);
+                }
+                self.visit_expr(&alias.name);
+            }
+            Stmt::AnnAssign(assign) if self.is_type_alias(&assign.annotation) => {
+                if let Some(value) = &assign.value {
+                    self.visit_type(value);
+                }
+                self.visit_annotation(&assign.annotation);
+                self.visit_expr(&assign.target);
+            }
+            // Text on its own, such as a docstring, is never a type.
+            Stmt::Expr(text) if text.value.is_string_literal_expr() => self.run_rules(&text.value),
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_annotation(&mut self, expr: &'a Expr) {
+        self.visit_type(expr);
+    }
+
+    fn visit_type_param(&mut self, param: &'a TypeParam) {
+        let before = std::mem::replace(&mut self.in_type, true);
+        walk_type_param(self, param);
+        self.in_type = before;
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
@@ -1117,22 +1501,64 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             if let Expr::Call(call) = expr {
                 self.see_import_call(call);
             }
+            if let Expr::StringLiteral(string) = expr {
+                self.look_in_string(string);
+            }
         }
-        for &rule in self.expr_rules {
-            self.checker.rules[rule]
-                .rule
-                .on_expr(self.file, expr, &mut self.reporters[rule]);
-        }
+        self.run_rules(expr);
         if let Expr::Call(call) = expr {
             self.call = Some(call);
         }
-        walk_expr(self, expr);
+        self.walk_inside(expr);
     }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| letter != '_' && !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn last_part(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
 }
 
 /// Whether a selector, which is a rule, a plugin or `all`, includes the rule `id`.
 pub(crate) fn picks(selector: &str, id: &str) -> bool {
     selector == "all" || selector == id || id.split('/').next() == Some(selector)
+}
+
+/// The arguments that are types in calls to functions from `typing`.
+struct TypesInCall {
+    function: &'static str,
+    positions: std::ops::Range<usize>,
+    keywords: &'static [&'static str],
+}
+
+const TYPES_IN_CALLS: [TypesInCall; 4] = [
+    TypesInCall {
+        function: "cast",
+        positions: 0..1,
+        keywords: &["typ"],
+    },
+    TypesInCall {
+        function: "assert_type",
+        positions: 1..2,
+        keywords: &["typ"],
+    },
+    TypesInCall {
+        function: "NewType",
+        positions: 1..2,
+        keywords: &["tp"],
+    },
+    TypesInCall {
+        function: "TypeVar",
+        positions: 1..usize::MAX,
+        keywords: &["bound", "default"],
+    },
+];
+
+fn is_typing(module: &str) -> bool {
+    ["typing", "typing_extensions"].contains(&module)
 }
 
 /// Whether a ban on `banned` covers importing `module`: the module itself or one inside it.
