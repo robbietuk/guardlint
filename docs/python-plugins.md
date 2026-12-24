@@ -6,6 +6,7 @@ rule in Python when it has to look at arguments or types, or follow its own logi
 ```toml
 [python-plugins]
 paths = ["lint/rules.py"]      # files, or folders: every .py file not starting with `_`
+time-limit = 60                # seconds for each rule, and for loading each file; default: 60
 ```
 
 ```python
@@ -41,6 +42,10 @@ other, and the first line of its docstring is its summary.
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
 import anything the project can. `print` is safe and goes to the error output. A rule that
 raises, asks for input or names a line that does not exist stops the run with exit code 2, because a crashed check must not look like a clean one.
+
+So does a rule that takes longer than `time-limit` to check all the files, and the error names it.
+If guardlint itself is stopped, a rule that is still running is too: at once, or soon after its
+time limit if it is inside C code that blocks Python, such as a slow regular expression.
 
 Python rules are code from the repository, and `guardlint check` runs them. Treat checking an
 untrusted repository like running its tests.
