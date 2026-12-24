@@ -7,6 +7,7 @@ Requests and answers are one JSON object per line. The program starts this with
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -95,7 +96,8 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
                 yield Found(item=index, span=None, message=message)
     if rule.check_file is not None:
         for index, item in enumerate(request.get("files", [])):
-            file = File(path=item["path"], source=item["source"])
+            # `ast` refuses the mark that some editors put at the start of a file.
+            file = File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
             for where, message in rule.check_file(file) or ():
                 yield Found(item=index, span=span_of(file, where), message=message)
 
@@ -123,7 +125,8 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
 
 
 def span_of(file: File, where: Where) -> Span:
-    lines = file.source.splitlines()
+    # `str.splitlines` also splits at form feeds and a few others, which `ast` does not.
+    lines = list(io.StringIO(file.source, newline=None))
     if isinstance(where, int):
         if not 1 <= where <= max(1, len(lines)):
             raise ValueError(f"{file.path} has no line {where}")
