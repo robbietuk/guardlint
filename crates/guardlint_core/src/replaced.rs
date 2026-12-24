@@ -49,7 +49,8 @@ struct Walk<'a> {
     held: bool,
     /// The same, for any `break` so far in the innermost loop.
     held_at_break: bool,
-    /// Whether this is in a class that replaces the name. Its methods run after that.
+    /// Whether this is in a class that replaces the name. Its methods run after that, but maybe
+    /// also after a star import further down.
     in_own_class: bool,
     found: HashSet<TextSize>,
 }
@@ -130,7 +131,7 @@ impl Walk<'_> {
     /// Follows code that runs when it is called.
     fn later(&mut self, start: TextSize, run: impl FnOnce(&mut Self)) {
         let (held, held_at_break) = (self.held, self.held_at_break);
-        self.held = (held || start < self.star.start()) && !self.in_own_class;
+        self.held = held && !self.in_own_class || start < self.star.start();
         run(self);
         (self.held, self.held_at_break) = (held, held_at_break);
     }
@@ -159,7 +160,13 @@ impl Walk<'_> {
     }
 
     fn attempt(&mut self, attempt: &StmtTry) {
-        let raised = self.held || self.star_is_in(&attempt.body);
+        // When the import itself fails, it brings in nothing.
+        let raised = self.held
+            || attempt.body.split_last().is_some_and(|(last, rest)| {
+                self.star_is_in(rest)
+                    || !last.is_import_from_stmt() && self.star_is_in(&attempt.body)
+            });
+        let outer_break = self.held_at_break;
         self.visit_body(&attempt.body);
         self.visit_body(&attempt.orelse);
         let mut held = self.held;
@@ -176,7 +183,9 @@ impl Walk<'_> {
             held |= self.held;
         }
         // The last block runs after an exception too, but then the code after it does not.
+        let inner_break = std::mem::replace(&mut self.held_at_break, outer_break);
         let kept = self.block(raised || held, &attempt.finalbody);
+        self.held_at_break |= inner_break && kept;
         self.held = held && kept || self.star_is_in(&attempt.finalbody);
     }
 

@@ -1612,6 +1612,8 @@ if x and (get := y):
         "for k in x:\n    pass\nelse:\n    get = 1",
         "if x:\n    get = 1\nelse:\n    assert False",
         "assert (get := x)",
+        "if sys.platform == 'no-such-platform':\n    sys.exit('no')\nelse:\n    get = 1",
+        "while True:\n    try:\n        break\n    finally:\n        get = 1",
     ];
     for replaced in ways_to_replace {
         let source = format!(
@@ -1619,6 +1621,18 @@ if x and (get := y):
         );
         check_marks("nosuchpkg.get", "def get(): ...\n", &source);
     }
+}
+
+#[test]
+fn a_star_import_replaces_a_class_for_its_own_methods() {
+    let source = r"class get:
+    def copy(self): return get()  # bad
+try:
+    from nosuchpkg import *
+except ImportError:
+    get()
+";
+    check_marks("nosuchpkg.get", "", source);
 }
 
 #[test]

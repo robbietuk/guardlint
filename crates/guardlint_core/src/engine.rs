@@ -930,10 +930,11 @@ impl<'a> Walk<'a, '_> {
             let mut known = self.reads_from_star.borrow_mut();
             let key = (name.id.as_str(), at.start(), bindings.clone());
             let reads = known.entry(key).or_insert_with(|| {
-                // In code that never runs, ty says this of every expression.
                 let never_ends = |expr: &Expr| {
+                    let Expr::Call(call) = expr else { return false };
+                    // In code that never runs here, ty says this of every call, so go by the name.
                     self.open.is_unreachable(expr)
-                        && matches!(expr, Expr::Call(call) if !self.open.is_unreachable(&call.func))
+                        && (!self.open.is_unreachable(&call.func) || is_exit(&call.func))
                 };
                 let module = &self.file.module().body;
                 reads_from_star(module, &name.id, at, &bindings, &never_ends)
@@ -947,6 +948,16 @@ impl<'a> Walk<'a, '_> {
             .bindings
             .get_or_init(|| self.open.bindings(dotted.root))
     }
+}
+
+/// Whether this is a well-known function that never returns, going by its name.
+fn is_exit(function: &Expr) -> bool {
+    let name = match function {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => return false,
+    };
+    matches!(name, "exit" | "_exit" | "quit" | "abort" | "assert_never")
 }
 
 /// Where a name may hold what a star import gave it, by the name, where the import is, and what

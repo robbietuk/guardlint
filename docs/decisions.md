@@ -197,9 +197,11 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 - One report for the import of a banned module is enough, so its uses are reported only where no
   import names it. For a package that is not installed, uses are reported too, because
   `from package import name` does not say whether `name` is a module.
-- After `from package import *`, a name counts until the code has surely bound it again, whichever
-  way an `if` goes and however often a loop runs.
+- After `from package import *` from a package that is not installed, a name counts until every
+  path through the code has bound it again. Code in a `try` may stop at any point, and a function
+  may run before the code below it.
 
-**What this misses:** a banned module that another project file imports under a new name, and
-`self.save()` after a class only sometimes does `self.save = other`.
+**What this misses:** a banned module that another project file imports under a new name,
+`self.save()` after a class only sometimes does `self.save = other`, and names from a star import
+after `del`, `+=` or a function inside a function that uses `global`.
 **To change:** easy.
