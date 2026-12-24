@@ -394,7 +394,7 @@ Windows on x86-64. GitHub has a machine of each kind for public repositories, so
 built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
 The trial release does not install those from TestPyPI.
 **On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
-took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it now (decision 44).
+took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it now (decision 48).
 **What has no wheel:** Windows on ARM, and Linux older than glibc 2.17 or musl 1.2.
 **To change:** easy. Each system is a line in `package.yml`.
 
@@ -449,7 +449,7 @@ upgrade of Ruff's and ty's libraries it finds little that it can use. That took 
 **To change:** easy: `PROFILE` in `package.yml`, `profile.ci` in `Cargo.toml`, and the test job in
 `ci.yml`.
 
-## 44. guardlint asks ty only where the syntax can't rule a finding out
+## 48. guardlint asks ty only where the syntax can't rule a finding out
 
 **Why:** half the time went into working out the scopes of whole files, mostly to learn that
 `getattr` is still the builtin, or that an import does not lead to anything banned. Now guardlint
