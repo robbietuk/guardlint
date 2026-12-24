@@ -444,6 +444,7 @@ before anything is uploaded.
 **The tests get more optimization, not less:** they start guardlint again and again, and an
 unoptimized ty made that slow. Light optimization halves their time. Only CI does this, because it
 makes the first build slower.
-**When it is still slow:** the first run after an upgrade of Rust or a dependency finds no cache.
+**When it is still slow:** the first run after an upgrade of Rust finds no cache, and after an
+upgrade of Ruff's and ty's libraries it finds little that it can use. That took 8 minutes.
 **To change:** easy: `PROFILE` in `package.yml`, `profile.ci` in `Cargo.toml`, and the test job in
 `ci.yml`.

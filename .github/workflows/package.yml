@@ -55,7 +55,7 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           # Two packages share each Linux machine type, so the name keeps their caches apart.
-          # After changing `profile.ci` in Cargo.toml, add a number here, or the old cache stays.
+          # After changing a profile in Cargo.toml, add a number here, or the old cache stays.
           key: ${{ env.PROFILE }}-${{ matrix.name }}
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
