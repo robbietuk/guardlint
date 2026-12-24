@@ -64,6 +64,7 @@ impl Config {
     /// larger project has one too. The nearest is the project only when there are no settings.
     pub fn discover(start: &Path) -> Result<Self> {
         if let Some(file) = settings_file(start, &mut HashMap::new())? {
+            refuse_two_places(&file)?;
             return Self::from_file(&file);
         }
         let nearest = start
@@ -136,6 +137,7 @@ impl Config {
                 notes: Vec::new(),
             });
         };
+        refuse_two_places(file)?;
         let config = Self::from_file(file)?;
         let mut notes = Vec::new();
         if !here.starts_with(&config.root) {
@@ -158,6 +160,22 @@ impl Config {
             ));
         }
         Ok(Discovered { config, notes })
+    }
+
+    /// Whether a rule runs, going by the settings alone.
+    pub(crate) fn runs(&self, id: &str, default: bool) -> bool {
+        // Rules the user wrote run unless they are ignored: writing one is choosing it.
+        let own = id.starts_with("local/") || id.starts_with("python/");
+        let base = match &self.select {
+            Some(select) => picked(select, id),
+            None => default,
+        };
+        (own || base || picked(&self.extend_select, id)) && !picked(&self.ignore, id)
+    }
+
+    /// Whether the settings stop a rule that would otherwise run.
+    pub(crate) fn turns_off(&self, id: &str, default: bool) -> bool {
+        !self.runs(id, default) && (default || picked(&self.ignore, id))
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
@@ -214,6 +232,33 @@ impl Config {
             })
             .collect()
     }
+}
+
+/// Whether a selector names this rule: by itself, by its plugin, or as `all`.
+pub(crate) fn picks(selector: &str, id: &str) -> bool {
+    selector == "all" || selector == id || id.split('/').next() == Some(selector)
+}
+
+pub(crate) fn picked(selectors: &[String], id: &str) -> bool {
+    selectors.iter().any(|selector| picks(selector, id))
+}
+
+/// Refuses settings beside others in the same folder, since only one of them would be used.
+fn refuse_two_places(used: &Path) -> Result<()> {
+    let pyproject = used.with_file_name("pyproject.toml");
+    // A broken `pyproject.toml` is another tool's problem while these settings are used.
+    if used.ends_with("guardlint.toml")
+        && pyproject.is_file()
+        && matches!(pyproject_table(&pyproject), Ok(Some(_)))
+    {
+        bail!(
+            "{} and [tool.guardlint] in {} both have settings, and only one would be used. \
+             Keep one of them, or choose with --config.",
+            used.display(),
+            pyproject.display()
+        );
+    }
+    Ok(())
 }
 
 /// The nearest file with settings, in `start` and the folders above it. `known` keeps what each

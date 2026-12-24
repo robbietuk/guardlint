@@ -138,10 +138,13 @@ two on lines with a `type: ignore`.
 They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
 **To change:** easy, in `covered_elsewhere`.
 
-## 19. A run that finds no Python files is an error
+## 19. A run that finds no Python files, or runs no rule, is an error
 
 **Why:** a wrong `exclude`, or a worktree inside an ignored folder, made guardlint check nothing
 and pass. Single files are different, because pre-commit names files that may all be excluded.
+`select = []` and `ignore = ["all"]` had the same effect, and so did an empty `guardlint.toml` next to
+settings in `pyproject.toml`: those are errors too. Switching off one rule or path is a choice, so
+`guardlint exceptions` lists it for review.
 **To change:** easy.
 
 ## 20. Building the fallback with a call does not make it less silent
