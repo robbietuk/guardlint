@@ -136,7 +136,7 @@ On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
 They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
-**To change:** easy, in `covered_elsewhere`.
+**To change:** easy, in `off_by_default`.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -379,3 +379,13 @@ nearly all of them. The files are modules of one test program, so the build link
 the helpers are shared. Unit tests stay in the file they test until they get in the way of
 reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
 **To change:** easy.
+
+## 40. Rules whose findings seldom lead to a change are off by default
+
+**Why:** the owner chose this for `max-instance-attributes`, `no-dict-access` and `no-unfinished`,
+after a trial on three projects where 4 of their 26 findings were worth a change. Findings that
+are nearly always excepted teach people and agents to except without looking. Two of the rules
+had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
+`no-unfinished` useful on mature libraries, so it is the first to look at again.
+The rules still report every match when they are on. guardlint turns them on for its own code.
+**To change:** easy, in `off_by_default`.

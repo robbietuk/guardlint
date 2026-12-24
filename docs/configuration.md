@@ -36,10 +36,25 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 `check` fails instead of passing. So does a folder with settings in both `guardlint.toml` and
 `pyproject.toml`, because one of them would be ignored.
 
-### Rules that are off because something else has them
+### Rules that are off by default
 
-guardlint runs beside Ruff and a type checker, and does not repeat them. These three stay
-available for projects that use neither, with `extend-select`:
+Six built-in rules run only when `select` or `extend-select` names them or their plugin. Settings
+for a rule do not switch it on.
+
+**Three have findings that seldom lead to a change.** Turn them on where they suit your code:
+
+| Off by default | It suits |
+| --- | --- |
+| `attributes/no-dict-access` | Code where nothing should reach attributes by name |
+| `comments/no-unfinished` | Code where `TODO` and the like must not be merged |
+| `structure/max-instance-attributes` | Code with few large data classes |
+
+```toml
+extend-select = ["comments/no-unfinished"]
+```
+
+**Three repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+projects that use neither:
 
 | Off by default | Use instead |
 | --- | --- |
@@ -47,7 +62,7 @@ available for projects that use neither, with `extend-select`:
 | `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
 | `typing/no-cast` | Ruff's `TID251` |
 
-All three are off in Pyrefly and Ruff too, until you ask for them:
+Those checks are off in Pyrefly and Ruff too, until you ask for them:
 
 ```toml
 [tool.pyrefly.errors]
@@ -85,7 +100,7 @@ of them until you say which are fine:
 [rules."exceptions/no-silent-fallback"]
 allow = ["KeyError", "json.JSONDecodeError"]   # errors that may have a fallback
 
-[rules."comments/no-compat"]                   # also no-unfinished and no-change-notes
+[rules."comments/no-compat"]                   # also no-change-notes, and no-unfinished if it is on
 allow = ["legacy Windows"]                     # wording that is fine in a comment
 
 [rules."structure/max-file-lines"]

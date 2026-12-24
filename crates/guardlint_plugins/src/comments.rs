@@ -11,7 +11,7 @@ use guardlint_core::{
 };
 use regex::Regex;
 
-use crate::{describe, range_in};
+use crate::{describe, off_by_default, range_in};
 
 pub(crate) struct Comments;
 
@@ -41,7 +41,7 @@ impl Plugin for Comments {
         let unfinished = Phrases::new(
             r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
             "may mean that this is not finished",
-            describe(
+            off_by_default(describe(
                 "no-unfinished",
                 "Bans comments that admit the work is not finished.",
                 "Finish it now, or open an issue and link to it from the exception. If the \
@@ -58,7 +58,7 @@ impl Plugin for Comments {
                     "todo = 1",
                     "x = 'TODO'",
                 ],
-            ),
+            )),
         );
         let change_notes = Phrases::new(
             r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",

@@ -16,7 +16,7 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 
 The speeds are from December 24. guardlint was 23 to 35 times faster on the same checks, over
 three runs of the benchmark on each of the first two. The default rules can take less time than the
-four checks, because `no-defined-outside-init` is one of the four and is off by default.
+four checks, because some of the four are off by default.
 
 ## Does it find everything?
 
@@ -82,6 +82,26 @@ Since then, the messages of the comment rules say "may", and a project can allow
 normal in it. On the same six packages, allowing four common errors, two phrases about old Windows
 consoles, and counting only code takes the findings from 2,162 to 1,973.
 [Decision 28](decisions.md) has the numbers for each rule.
+
+## Three more projects
+
+On December 24, 2026, guardlint ran with its default rules on three projects, partly written by coding
+agents. It made 172 findings. Claude read each one and called it useful when it would change the code
+because of it, which is stricter than in the table above.
+
+| Rule | Useful |
+| --- | --- |
+| `no-swallowed-errors` | 4 of 4 |
+| `no-change-notes` | 2 of 2 |
+| `no-dynamic-access` | 14 of 35 |
+| `no-silent-fallback` | 4 of 12 |
+| `max-instance-attributes` | 4 of 17 |
+| `no-dict-access` | 0 of 3 |
+| `no-unfinished` | 0 of 6 |
+
+The other 93 were from `no-unexplained-ignore`. At least 31 of those comments suppressed nothing, so
+they should be deleted ([issue 78](https://github.com/robbietuk/guardlint/issues/78)). The last three rules
+in the table are now off by default: see [decision 40](decisions.md).
 
 ## Known gaps
 
