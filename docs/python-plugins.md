@@ -43,8 +43,8 @@ other, and the first line of its docstring is its summary.
 - **`run(*args, **options)`** gives a rule two arguments without a `keyword`, whose `text` is
   `*args` and `**options`, with the stars.
 - **Code that several files need** goes in a file whose name starts with `_`, next to the rules:
-  `from ._helpers import WORD`. `from _helpers import WORD` works too, but prefers a `_helpers`
-  that is installed in the project's environment.
+  `from ._helpers import WORD`. Without the dot, Python takes a `_helpers` of the project's
+  environment first, and inside a function it can find the one of another folder with rules.
 
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
 import anything the project can. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
