@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -8,16 +9,19 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use crate::ast::{Expr, ExprAttribute, ExprCall, Stmt, StmtImport, StmtImportFrom};
+use crate::ast::{Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtImport, StmtImportFrom};
 use crate::config::{Config, Environment, PluginConfig};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
 use crate::place::Places;
+use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
-use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
-use crate::{Ranged, TextRange};
+use crate::semantic::{
+    Bindings, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
+};
+use crate::{Ranged, TextRange, TextSize};
 
 /// ty recurses deeply on some code, so worker threads get more than the default stack.
 const STACK_SIZE: usize = 16 * 1024 * 1024;
@@ -129,7 +133,10 @@ struct Names {
     /// Every target compared by definition.
     all_symbols: Vec<usize>,
     modules: Vec<usize>,
-    by_import: Vec<usize>,
+    /// Modules inside a package by their last part, since `os.path` needs no import of its own.
+    submodules: HashMap<String, Vec<usize>>,
+    /// Names in packages that are not installed.
+    by_import: BTreeMap<String, usize>,
 }
 
 impl Names {
@@ -155,15 +162,20 @@ impl Names {
 
     fn group_by_kind(&mut self, kinds: &[TargetKind]) {
         for (id, kind) in kinds.iter().enumerate() {
+            let name = &self.all[id];
+            let last = name.rsplit('.').next().unwrap_or(name).to_string();
             match kind {
                 TargetKind::Symbol(_) => {
-                    let name = &self.all[id];
-                    let last = name.rsplit('.').next().unwrap_or(name).to_string();
                     self.symbols.entry(last).or_default().push(id);
                     self.all_symbols.push(id);
                 }
-                TargetKind::Module => self.modules.push(id),
-                TargetKind::ImportName => self.by_import.push(id),
+                TargetKind::Module => {
+                    self.modules.push(id);
+                    self.submodules.entry(last).or_default().push(id);
+                }
+                TargetKind::ImportName => {
+                    self.by_import.insert(name.clone(), id);
+                }
             }
         }
     }
@@ -183,8 +195,8 @@ impl Engine {
 
         let missing: BTreeSet<&str> = names
             .by_import
-            .iter()
-            .filter_map(|&id| names.all[id].split('.').next())
+            .keys()
+            .filter_map(|name| name.split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
@@ -421,6 +433,7 @@ impl Checker {
             reporters: &mut reporters,
             aliases: HashMap::new(),
             imports: HashMap::new(),
+            reads_from_star: RefCell::default(),
             call: None,
         };
         walk.read_imports();
@@ -615,6 +628,22 @@ impl FileResult {
     }
 }
 
+/// What imports bring into the file under one name.
+struct Import {
+    /// The full name of what it holds: `xml` after `import xml.etree`.
+    stands_for: String,
+    /// The full name of what the statement asks for: `xml.etree` in that example.
+    asks_for: String,
+    /// Each place in the file that imports this under the same name, in order.
+    ranges: Vec<TextRange>,
+}
+
+impl Import {
+    fn is_star(&self) -> bool {
+        self.asks_for.ends_with('*')
+    }
+}
+
 /// The single pass over one file that serves every rule.
 struct Walk<'a, 'db> {
     checker: &'a Checker,
@@ -629,7 +658,8 @@ struct Walk<'a, 'db> {
     aliases: HashMap<&'a str, Vec<usize>>,
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
-    imports: HashMap<&'a str, Vec<String>>,
+    imports: HashMap<&'a str, Vec<Import>>,
+    reads_from_star: RefCell<ReadsFromStar<'a>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
 }
@@ -653,7 +683,7 @@ impl<'a> Walk<'a, '_> {
                     let first = full.split('.').next().unwrap_or(full);
                     (first, first)
                 };
-                self.see_import(bound, stands_for.to_string());
+                self.see_import(bound, alias.range(), stands_for, full);
             }
         }
         for import in finder.from {
@@ -678,7 +708,12 @@ impl<'a> Walk<'a, '_> {
                             self.send(id, alias.range(), Resolution::Definition, None);
                         }
                     }
-                    self.see_import(bound, full);
+                    self.see_import(
+                        bound,
+                        alias.range(),
+                        if symbol == "*" { module } else { &full },
+                        &full,
+                    );
                 }
                 if symbol == "*" || names.all_symbols.is_empty() {
                     continue;
@@ -691,25 +726,37 @@ impl<'a> Walk<'a, '_> {
                 }
             }
         }
+        for import in self.imports.values_mut().flatten() {
+            import.ranges.sort_unstable_by_key(Ranged::start);
+        }
     }
 
-    fn see_import(&mut self, bound: &'a str, stands_for: String) {
+    fn see_import(&mut self, bound: &'a str, range: TextRange, stands_for: &str, asks_for: &str) {
         let all = self.imports.entry(bound).or_default();
-        if !all.contains(&stands_for) {
-            all.push(stands_for);
+        if let Some(same) = all
+            .iter_mut()
+            .find(|import| import.stands_for == stands_for && import.asks_for == asks_for)
+        {
+            same.ranges.push(range);
+        } else {
+            all.push(Import {
+                stands_for: stands_for.to_string(),
+                asks_for: asks_for.to_string(),
+                ranges: vec![range],
+            });
         }
     }
 
     fn see_module(&mut self, module: &str, range: TextRange) {
         let names = &self.checker.names;
-        for (ids, resolution) in [
-            (&names.modules, Resolution::Definition),
-            (&names.by_import, Resolution::ImportName),
-        ] {
-            for &id in ids {
-                if covers_module(&names.all[id], module) {
-                    self.send(id, range, resolution, None);
-                }
+        let installed = names.modules.iter().map(|id| (id, Resolution::Definition));
+        let missing = names
+            .by_import
+            .values()
+            .map(|id| (id, Resolution::ImportName));
+        for (&id, resolution) in installed.chain(missing) {
+            if covers_module(&names.all[id], module) {
+                self.send(id, range, resolution, None);
             }
         }
     }
@@ -758,20 +805,43 @@ impl<'a> Walk<'a, '_> {
                         self.send(id, expr.range(), Resolution::Definition, call);
                     }
                 }
+                // `from os import *` brings in `path` without naming it.
+                if let Some(modules) = names.submodules.get(name.id.as_str())
+                    && self.imports.contains_key("*")
+                    && !self.imports.contains_key(name.id.as_str())
+                {
+                    for &id in modules {
+                        if self.open.name_is_module(name, &names.all[id]) {
+                            self.send(id, expr.range(), Resolution::Definition, None);
+                        }
+                    }
+                }
             }
-            Expr::Attribute(attribute) if attribute.ctx.is_load() => {
+            // Assigning to `os.environ`, or deleting it, is a use too.
+            Expr::Attribute(attribute) => {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
                     self.look_up_attribute(expr, attribute, candidates, call);
+                }
+                if let Some(candidates) = names.submodules.get(attribute.attr.as_str()) {
+                    self.look_up_module(expr, attribute, candidates);
                 }
             }
             _ => return,
         }
-        if !names.by_import.is_empty() {
-            let imported = self.imported_names(expr);
-            for &id in &names.by_import {
-                if imported.contains(&names.all[id]) {
-                    self.send(id, expr.range(), Resolution::ImportName, call);
-                }
+        if !names.by_import.is_empty()
+            && let Some(dotted) = Dotted::read(expr)
+        {
+            let mut found: Vec<usize> = self
+                .imported_names(&dotted)
+                .filter_map(|(name, import)| {
+                    let id = *names.by_import.get(&name)?;
+                    self.refers_to(&dotted, import).then_some(id)
+                })
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            for id in found {
+                self.send(id, expr.range(), Resolution::ImportName, call);
             }
         }
     }
@@ -785,24 +855,28 @@ impl<'a> Walk<'a, '_> {
         call: Option<&'a ExprCall>,
     ) {
         let found = self.resolver.attribute_is(self.open, attribute, candidates);
-        for &id in &found {
+        for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        if !found.is_empty() {
+        if !found.targets.is_empty() {
             return;
         }
         let unreachable = self.open.is_unreachable(&attribute.value);
-        if !unreachable && !self.open.is_unknown(&attribute.value) {
+        if !unreachable && !found.may_be_inherited && !self.open.is_unknown(&attribute.value) {
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means.
-        let imported = if unreachable {
-            self.imported_names(expr)
+        let dotted = if unreachable {
+            Dotted::read(expr)
         } else {
-            Vec::new()
+            None
         };
         for &id in candidates {
-            let resolution = if imported.contains(&self.checker.names.all[id]) {
+            let name = &self.checker.names.all[id];
+            let resolution = if dotted
+                .as_ref()
+                .is_some_and(|dotted| self.is_imported(dotted, name))
+            {
                 Resolution::ImportName
             } else {
                 Resolution::Unknown
@@ -811,23 +885,163 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// What `rq.get` can stand for after `import requests as rq`, going by imports alone.
-    fn imported_names(&self, expr: &Expr) -> Vec<String> {
-        match expr {
-            Expr::Name(name) => self
-                .imports
-                .get(name.id.as_str())
-                .cloned()
-                .unwrap_or_default(),
-            Expr::Attribute(attribute) => {
-                let mut names = self.imported_names(&attribute.value);
-                for name in &mut names {
-                    name.push('.');
-                    name.push_str(attribute.attr.as_str());
-                }
-                names
+    /// Looks for banned modules that are reached through their package, as in `os.path.join`.
+    fn look_up_module(&mut self, expr: &'a Expr, attribute: &ExprAttribute, candidates: &[usize]) {
+        let dotted = Dotted::read(expr);
+        for &id in candidates {
+            let banned = &self.checker.names.all[id];
+            // `import os.path` was reported already.
+            let reported = dotted.as_ref().is_some_and(|dotted| {
+                self.imports
+                    .get(dotted.name())
+                    .into_iter()
+                    .flatten()
+                    .any(|import| {
+                        covers_module(banned, &import.asks_for) && self.refers_to(dotted, import)
+                    })
+            });
+            if reported {
+                continue;
             }
-            _ => Vec::new(),
+            let found = self.open.is_module(attribute, banned).unwrap_or_else(|| {
+                dotted
+                    .as_ref()
+                    .is_some_and(|dotted| self.is_imported(dotted, banned))
+            });
+            if found {
+                self.send(id, expr.range(), Resolution::Definition, None);
+            }
+        }
+    }
+
+    /// The full names that code such as `rq.get`, after `import requests as rq`, can stand for,
+    /// going by the text of the imports alone.
+    fn imported_names<'s>(
+        &'s self,
+        dotted: &'s Dotted<'a>,
+    ) -> impl Iterator<Item = (String, &'s Import)> {
+        let name = dotted.name();
+        let imports_of = |bound: &str| self.imports.get(bound).into_iter().flatten();
+        let explicit = imports_of(name)
+            .map(|import| (format!("{}{}", import.stands_for, dotted.rest), import));
+        let from_stars = imports_of("*")
+            .map(move |star| (format!("{}.{name}{}", star.stands_for, dotted.rest), star));
+        explicit.chain(from_stars)
+    }
+
+    fn is_imported(&self, dotted: &Dotted<'a>, wanted: &str) -> bool {
+        self.imported_names(dotted)
+            .any(|(name, import)| name == wanted && self.refers_to(dotted, import))
+    }
+
+    /// Whether a name may refer to this import, rather than to a parameter or a variable with the
+    /// same name.
+    fn refers_to(&self, dotted: &Dotted<'a>, import: &Import) -> bool {
+        if import.is_star() {
+            return self.may_come_from(dotted, import);
+        }
+        match self.bindings(dotted) {
+            Bindings::Unknown
+            | Bindings::Known {
+                in_functions: true, ..
+            } => true,
+            Bindings::Known { imports, .. } => imports.iter().any(|range| {
+                import
+                    .ranges
+                    .binary_search_by_key(&range.start(), Ranged::start)
+                    .is_ok()
+            }),
+        }
+    }
+
+    /// Whether a name may come from `star`, an import such as `from package import *` that ty
+    /// could not read.
+    fn may_come_from(&self, dotted: &Dotted<'a>, star: &Import) -> bool {
+        let Bindings::Known {
+            imports,
+            others,
+            at_top_level,
+            ..
+        } = self.bindings(dotted)
+        else {
+            return true;
+        };
+        if !at_top_level {
+            return false;
+        }
+        let mut bindings: Vec<TextSize> = imports.iter().chain(others).map(Ranged::start).collect();
+        bindings.sort_unstable();
+        let name = dotted.root;
+        star.ranges.iter().any(|&at| {
+            let mut known = self.reads_from_star.borrow_mut();
+            let key = (name.id.as_str(), at.start(), bindings.clone());
+            let reads = known.entry(key).or_insert_with(|| {
+                let never_ends = |expr: &Expr| {
+                    let Expr::Call(call) = expr else { return false };
+                    // In code that never runs here, ty says this of every call, so go by the name.
+                    self.open.is_unreachable(expr)
+                        && (!self.open.is_unreachable(&call.func) || is_exit(&call.func))
+                };
+                let module = &self.file.module().body;
+                reads_from_star(module, &name.id, at, &bindings, &never_ends)
+            });
+            reads.contains(&name.start())
+        })
+    }
+
+    fn bindings<'d>(&self, dotted: &'d Dotted) -> &'d Bindings {
+        dotted
+            .bindings
+            .get_or_init(|| self.open.bindings(dotted.root))
+    }
+}
+
+/// Whether this is a well-known function that never returns, going by its name.
+fn is_exit(function: &Expr) -> bool {
+    let name = match function {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute)
+            if matches!(&*attribute.value, Expr::Name(module)
+                if matches!(module.id.as_str(), "os" | "sys" | "typing" | "typing_extensions")) =>
+        {
+            attribute.attr.as_str()
+        }
+        _ => return false,
+    };
+    matches!(name, "exit" | "_exit" | "quit" | "abort" | "assert_never")
+}
+
+/// Where a name may hold what a star import gave it, by the name, where the import is, and what
+/// else binds the name.
+type ReadsFromStar<'a> = HashMap<(&'a str, TextSize, Vec<TextSize>), HashSet<TextSize>>;
+
+/// A name and the attributes read from it: `rq` and `.api.get` in `rq.api.get`.
+struct Dotted<'a> {
+    root: &'a ExprName,
+    rest: String,
+    /// What the name refers to, once something asks.
+    bindings: OnceCell<Bindings>,
+}
+
+impl<'a> Dotted<'a> {
+    fn name(&self) -> &'a str {
+        self.root.id.as_str()
+    }
+
+    fn read(expr: &'a Expr) -> Option<Self> {
+        match expr {
+            Expr::Name(root) => Some(Self {
+                root,
+                rest: String::new(),
+                bindings: OnceCell::new(),
+            }),
+            Expr::Attribute(attribute) => {
+                let mut dotted = Self::read(&attribute.value)?;
+                dotted.rest.push('.');
+                dotted.rest.push_str(attribute.attr.as_str());
+                Some(dotted)
+            }
+            _ => None,
         }
     }
 }

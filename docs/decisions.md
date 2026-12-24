@@ -269,3 +269,24 @@ The comment rules say *may* for every wording, `TODO` too. Listing which wording
 tried, and still made false claims about "workaround" and "added by". `guardlint test` skips the
 built-in bad examples that a project allows, so its settings can't make them fail.
 **To change:** easy. Each default is one value, and can change on its own.
+
+## 29. A ban covers every use that may reach the target
+
+**Why:** each of these got past a ban: `super().commit()`, `self.commit()` when a base class has
+no known type, `os.environ = {}`, `os.path.join` after `import os`, and names from a star import.
+- What a base class with no known type may define is reported as possible. A base that is written
+  as `Any` does not count, since every `Mock()` in a test has one.
+- Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
+  in the class that has the attribute are not, because they create it. After assigning over a base
+  class with no known type, reading `self.name` is not reported again.
+- One report for the import of a banned module is enough, so its uses are reported only where no
+  import names it. For a package that is not installed, uses are reported too, because
+  `from package import name` does not say whether `name` is a module.
+- After `from package import *` from a package that is not installed, a name counts until every
+  path through the code has bound it again. Code in a `try` may stop at any point, and a function
+  may run before the code below it.
+
+**What this misses:** a banned module that another project file imports under a new name,
+`self.save()` after a class only sometimes does `self.save = other`, and, for names from such a
+star import, `name += 1` and a function inside a function that uses `global`.
+**To change:** easy.
