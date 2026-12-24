@@ -175,12 +175,14 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
         AnyNodeRef::ExprBooleanLiteral(_)
         | AnyNodeRef::PatternMatchSingleton(_)
         | AnyNodeRef::InterpolatedStringLiteralElement(_) => source[node.range()].to_string(),
-        // `=r` for `f"{x=!r}"`.
+        // `=r:` for `f"{x=!r:>9}"`.
         AnyNodeRef::InterpolatedElement(element) => {
             let shows_code = element.debug_text.as_ref().map(|_| '=');
+            let has_format = element.format_spec.as_ref().map(|_| ':');
             shows_code
                 .into_iter()
                 .chain(element.conversion.to_char())
+                .chain(has_format)
                 .collect()
         }
         AnyNodeRef::ExprBinOp(op) => op.op.to_string(),
@@ -198,11 +200,6 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
             u8::from(slice.lower.is_some()),
             u8::from(slice.upper.is_some()),
             u8::from(slice.step.is_some())
-        ),
-        AnyNodeRef::TypeParamTypeVar(variable) => format!(
-            "{}{}",
-            u8::from(variable.bound.is_some()),
-            u8::from(variable.default.is_some())
         ),
         AnyNodeRef::StmtFunctionDef(function) => marker(function.is_async),
         AnyNodeRef::StmtFor(stmt) => marker(stmt.is_async),
@@ -498,6 +495,11 @@ impl<'t> Search<'t> {
         others_allowed: bool,
         held: &Held<'t>,
     ) -> Vec<Held<'t>> {
+        // `{$$$K: $V}` is any dictionary with something in it, also one that ends in `**x`.
+        let any_entries = patterns.iter().any(|pattern| {
+            pattern.kind == Kind::Node(NodeKind::ExprName)
+                && matches!(blank_of(pattern), Some(Blank::Many(_)))
+        });
         // How many nodes were used up, and what the blanks hold by then.
         let mut ways = BTreeSet::from([(0, held.clone())]);
         for (index, pattern) in patterns.iter().enumerate() {
@@ -538,7 +540,12 @@ impl<'t> Search<'t> {
                             }
                         }
                     } else if start < limit {
-                        for held in self.same(pattern, nodes[start], held) {
+                        let mut node = nodes[start];
+                        if any_entries && node.kind == Kind::Unpacked && blank_of(pattern).is_some()
+                        {
+                            node = &node.children[0];
+                        }
+                        for held in self.same(pattern, node, held) {
                             next.insert((start + 1, held));
                         }
                     }
@@ -594,12 +601,13 @@ fn part_of(tree: &Tree) -> Part {
 
 /// Whether an f-string shows a value in the way the pattern says. `f"{$X}"` says nothing about it.
 fn shows_alike(pattern: &Tree, node: &Tree) -> bool {
-    // `{x=}` shows the `repr`, unless there is a format after it.
-    let is_repr = node.detail == "=" && node.children.len() == 1;
-    pattern
-        .detail
-        .chars()
-        .all(|part| node.detail.contains(part) || (part == 'r' && is_repr))
+    pattern.detail.chars().all(|part| match part {
+        // The format itself is compared as part of the children.
+        ':' => true,
+        // `{x=}` shows the `repr` too, unless there is a format, even an empty one.
+        'r' if node.detail == "=" => true,
+        _ => node.detail.contains(part),
+    })
 }
 
 /// `$P` for a parameter holds its name, so that `$P` in the body is a use of it, whatever its
@@ -719,7 +727,6 @@ mod tests {
             ("f(True)", "f(False)"),
             ("f('a')", "f('b')"),
             ("f'{x}' 'b'", "f'{x}' 'c'"),
-            ("def f[T: int](): pass", "def f[T = int](): pass"),
             ("$X.get($Y)", "x.set(y)"),
             (
                 "for $X in $Y:\n    $Z",
@@ -753,8 +760,9 @@ mod tests {
         for source in ["lambda a: 1", "lambda *a: 1", "lambda **a: 1"] {
             assert_eq!(matches("lambda $A: 1", source).len(), 1, "{source}");
         }
-        let any = "def f($$$_): pass";
-        assert_eq!(matches(any, "def f(a, *b, c, **d): pass").len(), 1);
+        for any in ["def f($$$_): pass", "def f(*$$$_): pass"] {
+            assert_eq!(matches(any, "def f(a, *b, c, **d): pass").len(), 1);
+        }
     }
 
     #[test]
@@ -764,11 +772,17 @@ mod tests {
             ("f({**a, **b})", "f({a: b})"),
             ("f({$K: $V})", "f({**a, **b})"),
             ("f({**$A, **$B})", "f({a: b})"),
+            ("f({$K: $V, **$$$_})", "f({**a, **b})"),
         ] {
             assert!(matches(pattern, source).is_empty(), "{pattern}: {source}");
         }
         assert_eq!(matches("f({a: b, **$C})", "f({a: b, **c})").len(), 1);
         assert_eq!(matches("$X | {**$X}", "a | {**a}\na | {**b}").len(), 1);
+        for pattern in ["f({$$$K: $V})", "f({$K: $$$V})", "f({$$$K: $$$V})"] {
+            for source in ["f({a: 1})", "f({a: 1, **b})", "f({**b, a: 1})"] {
+                assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+            }
+        }
         for pattern in ["f({a: $X, **$$$_})", "f({a: $X, $$$_: $$$_})"] {
             for source in ["f({a: 1})", "f({a: 1, b: 2})", "f({a: 1, **b, c: 2})"] {
                 assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
@@ -787,7 +801,7 @@ mod tests {
 
     #[test]
     fn a_conversion_in_an_f_string_is_compared_when_the_pattern_has_one() {
-        for source in ["f'{x}'", "f'{x!s}'", "f'{x=!s}'"] {
+        for source in ["f'{x}'", "f'{x!s}'", "f'{x=!s}'", "f'{x=:}'"] {
             assert!(matches("f'{$X!r}'", source).is_empty(), "{source}");
         }
         assert!(matches("f'{$X!r:>9}'", "f'{x=:>9}'").is_empty());
@@ -796,6 +810,8 @@ mod tests {
             ("f'{$X=}'", "f'{x = }'"),
             ("f'{$X=}'", "f'{x=!r}'"),
             ("f'{$X=}'", "f'{x=!s}'"),
+            ("f'{$X=}'", "f'{x=:}'"),
+            ("f'{$X:}'", "f'{x}'"),
             ("f'{$X!r}'", "f'{x=}'"),
             ("f'{$X!r}'", "f'{x=!r}'"),
             ("f'{$X!r:>9}'", "f'{x=!r:>9}'"),
@@ -806,6 +822,15 @@ mod tests {
             assert_eq!(matches("f'{$X}'", source).len(), 1, "{source}");
         }
         assert_eq!(matches("f'{$X!r}'", "f'{x!r}'").len(), 1);
+    }
+
+    #[test]
+    fn a_type_parameter_can_leave_its_bound_open() {
+        let pattern = "def $F[$T: $$$_]($$$_): $$$_";
+        for given in ["T", "T: int", "T = int", "T: int = str"] {
+            let source = format!("def f[{given}](): pass");
+            assert_eq!(matches(pattern, &source).len(), 1, "{source}");
+        }
     }
 
     #[test]
@@ -991,6 +1016,7 @@ mod tests {
             "f('$X')",
             "f(b'$X')",
             "f'a{b}$X'",
+            "f'a{b}' '$X'",
             "my$X()",
         ] {
             assert!(Pattern::parse(text).is_err(), "{text:?} was accepted");

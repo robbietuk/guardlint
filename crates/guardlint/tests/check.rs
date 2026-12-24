@@ -901,7 +901,11 @@ fn a_python_rule_counts_lines_as_python_does() {
     let find_lambda = "\n    import ast\n    for node in ast.walk(file.tree):\n        \
                        if isinstance(node, ast.Lambda): yield node, 'bad'";
     // Python does not end a line at a form feed, or at the other characters that `splitlines` does.
-    for before in ["x = 1\n\u{c}y = 2\n", "x = '\u{2028}'\r\ny = 2\r\n"] {
+    for before in [
+        "x = 1\n\u{c}y = 2\n",
+        "x = '\u{2028}'\r\ny = 2\r\n",
+        "x = 1\ry = 2\r",
+    ] {
         let source = format!("{before}value = lambda: 1\n");
         let outcome = run_plugin_on(&source, find_lambda);
         assert!(
