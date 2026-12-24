@@ -32,7 +32,7 @@ impl Ignore {
     ///
     /// `strings` holds the lines of each string that spans several. A comment can't go inside
     /// one, so what is found there counts as being on its first and last line too.
-    pub fn covers(&self, rule: &str, span: &Span, strings: &[(usize, usize)]) -> bool {
+    pub(crate) fn covers(&self, rule: &str, span: &Span, strings: &[(usize, usize)]) -> bool {
         if !self.rules.iter().any(|name| name == rule) {
             return false;
         }

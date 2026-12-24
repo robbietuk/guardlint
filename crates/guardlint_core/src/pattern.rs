@@ -36,7 +36,7 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    pub fn of_module(module: &ModModule, source: &str) -> Self {
+    pub(crate) fn of_module(module: &ModModule, source: &str) -> Self {
         let mut builder = Builder {
             source,
             stack: vec![Self {
@@ -146,7 +146,6 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
         AnyNodeRef::Comprehension(part) => marker(part.is_async),
         AnyNodeRef::StmtTry(stmt) => marker(stmt.is_star),
         AnyNodeRef::StmtImportFrom(import) => import.level.to_string(),
-        AnyNodeRef::ExprFString(_) | AnyNodeRef::ExprTString(_) => String::new(),
         _ => String::new(),
     }
 }
@@ -317,14 +316,12 @@ impl<'t> Search<'t> {
         }
         self.steps += nodes.len();
         let texts: Vec<&str> = nodes.iter().map(|node| &self.source[node.range]).collect();
-        match held.get(name) {
-            Some(before) => (*before == texts).then(|| held.clone()),
-            None => {
-                let mut held = held.clone();
-                held.insert(name, texts);
-                Some(held)
-            }
+        if let Some(before) = held.get(name) {
+            return (*before == texts).then(|| held.clone());
         }
+        let mut held = held.clone();
+        held.insert(name, texts);
+        Some(held)
     }
 
     fn same(&mut self, pattern: &'t Tree, node: &'t Tree, held: &Held<'t>) -> Vec<Held<'t>> {

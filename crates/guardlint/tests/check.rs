@@ -1,4 +1,5 @@
 //! Runs the real command on small projects.
+#![allow(clippy::unwrap_used, reason = "a broken test should stop at once")]
 
 use std::fs;
 use std::path::Path;
@@ -595,7 +596,7 @@ id = "commit"
 names = ["sqlite3.Connection.commit"]
 message = "Use the transaction helper."
 "#;
-    let source = r#"class Repo:
+    let source = r"class Repo:
     def commit(self): ...
 def f(a, b=None, c: Repo | None = None):
     if a: a.commit()
@@ -603,7 +604,7 @@ def f(a, b=None, c: Repo | None = None):
     if a is not None:
         a.commit()
     if c: c.commit()
-"#;
+";
     assert_eq!(
         findings(&[("guardlint.toml", config), ("a.py", source)]),
         ["4 local/commit", "5 local/commit", "7 local/commit"]
@@ -908,7 +909,7 @@ fn python_plugins_without_a_rule_are_an_error() {
 
 #[test]
 fn classes_are_read_through_their_constructor() {
-    let source = r#"class A:
+    let source = r"class A:
     def __new__(cls):
         this = super().__new__(cls)
         this.a = this.b = 1
@@ -917,7 +918,7 @@ fn classes_are_read_through_their_constructor() {
         cls.x = cls.y = 1
     def load(self):
         self.a = 2
-"#;
+";
     assert_eq!(
         built_in("attributes/no-defined-outside-init", source),
         Vec::<String>::new()

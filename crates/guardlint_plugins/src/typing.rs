@@ -8,10 +8,10 @@ use guardlint_core::{
 
 use crate::{covered_elsewhere, describe};
 
-pub struct Typing;
+pub(crate) struct Typing;
 
 impl Plugin for Typing {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "typing"
     }
 

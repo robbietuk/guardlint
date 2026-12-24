@@ -121,7 +121,7 @@ struct Checker {
 /// Each distinct target name, and the rules that want to hear about it.
 #[derive(Default)]
 struct Names {
-    names: Vec<String>,
+    all: Vec<String>,
     /// By name: the rule, and the index of the target within the rule.
     wanted_by: Vec<Vec<(usize, usize)>>,
     /// Names by their last part, for targets compared by definition.
@@ -143,23 +143,23 @@ impl Engine {
         for (rule, entry) in rules.iter().enumerate() {
             for (index, target) in entry.rule.targets().iter().enumerate() {
                 let id = names
-                    .names
+                    .all
                     .iter()
                     .position(|name| *name == target.name)
                     .unwrap_or_else(|| {
-                        names.names.push(target.name.clone());
+                        names.all.push(target.name.clone());
                         names.wanted_by.push(Vec::new());
-                        names.names.len() - 1
+                        names.all.len() - 1
                     });
                 names.wanted_by[id].push((rule, index));
             }
         }
-        let borrowed: Vec<&str> = names.names.iter().map(String::as_str).collect();
+        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
         let project = Project::open(&config, python, &borrowed)?;
 
         let mut missing = BTreeSet::new();
         for (id, kind) in project.kinds.iter().enumerate() {
-            let name = names.names[id].clone();
+            let name = names.all[id].clone();
             match kind {
                 TargetKind::Symbol(_) => {
                     let last = name.rsplit('.').next().unwrap_or(&name).to_string();
@@ -579,7 +579,7 @@ impl<'a> Walk<'a, '_> {
     /// Reads every import first, since a function may use one that comes later in the file.
     fn read_imports(&mut self) {
         let names = &self.checker.names;
-        if names.names.is_empty() {
+        if names.all.is_empty() {
             return;
         }
         let mut finder = ImportFinder::default();
@@ -588,12 +588,11 @@ impl<'a> Walk<'a, '_> {
             for alias in &import.names {
                 self.see_module(alias.name.as_str(), alias.range());
                 let full = alias.name.as_str();
-                let (bound, stands_for) = match &alias.asname {
-                    Some(name) => (name.as_str(), full),
-                    None => {
-                        let first = full.split('.').next().unwrap_or(full);
-                        (first, first)
-                    }
+                let (bound, stands_for) = if let Some(name) = &alias.asname {
+                    (name.as_str(), full)
+                } else {
+                    let first = full.split('.').next().unwrap_or(full);
+                    (first, first)
                 };
                 self.see_import(bound, stands_for.to_string());
             }
@@ -615,7 +614,7 @@ impl<'a> Walk<'a, '_> {
                     // `from xml import etree` imports a module too. Skip it when `xml` was
                     // reported already.
                     for &id in &names.modules {
-                        let banned = &names.names[id];
+                        let banned = &names.all[id];
                         if covers_module(banned, &full) && !covers_module(banned, module) {
                             self.send(id, alias.range(), Resolution::Definition, None);
                         }
@@ -645,12 +644,12 @@ impl<'a> Walk<'a, '_> {
     fn see_module(&mut self, module: &str, range: TextRange) {
         let names = &self.checker.names;
         for &id in &names.modules {
-            if covers_module(&names.names[id], module) {
+            if covers_module(&names.all[id], module) {
                 self.send(id, range, Resolution::Definition, None);
             }
         }
         for &id in &names.by_import {
-            if covers_module(&names.names[id], module) {
+            if covers_module(&names.all[id], module) {
                 self.send(id, range, Resolution::ImportName, None);
             }
         }
@@ -713,7 +712,7 @@ impl<'a> Walk<'a, '_> {
                                 Vec::new()
                             };
                             for &id in candidates {
-                                let resolution = if imported.contains(&names.names[id]) {
+                                let resolution = if imported.contains(&names.all[id]) {
                                     Resolution::ImportName
                                 } else {
                                     Resolution::Unknown
@@ -732,7 +731,7 @@ impl<'a> Walk<'a, '_> {
         if !names.by_import.is_empty() {
             let imported = self.imported_names(expr);
             for &id in &names.by_import {
-                if imported.contains(&names.names[id]) {
+                if imported.contains(&names.all[id]) {
                     self.send(id, expr.range(), Resolution::ImportName, call);
                 }
             }
@@ -776,7 +775,7 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             .call
             .take()
             .filter(|call| std::ptr::eq(&raw const *call.func, expr));
-        if !self.checker.names.names.is_empty() {
+        if !self.checker.names.all.is_empty() {
             self.look_up(expr, call);
         }
         for index in 0..self.expr_rules.len() {

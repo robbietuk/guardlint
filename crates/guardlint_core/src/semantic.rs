@@ -175,7 +175,7 @@ impl Project {
     ///
     /// The names are written to a small Python file and resolved by ty like any other code,
     /// so `requests.get` leads to the same definition here as it does in the user's files.
-    pub fn open(
+    pub(crate) fn open(
         config: &Config,
         environment: Option<PythonEnvironment>,
         names: &[&str],
@@ -300,7 +300,7 @@ impl Project {
     }
 
     /// A handle to the same project for another thread.
-    pub fn share(&self) -> Self {
+    pub(crate) fn share(&self) -> Self {
         Self {
             db: self.db.clone(),
             probe: self.probe.clone(),
@@ -309,7 +309,7 @@ impl Project {
         }
     }
 
-    pub fn resolver(&self) -> Result<Resolver<'_>> {
+    pub(crate) fn resolver(&self) -> Result<Resolver<'_>> {
         let model = self.db.model(&self.probe)?;
         let module = parsed_module(&self.db, model.python_file()).load(&self.db);
         let body = &module.syntax().body;
@@ -353,7 +353,7 @@ pub(crate) struct OpenFile<'db> {
 }
 
 impl<'db> Resolver<'db> {
-    pub fn open(&self, path: &Path) -> Result<OpenFile<'db>> {
+    pub(crate) fn open(&self, path: &Path) -> Result<OpenFile<'db>> {
         let model = self.db.model(&utf8(path)?)?;
         let source = source_text(self.db, model.file());
         if let Some(error) = source.read_error() {
@@ -367,7 +367,12 @@ impl<'db> Resolver<'db> {
         })
     }
 
-    pub fn name_is(&self, file: &OpenFile<'db>, name: &ExprName, targets: &[usize]) -> Vec<usize> {
+    pub(crate) fn name_is(
+        &self,
+        file: &OpenFile<'db>,
+        name: &ExprName,
+        targets: &[usize],
+    ) -> Vec<usize> {
         let mut found = definitions_of_name(&file.model, name);
         // Once a file assigns to `print`, that lookup gives only the assignment. The type still
         // tells what the name holds here, such as the builtin in `print = partial(print)`.
@@ -377,7 +382,7 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
-    pub fn attribute_is(
+    pub(crate) fn attribute_is(
         &self,
         file: &OpenFile<'db>,
         attribute: &ExprAttribute,
@@ -387,13 +392,17 @@ impl<'db> Resolver<'db> {
     }
 
     /// The full name of the module that `from ..a import b` reads from.
-    pub fn module_name(&self, file: &OpenFile<'db>, import: &StmtImportFrom) -> Option<String> {
-        let module = import.module.as_ref().map(|name| name.as_str());
+    pub(crate) fn module_name(
+        &self,
+        file: &OpenFile<'db>,
+        import: &StmtImportFrom,
+    ) -> Option<String> {
+        let module = import.module.as_deref();
         let found = file.model.resolve_module(module, import.level)?;
         Some(found.name(self.db).to_string())
     }
 
-    pub fn import_is(
+    pub(crate) fn import_is(
         &self,
         file: &OpenFile<'db>,
         import: &StmtImportFrom,
@@ -423,7 +432,7 @@ impl<'db> Resolver<'db> {
 }
 
 impl OpenFile<'_> {
-    pub fn tokens(&self) -> &Tokens {
+    pub(crate) fn tokens(&self) -> &Tokens {
         self.module.tokens(self.model.db())
     }
 }

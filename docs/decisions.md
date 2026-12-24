@@ -169,3 +169,18 @@ Every way to fill the blanks is tried. Code with too many ways is reported as a 
 because giving up quietly would be a miss. A blank that could never
 match, such as one inside a string, is now an error.
 **To change:** easy now, hard once projects have written patterns.
+
+## 23. The middle number of the version rises when guardlint can find more
+
+**Why:** for a linter, new findings are what an upgrade breaks. Projects can then accept `0.2.*`
+without getting any. Ruff uses its middle number in much the same way. The version is written
+once, in `Cargo.toml`.
+**To change:** easy before the first release.
+
+## 24. Strict lints for our own Rust code, on a pinned Rust
+
+**Why:** agents write this code too, so it gets the kind of limits that guardlint puts on Python:
+no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's `pedantic` group
+is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
+because each new one brings new lints, which would fail unrelated pull requests.
+**To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.

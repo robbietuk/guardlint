@@ -32,7 +32,7 @@ const PACKAGE: [(&str, &str); 2] = [
 const START: &str =
     "import sys; sys.path.insert(0, sys.argv[1]); from guardlint._host import main; main()";
 
-pub struct Python;
+pub(crate) struct Python;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -42,7 +42,7 @@ struct Section {
 }
 
 impl Plugin for Python {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "python"
     }
 
@@ -251,10 +251,7 @@ impl Rule for PythonRule {
                 .map(|argument| {
                     let (value, keyword) = match argument {
                         ArgOrKeyword::Arg(value) => (value, None),
-                        ArgOrKeyword::Keyword(keyword) => (
-                            &keyword.value,
-                            keyword.arg.as_ref().map(|name| name.as_str()),
-                        ),
+                        ArgOrKeyword::Keyword(keyword) => (&keyword.value, keyword.arg.as_deref()),
                     };
                     json!({
                         "text": file.text(value),

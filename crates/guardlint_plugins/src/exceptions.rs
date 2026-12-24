@@ -9,10 +9,10 @@ use guardlint_core::{
 
 use crate::describe;
 
-pub struct Exceptions;
+pub(crate) struct Exceptions;
 
 impl Plugin for Exceptions {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "exceptions"
     }
 
@@ -135,7 +135,7 @@ impl Rule for SilentFallback {
                 continue;
             }
             let mut reader = Reaction {
-                error: handler.name.as_ref().map(|name| name.as_str()),
+                error: handler.name.as_deref(),
                 in_value: false,
                 found: false,
             };
