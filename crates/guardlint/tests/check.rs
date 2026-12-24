@@ -2,8 +2,11 @@
 #![allow(clippy::unwrap_used, reason = "a broken test should stop at once")]
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -893,6 +896,178 @@ fn a_python_rule_cannot_hang_the_run_or_leave_the_file() {
         let outcome = run_plugin(&format!("yield {line}, 'bad'"));
         assert_eq!(outcome.code, 2, "{line}");
         assert!(outcome.err.contains("has no line"), "{}", outcome.err);
+    }
+}
+
+/// Python code that never ends. The second never lets another Python thread run either.
+const ENDLESS: [&str; 2] = [
+    "while True: pass",
+    "import re; re.match('(a|a)+$', 'a' * 99 + 'b')",
+];
+
+fn after_printing(code: &str) -> String {
+    format!("print('started')\n    {code}")
+}
+
+#[test]
+fn a_python_rule_that_never_ends_is_stopped_and_named() {
+    for code in ENDLESS {
+        let code = after_printing(code);
+        let folder = project(&[
+            (
+                "guardlint.toml",
+                "select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 5\n",
+            ),
+            ("rules.py", &PLUGIN.replace("CODE", &code)),
+            ("a.py", "x = 1\n"),
+        ]);
+        let start = Instant::now();
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{code}");
+        for part in ["started", "`python/noisy`", "limit of 5s", "`time-limit`"] {
+            assert!(outcome.err.contains(part), "{code}: {}", outcome.err);
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{code}");
+    }
+}
+
+#[test]
+fn a_python_file_that_never_loads_is_stopped_and_named() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = ['lint']\ntime-limit = 5\n",
+        ),
+        ("lint/fine.py", &PLUGIN.replace("CODE", "yield 1, 'bad'")),
+        ("lint/stuck.py", "while True: pass"),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    for part in ["stuck.py", "limit of 5s"] {
+        assert!(outcome.err.contains(part), "{}", outcome.err);
+    }
+    assert!(!outcome.err.contains("fine.py"), "{}", outcome.err);
+}
+
+#[test]
+fn the_time_limit_is_for_each_rule_and_not_the_whole_run() {
+    let rule = |name: &str| {
+        format!(
+            "import time\nfrom guardlint import file_rule\n@file_rule(help='')\n\
+             def {name}(file):\n    'Slow.'\n    time.sleep(2.6)\n    yield 1, 'bad'\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['lint']\ntime-limit = 5\n",
+        ),
+        ("lint/one.py", &rule("one")),
+        ("lint/two.py", &rule("two")),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.contains("python/one") && outcome.out.contains("python/two"));
+}
+
+#[test]
+fn each_python_file_is_a_module_of_its_own() {
+    let rule = |name: &str, first: &str| {
+        format!(
+            "import sys, helper\n{first}\nfrom guardlint import file_rule\nNAME = '{name}'\n\
+             @file_rule(help='')\ndef {name}(file):\n    'Doc.'\n    \
+             yield 1, 'sees ' + sys.modules[__name__].NAME\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['a.py', 'b.py', 'c.py']\n",
+        ),
+        ("a.py", &rule("a", "")),
+        ("b.py", &rule("b", "del sys.modules['helper']")),
+        ("c.py", &rule("c", "")),
+        ("helper.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["check", "helper.py"]);
+    for name in ["a", "b", "c"] {
+        let expected = format!("python/{name}: sees {name}\n");
+        assert!(outcome.out.contains(&expected), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn what_a_python_rule_prints_is_kept() {
+    let wrap = "import io, sys; sys.stdout = io.TextIOWrapper";
+    for (code, printed) in [
+        ("print('the end', end='')", "the end"),
+        (
+            "import sys; print('the end', end='', file=sys.stderr)",
+            "the end",
+        ),
+        // A common way to choose an encoding.
+        (&format!("{wrap}(sys.stdout.detach()); print('hi')"), "hi"),
+        (&format!("{wrap}(sys.stdout.buffer); print('hi')"), "hi"),
+        // Odd, but nothing is wrong with the rule.
+        ("import sys; sys.stdout.close()", ""),
+        ("import sys; sys.stdout = None", ""),
+    ] {
+        let outcome = run_plugin(&format!("{code}; yield 1, 'bad'"));
+        assert_eq!(outcome.code, 1, "{code}: {}", outcome.err);
+        assert_eq!(outcome.err.trim_end(), printed, "{code}");
+    }
+}
+
+#[test]
+fn a_time_limit_must_be_a_positive_number() {
+    for limit in ["0", "-1", "'fast'"] {
+        let settings = format!("[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
+        let folder = project(&[
+            ("guardlint.toml", &settings),
+            ("rules.py", &PLUGIN.replace("CODE", "yield 1, 'bad'")),
+            ("a.py", "x = 1\n"),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{limit}");
+        assert!(outcome.err.contains("time-limit"), "{}", outcome.err);
+    }
+}
+
+#[test]
+fn python_stops_when_guardlint_is_stopped() {
+    // A minute for the first, so that only the end of guardlint can be what stops it.
+    for (code, limit) in ENDLESS.into_iter().zip([60, 5]) {
+        let settings =
+            format!("select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
+        let code = after_printing(code);
+        let folder = project(&[
+            ("guardlint.toml", &settings),
+            ("rules.py", &PLUGIN.replace("CODE", &code)),
+            ("a.py", "x = 1\n"),
+        ]);
+        let mut guardlint = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+            .arg("check")
+            .current_dir(folder.path())
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("CONDA_PREFIX")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = BufReader::new(guardlint.stderr.take().unwrap());
+        let mut line = String::new();
+        errors.read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), "started");
+        guardlint.kill().unwrap();
+        guardlint.wait().unwrap();
+
+        // Python has the same error output, which therefore ends when Python does.
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || ended.send(errors.read_to_end(&mut Vec::new())));
+        let result = end.recv_timeout(Duration::from_secs(20));
+        assert!(result.is_ok(), "still running: {code}");
     }
 }
 
