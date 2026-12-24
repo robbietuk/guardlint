@@ -79,6 +79,9 @@ code may be different. `no-change-notes` was narrowed because of this table.
 
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
+- In a decorator on a function, a generic type alias hides a type in quotes: `Maybe["Any"]` after
+  `Maybe = Optional[T]`. A class or a form from `typing` does not.
+- `Plugin["Any"]` is reported when the class itself takes text in its brackets.
 - In an annotation, `Float["Any"]` is reported when `Float` is from a package that is not installed,
   because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
