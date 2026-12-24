@@ -954,7 +954,12 @@ impl<'a> Walk<'a, '_> {
 fn is_exit(function: &Expr) -> bool {
     let name = match function {
         Expr::Name(name) => name.id.as_str(),
-        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        Expr::Attribute(attribute)
+            if matches!(&*attribute.value, Expr::Name(module)
+                if matches!(module.id.as_str(), "os" | "sys" | "typing" | "typing_extensions")) =>
+        {
+            attribute.attr.as_str()
+        }
         _ => return false,
     };
     matches!(name, "exit" | "_exit" | "quit" | "abort" | "assert_never")

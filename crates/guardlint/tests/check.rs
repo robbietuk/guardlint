@@ -1636,6 +1636,29 @@ except ImportError:
 }
 
 #[test]
+fn a_star_import_counts_only_where_it_can_have_run() {
+    for source in [
+        "if x:\n    class get:\n        def copy(self): return get()\n    \
+         def f(): return get()\nelse:\n    from nosuchpkg import *\nget()  # bad\n",
+        "try:\n    import json\n    class get:\n        def copy(self): return get()\n\
+         except ImportError:\n    from nosuchpkg import *\n",
+        "match x:\n    case 1:\n        def get(): get()\n    case _:\n        \
+         from nosuchpkg import *\n",
+        "from nosuchpkg import *\nif sys.platform == 'no-such-platform':\n    pygame.quit()\n    \
+         get()  # bad\n",
+        "get = None\ntry:\n    from nosuchpkg import *\nexcept ImportError:\n    get()\nelse:\n    \
+         sys.exit(1)\nfinally:\n    get()  # bad\n",
+        "get = None\nwhile get is None:  # bad\n    try:\n        from nosuchpkg import *\n    \
+         except ImportError:\n        pass\nget()  # bad\n",
+        "get = None\nwhile True:\n    try:\n        from nosuchpkg import *\n    \
+         except ImportError:\n        pass\n    else:\n        break\nget()  # bad\n",
+    ] {
+        let source = format!("import pygame, sys\n{source}");
+        check_marks("nosuchpkg.get", "", &source);
+    }
+}
+
+#[test]
 fn a_name_that_is_only_sometimes_replaced_still_counts() {
     let ways_to_keep = [
         "with suppress(ImportError):\n    from json import get",

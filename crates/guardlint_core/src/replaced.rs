@@ -34,6 +34,7 @@ pub(crate) fn reads_from_star(
         held: false,
         held_at_break: false,
         in_own_class: false,
+        other_branches: Vec::new(),
         found: HashSet::new(),
     };
     walk.visit_body(module);
@@ -52,6 +53,8 @@ struct Walk<'a> {
     /// Whether this is in a class that replaces the name. Its methods run after that, but maybe
     /// also after a star import further down.
     in_own_class: bool,
+    /// Code that does not run when the star import does, such as the `if` for an import in `else`.
+    other_branches: Vec<TextRange>,
     found: HashSet<TextSize>,
 }
 
@@ -131,7 +134,12 @@ impl Walk<'_> {
     /// Follows code that runs when it is called.
     fn later(&mut self, start: TextSize, run: impl FnOnce(&mut Self)) {
         let (held, held_at_break) = (self.held, self.held_at_break);
-        self.held = held && !self.in_own_class || start < self.star.start();
+        let star_may_follow = start < self.star.start()
+            && !self
+                .other_branches
+                .iter()
+                .any(|branch| branch.contains(start));
+        self.held = held && !self.in_own_class || star_may_follow;
         run(self);
         (self.held, self.held_at_break) = (held, held_at_break);
     }
@@ -167,6 +175,12 @@ impl Walk<'_> {
                     || !last.is_import_from_stmt() && self.star_is_in(&attempt.body)
             });
         let outer_break = self.held_at_break;
+        // The body, up to where it fails, does run before a handler, but its end does not.
+        let handlers = attempt.handlers.iter().map(|handler| {
+            let ExceptHandler::ExceptHandler(handler) = handler;
+            &*handler.body
+        });
+        self.choose_one(std::iter::once(&*attempt.body).chain(handlers));
         self.visit_body(&attempt.body);
         self.visit_body(&attempt.orelse);
         let mut held = self.held;
@@ -183,6 +197,7 @@ impl Walk<'_> {
             held |= self.held;
         }
         // The last block runs after an exception too, but then the code after it does not.
+        let raised = raised || self.star_is_in(&attempt.body);
         let inner_break = std::mem::replace(&mut self.held_at_break, outer_break);
         let kept = self.block(raised || held, &attempt.finalbody);
         self.held_at_break |= inner_break && kept;
@@ -192,6 +207,18 @@ impl Walk<'_> {
     fn star_is_in(&self, body: &[Stmt]) -> bool {
         body.iter()
             .any(|stmt| stmt.range().contains_range(self.star))
+    }
+
+    /// Remembers which of the `branches` of a statement exclude the star import.
+    fn choose_one<'b>(&mut self, branches: impl Iterator<Item = &'b [Stmt]> + Clone) {
+        if branches.clone().any(|body| self.star_is_in(body)) {
+            for body in branches {
+                if let (false, [first, ..], Some(last)) = (self.star_is_in(body), body, body.last())
+                {
+                    self.other_branches.push(first.range().cover(last.range()));
+                }
+            }
+        }
     }
 
     fn with(&mut self, with: &StmtWith) {
@@ -217,6 +244,7 @@ impl Walk<'_> {
     }
 
     fn choose(&mut self, choice: &StmtMatch) {
+        self.choose_one(choice.cases.iter().map(|case| &*case.body));
         self.visit_expr(&choice.subject);
         let mut unmatched = self.held;
         let mut held = false;
@@ -303,11 +331,14 @@ impl<'a> Visitor<'a> for Walk<'_> {
                 self.held = self.block(held, &each.orelse) || at_break;
             }
             Stmt::While(each) => {
+                self.held |= self.star_is_in(&each.body);
                 let after = self.condition(&each.test);
                 let at_break = self.repeat(after.truthy, &each.body);
                 self.held = self.block(after.falsy, &each.orelse) || at_break;
             }
             Stmt::If(branch) => {
+                let clauses = branch.elif_else_clauses.iter().map(|clause| &*clause.body);
+                self.choose_one(std::iter::once(&*branch.body).chain(clauses));
                 let after = self.condition(&branch.test);
                 let mut held = self.block(after.truthy, &branch.body);
                 let mut otherwise = after.falsy;

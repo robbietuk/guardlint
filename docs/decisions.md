@@ -202,6 +202,6 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
   may run before the code below it.
 
 **What this misses:** a banned module that another project file imports under a new name,
-`self.save()` after a class only sometimes does `self.save = other`, and names from a star import
-after `del`, `+=` or a function inside a function that uses `global`.
+`self.save()` after a class only sometimes does `self.save = other`, and, for names from such a
+star import, `name += 1` and a function inside a function that uses `global`.
 **To change:** easy.
