@@ -51,12 +51,12 @@ jobs:
           cargo update --workspace
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       # A release is built from nothing but the source, without what earlier builds left.
-      # Linux builds in a container, where sccache below does this job.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.ref_type != 'tag' && runner.os != 'Linux'
+        if: github.ref_type != 'tag'
         with:
+          # Two packages share each Linux machine type, so the name keeps their caches apart.
           # After changing `profile.ci` in Cargo.toml, add a number here, or the old cache stays.
-          key: ${{ env.PROFILE }}
+          key: ${{ env.PROFILE }}-${{ matrix.name }}
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: build
@@ -64,7 +64,6 @@ jobs:
           args: --profile ${{ env.PROFILE }} --locked --out dist
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.libc }}
-          sccache: ${{ github.ref_type != 'tag' && runner.os == 'Linux' }}
       - name: Check that the licences are in the package
         run: |
           python3 -m zipfile --list dist/*.whl > contents.txt
