@@ -47,7 +47,8 @@ stupid, but need to be complete. And then they need to be assessed against wheth
 applicable." This was read as: report every match, even a doubtful one, and make the
 judgement explicit. So:
 
-- a banned method on an object with no known type is reported as possible, not dropped;
+- a banned method on an object with no known type is reported as possible, not dropped (decision
+  44 narrows this);
 - built-in rules are on by default, apart from those in decisions 18 and 40;
 - the output asks for each finding to be fixed or given a written reason;
 - a reason is required, stale exceptions are errors, and `guardlint exceptions` lists every
@@ -240,7 +241,8 @@ another, and deleting the file let an agent record everything again. Now:
 - `check --exact-baseline` fails when recorded violations are gone. It is an option because
   failing on every fix would get in the way while working. It is meant for CI.
 
-**What this costs:** a recorded violation counts as new once its statement changes, or its
+**What this costs:** a recorded violation counts as new once its statement changes (decision 46 leaves
+the layout out of that), or its
 function, class or file is renamed. It then has to be fixed or given a reason, as with code that
 is touched anyway. Fixing one of several violations in a statement makes the others new.
 **What this misses:** replacing a violation by one with the same code in the same function,
@@ -445,3 +447,48 @@ Linux packages are built in a container that the archive does not suit, so they 
 **When it is still slow:** the first run after an upgrade of Rust or a dependency finds no cache. It
 took 13 and a half minutes, nearly all on the Intel Mac.
 **To change:** easy: `PROFILE` in `package.yml`.
+
+## 44. What can hardly be the target is not reported as possible
+
+**Why:** decision 7 reports a banned name on any object with no known type. On changedetection.io
+0.71.5, a ban on `requests.get` and `requests.Session.get` gave 3,756 findings for two real uses, and
+nobody can assess that many. Now a ban leaves out two kinds, unless it sets `unknown = "report"`:
+
+- **A function of a module.** `thing.dumps()` is `json.dumps` only if somebody passed the module around.
+- **An awaited call, when what the target returns is known and can't be awaited.** The same goes for
+  `async with` and `async for`.
+
+Several names of one ban in one place are one finding. As text, only the first 20 possible findings of
+a rule are printed, with the number of the others. They still count, and JSON has them all.
+**What this misses:** `json = load("json")` followed by `json.dumps()`, and a wrapper that makes an
+ordinary method awaitable without type hints.
+**What it does not solve:** 1,877 possible findings are left there, all for `requests.Session.get`. Only
+`unknown = "ignore"` helps with a name as common as `get`, so the documentation and the output say so.
+Leaving them out by default would hide real uses: in Datasette, about half of the possible ones were.
+**To change:** easy.
+
+## 45. The hook for coding agents is a command of its own
+
+**Why:** Claude Code shows an agent what a hook found only with exit code 2 and on standard error.
+`check` exits with 1 and prints to standard output, which pre-commit and CI rely on. `guardlint hook`
+reads which file was edited, so no script around it is needed and it works on Windows. When it can't run
+it exits with 1, which tells the person: an agent can't always repair the settings, and
+should not be stopped by them.
+**What this misses:** a rule about an edit's effect on other files. CI checks the whole project.
+**To change:** easy. Other agents have other formats, and can get an option.
+
+## 46. An exception and a recorded violation survive a formatter
+
+**Why:** `ruff format` moved exceptions to the closing bracket, where they no longer worked, and made a
+third of the recorded violations in six packages of the standard library new.
+
+- An exception behind a closing bracket covers the lines from where that bracket opened. It may cover
+  another finding between them, as an exception above the statement does.
+- Recorded code is compared without white space, round brackets, backslashes, a comma before a closing
+  bracket, and the kind of quotes. The record still holds the code as it was written, so people can read
+  it and records from 0.1.0 still work, apart from code over 200 characters. With every rule on, 3 of 736
+  violations in those packages came back after formatting.
+- What opens a block is recorded as a whole, since a formatter may put brackets around a condition.
+
+**What this misses:** swapping a violation for another one that differs only in those characters.
+**To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.

@@ -406,3 +406,86 @@ fn a_file_that_cannot_be_parsed_keeps_its_record() {
     );
     assert_eq!(record(), before);
 }
+
+#[test]
+fn a_change_of_the_layout_alone_keeps_a_violation_recorded() {
+    let cases = [
+        ("getattr(x, 'a')\n", "getattr(x, \"a\")\n"),
+        ("getattr(x,'a')+1\n", "getattr(x, \"a\") + 1\n"),
+        ("getattr(x, 'a')\n", "getattr(\n    x,\n    \"a\",\n)\n"),
+        (
+            "y = getattr(x, 'a').b\n",
+            "y = (\n    getattr(x, \"a\")\n    .b\n)\n",
+        ),
+        ("getattr(x, 'it\\'s')\n", "getattr(x, \"it's\")\n"),
+        (
+            "if getattr(x, 'a') and y:\n    pass\n",
+            "if (\n    getattr(x, \"a\")\n    and y\n):\n    pass\n",
+        ),
+        (
+            "if y:\n    pass\nelif getattr(x, 'a') and y:\n    pass\n",
+            "if y:\n    pass\nelif (\n    getattr(x, \"a\")\n    and y\n):\n    pass\n",
+        ),
+        (
+            "with getattr(x, 'a') as a, b as c:\n    pass\n",
+            "with (\n    getattr(x, \"a\") as a,\n    b as c,\n):\n    pass\n",
+        ),
+        (
+            "def f(a, b=getattr(x, 'a')):\n    pass\n",
+            "def f(\n    a,\n    b=getattr(x, \"a\"),\n):\n    pass\n",
+        ),
+    ];
+    for (before, after) in cases {
+        assert_recorded(BAN, before, after, true);
+        assert_recorded(BAN, after, before, true);
+    }
+    assert_recorded(
+        BAN,
+        "getattr(x, 'a')\n",
+        "getattr(\n    x,\n    'b',\n)\n",
+        false,
+    );
+}
+
+#[test]
+fn a_change_of_the_layout_keeps_a_long_violation_recorded() {
+    let texts = |quote: &str| format!("{quote}some text{quote}, ").repeat(30);
+    let one_line = format!("getattr(x, {}'end')\n", texts("'"));
+    let split = format!("getattr(\n    x,\n    {}\"end\",\n)\n", texts("\""));
+    assert_recorded(BAN, &one_line, &split, true);
+    assert_recorded(BAN, &one_line, &split.replace("end", "other"), false);
+}
+
+#[test]
+fn formatting_does_not_make_room_for_another_violation() {
+    let (folder, write) = recorded(BAN, "getattr(x, 'a')\n");
+    write("getattr(x, 'a')\ngetattr(x, \"a\")\n");
+    assert_eq!(run(folder.path(), &["check"]).code, 1);
+    let outcome = run(folder.path(), &["baseline"]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("(1 recorded, 2 now)"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_record_from_the_first_version_still_counts() {
+    let record = r#"{"violations": {"a.py": {"local/dynamic": {"f: y = getattr( x, 'a', )": 1}}}}"#;
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("guardlint-baseline.json", record),
+        (
+            "a.py",
+            "def f(x):\n    y = getattr(\n        x, 'a',\n    )\n",
+        ),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(
+        (outcome.code, outcome.err.as_str()),
+        (0, ""),
+        "{}",
+        outcome.out
+    );
+}

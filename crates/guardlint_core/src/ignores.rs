@@ -229,30 +229,43 @@ pub(crate) fn find(
 /// The line where the brackets opened that the last line of `before` starts by closing. A formatter
 /// puts `)` on a line of its own when it splits a statement, and the comment stays behind it.
 fn opened_on(before: &[Token], span_of: impl Fn(TextRange) -> Span) -> Option<usize> {
-    let is_line_end =
-        |token: &Token| matches!(token.kind(), TokenKind::Newline | TokenKind::NonLogicalNewline);
+    let is_line_end = |token: &Token| {
+        matches!(
+            token.kind(),
+            TokenKind::Newline | TokenKind::NonLogicalNewline
+        )
+    };
     let is_close = |kind| matches!(kind, TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace);
     let is_open = |kind| matches!(kind, TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace);
-    let start = before.iter().rposition(is_line_end)? + 1;
-    let closing = before[start..]
-        .iter()
-        .take_while(|token| is_close(token.kind()))
-        .count();
-    if closing == 0 {
-        return None;
-    }
-    let mut depth = 0_usize;
-    for token in before[..start + closing].iter().rev() {
-        if is_close(token.kind()) {
-            depth += 1;
-        } else if is_open(token.kind()) {
-            depth -= 1;
-            if depth == 0 {
-                return Some(span_of(token.range()).line);
-            }
+    let mut first = None;
+    let mut end = before.len();
+    // The line where one bracket opened can start by closing another, as in `) == second(`.
+    while let Some(line_end) = before[..end].iter().rposition(is_line_end) {
+        let start = line_end + 1;
+        let closing = before[start..end]
+            .iter()
+            .take_while(|token| is_close(token.kind()))
+            .count();
+        if closing == 0 {
+            break;
         }
+        let mut depth = 0_usize;
+        let bracket = before[..start + closing].iter().rposition(|token| {
+            if is_close(token.kind()) {
+                depth += 1;
+            } else if is_open(token.kind()) {
+                depth = depth.saturating_sub(1);
+                return depth == 0;
+            }
+            false
+        });
+        let Some(bracket) = bracket else {
+            break;
+        };
+        first = Some(span_of(before[bracket].range()).line);
+        end = bracket;
     }
-    None
+    first
 }
 
 fn between_statements(kind: TokenKind) -> bool {

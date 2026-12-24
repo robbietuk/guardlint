@@ -38,15 +38,26 @@ pub struct RuleInfo {
 pub struct Target {
     /// The full name, such as `builtins.getattr` or `sqlite3.Connection.commit`.
     pub name: String,
-    /// Also report a method call when the type of the object is unknown.
-    pub report_unknown: bool,
+    /// What to do with an attribute of the same name on an object with no known type.
+    pub unknown: UnknownObject,
+}
+
+/// Which attributes of an object with no known type are sent to a rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UnknownObject {
+    #[default]
+    Ignore,
+    /// Leave out what can hardly be the target: a function of a module, which is only meant if the
+    /// module itself was passed around, and an awaited call when the target's result can't be awaited.
+    Likely,
+    Report,
 }
 
 impl Target {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            report_unknown: false,
+            unknown: UnknownObject::Ignore,
         }
     }
 }
@@ -58,7 +69,7 @@ pub enum Resolution {
     Definition,
     /// The target's package is not installed, so the import name was compared instead.
     ImportName,
-    /// The object has no known type. Only sent for targets with `report_unknown`.
+    /// The object has no known type. See [`Target::unknown`].
     Unknown,
 }
 
@@ -70,6 +81,9 @@ pub struct Use<'a> {
     pub resolution: Resolution,
     /// The call, when the target is being called rather than passed around.
     pub call: Option<&'a ExprCall>,
+    /// For [`Resolution::Unknown`], every target of the rule that this may be. Each of them is sent
+    /// as a use of its own.
+    pub candidates: &'a [&'a Target],
 }
 
 /// Something a rule set aside in a file to decide on after every file has been read.
@@ -88,6 +102,13 @@ pub struct Decision {
     /// Where to report it, when that is not where the item is.
     pub span: Option<Span>,
     pub message: String,
+    /// See [`crate::Finding::certain`].
+    #[serde(default = "yes")]
+    pub certain: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// One check. Implement only the hooks the rule needs.

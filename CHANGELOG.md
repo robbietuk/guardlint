@@ -2,6 +2,20 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **`guardlint hook`** tells Claude Code about each file it edits. See
+  [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
+- **An exception at the end of a line** still works after a formatter has split that line.
+- **Recorded violations** stay recorded when only the layout of their code changes. Violations in code
+  of more than 200 characters, or in the first lines of a block when there are several, may have to be
+  recorded once more: check that nothing else is new, then run `guardlint baseline --allow-more`.
+- **Fewer findings that are only possible.** A ban on a function of a module no longer reports
+  that name on objects with no known type, and an awaited call is not reported when the banned one can't be
+  awaited. `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
+  and `check` prints the first 20 for each rule.
+- **JSON output** says in `certain` whether a finding may be something else.
+
 ## 0.1.0 (2026-12-24)
 
 The first version.

@@ -364,3 +364,51 @@ fn an_exception_for_a_rule_that_does_not_run_is_not_called_unused() {
         outcome.out
     );
 }
+
+#[test]
+fn an_exception_still_works_after_a_formatter_split_its_line() {
+    // Each of these is what `ruff format` makes of a single line that ends in the comment.
+    let statements = [
+        "value = getattr(\n    module, name\n)IGNORE\n",
+        "if getattr(\n    module, name\n):IGNORE\n    pass\n",
+        "value = {\n    'key': getattr(\n        module, name\n    ),IGNORE\n}\n",
+        "value = call(\n    [\n        getattr(module, name),\n    ]\n)IGNORE\n",
+        "assert first(\n    getattr(module, name)\n) == second(\n    other\n)IGNORE\n",
+    ];
+    for statement in statements {
+        let reason = "  # guardlint: ignore[local/dynamic] the name comes from the settings";
+        let source = statement.replace("IGNORE", reason);
+        assert_eq!(
+            findings(&[("guardlint.toml", BAN), ("a.py", &source)]),
+            [""; 0],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn an_exception_after_a_closing_bracket_covers_nothing_outside_the_brackets() {
+    let source = r"getattr(1, 'a')
+if (
+    first
+    and second
+):  # guardlint: ignore[local/dynamic] nothing here needs it
+    getattr(1, 'b')
+call(
+    getattr(1, 'c'),
+    other(
+        1
+    ),  # guardlint: ignore[local/dynamic] nothing here needs it
+)
+";
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN), ("a.py", source)]),
+        [
+            "1 local/dynamic",
+            "5 guardlint/unused-ignore",
+            "6 local/dynamic",
+            "8 local/dynamic",
+            "11 guardlint/unused-ignore"
+        ]
+    );
+}

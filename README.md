@@ -81,7 +81,8 @@ Look at each one. Fix it, or if the rule does not apply there, say why on that l
 
 Nothing in `save.py` says that `db` is a connection. guardlint knows it from the return type of
 `open_db`, in another file. Where nothing says what an object is, as in code without type hints,
-guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`.
+guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`. Do that for a common
+method name, such as `get`, in code with few type hints.
 
 ## Why not just Ruff?
 
@@ -177,7 +178,8 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
    `guardlint baseline --allow-more` can record the existing findings first, so that only new ones fail.
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
-The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+In Claude Code, [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit)
+does steps 2 and 4 after each edit. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
 finding cannot be skipped by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer

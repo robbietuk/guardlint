@@ -17,6 +17,10 @@ pub(crate) enum Format {
     Github,
 }
 
+/// How many findings of one rule that may be something else are shown as text. An agent can't read
+/// thousands, and the first ones tell whether the rest are worth it.
+const POSSIBLE: usize = 20;
+
 pub(crate) fn print(
     out: &mut impl Write,
     format: Format,
@@ -54,6 +58,7 @@ pub(crate) fn print(
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     let mut help = BTreeMap::new();
+    let mut possible: BTreeMap<&str, usize> = BTreeMap::new();
     for finding in &compared.new {
         let Finding {
             path,
@@ -62,13 +67,30 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
             message,
             ..
         } = finding;
-        writeln!(
-            out,
-            "{path}:{}:{}: {rule}: {message}",
-            span.line, span.column
-        )?;
+        let is_shown = finding.certain || {
+            let seen = possible.entry(rule).or_default();
+            *seen += 1;
+            *seen <= POSSIBLE
+        };
+        if is_shown {
+            writeln!(
+                out,
+                "{path}:{}:{}: {rule}: {message}",
+                span.line, span.column
+            )?;
+        }
         if !finding.help.is_empty() {
             help.insert(rule, &finding.help);
+        }
+    }
+    for (rule, seen) in possible {
+        if seen > POSSIBLE {
+            writeln!(
+                out,
+                "{rule}: {} more that may be something else. `--format json` lists them. If most of \
+                 these are, leave them out with `unknown = \"ignore\"`.",
+                seen - POSSIBLE
+            )?;
         }
     }
     // Printed once per rule, so that many findings do not bury the instruction.
@@ -152,6 +174,7 @@ mod tests {
             },
             rule: "local/x".into(),
             message: "100% bad".into(),
+            certain: true,
             help: "Do this.\nThen that.".into(),
             place: String::new(),
         }

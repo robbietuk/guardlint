@@ -1187,3 +1187,81 @@ class R:
                   def g(self): self.count += 1  # bad\n";
     check_marks("a.R.count", "", source);
 }
+
+#[test]
+fn a_function_of_a_module_is_not_looked_for_on_unknown_objects() {
+    let source = "def f(thing):\n    thing.dumps(1)\n    thing.commit()\n";
+    let config = |unknown: &str| {
+        format!(
+            "select = []\n[[ban]]\nid = 'a'\nnames = ['json.dumps', 'sqlite3.Connection.commit']\n\
+             message = 'No.'\n{unknown}\n"
+        )
+    };
+    for (unknown, lines) in [
+        ("", vec!["3 local/a"]),
+        ("unknown = 'likely'", vec!["3 local/a"]),
+        ("unknown = 'report'", vec!["2 local/a", "3 local/a"]),
+        ("unknown = 'ignore'", vec![]),
+    ] {
+        let found = findings(&[("guardlint.toml", &config(unknown)), ("a.py", source)]);
+        assert_eq!(found, lines, "{unknown}");
+    }
+}
+
+#[test]
+fn an_awaited_call_is_not_possibly_a_method_whose_result_cannot_be_awaited() {
+    let library = "import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+class Db:
+    def execute(self) -> int: ...
+    async def fetch(self) -> int: ...
+    async def stream(self):
+        yield 1
+    @asynccontextmanager
+    async def open(self) -> AsyncIterator[int]: ...
+    def later(self) -> asyncio.Future[int]: ...
+    def anything(self): return undefined()
+    def items(self) -> list[int]: ...
+";
+    let source = "async def f(db, wrap):
+    await db.execute()
+    await wrap(db.execute())  # possible
+    await db.execute  # possible
+    db.execute()  # possible
+    async with db.execute() as a, db.execute() as b:
+        db.execute()  # possible
+    async for a in db.execute():
+        db.execute()  # possible
+";
+    let others = [("library.py", library)];
+    check_marks_among("library.Db.execute", &others, source);
+    for name in ["fetch", "later", "anything"] {
+        let source = format!("async def f(db):\n    await db.{name}()  # possible\n");
+        check_marks_among(&format!("library.Db.{name}"), &others, &source);
+    }
+    let source = "async def f(db):\n    async with db.open():  # possible\n        pass\n";
+    check_marks_among("library.Db.open", &others, source);
+    let source = "async def f(db):\n    async for x in db.stream():  # possible\n        pass\n";
+    check_marks_among("library.Db.stream", &others, source);
+}
+
+#[test]
+fn one_place_that_may_be_several_banned_methods_is_one_finding() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[[ban]]\nid = 'a'\nmessage = 'No.'\n\
+             names = ['sqlite3.Connection.execute', 'sqlite3.Cursor.execute']\n",
+        ),
+        ("a.py", "def f(db):\n    db.execute()\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let names = "`sqlite3.Connection.execute` or `sqlite3.Cursor.execute`";
+    assert!(outcome.out.contains(names), "{}", outcome.out);
+    assert!(
+        outcome.out.ends_with("1 problem in 1 file\n"),
+        "{}",
+        outcome.out
+    );
+}
