@@ -1642,6 +1642,8 @@ fn a_star_import_counts_only_where_it_can_have_run() {
          def f(): return get()\nelse:\n    from nosuchpkg import *\nget()  # bad\n",
         "try:\n    import json\n    class get:\n        def copy(self): return get()\n\
          except ImportError:\n    from nosuchpkg import *\n",
+        "try:\n    import json\nexcept ImportError:\n    def get(): return get()\nelse:\n    \
+         from nosuchpkg import *\n",
         "match x:\n    case 1:\n        def get(): get()\n    case _:\n        \
          from nosuchpkg import *\n",
         "from nosuchpkg import *\nif sys.platform == 'no-such-platform':\n    pygame.quit()\n    \

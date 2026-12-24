@@ -175,12 +175,14 @@ impl Walk<'_> {
                     || !last.is_import_from_stmt() && self.star_is_in(&attempt.body)
             });
         let outer_break = self.held_at_break;
-        // The body, up to where it fails, does run before a handler, but its end does not.
+        // The start of the body does run before a handler, but what a handler replaces is seldom
+        // there. All of the body runs before `else`.
         let handlers = attempt.handlers.iter().map(|handler| {
             let ExceptHandler::ExceptHandler(handler) = handler;
             &*handler.body
         });
-        self.choose_one(std::iter::once(&*attempt.body).chain(handlers));
+        self.choose_one(std::iter::once(&*attempt.body).chain(handlers.clone()));
+        self.choose_one(std::iter::once(&*attempt.orelse).chain(handlers));
         self.visit_body(&attempt.body);
         self.visit_body(&attempt.orelse);
         let mut held = self.held;
