@@ -6,7 +6,6 @@ Requests and answers are one JSON object per line. The program starts this with
 
 from __future__ import annotations
 
-import contextlib
 import faulthandler
 import importlib.util
 import io
@@ -181,8 +180,9 @@ def main() -> None:
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     # Shows what a rule printed even if the rule is stopped.
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(line_buffering=True)
+    prints = sys.stdout
+    if isinstance(prints, io.TextIOWrapper):
+        prints.reconfigure(line_buffering=True)
     # The same goes for input: a plugin that asks for some must not wait for a request.
     requests = os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8")
     nothing = os.open(os.devnull, os.O_RDWR)
@@ -201,7 +201,7 @@ def main() -> None:
             result = json.dumps({"error": traceback.format_exc()})
         faulthandler.cancel_dump_traceback_later()
         # The process ends without doing this. A plugin may have closed the output.
-        with contextlib.suppress(OSError, ValueError):
-            sys.stdout.flush()
+        if not prints.closed:
+            prints.flush()
         out.write(result + "\n")
         out.flush()
