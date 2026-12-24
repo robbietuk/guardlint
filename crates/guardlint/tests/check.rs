@@ -1384,7 +1384,9 @@ importlib.import_module("subprocess2")
 importlib.import_module(".subprocess", "pkg")
 importlib.import_module(input())
 importlib.reload("subprocess")
+importlib.__import__("subprocess")  # bad
 def f(import_module): import_module("subprocess")
+def g(__import__): __import__("subprocess")
 "#;
     assert_eq!(banned_lines("subprocess", source), marked_lines(source));
     let source = "__import__('nosuchpkg.api')  # bad\n";

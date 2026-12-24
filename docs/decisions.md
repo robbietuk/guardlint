@@ -197,6 +197,7 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 - One report for the import of a banned module is enough, so its uses are reported only where no
   import names it.
 
-**What this misses:** a banned module that another project file imports under a new name,
-and a module whose name is worked out while the program runs.
+**What this misses:** a banned module that another project file imports under a new name.
+Also `import_module` calls with a computed or relative name, with `fromlist`, or where the file
+does not import `import_module` or `importlib` by name.
 **To change:** easy.

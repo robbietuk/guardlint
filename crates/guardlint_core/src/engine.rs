@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -419,6 +419,8 @@ impl Checker {
             active: &active,
             reporters: &mut reporters,
             aliases: HashMap::new(),
+            stars: Vec::new(),
+            starred: HashSet::new(),
             imports: HashMap::new(),
             call: None,
         };
@@ -594,7 +596,10 @@ struct Walk<'a, 'db> {
     active: &'a [bool],
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
-    aliases: HashMap<String, Vec<usize>>,
+    aliases: HashMap<&'a str, Vec<usize>>,
+    stars: Vec<&'a StmtImportFrom>,
+    /// Names that the star imports were asked for already.
+    starred: HashSet<&'a str>,
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
     imports: HashMap<&'a str, Vec<Import>>,
@@ -657,48 +662,31 @@ impl<'a> Walk<'a, '_> {
                     continue;
                 }
                 if symbol == "*" {
-                    let opened = self.resolver.open_import(self.open, import);
-                    self.see_star(opened, &mut BTreeSet::new());
+                    self.stars.push(import);
                     continue;
                 }
                 let found = self
                     .resolver
                     .import_is(self.open, import, symbol, &names.all_symbols);
-                self.see_alias(bound, found);
+                if !found.is_empty() {
+                    self.aliases.entry(bound).or_default().extend(found);
+                }
             }
         }
     }
 
-    /// Adds the targets that a star import may bring under another name, because the module it
-    /// reads from imports them that way. Each use is still resolved, so one too many is harmless.
-    fn see_star(&mut self, opened: Option<(String, OpenFile)>, seen: &mut BTreeSet<String>) {
-        let Some((module, open)) = opened else { return };
-        if !seen.insert(module) {
+    /// Asks each star import whether it brings `name`, and what that is. The module it reads from
+    /// may have imported a target under this name.
+    fn see_starred(&mut self, name: &'a str) {
+        let targets = &self.checker.names.all_symbols;
+        if self.stars.is_empty() || targets.is_empty() || !self.starred.insert(name) {
             return;
         }
-        let mut finder = ImportFinder::default();
-        finder.visit_body(&open.module.syntax().body);
-        for import in finder.from {
-            for alias in &import.names {
-                let symbol = alias.name.as_str();
-                if symbol == "*" {
-                    self.see_star(self.resolver.open_import(&open, import), seen);
-                    continue;
-                }
-                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
-                let targets = &self.checker.names.all_symbols;
-                let found = self.resolver.import_is(&open, import, symbol, targets);
-                self.see_alias(bound, found);
+        for import in &self.stars {
+            let found = self.resolver.import_is(self.open, import, name, targets);
+            if !found.is_empty() {
+                self.aliases.entry(name).or_default().extend(found);
             }
-        }
-    }
-
-    fn see_alias(&mut self, bound: &str, targets: Vec<usize>) {
-        if !targets.is_empty() {
-            self.aliases
-                .entry(bound.to_string())
-                .or_default()
-                .extend(targets);
         }
     }
 
@@ -716,9 +704,12 @@ impl<'a> Walk<'a, '_> {
         let Some(function) = Dotted::read(&call.func) else {
             return;
         };
-        let bare = function.root.id.as_str() == "__import__" && function.rest.is_empty();
-        if bare
+        let builtin = function.root.id.as_str() == "__import__"
+            && function.rest.is_empty()
+            && self.open.may_be_import(function.root, None);
+        if builtin
             || self.is_imported(&function, "importlib.import_module")
+            || self.is_imported(&function, "importlib.__import__")
             || self.is_imported(&function, "builtins.__import__")
         {
             self.see_module(module.value.to_str(), call.range());
@@ -775,6 +766,7 @@ impl<'a> Walk<'a, '_> {
         let names = &self.checker.names;
         match expr {
             Expr::Name(name) if name.ctx.is_load() => {
+                self.see_starred(name.id.as_str());
                 // Resolving is the slow part, so only try names that could be a target.
                 let mut candidates = names
                     .symbols

@@ -362,23 +362,7 @@ pub(crate) struct OpenFile<'db> {
 
 impl<'db> Resolver<'db> {
     pub(crate) fn open(&self, path: &Path) -> Result<OpenFile<'db>> {
-        self.open_model(self.db.model(&utf8(path)?)?)
-    }
-
-    /// The module that `from a import *` reads from, and its full name.
-    pub(crate) fn open_import(
-        &self,
-        file: &OpenFile<'db>,
-        import: &StmtImportFrom,
-    ) -> Option<(String, OpenFile<'db>)> {
-        let module = import.module.as_deref();
-        let found = file.model.resolve_module(module, import.level)?;
-        let model = SemanticModel::new(self.db, self.db.program_file(found.file(self.db)?));
-        let open = self.open_model(model).ok()?;
-        Some((found.name(self.db).to_string(), open))
-    }
-
-    fn open_model(&self, model: SemanticModel<'db>) -> Result<OpenFile<'db>> {
+        let model = self.db.model(&utf8(path)?)?;
         let source = source_text(self.db, model.file());
         if let Some(error) = source.read_error() {
             bail!("{error}");
