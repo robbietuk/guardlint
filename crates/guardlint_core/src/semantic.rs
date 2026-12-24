@@ -346,7 +346,6 @@ pub(crate) struct Resolver<'db> {
 }
 
 /// What an attribute turned out to be.
-#[derive(Default)]
 pub(crate) struct AttributeUse {
     pub targets: Vec<usize>,
     /// Nothing known defines it, but a base class with no known type may.

@@ -1104,7 +1104,7 @@ fn marked_lines(source: &str) -> Vec<String> {
 
 #[test]
 fn a_ban_follows_super() {
-    let source = r#"import sqlite3
+    let source = r"import sqlite3
 from functools import cached_property
 class Mine(sqlite3.Connection):
     def commit(self):
@@ -1125,7 +1125,7 @@ class Child(Repo, sqlite3.Connection):
 class Alone:
     def commit(self):
         super().commit()
-"#;
+";
     assert_eq!(
         banned_lines("sqlite3.Connection.commit", source),
         marked_lines(source)
@@ -1134,7 +1134,7 @@ class Alone:
 
 #[test]
 fn a_ban_follows_super_to_any_kind_of_attribute() {
-    let library = r#"from functools import cached_property
+    let library = r"from functools import cached_property
 class Base:
     limit = 1
     @property
@@ -1143,7 +1143,7 @@ class Base:
     def total(self): return 1
     @classmethod
     def make(cls): ...
-"#;
+";
     for name in ["limit", "size", "total", "make"] {
         let source = format!(
             "import lib\nclass A(lib.Base):\n    @classmethod\n    def x(cls):\n        \
@@ -1163,7 +1163,7 @@ class Base:
 
 #[test]
 fn a_method_that_may_come_from_an_unknown_base_is_reported_as_possible() {
-    let source = r#"from mystery import Base
+    let source = r"from mystery import Base
 class Mine(Base):
     def save(self):
         self.commit()  # possible
@@ -1186,7 +1186,7 @@ def f(a: Mine, b: Below, c: Own, d: Alone, e: Mine | None):
     c.commit()
     d.commit()
     if e: e.commit()  # possible
-"#;
+";
     assert_eq!(
         banned_lines("sqlite3.Connection.commit", source),
         marked_lines(source)
@@ -1195,7 +1195,7 @@ def f(a: Mine, b: Below, c: Own, d: Alone, e: Mine | None):
 
 #[test]
 fn a_ban_covers_assigning_and_deleting() {
-    let source = r#"import os
+    let source = r"import os
 import os as o
 os.environ = {}  # bad
 o.environ = {}  # bad
@@ -1208,16 +1208,16 @@ environ = {}
 class Box:
     def __init__(self): self.environ = 1
 def f(box: Box): box.environ = 2
-"#;
+";
     assert_eq!(banned_lines("os.environ", source), marked_lines(source));
 
-    let source = r#"import sqlite3
+    let source = r"import sqlite3
 def f(known: sqlite3.Connection, unknown):
     known.row_factory = None  # bad
     del known.row_factory  # bad
     unknown.row_factory = None  # possible
     del unknown.row_factory  # possible
-"#;
+";
     assert_eq!(
         banned_lines("sqlite3.Connection.row_factory", source),
         marked_lines(source)
@@ -1226,7 +1226,7 @@ def f(known: sqlite3.Connection, unknown):
 
 #[test]
 fn a_ban_covers_a_subclass_that_assigns_to_the_attribute_itself() {
-    let source = r#"import sqlite3
+    let source = r"import sqlite3
 class Mine(sqlite3.Connection):
     def __init__(self):
         self.row_factory = None  # bad
@@ -1238,7 +1238,7 @@ class Mine(sqlite3.Connection):
 class Below(Mine):
     def load(self):
         self.row_factory = 1  # bad
-"#;
+";
     let folder = project(&[
         (
             "guardlint.toml",
@@ -1313,14 +1313,14 @@ fn a_module_ban_is_not_about_a_function_with_the_same_name() {
 
 #[test]
 fn a_star_import_from_a_package_that_is_not_installed_brings_the_banned_names() {
-    let source = r#"from nosuchpkg import *
+    let source = r"from nosuchpkg import *
 get()  # bad
 api.post()  # bad
 api.put()
 other()
 def f(get): get()
 def g(api): api.post()
-"#;
+";
     let folder = project(&[
         (
             "guardlint.toml",
@@ -1345,7 +1345,7 @@ def g(api): api.post()
 
 #[test]
 fn an_import_name_only_counts_where_it_refers_to_the_import() {
-    let source = r#"from nosuchpkg import get
+    let source = r"from nosuchpkg import get
 import nosuchpkg
 get()  # bad
 def a(get): return get()
@@ -1368,7 +1368,7 @@ for _ in []:
     get()  # bad
     from nosuchpkg import get as h
     h()  # bad
-"#;
+";
     assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
 
     // Another function fills the name in, so it is not clear what it holds.
