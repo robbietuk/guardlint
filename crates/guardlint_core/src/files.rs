@@ -1,4 +1,7 @@
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -56,9 +59,27 @@ pub(crate) fn display_path(root: &Path, path: &Path) -> String {
     relative.to_string_lossy().replace('\\', "/")
 }
 
+/// The Python files to check.
+#[derive(Default)]
+pub(crate) struct Found {
+    pub files: Vec<PathBuf>,
+    /// Things the user should know.
+    pub notes: Vec<String>,
+}
+
 /// Finds Python files under `paths`, honouring `.gitignore`.
-pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
+///
+/// `include` is the setting. A file that is named must be in it, so that pre-commit, which names
+/// files, and a run on the project agree. A folder is a choice to look there.
+pub(crate) fn find(
+    root: &Path,
+    paths: &[PathBuf],
+    include: &[PathBuf],
+    exclude: &PathMatcher,
+) -> Result<Found> {
+    let include: Vec<PathBuf> = include.iter().map(|path| absolute(root, path)).collect();
+    let mut found = Found::default();
+    let mut outside = 0;
     for path in paths {
         let path = absolute(root, path);
         if !path.exists() {
@@ -66,8 +87,13 @@ pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Res
         }
         if path.is_file() {
             // Named explicitly, for example by pre-commit. Exclusions still apply.
-            if !exclude.matches(&display_path(root, &path)) {
-                found.push(path);
+            if exclude.matches(&display_path(root, &path)) {
+                continue;
+            }
+            if include.is_empty() || include.iter().any(|included| path.starts_with(included)) {
+                found.files.push(path);
+            } else {
+                outside += 1;
             }
             continue;
         }
@@ -80,26 +106,98 @@ pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Res
             .build();
         for entry in walk {
             let entry = entry?;
-            let is_python = entry
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "py" || ext == "pyi");
-            if is_python && entry.file_type().is_some_and(|kind| kind.is_file()) {
-                found.push(entry.into_path());
+            if entry.file_type().is_some_and(|kind| kind.is_file()) && is_python(entry.path()) {
+                found.files.push(entry.into_path());
+            }
+        }
+        if in_repository(&path) {
+            match tracked_but_ignored(&path) {
+                Ok(tracked) => found.files.extend(tracked.into_iter().filter(|file| {
+                    file.symlink_metadata().is_ok_and(|kind| kind.is_file())
+                        && is_python(file)
+                        && !exclude.matches(&display_path(root, file))
+                })),
+                Err(error) => found.notes.push(format!(
+                    "files that git tracks although .gitignore lists them are not checked, because \
+                     git could not list them: {error:#}"
+                )),
             }
         }
     }
-    found.sort();
-    found.dedup();
+    if outside > 0 {
+        let files = if outside == 1 {
+            "1 file was".to_string()
+        } else {
+            format!("{outside} files were")
+        };
+        found.notes.push(format!(
+            "{files} named but not checked, because `include` in the configuration leaves it out"
+        ));
+    }
+    found.files.sort();
+    found.files.dedup();
     Ok(found)
+}
+
+/// Whether a file holds Python, by its name, or by its first line when the name has no extension.
+fn is_python(path: &Path) -> bool {
+    match path.extension() {
+        Some(extension) => ["py", "pyi", "pyw"].iter().any(|known| extension == *known),
+        None => runs_python(path).unwrap_or(false),
+    }
+}
+
+/// Whether a script starts with a line such as `#!/usr/bin/env python3`.
+fn runs_python(path: &Path) -> std::io::Result<bool> {
+    let mut start = Vec::new();
+    File::open(path)?.take(200).read_to_end(&mut start)?;
+    let line = start.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
+    Ok(line.starts_with(b"#!")
+        && String::from_utf8_lossy(line)
+            .split_whitespace()
+            .filter_map(|word| word.trim_start_matches("#!").rsplit('/').next())
+            // `uv run --script` runs Python too.
+            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv"))
+}
+
+/// Files that are in the repository although `.gitignore` lists them. Git checks them in, and
+/// pre-commit names them, so they are part of the project.
+fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
+    let output = Command::new("git")
+        // These could start a program that the repository's own git settings name.
+        .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
+        .args(["--cached", "--ignored", "--exclude-standard"])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .current_dir(folder)
+        // Set inside a git hook, and relative to another folder.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_PREFIX")
+        .stdin(Stdio::null())
+        .output()
+        .context("could not run git")?;
+    if !output.status.success() {
+        let problem = String::from_utf8_lossy(&output.stderr);
+        bail!("{}", problem.lines().next().unwrap_or("it gave no reason"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        // Hidden files are skipped, tracked or not.
+        .filter(|name| !name.is_empty() && !name.split('/').any(|part| part.starts_with('.')))
+        .map(|name| folder.join(name))
+        .collect())
+}
+
+fn in_repository(path: &Path) -> bool {
+    path.ancestors().any(|folder| folder.join(".git").exists())
 }
 
 fn walk(path: &Path) -> ignore::WalkBuilder {
     // Inside a repository, only its own ignore files count, as for git. A worktree or a clone
     // often sits in a folder that the repository around it ignores.
-    let in_repository = path.ancestors().any(|folder| folder.join(".git").exists());
     let mut walk = ignore::WalkBuilder::new(path);
-    walk.require_git(in_repository).ignore(false);
+    walk.require_git(in_repository(path)).ignore(false);
     walk
 }
 
