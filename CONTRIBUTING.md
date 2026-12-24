@@ -70,11 +70,13 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
 
 1. In a pull request, set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock`
    follows, and rename `## Unreleased` to the version and date, as in `## 0.2.1 (2026-01-31)`.
+   Read the README too: it is the page on PyPI, where only full links work, and it can't be
+   changed there afterwards.
 2. After merging, tag that commit on `main` and push the tag:
    `git tag v0.2.1 && git push origin v0.2.1`.
 3. The *Release to PyPI* workflow runs everything CI does, builds the packages and then waits.
-   Check that the commit is on `main`, then approve it on its page to upload them. It then installs guardlint from PyPI and creates a release
-   on GitHub.
+   Check that the commit is on `main`, then approve it on its page to upload them. It then
+   installs guardlint from PyPI and creates a release on GitHub.
 
 A version on PyPI can't be replaced. The workflow stops before it builds if the tag is not on
 `main`, or if the `pypi` environment has no required reviewer, and before it uploads if the tag,
