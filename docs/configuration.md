@@ -6,9 +6,9 @@ nearest one above the current folder is used, and every path in it is relative t
 the larger project's settings.
 
 Paths outside the current folder's project are checked with their own settings, so
-`guardlint check project` works from anywhere. guardlint says so when it does that, and when it
-passes over settings that are nearer to a file. One run uses one settings file: paths from two
-projects with different settings are an error, unless `--config` names the file to use.
+`guardlint check project` works from anywhere. guardlint says so when it does that, and when a
+path you name has nearer settings that are not used. One run uses one settings file: paths that
+need different ones are an error, unless `--config` names the file to use.
 
 ```toml
 include = ["src"]              # what to check when no path is given; default: everything
@@ -140,7 +140,8 @@ value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access]
 
 A comment on its own line covers the statement below it, however many lines that takes. For a
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
-Between the lines of a statement, it covers the next line. An exception with no rule or no
+Between the lines of a statement, it covers the next line. Exceptions go by line, so other code on
+a covered line is covered too. An exception with no rule or no
 reason is an error, and so is one that no longer matches anything. `guardlint exceptions`
 lists them all with their reasons, for review.
 
@@ -185,5 +186,6 @@ Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not r
 Python files at all is a 2, unless the paths given were single files.
 
 A file that guardlint can't read is a finding, `guardlint/syntax-error`. Files are read in the
-encoding they declare, as in `# coding: latin-1`. Code with more than 10,000 operators or brackets
-inside each other can't be read. Python can't run that either.
+encoding they declare, as in `# coding: latin-1`, apart from a few that are rare, such as `cp437`.
+Code with more than 1,000 brackets or 10,000 operators inside each other can't be read. Python
+can't run that either.

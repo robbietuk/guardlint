@@ -16,12 +16,16 @@ use ruff_python_parser::lexer::lex;
 
 use crate::TokenKind;
 
-/// How many operators, brackets and indented blocks may be inside each other. Python itself gives
-/// up before this. Reading such code takes more stack for each level, and running out can't be
-/// caught.
+/// How many operators may be inside each other, as each `+` in `a + b + c` is. Python can't
+/// compile that many either. Reading such code takes more stack for each level, and running out
+/// can't be caught.
 const MAX_DEPTH: usize = 10_000;
 
-/// Enough stack for code of `MAX_DEPTH`, for every thread that reads any.
+/// How many brackets and indented blocks may be inside each other. Each takes far more stack than
+/// an operator. Python stops at 200 brackets and 100 blocks.
+const MAX_OPEN: usize = 1_000;
+
+/// Enough stack for code within both limits, for every thread that reads any.
 pub const STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// The operating system's files, decoded as they declare, without those that nest too deeply.
@@ -137,28 +141,37 @@ fn declared_encoding(bytes: &[u8]) -> Option<String> {
 
 /// The encoding that Python means by `name`. `None` for UTF-8, and for one that is not supported.
 fn encoding(name: &str) -> Option<&'static Encoding> {
-    let name = name.to_lowercase().replace('_', "-");
-    // Python ignores what follows these, such as `-unix`.
-    let name = ["latin-1", "iso-8859-1", "iso-latin-1"]
-        .into_iter()
-        .find(|known| {
-            name.strip_prefix(known)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-        })
-        .map_or(name.as_str(), |_| "latin1");
-    let label = match name {
-        "cp932" | "ms932" | "mskanji" | "ms-kanji" => "shift_jis",
+    let name = name.to_lowercase();
+    let short = name.replace(['-', '_'], "");
+    let label = match short.as_str() {
+        "cp932" | "ms932" | "mskanji" | "shiftjis" | "sjis" => "shift_jis",
         "cp936" | "ms936" => "gbk",
-        "cp949" | "ms949" | "uhc" => "euc-kr",
+        "cp949" | "ms949" | "uhc" | "euckr" => "euc-kr",
         "cp950" | "ms950" => "big5",
-        "mac-roman" | "macroman" => "macintosh",
-        "mac-cyrillic" | "maccyrillic" => "x-mac-cyrillic",
-        "ascii" | "us-ascii" => return None,
-        other => other,
+        "eucjp" | "ujis" => "euc-jp",
+        "iso2022jp" => "iso-2022-jp",
+        "latin9" => "iso-8859-15",
+        "macroman" => "macintosh",
+        "maccyrillic" => "x-mac-cyrillic",
+        // The web reads it as another encoding. Python reads only bytes below 128, as UTF-8 does.
+        "ascii" | "usascii" => return None,
+        _ => &name.replace('_', "-"),
     };
     Encoding::for_label(label.as_bytes()).filter(|found| {
         *found != encoding_rs::UTF_8 && (found.is_ascii_compatible() || *found == ISO_2022_JP)
     })
+}
+
+/// Whether Python means Latin-1 by `name`. The web reads that as Windows-1252, so it is not
+/// left to `encoding`.
+fn is_latin_1(name: &str) -> bool {
+    let name = name.to_lowercase().replace('_', "-");
+    // Python ignores what follows these, such as `-unix`.
+    let with_ending = ["latin-1", "iso-8859-1", "iso-latin-1"]
+        .iter()
+        .filter_map(|known| name.strip_prefix(known))
+        .any(|rest| rest.is_empty() || rest.starts_with('-'));
+    with_ending || ["latin", "latin1", "l1", "iso8859", "iso8859-1", "8859"].contains(&&*name)
 }
 
 fn decode(bytes: Vec<u8>) -> Result<String> {
@@ -167,13 +180,16 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
     } else {
         declared_encoding(&bytes)
     };
-    if let Some(name) = &declared
-        && let Some(encoding) = encoding(name)
-    {
-        return encoding
-            .decode_without_bom_handling_and_without_replacement(&bytes)
-            .map(std::borrow::Cow::into_owned)
-            .ok_or_else(|| invalid(format!("it is not valid {name}, which it declares")));
+    if let Some(name) = &declared {
+        if is_latin_1(name) {
+            return Ok(bytes.into_iter().map(char::from).collect());
+        }
+        if let Some(encoding) = encoding(name) {
+            return encoding
+                .decode_without_bom_handling_and_without_replacement(&bytes)
+                .map(std::borrow::Cow::into_owned)
+                .ok_or_else(|| invalid(format!("it is not valid {name}, which it declares")));
+        }
     }
     // Python may know an encoding that guardlint does not. Most code reads the same in both.
     String::from_utf8(bytes).map_err(|_| {
@@ -184,58 +200,88 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
     })
 }
 
-/// What is open at one level of brackets.
+/// The operators around the current place, between one pair of brackets.
 #[derive(Default)]
-struct Bracket {
-    levels: usize,
+struct Level {
+    /// Those that end at the next comparison, `and` or `or`, such as `+`, `.` and calls.
+    tight: usize,
+    /// Those that go on until the next comma: `lambda` and `else`.
+    loose: usize,
     /// Lambdas whose parameters are being read. The commas between those end nothing.
     lambdas: usize,
 }
 
-impl Bracket {
-    fn end(&mut self) -> usize {
-        self.lambdas = 0;
-        std::mem::take(&mut self.levels)
-    }
-}
-
-/// The line where code nests more than `MAX_DEPTH` levels, if any does.
+/// The line where code nests more deeply than the limits, if any does.
 ///
-/// This counts operators and brackets instead of parsing, because parsing is what may fail. In
-/// `a + b + c` each `+` is one level. A comma ends what came before it, so a long list is not deep.
+/// This counts tokens instead of parsing, because parsing is what may fail. What is only long,
+/// such as a list or `a or b or c`, is not deep.
 fn too_deep(source: &str) -> Option<usize> {
-    if source.len() <= MAX_DEPTH {
+    if source.len() <= MAX_OPEN {
         return None;
     }
     let mut lexer = lex(source, Mode::Module);
-    let mut outside = Vec::new();
-    let mut here = Bracket::default();
-    let mut depth = 0_usize;
+    let mut outside: Vec<Level> = Vec::new();
+    // The sum of what is in `outside`.
+    let mut around = 0;
+    let mut here = Level::default();
+    let mut blocks = 0_usize;
+    let mut after_value = false;
     loop {
-        match lexer.next_token() {
+        let kind = lexer.next_token();
+        match kind {
             TokenKind::EndOfFile => return None,
-            TokenKind::Indent => depth += 1,
-            TokenKind::Dedent => depth = depth.saturating_sub(1),
+            TokenKind::Indent => blocks += 1,
+            TokenKind::Dedent => blocks = blocks.saturating_sub(1),
             TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace => {
-                here.levels += 1;
-                depth += 1;
+                // A call or an index is an operator on what comes before it.
+                here.tight += usize::from(after_value && kind != TokenKind::Lbrace);
+                around += here.tight + here.loose;
                 outside.push(std::mem::take(&mut here));
             }
             TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace => {
-                if let Some(around) = outside.pop() {
-                    depth -= here.end();
-                    here = around;
+                if let Some(level) = outside.pop() {
+                    here = level;
+                    around -= here.tight + here.loose;
                 }
             }
-            TokenKind::Comma if here.lambdas > 0 => {}
-            TokenKind::Comma | TokenKind::Semi => depth -= here.end(),
             TokenKind::Newline => {
-                depth -= here.end();
-                for mut bracket in outside.drain(..) {
-                    depth -= bracket.end();
+                outside.clear();
+                around = 0;
+                here = Level::default();
+            }
+            TokenKind::Semi => here = Level::default(),
+            TokenKind::Comma => {
+                here.tight = 0;
+                if here.lambdas == 0 {
+                    here.loose = 0;
                 }
             }
-            TokenKind::Colon if here.lambdas > 0 => here.lambdas -= 1,
+            TokenKind::Colon => {
+                here.tight = 0;
+                here.lambdas = here.lambdas.saturating_sub(1);
+            }
+            TokenKind::Lambda => {
+                here.tight = 0;
+                here.loose += 1;
+                here.lambdas += 1;
+            }
+            TokenKind::Else => {
+                here.tight = 0;
+                here.loose += 1;
+            }
+            // These hold any number of parts side by side, or bind less than what is counted.
+            TokenKind::If
+            | TokenKind::And
+            | TokenKind::Or
+            | TokenKind::In
+            | TokenKind::Is
+            | TokenKind::Equal
+            | TokenKind::EqEqual
+            | TokenKind::NotEqual
+            | TokenKind::Less
+            | TokenKind::LessEqual
+            | TokenKind::Greater
+            | TokenKind::GreaterEqual => here.tight = 0,
             TokenKind::Identifier
             | TokenKind::Int
             | TokenKind::Float
@@ -249,15 +295,22 @@ fn too_deep(source: &str) -> Option<usize> {
             | TokenKind::TStringEnd
             | TokenKind::Comment
             | TokenKind::NonLogicalNewline
-            | TokenKind::Colon
             | TokenKind::Unknown => {}
-            other => {
-                here.lambdas += usize::from(other == TokenKind::Lambda);
-                here.levels += 1;
-                depth += 1;
-            }
+            _ => here.tight += 1,
         }
-        if depth > MAX_DEPTH {
+        if !matches!(kind, TokenKind::Comment | TokenKind::NonLogicalNewline) {
+            after_value = matches!(
+                kind,
+                TokenKind::Identifier
+                    | TokenKind::String
+                    | TokenKind::FStringEnd
+                    | TokenKind::TStringEnd
+                    | TokenKind::Rpar
+                    | TokenKind::Rsqb
+                    | TokenKind::Rbrace
+            );
+        }
+        if around + here.tight + here.loose > MAX_DEPTH || outside.len() + blocks > MAX_OPEN {
             let at = usize::from(lexer.current_range().start());
             return Some(source[..at].lines().count().max(1));
         }
@@ -291,20 +344,28 @@ mod tests {
     #[test]
     fn python_names_lead_to_encodings() {
         for (name, found) in [
-            ("latin-1-unix", Some("windows-1252")),
-            ("ISO_8859_1", Some("windows-1252")),
+            ("latin9", Some("ISO-8859-15")),
+            ("cp1252", Some("windows-1252")),
             ("iso-8859-15", Some("ISO-8859-15")),
             ("Shift_JIS", Some("Shift_JIS")),
             ("cp932", Some("Shift_JIS")),
             ("euc_jp", Some("EUC-JP")),
             ("koi8_r", Some("KOI8-R")),
-            ("iso2022_jp", None),
+            ("eucjp", Some("EUC-JP")),
+            ("euckr", Some("EUC-KR")),
+            ("shiftjis", Some("Shift_JIS")),
+            ("iso2022_jp", Some("ISO-2022-JP")),
             ("iso-2022-jp", Some("ISO-2022-JP")),
             ("utf_8", None),
             ("utf-16", None),
             ("ascii", None),
         ] {
             assert_eq!(encoding(name).map(Encoding::name), found, "{name}");
+        }
+        for name in ["latin-1-unix", "ISO_8859_1", "latin", "L1"] {
+            let bytes = format!("# coding: {name}\n").into_bytes();
+            let read = decode([&bytes[..], b"\x85\xe9"].concat()).unwrap();
+            assert!(read.ends_with("\u{85}\u{e9}"), "{name}");
         }
     }
 
@@ -313,8 +374,12 @@ mod tests {
         let many = MAX_DEPTH + 1;
         for deep in [
             "- ".repeat(many),
-            "a if b else ".repeat(many / 2 + 1),
-            "[0, ".repeat(many),
+            "a or b if c == d else ".repeat(many),
+            "[0, ".repeat(MAX_OPEN + 1),
+            (0..=MAX_OPEN + 1)
+                .map(|depth| " ".repeat(depth) + "if a:\n")
+                .collect(),
+            "f(a)".to_string() + &".b(c)".repeat(many / 2),
             format!("x = [{}", "lambda a, b=1: ".repeat(many)),
             format!("(\n{}", ".b".repeat(many)),
         ] {
@@ -326,7 +391,12 @@ mod tests {
             "x = -1; ".repeat(many),
             "if a:\n b + c\n".repeat(many),
             "x = [\n".to_string() + &"lambda a, b: a + b,\n".repeat(many),
-            "'a' f'{b!r:>{c}}'\n".repeat(many),
+            "x = (\n".to_string() + &"'a' f'{b!r:>{c}}'\n".repeat(many),
+            "x = (\n".to_string() + &"a.b == -1 or\n".repeat(many),
+            "x = (\n".to_string() + &"a.b not in c and\n".repeat(many),
+            "x = 0".to_string() + &" + (1)".repeat(MAX_DEPTH - 1),
+            "a = ".repeat(many) + "1",
+            "a < ".repeat(many) + "1",
         ] {
             assert_eq!(too_deep(&shallow), None, "{}", &shallow[..20]);
         }

@@ -76,69 +76,77 @@ impl Config {
     ///
     /// Those of `here` hold for everything in their project. Paths elsewhere bring their own.
     pub fn discover_for(here: &Path, paths: &[PathBuf]) -> Result<Discovered> {
-        let same = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let local = settings_file(here)?;
-        let folders: BTreeSet<PathBuf> = paths
-            .iter()
-            .map(|path| crate::files::absolute(here, path))
-            .filter(|path| path.exists())
-            .filter_map(|path| {
-                if path.is_dir() {
-                    Some(path)
-                } else {
-                    path.parent().map(Path::to_path_buf)
-                }
-            })
-            .collect();
-        let mut notes = Vec::new();
-        // By their real path, since a link can lead to the same file.
+        // By their real path, since a link can lead to the same file. `None` is no settings.
+        let real = |file: &Option<PathBuf>| {
+            file.as_ref()
+                .map(|file| file.canonicalize().unwrap_or_else(|_| file.clone()))
+        };
         let mut wanted = BTreeMap::new();
-        let mut passed_over = BTreeSet::new();
-        for folder in folders {
-            if let Some(local) = &local
+        let mut nearer = Vec::new();
+        for path in paths {
+            let path = crate::files::absolute(here, path);
+            // `Engine::check` says when a path does not exist.
+            let Some(folder) = path.ancestors().find(|folder| folder.is_dir()) else {
+                continue;
+            };
+            let found = if let Some(local) = &local
                 && let Some(project) = local.parent()
                 && folder.starts_with(project)
             {
-                wanted.insert(same(local), local.clone());
                 // Settings that can't be read do not matter when they are not used.
-                if let Ok(Some(own)) = settings_file(&folder)
-                    && own != *local
-                {
-                    passed_over.insert(own);
-                }
-            } else if let Some(own) = settings_file(&folder)? {
-                wanted.entry(same(&own)).or_insert(own);
-            }
+                nearer.extend(settings_file(folder).ok().flatten());
+                Some(local.clone())
+            } else {
+                settings_file(folder)?.or_else(|| local.clone())
+            };
+            wanted.entry(real(&found)).or_insert((found, path));
         }
         if wanted.len() > 1 {
-            let files: Vec<String> = wanted
+            let paths: Vec<String> = wanted
                 .values()
-                .map(|file| format!("  {}", file.display()))
+                .map(|(file, path)| {
+                    let file = file.as_ref().map_or_else(
+                        || "no settings".to_string(),
+                        |file| format!("the settings in {}", file.display()),
+                    );
+                    format!("  {} has {file}", path.display())
+                })
                 .collect();
             bail!(
-                "these paths belong to projects with different settings:\n{}\n\
-                 Check one project at a time, or choose with --config.",
-                files.join("\n")
+                "these paths need different settings:\n{}\nCheck them one at a time, or choose \
+                 the settings with --config.",
+                paths.join("\n")
             );
         }
-        let Some(file) = wanted.into_values().next() else {
+        let chosen = wanted
+            .into_values()
+            .next()
+            .map_or(local.clone(), |one| one.0);
+        let Some(file) = &chosen else {
             return Ok(Discovered {
                 config: Self::discover(here)?,
-                notes,
+                notes: Vec::new(),
             });
         };
-        for own in passed_over {
-            notes.push(format!(
-                "{} is not used, because this run started in the project of {}. To use it, run \
-                 guardlint in its folder, or pass it to --config.",
-                own.display(),
-                file.display()
-            ));
-        }
-        let config = Self::from_file(&file)?;
+        let config = Self::from_file(file)?;
+        let mut notes = Vec::new();
         if !here.starts_with(&config.root) {
             notes.push(format!(
                 "using the settings in {}. Paths are relative to its folder.",
+                file.display()
+            ));
+        }
+        nearer.extend(local);
+        let passed_over: BTreeSet<PathBuf> = nearer
+            .into_iter()
+            .filter(|other| real(&Some(other.clone())) != real(&chosen))
+            .collect();
+        for other in passed_over {
+            notes.push(format!(
+                "the settings in {} are not used, because this run uses those in {}. Choose \
+                 others with --config.",
+                other.display(),
                 file.display()
             ));
         }
@@ -169,7 +177,8 @@ impl Config {
         }
         let mut config: Self = table.try_into()?;
         config.sections = sections;
-        config.root = std::path::absolute(root)?;
+        // Without `..`, so that it looks the same as the paths of the files in it.
+        config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
         Ok(config)
     }
 

@@ -1079,13 +1079,16 @@ fn a_project_is_checked_with_its_own_settings_from_outside() {
     // Another project's settings do not hide it either.
     let outcome = run(&folder.path().join("two"), &["check", "../one"]);
     assert!(outcome.out.contains("local/dynamic"), "{}", outcome.out);
-    // A file with no settings of its own goes along.
-    let outcome = run(folder.path(), &["check", "one", "loose.py"]);
-    assert!(outcome.out.contains("in 2 files"), "{}", outcome.out);
-    // One run has one set of rules.
-    let outcome = run(folder.path(), &["check", "one", "two"]);
-    assert_eq!(outcome.code, 2);
-    assert!(outcome.err.contains("--config"), "{}", outcome.err);
+    // One run has one set of rules, and a file must not be judged by what it is checked with.
+    for other in ["two", "loose.py"] {
+        let outcome = run(folder.path(), &["check", "one", other]);
+        assert_eq!(outcome.code, 2);
+        assert!(
+            outcome.err.contains("--config") && outcome.err.contains(other),
+            "{}",
+            outcome.err
+        );
+    }
 }
 
 #[test]
@@ -1097,6 +1100,10 @@ fn settings_that_a_run_passes_over_are_named() {
         ("b.py", "x = 1\n"),
     ]);
     let outcome = run(folder.path(), &["check", "inner/a.py"]);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.err.contains("not used"), "{}", outcome.err);
+    // The settings of the current folder are the ones passed over here.
+    let outcome = run(&folder.path().join("inner"), &["check", ".."]);
     assert_eq!(outcome.code, 1);
     assert!(outcome.err.contains("not used"), "{}", outcome.err);
     assert_eq!(run(folder.path(), &["check", "b.py"]).err, "");
@@ -1125,6 +1132,21 @@ fn github_paths_start_at_the_repository() {
             outcome.out
         );
     }
+    let outcome = run(
+        &folder.path().join("tools"),
+        &[
+            "check",
+            "--config",
+            "../back/guardlint.toml",
+            "--format",
+            "github",
+        ],
+    );
+    assert!(
+        outcome.out.starts_with("::error file=back/a.py,"),
+        "{}",
+        outcome.out
+    );
 }
 
 #[test]
@@ -1242,6 +1264,20 @@ allow-in = ["off/**"]
     }
     // Part of the project says nothing about the rest.
     assert_eq!(run(folder.path(), &["check", "a.py"]).err, "");
+    // `include` leaves files out, but pre-commit can still name them.
+    let config = r#"
+include = ["src"]
+exclude = ["tests/gen_*.py"]
+[rules."attributes/no-dynamic-access"]
+allow-in = ["tests/*_loader.py"]
+"#;
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("src/a.py", ""),
+        ("tests/gen_a.py", ""),
+        ("tests/a_loader.py", ""),
+    ]);
+    assert_eq!(run(folder.path(), &["check"]).err, "");
 }
 
 #[test]
@@ -1314,6 +1350,20 @@ fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
         ("d.py", &lambdas),
         ("e.py", &list),
         ("f.py", "from a import x\ngetattr(1, 'a')\n"),
+        // Within the limits, this must not run out of stack.
+        (
+            "g.py",
+            &format!(
+                "x = {}{}{}\n",
+                "max(1, ".repeat(990),
+                "-".repeat(9000) + "1",
+                ")".repeat(990)
+            ),
+        ),
+        (
+            "h.py",
+            &format!("x = {}\n", "print + ".repeat(9000) + "print"),
+        ),
     ]);
     let outcome = run(folder.path(), &["check"]);
     let lines: Vec<&str> = outcome.out.lines().take(5).collect();
@@ -1325,6 +1375,15 @@ fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
         );
     }
     assert!(lines[4].starts_with("f.py:2:1: local/dynamic"), "{lines:?}");
+}
+
+#[test]
+fn an_exception_works_on_the_first_line_of_a_file_with_a_byte_order_mark() {
+    let source = "\u{feff}# guardlint: ignore[local/dynamic] why\ngetattr(1, 'a')\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN), ("a.py", source)]),
+        Vec::<String>::new()
+    );
 }
 
 #[cfg(unix)]

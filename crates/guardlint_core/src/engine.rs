@@ -274,13 +274,24 @@ impl Engine {
         let mut report = self.run(&jobs)?;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if whole {
+            // `include` leaves out files that can still be named, and patterns may be about those.
+            if !self.config.include.is_empty()
+                && let Ok(found) = files::find(root, &[PathBuf::from(".")], &exclude)
+            {
+                for path in found {
+                    let path = files::display_path(root, &path);
+                    for rule in &self.checker.rules {
+                        rule.allow_in.matches(&path);
+                    }
+                }
+            }
             let unused = |list: &str, patterns: &PathMatcher| -> Vec<String> {
                 patterns
                     .unused(root)
                     .map(|pattern| {
                         format!(
-                            "{list} has `{pattern}`, which matches nothing that would otherwise \
-                             be checked. Check the spelling, or delete it."
+                            "{list} has `{pattern}`, which matched nothing among the files and \
+                             folders that guardlint looks at. Check the spelling."
                         )
                     })
                     .collect()
