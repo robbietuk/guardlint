@@ -83,6 +83,45 @@ Nothing in `save.py` says that `db` is a connection. guardlint knows it from the
 `open_db`, in another file. Where nothing says what an object is, as in code without type hints,
 guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`.
 
+## What it can do
+
+**Find what you ban**
+
+- [Ban a function, class, method or module](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#bans-a-function-class-method-or-module),
+  also under another name, through a re-export or on a subclass.
+- [Match a shape of code](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#patterns-a-shape-of-code), such as `subprocess.run`
+  with `shell=True`.
+- [Match text](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#text-a-regular-expression) in comments, strings or whole files
+  with a regular expression.
+- [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
+  their types, or on a whole file.
+- Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints).
+
+**Deal with what it finds**
+
+- Say what to do instead, in your own words.
+- Keep an [exception](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#exceptions) on the line with its reason, and list them all for
+  review. One without a reason, or that no longer matches anything, fails the check.
+- [Record old violations](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#starting-on-code-that-already-has-violations), so that only
+  new ones fail.
+- Switch a lint off for some folders, or allow what is normal in your project.
+
+**Fit into your project**
+
+- Test each lint on its own good and bad snippets, with `guardlint test`.
+- Run in the terminal, in pre-commit and in CI, and print text, JSON or GitHub annotations.
+
+**Not yet**
+
+- Run as an agent's hook after each edit ([#107](https://github.com/robbietuk/guardlint/issues/107)).
+- Ban common method names, such as `get`, in code with few type hints without many false alarms
+  ([#106](https://github.com/robbietuk/guardlint/issues/106)). `unknown = "ignore"` leaves out the uncertain ones.
+- Keep exceptions ([#96](https://github.com/robbietuk/guardlint/issues/96)) and recorded violations
+  ([#110](https://github.com/robbietuk/guardlint/issues/110)) working whenever a formatter changes the layout.
+  An exception on the line above the code does survive.
+
+It does not fix code for you, or check languages other than Python.
+
 ## Why not just Ruff?
 
 Use [Ruff](https://docs.astral.sh/ruff/) too. It has hundreds more rules, fixes many of them for you and
