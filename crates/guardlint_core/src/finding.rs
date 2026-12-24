@@ -9,6 +9,13 @@ pub struct Span {
     pub end_column: usize,
 }
 
+impl Span {
+    /// Rules point at an empty range at the start for what is true of the whole file.
+    pub(crate) fn is_whole_file(&self) -> bool {
+        (self.line, self.column, self.end_line, self.end_column) == (1, 1, 1, 1)
+    }
+}
+
 /// One broken rule, in one place.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Finding {
@@ -22,4 +29,8 @@ pub struct Finding {
     pub message: String,
     /// What to do instead.
     pub help: String,
+    /// The function or class around it, and its line of code. This is what gets recorded, since
+    /// line numbers change with every edit. Empty for problems with the file or its exceptions.
+    #[serde(skip)]
+    pub place: String,
 }

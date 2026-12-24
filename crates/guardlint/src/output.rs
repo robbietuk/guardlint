@@ -128,6 +128,7 @@ mod tests {
             rule: "local/x".into(),
             message: "100% bad".into(),
             help: "Do this.\nThen that.".into(),
+            place: String::new(),
         }
     }
 
@@ -144,7 +145,7 @@ mod tests {
         let compared = Compared {
             new: vec![finding(), finding()],
             recorded: 4,
-            can_shrink: false,
+            gone: 0,
         };
         let mut out = Vec::new();
         print(&mut out, Format::Text, &compared, 1).unwrap();

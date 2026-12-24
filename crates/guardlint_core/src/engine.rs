@@ -14,6 +14,7 @@ use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
+use crate::place::Places;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
 use crate::{Ranged, TextRange};
@@ -431,6 +432,9 @@ impl Checker {
                 result.deferred.push((rule, file.span(range), payload));
             }
         }
+        if !result.found.is_empty() || !result.deferred.is_empty() {
+            result.places = Some(Places::of(&file));
+        }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
             result.long_strings = ignores::long_strings(file.tokens(), |range| file.span(range));
@@ -493,8 +497,10 @@ impl Checker {
                 }
             }
             if !ignored {
+                let places = result.places.as_ref();
                 findings.push(Finding {
                     path: result.path.clone(),
+                    place: places.map_or_else(String::new, |places| places.describe(&span)),
                     span,
                     rule: entry.id.clone(),
                     message,
@@ -515,6 +521,7 @@ impl Checker {
                     rule: rule.to_string(),
                     message,
                     help: help.to_string(),
+                    place: String::new(),
                 });
             };
             let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
@@ -549,6 +556,8 @@ struct FileResult {
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
     long_strings: Vec<(usize, usize)>,
+    /// Only when there is something to place.
+    places: Option<Places>,
     problems: Vec<Finding>,
 }
 
@@ -565,6 +574,7 @@ impl FileResult {
             rule: rule.to_string(),
             message,
             help: String::new(),
+            place: String::new(),
         });
     }
 }

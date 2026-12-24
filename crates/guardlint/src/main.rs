@@ -32,12 +32,15 @@ enum Command {
         /// How to print findings.
         #[arg(long, value_enum, default_value_t)]
         format: Format,
+        /// Fail when recorded violations are gone too, so that the record has to shrink. For CI.
+        #[arg(long)]
+        exact_baseline: bool,
         #[command(flatten)]
         shared: Shared,
     },
     /// Record today's violations, so that only new ones fail.
     Baseline {
-        /// Record new violations too, when a record already exists.
+        /// Record violations that are not in the record yet. Needed to start one.
         #[arg(long)]
         allow_more: bool,
         /// The configuration file. Found automatically when not given.
@@ -122,6 +125,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Check {
             paths,
             format,
+            exact_baseline,
             shared,
         } => {
             let engine = shared.engine(&here)?;
@@ -135,11 +139,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     ..Compared::default()
                 },
             };
-            if compared.can_shrink {
-                eprintln!("note: some recorded violations are gone. Run `guardlint baseline`.");
+            if compared.gone > 0 {
+                let level = if exact_baseline { "error" } else { "note" };
+                let verb = if compared.gone == 1 { "is" } else { "are" };
+                eprintln!(
+                    "{level}: {} {verb} gone. Run `guardlint baseline` and commit the record.",
+                    output::count(compared.gone, "recorded violation")
+                );
             }
             output::print(&mut out, format, &compared, files)?;
-            compared.new.is_empty()
+            compared.new.is_empty() && !(exact_baseline && compared.gone > 0)
         }
         Command::Baseline { allow_more, config } => {
             // Always the whole project with every rule, since the record replaces the old one.

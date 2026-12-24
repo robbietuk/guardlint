@@ -1,6 +1,7 @@
 //! Recorded violations, so that a project with old problems can start using a rule today.
 //!
-//! The file holds a count for each file and rule. Positions would change with every edit.
+//! The file names each violation by its line of code and the function or class around it. A count
+//! would let a new violation take the place of a fixed one, and positions change with every edit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,13 +14,13 @@ use crate::finding::Finding;
 
 const FILE: &str = "guardlint-baseline.json";
 
-type Counts = BTreeMap<String, BTreeMap<String, usize>>;
+/// How many violations there are, by file, then rule, then place.
+type Violations = BTreeMap<String, BTreeMap<String, BTreeMap<String, usize>>>;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
-    /// By file, then by rule.
-    counts: Counts,
+    violations: Violations,
 }
 
 /// What is left after recorded violations are taken out.
@@ -28,8 +29,8 @@ pub struct Compared {
     pub new: Vec<Finding>,
     /// How many findings were recorded before.
     pub recorded: usize,
-    /// Whether some recorded violations are gone, so the record can shrink.
-    pub can_shrink: bool,
+    /// How many recorded violations are gone, so that the record can shrink.
+    pub gone: usize,
 }
 
 impl Baseline {
@@ -51,45 +52,42 @@ impl Baseline {
     /// Counts findings. Problems with guardlint's own comments and unreadable files are left
     /// out, because recording those would hide whatever else is in the file.
     pub fn of<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Self {
-        let mut counts = Counts::new();
+        let mut violations = Violations::new();
         for finding in findings {
             if !finding.rule.starts_with("guardlint/") {
-                *counts
+                *violations
                     .entry(finding.path.clone())
                     .or_default()
                     .entry(finding.rule.clone())
+                    .or_default()
+                    .entry(finding.place.clone())
                     .or_default() += 1;
             }
         }
-        Self { counts }
+        Self { violations }
     }
 
     pub fn total(&self) -> usize {
-        self.counts.values().flat_map(BTreeMap::values).sum()
+        self.each().map(|(_, _, _, count)| count).sum()
     }
 
-    /// Writes the record. Unless `allow_more`, no count may be higher than in `old`, so that
-    /// new violations can't be hidden by recording them.
+    /// Every path, rule and place, with its count.
+    fn each(&self) -> impl Iterator<Item = (&str, &str, &str, usize)> {
+        self.violations.iter().flat_map(|(path, rules)| {
+            rules.iter().flat_map(move |(rule, places)| {
+                places.iter().map(move |(place, &count)| {
+                    (path.as_str(), rule.as_str(), place.as_str(), count)
+                })
+            })
+        })
+    }
+
+    /// Writes the record. Unless `allow_more`, everything in it must be in `old` too, so that
+    /// new violations can't be hidden by recording them. That includes having no old record:
+    /// otherwise deleting it would be a way around this.
     pub fn save(&self, root: &Path, old: Option<&Self>, allow_more: bool) -> Result<()> {
-        if let Some(old) = old
-            && !allow_more
-        {
-            let mut grown = Vec::new();
-            for (path, rules) in &self.counts {
-                for (rule, &count) in rules {
-                    let before = old.count(path, rule);
-                    if count > before {
-                        grown.push(format!("  {path}: {rule}: {before} recorded, {count} now"));
-                    }
-                }
-            }
-            if !grown.is_empty() {
-                bail!(
-                    "there are new violations, and the record may only shrink:\n{}\n\
-                     Fix them, or use --allow-more if they really should be recorded.",
-                    grown.join("\n")
-                );
-            }
+        if !allow_more {
+            self.refuse_more_than(old)?;
         }
         let mut text = serde_json::to_string_pretty(self)?;
         text.push('\n');
@@ -97,21 +95,47 @@ impl Baseline {
         Ok(())
     }
 
-    fn count(&self, path: &str, rule: &str) -> usize {
-        self.counts
+    fn refuse_more_than(&self, old: Option<&Self>) -> Result<()> {
+        let Some(old) = old else {
+            if self.total() > 0 {
+                bail!(
+                    "there is no {FILE} yet, so every violation is new. If this project never \
+                     had one, use --allow-more to start it. If it was deleted, restore it."
+                );
+            }
+            return Ok(());
+        };
+        let new: Vec<String> = self
+            .each()
+            .filter(|&(path, rule, place, count)| count > old.count(path, rule, place))
+            .map(|(path, rule, place, _)| format!("  {path}: {rule}: {place}"))
+            .collect();
+        if !new.is_empty() {
+            bail!(
+                "there are new violations, and the record may only shrink:\n{}\n\
+                 Fix them, or use --allow-more if they really should be recorded.",
+                new.join("\n")
+            );
+        }
+        Ok(())
+    }
+
+    fn count(&self, path: &str, rule: &str, place: &str) -> usize {
+        self.violations
             .get(path)
             .and_then(|rules| rules.get(rule))
+            .and_then(|places| places.get(place))
             .copied()
             .unwrap_or(0)
     }
 
-    /// Takes out recorded violations. When a file has more than were recorded, all of that
-    /// rule's findings in the file are kept, since nothing says which one is new.
+    /// Takes out recorded violations. When a place has more than were recorded, all of them are
+    /// kept, since nothing says which one is new.
     pub fn compare(&self, engine: &Engine, report: Report) -> Compared {
         let ran: BTreeSet<&str> = engine.rules().iter().map(|rule| rule.id.as_str()).collect();
         // A file that is gone has no violations left, whichever paths this run was given.
         let gone = |path: &&String| !engine.root().join(path).exists();
-        let mut checked: BTreeSet<String> = self.counts.keys().filter(gone).cloned().collect();
+        let mut checked: BTreeSet<String> = self.violations.keys().filter(gone).cloned().collect();
         checked.extend(report.readable().map(ToString::to_string));
         self.take_out(report.into_findings(), &checked, &ran)
     }
@@ -126,19 +150,19 @@ impl Baseline {
         let now = Self::of(&findings);
         let mut result = Compared::default();
         for finding in findings {
-            let recorded = self.count(&finding.path, &finding.rule);
-            if recorded > 0 && now.count(&finding.path, &finding.rule) <= recorded {
+            let (path, rule, place) = (&finding.path, &finding.rule, &finding.place);
+            let recorded = self.count(path, rule, place);
+            if recorded > 0 && now.count(path, rule, place) <= recorded {
                 result.recorded += 1;
             } else {
                 result.new.push(finding);
             }
         }
-        result.can_shrink = self.counts.iter().any(|(path, rules)| {
-            checked.contains(path)
-                && rules.iter().any(|(rule, &count)| {
-                    ran.contains(rule.as_str()) && now.count(path, rule) < count
-                })
-        });
+        result.gone = self
+            .each()
+            .filter(|(path, rule, _, _)| checked.contains(*path) && ran.contains(rule))
+            .map(|(path, rule, place, count)| count.saturating_sub(now.count(path, rule, place)))
+            .sum();
         result
     }
 }
@@ -161,6 +185,7 @@ mod tests {
                 rule: "x/y".into(),
                 message: String::new(),
                 help: String::new(),
+                place: "f: g()".into(),
             })
             .collect()
     }
@@ -171,16 +196,12 @@ mod tests {
         assert_eq!(baseline.total(), 2);
         let checked = BTreeSet::from(["a.py".to_string()]);
         let ran = BTreeSet::from(["x/y"]);
-        for (count, new, recorded, can_shrink) in [
-            (0, 0, 0, true),
-            (1, 0, 1, true),
-            (2, 0, 2, false),
-            (3, 3, 0, false),
-        ] {
+        for (count, new, recorded, gone) in [(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 0), (3, 3, 0, 0)]
+        {
             let compared = baseline.take_out(findings(count), &checked, &ran);
             assert_eq!(
-                (compared.new.len(), compared.recorded, compared.can_shrink),
-                (new, recorded, can_shrink),
+                (compared.new.len(), compared.recorded, compared.gone),
+                (new, recorded, gone),
                 "{count} findings"
             );
         }

@@ -141,10 +141,23 @@ Some findings have no code on their line:
 
 ## Starting on code that already has violations
 
-`guardlint baseline` counts today's violations for each file and rule and writes them to
-`guardlint-baseline.json`. Commit it. From then on `check` fails only when a file has more
-than its count, and says so when violations are gone. Run `baseline` again as violations are fixed: it refuses to record new ones
-unless you pass `--allow-more`.
+`guardlint baseline --allow-more` writes today's violations to `guardlint-baseline.json`.
+Commit it. From then on `check` fails only on violations that are not in it, and says so when
+recorded ones are gone. Run `guardlint baseline` as violations are fixed. Without
+`--allow-more` it only takes violations out, and it refuses when there is no record, so
+deleting the file does not help.
+
+Each violation is recorded by its line of code and the function or class around it. It can
+move within that function. When the line changes, or the function or file is renamed, it counts
+as new: fix it, or give a reason on the line.
+
+To keep agents from getting around the record:
+
+- In CI, run `guardlint check --exact-baseline`. It also fails when recorded violations are
+  gone, so the record shrinks in the same pull request that fixed them.
+- `--allow-more` is for people, and anyone who can edit files can edit the record. On GitHub,
+  name yourself in `CODEOWNERS` for `guardlint-baseline.json` and `guardlint.toml`, and require
+  review from code owners. Then neither changes without you.
 
 ## pre-commit
 
@@ -167,7 +180,7 @@ because a change in one file can change what a name means in another.
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
-| `guardlint baseline` | Records today's violations |
+| `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons |
 
 Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run. Finding no
