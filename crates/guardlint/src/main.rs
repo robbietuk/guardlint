@@ -11,8 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry, STACK_SIZE};
 use output::{Format, warn};
 
-/// The one that comes with musl makes threads wait for each other, which takes four times as long.
-#[cfg(target_env = "musl")]
+/// The ones that come with the systems are slower with many threads, and musl's four times as slow.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
