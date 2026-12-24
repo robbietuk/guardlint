@@ -1,5 +1,7 @@
 //! The imports of a file, going by their text.
 
+use std::collections::HashMap;
+
 use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{Expr, ModModule, Stmt, StmtImport, StmtImportFrom};
 
@@ -22,20 +24,13 @@ impl<'a> Visitor<'a> for ImportFinder<'a> {
     fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
-/// The full names that `expr` can stand for, going by the imports anywhere in the file.
-pub(crate) fn imported_names(module: &ModModule, expr: &Expr) -> Vec<String> {
-    let mut rest = String::new();
-    let mut root = expr;
-    while let Expr::Attribute(attribute) = root {
-        rest = format!(".{}{rest}", attribute.attr);
-        root = &attribute.value;
-    }
-    let Expr::Name(root) = root else {
-        return Vec::new();
-    };
+/// What each name that an import binds stands for, going by the imports anywhere in the file.
+pub(crate) type Imported = HashMap<String, Vec<String>>;
+
+pub(crate) fn imported(module: &ModModule) -> Imported {
     let mut finder = ImportFinder::default();
     finder.visit_body(&module.body);
-    let mut found = Vec::new();
+    let mut found = Imported::new();
     for alias in finder.plain.iter().flat_map(|import| &import.names) {
         let full = alias.name.as_str();
         // `import a.b` binds `a`, and `import a.b as c` binds `a.b`.
@@ -46,19 +41,39 @@ pub(crate) fn imported_names(module: &ModModule, expr: &Expr) -> Vec<String> {
             },
             |name| (name.as_str(), full),
         );
-        if bound == root.id.as_str() {
-            found.push(format!("{stands_for}{rest}"));
-        }
+        add(&mut found, bound, stands_for.to_string());
     }
     for import in finder.from.iter().filter(|import| import.level == 0) {
         let Some(module) = &import.module else {
             continue;
         };
         for alias in &import.names {
-            if alias.asname.as_ref().unwrap_or(&alias.name).as_str() == root.id.as_str() {
-                found.push(format!("{module}.{}{rest}", alias.name));
-            }
+            let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+            add(&mut found, bound, format!("{module}.{}", alias.name));
         }
     }
     found
+}
+
+/// Many functions can import the same thing, so each is kept once.
+fn add(found: &mut Imported, bound: &str, stands_for: String) {
+    let all = found.entry(bound.to_string()).or_default();
+    if !all.contains(&stands_for) {
+        all.push(stands_for);
+    }
+}
+
+/// The full names that `expr` can stand for.
+pub(crate) fn imported_names(imported: &Imported, expr: &Expr) -> Vec<String> {
+    let mut rest = String::new();
+    let mut root = expr;
+    while let Expr::Attribute(attribute) = root {
+        rest = format!(".{}{rest}", attribute.attr);
+        root = &attribute.value;
+    }
+    let Expr::Name(root) = root else {
+        return Vec::new();
+    };
+    let names = imported.get(root.id.as_str()).into_iter().flatten();
+    names.map(|name| format!("{name}{rest}")).collect()
 }

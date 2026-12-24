@@ -295,9 +295,7 @@ fn declared<'a>(file: &FileContext, fields: Fields, stmt: &'a Stmt) -> Option<&'
     let is_field = if fields == Fields::Annotated
         && let Some(annotation) = annotation
     {
-        !NOT_FIELDS
-            .iter()
-            .any(|other| refers_to(file, map_subscript(annotation), other))
+        !is_not_a_field(file, map_subscript(annotation))
     } else {
         value
             .and_then(Expr::as_call_expr)
@@ -310,12 +308,12 @@ fn declared<'a>(file: &FileContext, fields: Fields, stmt: &'a Stmt) -> Option<&'
 /// `__init__` that is not kept, and a mark between fields.
 const NOT_FIELDS: [&str; 3] = ["ClassVar", "InitVar", "KW_ONLY"];
 
-fn refers_to(file: &FileContext, expr: &Expr, wanted: &str) -> bool {
-    last_name(expr) == Some(wanted)
-        || file
-            .full_names(expr)
-            .iter()
-            .any(|name| name.rsplit('.').next() == Some(wanted))
+fn is_not_a_field(file: &FileContext, annotation: &Expr) -> bool {
+    last_name(annotation).is_some_and(|name| NOT_FIELDS.contains(&name))
+        || file.full_names(annotation).iter().any(|name| {
+            let last = name.rsplit('.').next();
+            last.is_some_and(|last| NOT_FIELDS.contains(&last))
+        })
 }
 
 /// Whether a function is `attrs.field` or one of its older names.

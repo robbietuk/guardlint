@@ -7,7 +7,7 @@ use crate::ast::token::Tokens;
 use crate::ast::{Expr, ModModule};
 use crate::finding::Span;
 use crate::ignores;
-use crate::imports::imported_names;
+use crate::imports::{Imported, imported, imported_names};
 use crate::pattern::Tree;
 use crate::semantic::FileTypes;
 use crate::{Ranged, TextRange, TextSize};
@@ -23,6 +23,7 @@ pub struct FileContext<'a> {
     /// The rules that check this file.
     active: Vec<&'a str>,
     tree: OnceCell<Tree>,
+    imported: OnceCell<Imported>,
 }
 
 impl<'a> FileContext<'a> {
@@ -44,6 +45,7 @@ impl<'a> FileContext<'a> {
             types,
             active,
             tree: OnceCell::new(),
+            imported: OnceCell::new(),
         }
     }
 
@@ -106,7 +108,7 @@ impl<'a> FileContext<'a> {
     pub fn full_names(&self, expr: &Expr) -> Vec<String> {
         let found = self.types.full_names(expr);
         if found.is_empty() {
-            imported_names(self.module, expr)
+            imported_names(self.imported.get_or_init(|| imported(self.module)), expr)
         } else {
             found
         }
