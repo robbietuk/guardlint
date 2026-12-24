@@ -10,11 +10,12 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 
 | Code | Files | Lines | guardlint | guardlint, every rule | Pylint |
 | --- | --- | --- | --- | --- | --- |
-| Pylint's own source | 189 | 53,819 | 0.11 s | 0.11 s | 3.54 s |
-| One real project | 32 | 3,528 | 0.04 s | 0.05 s | 1.05 s |
-| Python 3.13's library and its installed packages | 6,508 | over 2.2 million | | 3.9 s | not run |
+| Pylint's own source | 189 | 53,819 | 0.15 s | 0.13 s | 4.70 s |
+| One real project | 32 | 3,528 | 0.06 s | 0.03 s | 1.49 s |
+| Python 3.13's library and its installed packages | 6,508 | over 2.2 million | | 3.7 s | not run |
 
-That is 24 to 34 times faster on the same checks.
+The speeds were measured again on December 24. guardlint was 23 to 35 times faster on the same
+checks, over three runs of the benchmark on each of the first two.
 
 ## Does it find everything?
 
@@ -30,8 +31,9 @@ That is 24 to 34 times faster on the same checks.
 
 ## On a real project
 
-One real project passes Pyrefly in strict mode with no errors. guardlint reports 47 findings in the 43 files under `src`, `scripts` and `packaging`: 20 dynamic
-attribute accesses, 8 hidden errors, 6 large classes, 6 casts, 5 unexplained ignores, one use
+One real project passes Pyrefly in strict mode with no errors. guardlint reports
+47 findings in the 43 files under `src`, `scripts` and `packaging`: 20 dynamic attribute
+accesses, 8 hidden errors, 6 large classes, 6 casts, 5 unexplained ignores, one use
 of `Any` and one of `vars`. All of them match what their rules ban. Whether each should
 change is for the project to decide.
 
