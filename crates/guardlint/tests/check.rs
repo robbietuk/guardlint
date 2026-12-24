@@ -2154,6 +2154,56 @@ def g(api): api.post()
 }
 
 #[test]
+fn a_star_import_brings_names_that_the_other_module_renamed() {
+    let folder = project(&[
+        ("guardlint.toml", &bans(&["builtins.getattr"])),
+        ("compat.py", "from builtins import getattr as grab\n"),
+        ("again.py", "from compat import *\nfrom loop import *\n"),
+        (
+            "loop.py",
+            "from again import *\nfrom compat import grab as take\n",
+        ),
+        ("a.py", "from compat import *\ngrab(1, 'x')\n"),
+        ("b.py", "from again import *\ngrab(1, 'x')\ntake(1, 'x')\n"),
+        ("c.py", "from compat import *\ndef f(grab): grab(1, 'x')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    for place in ["a.py:2:1", "b.py:2:1", "b.py:3:1"] {
+        assert!(outcome.out.contains(place), "{}", outcome.out);
+    }
+    assert_eq!(
+        outcome.out.matches("is banned").count(),
+        3,
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn importing_a_banned_module_by_its_name_as_text_is_an_import() {
+    let source = r#"import builtins
+import importlib
+import importlib as il
+from importlib import import_module
+importlib.import_module("subprocess").run("ls")  # bad
+il.import_module(name="subprocess")  # bad
+import_module("subprocess")  # bad
+__import__("subprocess").run("ls")  # bad
+builtins.__import__("subprocess")  # bad
+importlib.import_module("subprocess2")
+importlib.import_module(".subprocess", "pkg")
+importlib.import_module(input())
+importlib.reload("subprocess")
+importlib.__import__("subprocess")  # bad
+def f(import_module): import_module("subprocess")
+def g(__import__): __import__("subprocess")
+"#;
+    assert_eq!(banned_lines("subprocess", source), marked_lines(source));
+    let source = "__import__('nosuchpkg.api')  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg", source), marked_lines(source));
+}
+
+#[test]
 fn an_import_name_only_counts_where_it_refers_to_the_import() {
     let source = r"from nosuchpkg import get
 import nosuchpkg
