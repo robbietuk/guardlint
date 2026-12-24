@@ -184,3 +184,12 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 29. Releases are tried on TestPyPI first, as `.devN` versions
+
+**Why:** a version can be uploaded only once, so a trial must not use up a real one. The number
+comes from the run, so the version and changelog in the repository stay as they are and CI's
+check of them still holds. The workflow proves who it is to TestPyPI (trusted publishing), so there
+is no token to store or leak. It starts by hand, because uploads are public. CI and the trial build
+wheels with the same steps, in `package.yml`.
+**To change:** easy.

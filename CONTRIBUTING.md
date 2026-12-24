@@ -53,4 +53,13 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
 To prepare a release, set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock`
 follows, and rename `## Unreleased` to the version and date, as in `## 0.2.1 (2026-01-31)`. After
 merging, tag that commit `v0.2.1`. CI fails if the tag, version and changelog disagree. Tagging
-does not publish anything yet: see [issue 16](https://github.com/robbietuk/guardlint/issues/16).
+does not publish anything yet: see [issue 66](https://github.com/robbietuk/guardlint/issues/66).
+
+### Trial release
+
+The *Trial release to TestPyPI* workflow, started by hand from `main` on the Actions page, uploads
+to [TestPyPI](https://test.pypi.org/project/guardlint/) and installs guardlint from there on Linux,
+macOS and Windows. It publishes the version in `Cargo.toml` with `.devN` added, such as
+`0.1.0.dev3`, where N is the number of the run. That comes before 0.1.0, and nothing in
+the repository changes. If a run fails while uploading, start a new one: TestPyPI does not accept
+the same file twice.
