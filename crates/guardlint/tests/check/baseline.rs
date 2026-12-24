@@ -364,7 +364,7 @@ fn a_record_with_nothing_left_in_a_file_says_so() {
 }
 
 #[test]
-fn a_problem_with_an_exception_is_not_recorded() {
+fn a_bad_exception_is_not_recorded() {
     let source = "getattr(1, 'a')  # guardlint: ignore[local/dynamic]\n";
     let (folder, _) = recorded(BAN, source);
     let record = fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
