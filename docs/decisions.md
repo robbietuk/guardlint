@@ -518,3 +518,20 @@ in quotes.
 from a package that is not checked. `X = list[int]`, an alias without `TypeAlias`, looks like any other assignment. A `pyproject.toml` further down in a
 monorepo is not read for its version, and neither is Poetry's own `python` setting.
 **To change:** easy.
+
+## 48. When CI fails on main, Claude proposes a fix but can't apply it
+
+**Why:** the owner asked for an agent that looks into it and proposes a solution. The repository is
+public, so what can start the agent and what it can reach matter more than its convenience.
+**Who can start it:** only a push to main whose CI failed. Pull requests, forks, issues and comments
+can't, and Claude reads none of them.
+**What it can reach:** Claude runs in a job that can only read the repository, and its commands run
+in a sandbox without the credential. No later step of that job uses a secret, because those
+commands can replace programs that it runs. A second job, which has no Claude credential and never
+runs the fix, opens the issue and the pull request, which a person reads before merging.
+**What it can cost:** see the limits in [CONTRIBUTING.md](../CONTRIBUTING.md). It takes only a
+subscription token, not an API key, so runs count towards a plan's limits instead of an API bill.
+**Why not Claude's own GitHub action:** it would do the same here, with a GitHub App and many more
+settings to get right. One command with the version pinned can also be tried outside GitHub.
+**What is not done:** failed jobs are not run again first. That would hide failures that come and go.
+**To change:** easy: the limits and the model are in `main-failure.yml`.
