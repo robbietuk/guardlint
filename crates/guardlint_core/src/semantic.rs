@@ -189,6 +189,9 @@ pub(crate) struct Project {
     /// Targets in the standard library that a file of the project hides, as in a project with its
     /// own `operator.py`. They are compared by import name.
     pub hidden: Vec<String>,
+    /// Targets for which there is only a folder without a module, such as `docker/` with a
+    /// Dockerfile in it. They are compared by import name, as if nothing was installed.
+    pub only_folders: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -252,6 +255,7 @@ impl Project {
             probe,
             kinds: Vec::new(),
             hidden: Vec::new(),
+            only_folders: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names)?;
@@ -311,6 +315,7 @@ impl Project {
 
         let resolver = self.resolver()?;
         let mut hidden = Vec::new();
+        let mut only_folders = Vec::new();
         for (index, (name, (kind, definitions))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
@@ -319,6 +324,10 @@ impl Project {
             if matches!(kind, TargetKind::Symbol(_)) && definitions.is_empty() {
                 if self.db.hides_standard_library(&model, name) {
                     hidden.push(index);
+                    continue;
+                }
+                if self.db.is_only_a_folder(&model, name) {
+                    only_folders.push(index);
                     continue;
                 }
                 bail!(
@@ -331,6 +340,10 @@ impl Project {
             self.kinds[index] = TargetKind::ImportName;
             self.hidden.push(names[index].to_string());
         }
+        for index in only_folders {
+            self.kinds[index] = TargetKind::ImportName;
+            self.only_folders.push(names[index].to_string());
+        }
         Ok(())
     }
 
@@ -341,6 +354,7 @@ impl Project {
             probe: self.probe.clone(),
             kinds: self.kinds.clone(),
             hidden: self.hidden.clone(),
+            only_folders: self.only_folders.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }
@@ -384,6 +398,15 @@ impl Database {
             .and_then(|module| module.search_path(self))
             .is_some_and(SearchPath::is_first_party);
         is_own && self.is_in_standard_library(name)
+    }
+
+    /// Whether the nearest thing to `name` is a folder without an `__init__.py`. Python can import
+    /// that, so it does not show that the package is installed: other parts of it may not be.
+    fn is_only_a_folder(&self, model: &SemanticModel, name: &str) -> bool {
+        let ends = name.match_indices('.').map(|(end, _)| end);
+        ends.rev()
+            .find_map(|end| model.resolve_module(Some(&name[..end]), 0))
+            .is_some_and(|module| module.file(self).is_none())
     }
 
     /// Goes by the text of the stub, since ty can't open a module that the project hides.

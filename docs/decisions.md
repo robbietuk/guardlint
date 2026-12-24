@@ -76,7 +76,12 @@ flagged when it is an assignment.
 ## 10. A ban that names something that does not exist is an error
 
 **Why:** a typo would otherwise switch the rule off without anyone noticing. A package that is
-not installed is different: that is a warning, and matching falls back to import names.
+not installed is different: that is a warning, and matching falls back to import names. So is a
+folder with the package's name but no such module in it, such as `docker/` with a Dockerfile, or one
+part of a namespace package. A misspelt name in a namespace package is therefore only a warning.
+**Why not an error:** lint jobs often run without the project's dependencies, and functions are
+still found by import name there. Failing would make people drop the ban. The warning is shown where
+it was easy to miss instead: in pre-commit, and as an annotation on GitHub.
 **To change:** easy.
 
 ## 11. The project's `.venv` comes before an activated environment
