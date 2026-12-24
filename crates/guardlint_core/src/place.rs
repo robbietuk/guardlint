@@ -4,7 +4,7 @@ use ruff_source_file::UniversalNewlines;
 
 use crate::ast::token::TokenKind;
 use crate::ast::visitor::{Visitor, walk_stmt};
-use crate::ast::{ExceptHandler, Expr, Pattern, Stmt};
+use crate::ast::{ExceptHandler, Stmt};
 use crate::context::FileContext;
 use crate::finding::Span;
 use crate::{Ranged, TextRange};
@@ -43,6 +43,8 @@ struct Scope {
 
 /// Longer code is cut here in the record.
 const SHOWN: usize = 200;
+/// Comes before the hash of the whole code when it is cut.
+const CUT: &str = "... #";
 
 impl Places {
     pub(crate) fn of(file: &FileContext) -> Self {
@@ -149,13 +151,61 @@ impl Places {
         if code.is_empty() {
             return "(blank line)".to_string();
         }
-        if let Some((end, _)) = code.char_indices().nth(SHOWN) {
-            let hash = fnv1a(code.as_bytes());
+        // What a formatter changes must not decide whether there is a hash, or what it is.
+        let plain = without_layout(&code);
+        if plain.chars().nth(SHOWN).is_some() {
+            let hash = fnv1a(plain.as_bytes());
+            let end = code
+                .char_indices()
+                .nth(SHOWN)
+                .map_or(code.len(), |(end, _)| end);
             code.truncate(end);
-            code = format!("{code}... #{hash:016x}");
+            code = format!("{code}{CUT}{hash:016x}");
         }
         code
     }
+}
+
+/// What two places have in common when only a formatter has been at work between them. The record
+/// holds the code as it was written, so that people can read it, and is compared by this.
+pub(crate) fn key(place: &str) -> String {
+    let is_hash = |text: &str| text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    match place.rsplit_once(CUT) {
+        // Where the code was cut depends on its layout, and the hash does not.
+        Some((shown, hash)) if is_hash(hash) => {
+            // Code outside of a function has no name in front, but can have a colon too, and a formatter
+            // may move the spaces beside it.
+            let is_name = |text: &&str| {
+                text.chars()
+                    .all(|it| it.is_alphanumeric() || "_.".contains(it))
+            };
+            let scope = shown
+                .split_once(':')
+                .map(|(scope, _)| scope.trim())
+                .filter(is_name);
+            format!("{}#{hash}", scope.unwrap_or_default())
+        }
+        _ => without_layout(place),
+    }
+}
+
+/// Code without what a formatter may change: spaces, line breaks, brackets around a whole expression,
+/// a comma before a closing bracket, and which quotes are used.
+fn without_layout(code: &str) -> String {
+    let mut plain = String::with_capacity(code.len());
+    for letter in code.chars() {
+        if matches!(letter, ')' | ']' | '}') && plain.ends_with(',') {
+            plain.pop();
+        }
+        match letter {
+            // A backslash joins lines, or stands before a quote.
+            '(' | ')' | '\\' => {}
+            _ if letter.is_whitespace() => {}
+            '\'' => plain.push('"'),
+            _ => plain.push(letter),
+        }
+    }
+    plain
 }
 
 fn lines_of(span: &Span) -> (usize, usize) {
@@ -198,27 +248,71 @@ struct Finder<'a> {
 impl Finder<'_> {
     fn add_piece(&mut self, range: TextRange) {
         let span = self.file.span(range);
-        if span.line != span.end_line {
+        self.add_lines(span.line, span.end_line);
+    }
+
+    fn add_lines(&mut self, first: usize, last: usize) {
+        if first < last {
             self.pieces.push(Piece {
-                first: span.line,
-                last: span.end_line,
-                head: span.end_line,
+                first,
+                last,
+                head: last,
             });
+        }
+    }
+
+    /// Everything from the start of a block to the line before what is in it. A formatter may put
+    /// brackets around a condition, so the condition alone would not stay the same.
+    fn add_header(&mut self, start: impl Ranged, inside: Option<&impl Ranged>) {
+        let first = self.file.span(start.range()).line;
+        if let Some(inside) = inside {
+            self.add_lines(first, self.file.span(inside.range()).line - 1);
         }
     }
 }
 
 impl<'a> Visitor<'a> for Finder<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let (name, range) = match stmt {
-            Stmt::FunctionDef(function) => (&function.name, function.range),
-            Stmt::ClassDef(class) => (&class.name, class.range),
-            Stmt::If(_)
-            | Stmt::For(_)
-            | Stmt::While(_)
-            | Stmt::With(_)
-            | Stmt::Match(_)
-            | Stmt::Try(_) => return walk_stmt(self, stmt),
+        let (name, range, decorators, body) = match stmt {
+            Stmt::FunctionDef(function) => (
+                &function.name,
+                function.range,
+                &function.decorator_list,
+                &function.body,
+            ),
+            Stmt::ClassDef(class) => (&class.name, class.range, &class.decorator_list, &class.body),
+            Stmt::If(inner) => {
+                self.add_header(stmt, inner.body.first());
+                self.visit_body(&inner.body);
+                for clause in &inner.elif_else_clauses {
+                    self.add_header(clause, clause.body.first());
+                    self.visit_body(&clause.body);
+                }
+                return;
+            }
+            Stmt::For(inner) => {
+                self.add_header(stmt, inner.body.first());
+                self.visit_body(&inner.body);
+                return self.visit_body(&inner.orelse);
+            }
+            Stmt::While(inner) => {
+                self.add_header(stmt, inner.body.first());
+                self.visit_body(&inner.body);
+                return self.visit_body(&inner.orelse);
+            }
+            Stmt::With(inner) => {
+                self.add_header(stmt, inner.body.first());
+                return self.visit_body(&inner.body);
+            }
+            Stmt::Match(inner) => {
+                self.add_header(stmt, inner.cases.first());
+                for case in &inner.cases {
+                    self.add_header(case, case.body.first());
+                    self.visit_body(&case.body);
+                }
+                return;
+            }
+            Stmt::Try(_) => return walk_stmt(self, stmt),
             // A docstring is prose, and a change in one line says nothing about the others.
             Stmt::Expr(alone) if alone.value.is_string_literal_expr() => return,
             _ => return self.add_piece(stmt.range()),
@@ -230,17 +324,12 @@ impl<'a> Visitor<'a> for Finder<'a> {
             first: span.line,
             last: span.end_line,
         });
-        walk_stmt(self, stmt);
+        for decorator in decorators {
+            self.add_piece(decorator.range());
+        }
+        self.add_header(name, body.first());
+        self.visit_body(body);
         self.around.pop();
-    }
-
-    /// An expression in the first lines of a block, such as the test of an `if`.
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        self.add_piece(expr.range());
-    }
-
-    fn visit_pattern(&mut self, pattern: &'a Pattern) {
-        self.add_piece(pattern.range());
     }
 
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {

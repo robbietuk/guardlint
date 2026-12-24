@@ -27,6 +27,8 @@ pub struct Finding {
     pub rule: String,
     /// What is wrong here.
     pub message: String,
+    /// False when this only may be what the rule is about, because a type is not known.
+    pub certain: bool,
     /// What to do instead.
     pub help: String,
     /// The function or class around it, and the code of its statement. This is what gets recorded, since

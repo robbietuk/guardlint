@@ -23,6 +23,8 @@ pub(crate) struct Ignore {
     pub span: Span,
     /// The line of code the exception is about, or the first of several.
     pub line: usize,
+    /// The first line that it covers: where the brackets opened that its own line closes.
+    first_line: usize,
     /// The last line of the statement below an exception that has a line to itself.
     last_line: usize,
     /// The comment right below an exception that has its own line.
@@ -42,7 +44,7 @@ impl Ignore {
             return false;
         }
         (span.is_whole_file() && self.at_top)
-            || (self.line..=self.last_line).contains(&span.line)
+            || (self.first_line..=self.last_line).contains(&span.line)
             // Not the whole statement, since what surrounds it may end where it does.
             || places.iter().any(|&line| {
                 line == self.line || line == self.span.line || Some(line) == self.comment
@@ -202,7 +204,14 @@ pub(crate) fn find(
             Some(below) if in_statement => below.code.map_or(own_line, |line| (line, line)),
             Some(_) => next_statement(&tokens[index..], &span_of).unwrap_or(own_line),
         };
+        let first_line = match below {
+            None => opened_on(&tokens[..index], &span_of)
+                .or_else(|| wrapped_on(tokens, index, &span_of))
+                .unwrap_or(line),
+            Some(_) => line,
+        };
         found.push(Ignore {
+            first_line,
             rules,
             reason: if directives::gives_reason(reason) {
                 reason.to_string()
@@ -217,6 +226,77 @@ pub(crate) fn find(
         });
     }
     found
+}
+
+/// The line where the brackets opened that the last line of `before` starts by closing. A formatter
+/// puts `)` on a line of its own when it splits a statement, and the comment stays behind it.
+fn opened_on(before: &[Token], span_of: impl Fn(TextRange) -> Span) -> Option<usize> {
+    let is_line_end = |token: &Token| {
+        matches!(
+            token.kind(),
+            TokenKind::Newline | TokenKind::NonLogicalNewline
+        )
+    };
+    let is_close = |kind| matches!(kind, TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace);
+    let is_open = |kind| matches!(kind, TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace);
+    let mut first = None;
+    let mut end = before.len();
+    // The line where one bracket opened can start by closing another, as in `) == second(`.
+    while let Some(line_end) = before[..end].iter().rposition(is_line_end) {
+        let start = line_end + 1;
+        let closing = before[start..end]
+            .iter()
+            .take_while(|token| is_close(token.kind()))
+            .count();
+        if closing == 0 {
+            break;
+        }
+        let mut depth = 0_usize;
+        let bracket = before[..start + closing].iter().rposition(|token| {
+            if is_close(token.kind()) {
+                depth += 1;
+            } else if is_open(token.kind()) {
+                depth = depth.saturating_sub(1);
+                return depth == 0;
+            }
+            false
+        });
+        let Some(bracket) = bracket else {
+            break;
+        };
+        first = Some(span_of(before[bracket].range()).line);
+        end = bracket;
+    }
+    first
+}
+
+/// The line where the brackets opened that hold nothing but the line of the comment at `index`. That
+/// is what a formatter makes of `name: Type = None  # ...` when it is too long.
+fn wrapped_on(
+    tokens: &[Token],
+    index: usize,
+    span_of: impl Fn(TextRange) -> Span,
+) -> Option<usize> {
+    let is_line_end = |token: &Token| token.kind() == TokenKind::NonLogicalNewline;
+    let after = tokens[index + 1..].iter().find(|token| !is_line_end(token));
+    if after.is_none_or(|token| token.kind() != TokenKind::Rpar) {
+        return None;
+    }
+    let bracket = tokens[..index]
+        .iter()
+        .rposition(is_line_end)
+        .and_then(|line_end| line_end.checked_sub(1))?;
+    // After a name or another bracket, it is a call, and what is called is not about the comment.
+    let is_wrapper = tokens[bracket].kind() == TokenKind::Lpar
+        && tokens[..bracket].last().is_some_and(|before| {
+            let kind = before.kind();
+            matches!(kind, TokenKind::Equal | TokenKind::Return)
+                || kind.as_augmented_assign_operator().is_some()
+        });
+    is_wrapper.then(|| {
+        opened_on(&tokens[..bracket], &span_of)
+            .unwrap_or_else(|| span_of(tokens[bracket].range()).line)
+    })
 }
 
 fn between_statements(kind: TokenKind) -> bool {

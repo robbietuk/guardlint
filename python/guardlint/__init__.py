@@ -173,7 +173,8 @@ def rule(
 
     The function is called once for each use of a name in ``uses``, through any alias. It
     returns or yields a message for each problem. Set ``unknown`` to false to leave out
-    method calls on objects whose type is not known.
+    method calls on objects whose type is not known. Those that can hardly be the target are left
+    out either way, such as ``thing.dumps()`` for ``json.dumps``.
     """
     if isinstance(uses, str) or not uses:
         raise ValueError("`uses` must be a list with at least one name")

@@ -525,6 +525,7 @@ dependencies = [
  "guardlint_core",
  "guardlint_plugins",
  "mimalloc",
+ "serde",
  "serde_json",
  "tempfile",
 ]
