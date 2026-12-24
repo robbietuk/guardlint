@@ -14,6 +14,7 @@ use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
+use crate::place::Places;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
 use crate::{Ranged, TextRange};
@@ -423,13 +424,31 @@ impl Checker {
         for &rule in &result.active {
             self.rules[rule].rule.on_file(&file, &mut reporters[rule]);
         }
+        let mut found = Vec::new();
         for (rule, reporter) in reporters.into_iter().enumerate() {
             for (range, message) in reporter.findings {
-                result.found.push((rule, file.span(range), message));
+                found.push((rule, file.span(range), message));
             }
             for (range, payload) in reporter.deferred {
                 result.deferred.push((rule, file.span(range), payload));
             }
+        }
+        if !found.is_empty() || !result.deferred.is_empty() {
+            let mut places = Places::of(&file);
+            for (rule, span, message) in found {
+                let place = if span.is_whole_file() {
+                    "the whole file".to_string()
+                } else {
+                    places.describe(&span)
+                };
+                result.found.push(Found {
+                    rule,
+                    span,
+                    message,
+                    place,
+                });
+            }
+            result.places = Some(places);
         }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
@@ -471,9 +490,17 @@ impl Checker {
                     .get(decision.item)
                     .with_context(|| format!("the rule `{}` reported an unknown item", entry.id))?;
                 let span = decision.span.unwrap_or(item.span);
-                results[files[decision.item]]
-                    .found
-                    .push((rule, span, decision.message));
+                let result = &mut results[files[decision.item]];
+                // A Python rule that names line 1 may mean that line or the whole file, so the
+                // line is recorded in both cases.
+                let places = result.places.as_mut();
+                let place = places.map_or_else(String::new, |places| places.describe(&span));
+                result.found.push(Found {
+                    rule,
+                    span,
+                    message: decision.message,
+                    place,
+                });
             }
         }
         Ok(())
@@ -483,11 +510,11 @@ impl Checker {
     fn settle(&self, result: FileResult, known: &BTreeSet<&str>) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
         let mut findings = result.problems;
-        for (rule, span, message) in result.found {
-            let entry = &self.rules[rule];
+        for found in result.found {
+            let entry = &self.rules[found.rule];
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &span, &result.long_strings) {
+                if ignore.covers(&entry.id, &found.span, &result.long_strings) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -495,10 +522,11 @@ impl Checker {
             if !ignored {
                 findings.push(Finding {
                     path: result.path.clone(),
-                    span,
+                    span: found.span,
                     rule: entry.id.clone(),
-                    message,
+                    message: found.message,
                     help: entry.help().to_string(),
+                    place: found.place,
                 });
             }
         }
@@ -515,6 +543,7 @@ impl Checker {
                     rule: rule.to_string(),
                     message,
                     help: help.to_string(),
+                    place: String::new(),
                 });
             };
             let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
@@ -540,15 +569,26 @@ impl Checker {
     }
 }
 
+/// A broken rule, before exceptions are applied.
+struct Found {
+    rule: usize,
+    span: Span,
+    message: String,
+    /// See [`Finding::place`].
+    place: String,
+}
+
 /// What reading one file produced, before exceptions are applied.
 #[derive(Default)]
 struct FileResult {
     path: String,
     active: Vec<usize>,
-    found: Vec<(usize, Span, String)>,
+    found: Vec<Found>,
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
     long_strings: Vec<(usize, usize)>,
+    /// Only when a rule found or set aside something.
+    places: Option<Places>,
     problems: Vec<Finding>,
 }
 
@@ -565,6 +605,7 @@ impl FileResult {
             rule: rule.to_string(),
             message,
             help: String::new(),
+            place: String::new(),
         });
     }
 }
@@ -816,6 +857,11 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
     }
 }
 
+/// Whether a selector, which is a rule, a plugin or `all`, includes the rule `id`.
+pub(crate) fn picks(selector: &str, id: &str) -> bool {
+    selector == "all" || selector == id || id.split('/').next() == Some(selector)
+}
+
 /// Whether a ban on `banned` covers importing `module`: the module itself or one inside it.
 fn covers_module(banned: &str, module: &str) -> bool {
     module
@@ -894,9 +940,6 @@ fn choose(
     override_select: &[String],
     entries: Vec<RuleEntry>,
 ) -> Result<(Vec<RuleEntry>, Vec<RuleEntry>)> {
-    let picks = |selector: &String, id: &str| {
-        selector == "all" || selector == id || id.split('/').next() == Some(selector)
-    };
     let picked =
         |selectors: &[String], id: &str| selectors.iter().any(|selector| picks(selector, id));
     let selectors = [&config.extend_select, &config.ignore]
