@@ -466,7 +466,7 @@ fn refused(rule: &str, settings: &str) -> String {
 }
 
 #[test]
-fn a_dynamic_access_says_whether_the_name_is_written_out() {
+fn a_dynamic_access_says_whether_the_name_is_a_plain_string() {
     let source = r#"import inspect
 from operator import attrgetter, methodcaller
 getattr(x, "a")
@@ -474,15 +474,16 @@ getattr(x, name)
 setattr(x, f"_{name}", 1)
 hasattr(*pair)
 attrgetter("a", name)
-methodcaller("save", value)
+methodcaller("save", value, attr=name)
 inspect.getattr_static(x, attr=name)
 inspect.getattr_static(x, attr="a")
 read = getattr
+inspect.getattr_static(x, **options)
 "#;
     let written =
         |name: &str| format!("`{name}` hides which attribute is used from the type checker");
     let looked_up =
-        |name: &str| format!("`{name}` uses an attribute whose name is not written out here");
+        |name: &str| format!("`{name}` uses an attribute whose name is not a plain string");
     assert_eq!(
         messages("attributes/no-dynamic-access", "", source),
         [
@@ -495,6 +496,7 @@ read = getattr
             format!("9 {}", looked_up("inspect.getattr_static")),
             format!("10 {}", written("inspect.getattr_static")),
             format!("11 {}", written("getattr")),
+            format!("12 {}", looked_up("inspect.getattr_static")),
         ]
     );
 }
@@ -542,8 +544,8 @@ Windows, and for legacy windowsill code."""
 # kept for backwards compatibility with legacy Windows
 "#;
     let rule = "comments/no-compat";
-    let legacy = "“legacy” may say that old behaviour is being kept";
-    let compat = "“backwards compatibility” says that old behaviour is being kept";
+    let legacy = "“legacy” may mean that old behaviour is being kept";
+    let compat = "“backwards compatibility” may mean that old behaviour is being kept";
     assert_eq!(
         messages(rule, "allow = [\"Legacy windows\"]", source),
         [
@@ -559,7 +561,7 @@ Windows, and for legacy windowsill code."""
     for allow in ["added by the loader", "# added by the loader", "added by"] {
         assert_eq!(
             messages(rule, &format!("allow = [\"{allow}\"]"), note),
-            ["2 “added” describes a change, not the code"]
+            ["2 “added” may describe a change, not the code"]
         );
     }
     assert!(messages(rule, "allow = [\"added\"]", note).is_empty());
@@ -574,26 +576,41 @@ Windows, and for legacy windowsill code."""
 }
 
 #[test]
-fn wording_with_another_common_meaning_is_reported_as_possible() {
-    let source = "# TODO: a\n# a hack\n# not implemented for graphs\n# not yet implemented\n";
-    assert_eq!(
-        messages("comments/no-unfinished", "", source),
-        [
-            "1 “TODO” says that this is not finished",
-            "2 “hack” may say that this is not finished",
-            "3 “not implemented” may say that this is not finished",
-            "4 “not yet implemented” says that this is not finished",
-        ]
-    );
-    let source = "# Changed: use a set\n# the node is no longer used\n# previously 2\n";
-    assert_eq!(
-        messages("comments/no-change-notes", "", source),
-        [
-            "1 “Changed” describes a change, not the code",
-            "2 “no longer” may describe a change, not the code",
-            "3 “previously” may describe a change, not the code",
-        ]
-    );
+fn an_allowed_phrase_can_start_or_end_with_punctuation() {
+    let rule = "comments/no-unfinished";
+    for (allow, comment) in [
+        ("TODO(", "# TODO(bob): x"),
+        ("TODO:", "# TODO:x"),
+        ("TODO #", "# TODO #12"),
+        ("-hack", "# non-hack"),
+        ("sys.XXX", "# the sys.XXX streams"),
+    ] {
+        let settings = format!("allow = [\"{allow}\"]");
+        assert_eq!(messages(rule, "", comment).len(), 1, "{comment}");
+        assert!(messages(rule, &settings, comment).is_empty(), "{allow}");
+        assert_eq!(messages(rule, &settings, "# a hack, XXX, TODO").len(), 3);
+    }
+}
+
+#[test]
+fn examples_still_pass_with_the_settings_of_a_project() {
+    let config = r#"
+[rules."exceptions/no-silent-fallback"]
+allow = ["KeyError", "OSError", "Exception"]
+[rules."comments/no-compat"]
+allow = ["legacy", "backwards compatibility"]
+[rules."comments/no-unfinished"]
+allow = ["TODO", "placeholder"]
+[rules."comments/no-change-notes"]
+allow = ["no longer", "changed"]
+[rules."structure/max-file-lines"]
+count = "code"
+max = 3
+"#;
+    let folder = project(&[("guardlint.toml", config)]);
+    let outcome = run(folder.path(), &["test"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(!outcome.out.contains("warning"), "{}", outcome.out);
 }
 
 #[test]

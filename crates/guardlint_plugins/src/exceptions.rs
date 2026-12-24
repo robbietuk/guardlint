@@ -103,33 +103,40 @@ impl SilentFallback {
                 );
             }
         }
-        Ok(Self {
-            allow,
-            info: describe(
-                "no-silent-fallback",
-                "Bans catching an error and carrying on with a made-up value.",
-                "Let the error propagate. For a missing value, use a call that takes a default, such \
+        let mut info = describe(
+            "no-silent-fallback",
+            "Bans catching an error and carrying on with a made-up value.",
+            "Let the error propagate. For a missing value, use a call that takes a default, such \
                  as `d.get(key)` or `next(items, None)`. If the fallback is right, record the \
                  error where someone will see it, and say in the function's documentation when it \
                  is used.",
-                &[
-                    "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
-                    "def f():\n    try:\n        return a()\n    except KeyError:\n        return",
-                    "try:\n    x = a()\nexcept Exception:\n    x = []",
-                    "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
-                    "while True:\n    try:\n        a()\n    except OSError:\n        break",
-                    "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
-                ],
-                &[
-                    "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
-                    "try:\n    x = a()\nexcept Exception as error:\n    x = error",
-                    "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
-                    "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
-                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
-                    "try:\n    a()\nexcept Exception:\n    pass",
-                ],
-            ),
-        })
+            &[
+                "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
+                "def f():\n    try:\n        return a()\n    except KeyError:\n        return",
+                "try:\n    x = a()\nexcept Exception:\n    x = []",
+                "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
+                "try:\n    x = a()\nexcept:\n    x = []",
+                "while True:\n    try:\n        a()\n    except OSError:\n        break",
+                "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
+            ],
+            &[
+                "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
+                "try:\n    x = a()\nexcept Exception as error:\n    x = error",
+                "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
+                "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
+                "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
+                "try:\n    a()\nexcept Exception:\n    pass",
+            ],
+        );
+        // An allowed error is no longer a bad example.
+        info.bad.retain(|snippet| {
+            !allow.iter().any(|name| {
+                [":", " as "]
+                    .iter()
+                    .any(|after| snippet.contains(&format!("except {name}{after}")))
+            })
+        });
+        Ok(Self { info, allow })
     }
 
     /// Whether this can only catch errors that are allowed.
@@ -266,4 +273,23 @@ fn header(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> TextRange
         handler.start() + size(text.find(':').unwrap_or(text.len()))
     });
     TextRange::new(handler.start(), end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_allowed_error_removes_a_bad_example() {
+        let bad = |allow: &str| {
+            SilentFallback::new(vec![allow.to_string()])
+                .expect("the name is valid")
+                .info
+                .bad
+        };
+        let all = bad("Unused");
+        assert_eq!(bad("Key"), all);
+        assert_eq!(bad("KeyError").len(), all.len() - 2);
+        assert_eq!(bad("Exception").len(), all.len() - 3);
+    }
 }

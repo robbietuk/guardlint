@@ -196,10 +196,10 @@ project can leave out itself:
 
 | Rule | What changed | Findings before | After |
 | --- | --- | --- | --- |
-| `no-dynamic-access` | A name that is not written out gets its own message, and advice | 510 | 510, of which 155 with the new message |
-| `no-change-notes` | "no longer" and "previously" say *may* describe a change | 85 | 85, of which 69 say *may* |
-| `no-unfinished` | "hack", "not implemented", "placeholder" and "temporary" say *may* | 222 | 222, of which 55 say *may* |
-| `no-compat` | "legacy" says *may*. `allow` takes phrases | 42 | 42, or 32 with "legacy Windows" and "Windows legacy" allowed |
+| `no-dynamic-access` | A name that is not a plain string gets its own message, and advice | 510 | 510, of which 155 with the new message |
+| `no-change-notes` | The message says *may*. `allow` takes phrases | 85 | 85 |
+| `no-unfinished` | The same | 222 | 222 |
+| `no-compat` | The same | 42 | 42, or 32 with "legacy Windows" and "Windows legacy" allowed |
 | `no-silent-fallback` | `allow` takes errors | 267 | 267, or 135 with the four errors below allowed |
 | `max-file-lines` | `count = "code"` | 66 | 66, or 19 with it |
 
@@ -209,4 +209,7 @@ allowed by default, because a hidden `AttributeError` or `ImportError` is often 
 
 An allowed error is compared by spelling and not followed through imports, so an alias is reported
 rather than missed. A class of your own that is also called `KeyError` would be allowed by mistake.
+The comment rules say *may* for every wording, `TODO` too. Listing which wording is doubtful was
+tried, and still made false claims about "workaround" and "added by". `guardlint test` skips the
+built-in bad examples that a project allows, so its settings can't make them fail.
 **To change:** easy. Each default is one value, and can change on its own.
