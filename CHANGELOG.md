@@ -8,6 +8,17 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `AnyStr` in projects for Python 3.12 or newer. See
   [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).
 - **`target-version`** says which Python the project supports, when `requires-python` does not.
+- **`guardlint hook`** tells Claude Code about each file it edits. See
+  [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
+- **An exception at the end of a line** still works after a formatter has split that line.
+- **Recorded violations** stay recorded when only the layout of their code changes. **Record them
+  again right after upgrading**, before any other change, with `guardlint baseline --allow-more`: some
+  records from 0.1.0 no longer match, mostly in functions whose first line is split over several.
+- **Fewer findings that are only possible.** A ban on a function of a module no longer reports
+  that name on objects with no known type, and an awaited call is not reported when the banned one can't be
+  awaited. `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
+  and `check` prints the first 20 for each rule.
+- **JSON output** says in `certain` whether a finding may be something else.
 
 ## 0.1.0 (2026-12-24)
 

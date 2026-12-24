@@ -8,6 +8,7 @@ mod built_in_rules;
 mod configuration;
 mod exceptions;
 mod files;
+mod hook;
 mod output;
 mod patterns;
 mod python_plugins;

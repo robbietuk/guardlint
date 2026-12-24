@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
     FileContext, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution, Rule, RuleInfo,
-    Target, TextRange, Use,
+    Target, TextRange, UnknownObject, Use,
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -79,12 +79,14 @@ struct Ban {
     good: Vec<String>,
 }
 
-#[derive(Deserialize, Default, PartialEq)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 enum Unknown {
     Ignore,
-    /// Report it as possible, so that someone can judge it. Missing it would be worse.
+    /// Report it as possible, so that someone can judge it, unless it can hardly be the target.
     #[default]
+    Likely,
+    /// Report every one.
     Report,
 }
 
@@ -95,15 +97,16 @@ impl Ban {
             bail!("the ban `{}` has no names", self.id);
         }
         let summary = format!("Bans `{}`.", self.names.join("`, `"));
-        let report_unknown = self.unknown == Unknown::Report;
+        let unknown = match self.unknown {
+            Unknown::Ignore => UnknownObject::Ignore,
+            Unknown::Likely => UnknownObject::Likely,
+            Unknown::Report => UnknownObject::Report,
+        };
         Ok(BanRule {
             targets: self
                 .names
                 .into_iter()
-                .map(|name| Target {
-                    name,
-                    report_unknown,
-                })
+                .map(|name| Target { name, unknown })
                 .collect(),
             info: info(self.id, summary, self.message, self.bad, self.good),
         })
@@ -125,19 +128,22 @@ impl Rule for BanRule {
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
-        let name = &found.target.name;
-        report.report(
-            found.range,
-            match found.resolution {
-                Resolution::Unknown => {
-                    format!(
-                        "this may be `{name}`, which is banned: the object, or a class it \
-                         inherits from, has no known type"
-                    )
-                }
-                _ => format!("`{name}` is banned"),
-            },
-        );
+        if found.resolution != Resolution::Unknown {
+            report.report(found.range, format!("`{}` is banned", found.target.name));
+            return;
+        }
+        // One finding for all that it may be.
+        if found.candidates.first() == Some(&found.target) {
+            let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
+            report.report_possible(
+                found.range,
+                format!(
+                    "this may be `{}`, which is banned: the object, or a class it inherits from, \
+                     has no known type",
+                    names.join("` or `")
+                ),
+            );
+        }
     }
 }
 
@@ -212,15 +218,17 @@ impl Rule for PatternRule {
                 if shown.len() < text.len() {
                     shown.push_str(" …");
                 }
-                let message = if found.certain {
-                    format!("`{shown}` has a banned shape")
+                if found.certain {
+                    report.report(found.range, format!("`{shown}` has a banned shape"));
                 } else {
-                    format!(
-                        "`{shown}` may have a banned shape: it can be compared with the pattern \
-                         in too many ways to try them all"
-                    )
-                };
-                report.report(found.range, message);
+                    report.report_possible(
+                        found.range,
+                        format!(
+                            "`{shown}` may have a banned shape: it can be compared with the \
+                             pattern in too many ways to try them all"
+                        ),
+                    );
+                }
             }
         }
     }

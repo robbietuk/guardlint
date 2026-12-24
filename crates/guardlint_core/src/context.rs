@@ -136,10 +136,17 @@ impl<'a> FileContext<'a> {
     }
 }
 
+#[derive(PartialEq)]
+pub(crate) struct Reported {
+    pub range: TextRange,
+    pub message: String,
+    pub certain: bool,
+}
+
 /// Collects what one rule finds in one file.
 #[derive(Default)]
 pub struct Reporter {
-    pub(crate) findings: Vec<(TextRange, String)>,
+    pub(crate) findings: Vec<Reported>,
     pub(crate) deferred: Vec<(TextRange, serde_json::Value)>,
 }
 
@@ -147,7 +154,20 @@ impl Reporter {
     /// Reports a finding. Saying the same about the same place twice in a row is one finding, as when
     /// two targets of a rule are one thing: `typing_extensions.TypeVar` is often `typing.TypeVar`.
     pub fn report(&mut self, at: impl Ranged, message: impl Into<String>) {
-        let finding = (at.range(), message.into());
+        self.add(at, message, true);
+    }
+
+    /// Reports what may be something else, so that someone can judge it.
+    pub fn report_possible(&mut self, at: impl Ranged, message: impl Into<String>) {
+        self.add(at, message, false);
+    }
+
+    fn add(&mut self, at: impl Ranged, message: impl Into<String>, certain: bool) {
+        let finding = Reported {
+            range: at.range(),
+            message: message.into(),
+            certain,
+        };
         if self.findings.last() != Some(&finding) {
             self.findings.push(finding);
         }

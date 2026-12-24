@@ -81,7 +81,8 @@ Look at each one. Fix it, or if the rule does not apply there, say why on that l
 
 Nothing in `save.py` says that `db` is a connection. guardlint knows it from the return type of
 `open_db`, in another file. Where nothing says what an object is, as in code without type hints,
-guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`.
+guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`. Do that for a common
+method name, such as `get`, in code with few type hints.
 
 ## What it can do
 
@@ -113,15 +114,14 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
 
 - Test each lint on its own good and bad snippets, with `guardlint test`.
 - Run in the terminal, in pre-commit and in CI, and print text, JSON or GitHub annotations.
+- Tell Claude Code about each file right after it edits it, with
+  [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+- Work beside a formatter: exceptions and recorded violations survive a change of layout.
 
 **Not yet**
 
-- Run as an agent's hook after each edit ([#107](https://github.com/robbietuk/guardlint/issues/107)).
-- Ban common method names, such as `get`, in code with few type hints without many false alarms
+- Tell most calls of a common method, such as `get`, from others in code with few type hints
   ([#106](https://github.com/robbietuk/guardlint/issues/106)). `unknown = "ignore"` leaves out the uncertain ones.
-- Keep exceptions ([#96](https://github.com/robbietuk/guardlint/issues/96)) and recorded violations
-  ([#110](https://github.com/robbietuk/guardlint/issues/110)) working whenever a formatter changes the layout.
-  An exception on the line above a statement usually survives.
 
 It does not fix code for you, or check languages other than Python.
 
@@ -227,7 +227,8 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
    `guardlint baseline --allow-more` can record the existing findings first, so that only new ones fail.
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
-The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+In Claude Code, [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit)
+does steps 2 and 4 after each edit. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
 finding cannot be skipped by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer

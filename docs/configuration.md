@@ -168,6 +168,7 @@ rule is `local/` and its id.
 [[ban]]
 id = "no-direct-http"
 names = ["requests.get", "requests.Session.get"]
+unknown = "ignore"        # `get` is a common name; see below
 message = "Call `our_app.http.fetch`, which sets timeouts and retries."
 bad = ["import requests as rq\nrq.get('https://example.com')"]
 good = ["{}.get('key')"]
@@ -179,7 +180,15 @@ and deleting it are uses too. Some details:
 
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
-  about. Set `unknown = "ignore"` to leave those out.
+  about. `unknown` decides what happens then:
+  - `"likely"`, the default, leaves out what can hardly be the target. A ban on `json.dumps`, a
+    function in a module, does not report `thing.dumps()`. And `await thing.execute()` is not
+    `sqlite3.Connection.execute`, because what that returns can't be awaited.
+  - `"ignore"` leaves out all of them. Use it for a method with a common name, such as `get`, `close`
+    or `execute`, in code with few type hints. Only uses that are certain are left.
+  - `"report"` leaves out nothing.
+
+  `check` prints the first 20 of these for each rule, and how many more there are.
 - **Packages that are not installed.** guardlint warns, and matches by import name only.
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
   the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
@@ -237,6 +246,10 @@ agent, then decides about each finding: fix it, or record why the rule does not 
 value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access] name comes from config
 ```
 
+At the end of a line that starts with a closing bracket, a comment covers everything from the line where
+that bracket opened. So it still works after a formatter has split the line. The same goes for
+a value that a formatter put between brackets, with the comment on its line.
+
 A comment on its own line covers the statement below it, however many lines that takes. For a
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
 Between the lines of a statement, it covers the next line. Exceptions go by line, so other code on
@@ -274,7 +287,7 @@ expression that opens a block, without comments. A violation in a comment or a d
 recorded by its own line. When a Python rule gives only a line number, that means the code
 on the line, not a comment after it.
 
-A violation can move within its function. When its code changes, or the function, class or file
+A violation can move within its function, and a formatter can lay out its code in another way. When its code changes, or the function, class or file
 is renamed, it counts as new: fix it, or give a reason on the line. Several violations in one
 statement therefore have to be dealt with together.
 
@@ -298,17 +311,50 @@ pre-commit hides the output of a hook that passes, and with it the warnings.
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
 because a change in one file can change what a name means in another.
 
+## Telling an agent after each edit
+
+`guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
+file that the agent has just edited, and shows the agent what it found. `guardlint check` can't do that,
+because Claude Code passes on only what is on standard error, and only with exit code 2. Put this in
+`.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
+    ]
+  }
+}
+```
+
+If guardlint is not on the `PATH`, write `uv run guardlint hook`.
+
+- It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
+  unless they belong to another project with settings of its own.
+- On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
+  the agent hears about every old one in each file that it touches.
+- The agent also hears about code that is only half finished. That costs it some attention.
+- When guardlint can't run, for example because of a mistake in the settings, it exits with 1. Claude
+  Code then tells you, and the agent carries on. So keep the check in pre-commit and in CI.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone |
+| `guardlint hook` | Tells a coding agent about [the file it just edited](#telling-an-agent-after-each-edit) |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off |
 
-Exit codes: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
+In JSON, `certain` is false for a finding that may be something else, because a type is not known.
+
+Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.
 
 A file that guardlint can't read is a finding, `guardlint/syntax-error`. Files are read in the

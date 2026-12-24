@@ -146,7 +146,7 @@ pub(crate) fn find(
 }
 
 /// Whether a file holds Python, by its name, or by its first line when the name has no extension.
-fn is_python(path: &Path) -> bool {
+pub fn is_python(path: &Path) -> bool {
     match path.extension() {
         Some(extension) => ["py", "pyi", "pyw"].iter().any(|known| extension == *known),
         None => runs_python(path).unwrap_or(false),
