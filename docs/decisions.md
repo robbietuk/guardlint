@@ -430,3 +430,18 @@ checks for the approval first and stops without it.
 can replace the packages. So is maturin. Release builds don't use the compiler cache. The images
 that the Linux packages are built in are not pinned.
 **To change:** easy.
+
+## 43. CI builds its packages with less optimization than a release
+
+**Why:** the packages were nearly all of CI's 7 to 17 minutes. Link-time optimization repeats
+work on ty and Ruff in every build, up to six minutes on an Intel Mac, and no cache can help. So
+CI builds with the `ci` profile, which leaves it out. Releases and trial releases keep it: checking
+5,282 files took 5.5 s with it and 6.0 s without.
+**What this can miss:** a fault that only link-time optimization causes shows up in a trial or at the
+version tag, not in the pull request. The tag still builds, installs and runs every package
+before anything is uploaded.
+**The caches differ by system:** macOS and Windows keep the compiled dependencies as one archive.
+Linux packages are built in a container that the archive does not suit, so they use sccache.
+**When it is still slow:** the first run after an upgrade of Rust or a dependency finds no cache. It
+took 13 and a half minutes, nearly all on the Intel Mac.
+**To change:** easy: `PROFILE` in `package.yml`.
