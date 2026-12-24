@@ -83,7 +83,7 @@ and deleting it are uses too. Some details:
 - **Packages that are not installed.** guardlint warns, and matches by import name only.
   Methods can't be matched that way.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
-  as in `import os` and then `os.path.join(...)`.
+  as in `import os` and then `os.path.join(...)`. If the package is not installed, both are.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 

@@ -1426,3 +1426,231 @@ for _ in []:
                   def use():\n    get()  # bad\n";
     assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
 }
+
+/// Checks `source` against its own marks, next to the library `lib.py`.
+fn check_marks(name: &str, library: &str, source: &str) {
+    let folder = project(&[
+        ("guardlint.toml", &bans(&[name])),
+        ("lib.py", library),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    let found: Vec<String> = outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let line_number = line.strip_prefix("a.py:")?.split(':').next()?;
+            let possible = line.contains("this may be");
+            Some(format!(
+                "{line_number}{}",
+                if possible { " possible" } else { "" }
+            ))
+        })
+        .collect();
+    assert_eq!(found, marked_lines(source), "{name}\n{}", outcome.err);
+}
+
+#[test]
+fn a_ban_sees_through_generic_bases_and_attributes_made_in_init() {
+    let library = "from typing import Generic, TypeVar\nT = TypeVar('T')\n\
+                   class New[U]:\n    limit = 1\n    def __init__(self): self.data = 1\n\
+                   class Old(Generic[T]):\n    limit = 1\n    def __init__(self): self.data = 1\n";
+    for class in ["New", "Old"] {
+        let source = format!(
+            "import lib\nclass A(lib.{class}[int]):\n    def f(self): super().limit  # bad\n\
+             class B(lib.{class}[int]):\n    def f(self): self.limit = 2  # bad\n\
+             class C(B):\n    def f(self): self.limit = 2  # bad\n"
+        );
+        check_marks(&format!("lib.{class}.limit"), library, &source);
+        let source = format!(
+            "import lib\nclass A(lib.{class}[int]):\n    def f(self):\n        \
+             self.data = 2  # bad\n        self.data  # bad\n\
+             def g(a: A): a.data = 3  # bad\n"
+        );
+        check_marks(&format!("lib.{class}.data"), library, &source);
+    }
+}
+
+#[test]
+fn super_looks_in_the_same_order_as_python() {
+    let library = "class Meta(type):\n    size = 0\nclass A(metaclass=Meta):\n    limit = 1\n\
+                   class B(A): ...\nclass C(A):\n    limit = 2\n    size = 2\n";
+    let source = |mark: &str, other: &str| {
+        format!(
+            "import lib\nclass E(lib.B, lib.C):\n    def f(self):\n        super().limit{mark}\n\
+             class F(lib.B):\n    def f(self):\n        super().limit{other}\n\
+             class Mix:\n    def f(self):\n        super().limit\n\
+             class G(Mix, lib.C):\n    def f(self):\n        super(Mix, self).limit{mark}\n"
+        )
+    };
+    check_marks("lib.C.limit", library, &source("  # bad", ""));
+    check_marks("lib.A.limit", library, &source("", "  # bad"));
+    let source = "import lib\nclass E(lib.B, lib.C):\n    def f(self): super().size";
+    check_marks("lib.Meta.size", library, source);
+    check_marks("lib.C.size", library, &format!("{source}  # bad\n"));
+}
+
+#[test]
+fn assigning_over_an_unknown_base_is_reported_as_possible() {
+    let source = r"from typing import Any
+from unittest.mock import Mock
+from mystery import Base, Meta
+class A(Base):
+    def __init__(self): self.row_factory = None  # possible
+    def f(self): del self.row_factory  # possible
+class B(metaclass=Meta):
+    def f(self): super().row_factory
+class C(Any):
+    def f(self): super().row_factory
+Mock().row_factory
+";
+    check_marks("sqlite3.Connection.row_factory", "", source);
+}
+
+#[test]
+fn a_class_may_assign_to_the_attribute_it_declares() {
+    let source = r"class Box:
+    data: int
+    def __init__(self):
+        self.data = 1
+    def read(self):
+        return self.data  # bad
+class Small(Box):
+    def __init__(self):
+        self.data = 2  # bad
+";
+    check_marks("a.Box.data", "", source);
+}
+
+#[test]
+fn a_class_body_can_use_an_import_before_it_binds_the_name() {
+    let source = r"import nosuchpkg
+from nosuchpkg import get
+class A:
+    data = get()  # bad
+    def get(self): ...
+class B:
+    get = get  # bad
+class C:
+    @get  # bad
+    def get(self): return 1
+class D:
+    nosuchpkg = nosuchpkg.get()  # bad
+def f(get):
+    class E:
+        data = get()
+        get = 1
+";
+    check_marks("nosuchpkg.get", "", source);
+}
+
+#[test]
+fn a_star_import_replaces_what_came_before_it() {
+    let source = "def get(): ...\nfrom nosuchpkg import *\nget()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "from nosuchpkg import *\nget()  # bad\ndef get(): ...\nget()\n";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "try:\n    from nosuchpkg import *\nexcept ImportError:\n    \
+                  def get(): ...\nget()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+}
+
+#[test]
+fn a_module_ban_holds_where_the_package_may_be_something_else() {
+    let source = "try:\n    import json\nexcept ImportError:\n    json = None\n\
+                  json.decoder  # bad\n";
+    check_marks("json.decoder", "", source);
+    let source = "import os\nimport posixpath\ndef f(x):\n    m = os if x else posixpath\n    \
+                  m.path  # bad\n";
+    check_marks("os.path", "", source);
+    let source = "from os import *\npath.join('a')  # bad\ndef f(path): path.join\n";
+    check_marks("os.path", "", source);
+}
+
+#[test]
+fn both_ways_to_import_a_missing_module_count_under_one_name() {
+    let source = r"from nosuchpkg import api
+def f():
+    api.get()  # bad
+def g():
+    import nosuchpkg.api as api
+    api.get()  # bad
+";
+    check_marks("nosuchpkg.api.get", "", source);
+}
+
+#[test]
+fn a_class_for_another_platform_keeps_its_bases() {
+    let source = r"import sqlite3, sys
+from sqlite3 import Connection
+class Repo:
+    def commit(self): ...
+if sys.platform == 'no-such-platform':
+    class A(sqlite3.Connection):
+        def commit(self):
+            super().commit()  # bad
+        def save(self):
+            super().commit()  # bad
+    class B(Connection):
+        def save(self):
+            self.commit()  # bad
+            self.commit = print  # bad
+    class C(Repo):
+        def save(self):
+            self.commit()
+            super().commit()
+";
+    check_marks("sqlite3.Connection.commit", "", source);
+    let source = r"import sys
+class Browser:
+    def __init__(self): self.name = 'x'
+if sys.platform == 'no-such-platform':
+    class Edge(Browser):
+        def show(self): return self.name
+";
+    check_marks("threading.Thread.name", "", source);
+}
+
+#[test]
+fn super_follows_a_base_class_that_is_a_value() {
+    let library = "class User:\n    limit = 1\n    def save(self): ...\n\
+                   def model() -> type[User]: ...\nMade = type('Made', (User,), {})\n";
+    let source = r"import lib
+from collections import namedtuple
+from typing import TypeVar
+T = TypeVar('T')
+class A(lib.model()):
+    def f(self): super().save()  # bad
+def known(cls: type[lib.User]):
+    class B(cls):
+        def f(self): super().save()  # bad
+def unknown(cls: type[T]):
+    class C(cls):
+        def f(self): super().save()  # possible
+class D(lib.Made):
+    def f(self): super().save()  # bad
+class E(namedtuple('E', 'x')):
+    def f(self): super()._replace()
+";
+    check_marks("lib.User.save", library, source);
+    let source = "import lib\nclass D(lib.Made):\n    def f(self): super().limit  # possible\n";
+    check_marks("lib.User.limit", library, source);
+}
+
+#[test]
+fn an_attribute_that_one_base_assigns_may_come_from_the_next() {
+    let source = r"import threading
+class P:
+    def __init__(self): self.name = 'x'
+class Q(P, threading.Thread):
+    def f(self): return self.name  # bad
+class R:
+    count: int
+    def f(self): self.count = 1
+    def g(self): self.count += 1
+";
+    check_marks("threading.Thread.name", "", source);
+    let source = "class R:\n    count: int\n    def f(self): self.count = 1\n    \
+                  def g(self): self.count += 1  # bad\n";
+    check_marks("a.R.count", "", source);
+}
