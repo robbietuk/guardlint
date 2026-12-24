@@ -1,6 +1,7 @@
 //! Errors that are caught and then hidden.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
 use guardlint_core::ast::{ExceptHandler, ExceptHandlerExceptHandler, Expr, Stmt};
 use guardlint_core::{
@@ -16,10 +17,11 @@ impl Plugin for Exceptions {
         "exceptions"
     }
 
-    fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+    fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        let allow = config.option("no-silent-fallback", "allow")?;
         Ok(vec![
             Box::new(Swallowed::new()),
-            Box::new(SilentFallback::new()),
+            Box::new(SilentFallback::new(allow.unwrap_or_default())?),
         ])
     }
 }
@@ -88,33 +90,63 @@ impl Rule for Swallowed {
 
 struct SilentFallback {
     info: RuleInfo,
+    /// Errors that may have a fallback, spelled as in the code.
+    allow: Vec<String>,
 }
 
 impl SilentFallback {
-    fn new() -> Self {
-        Self {
-            info: describe(
-                "no-silent-fallback",
-                "Bans catching an error and carrying on with a made-up value.",
-                "Let the error propagate. If the fallback is right, record the error where someone \
-                 will see it, and say in the function's documentation when it is used.",
-                &[
-                    "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
-                    "def f():\n    try:\n        return a()\n    except KeyError:\n        return",
-                    "try:\n    x = a()\nexcept Exception:\n    x = []",
-                    "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
-                    "while True:\n    try:\n        a()\n    except OSError:\n        break",
-                    "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
-                ],
-                &[
-                    "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
-                    "try:\n    x = a()\nexcept Exception as error:\n    x = error",
-                    "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
-                    "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
-                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
-                    "try:\n    a()\nexcept Exception:\n    pass",
-                ],
-            ),
+    fn new(allow: Vec<String>) -> Result<Self> {
+        for name in &allow {
+            if !name.split('.').all(is_identifier) {
+                bail!(
+                    "`allow` in [rules.\"exceptions/no-silent-fallback\"]: \"{name}\" is not the name of an error"
+                );
+            }
+        }
+        let mut info = describe(
+            "no-silent-fallback",
+            "Bans catching an error and carrying on with a made-up value.",
+            "Let the error propagate. For a missing value, use a call that takes a default, such \
+                 as `d.get(key)` or `next(items, None)`. If the fallback is right, record the \
+                 error where someone will see it, and say in the function's documentation when it \
+                 is used.",
+            &[
+                "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
+                "def f():\n    try:\n        return a()\n    except KeyError:\n        return",
+                "try:\n    x = a()\nexcept Exception:\n    x = []",
+                "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
+                "try:\n    x = a()\nexcept:\n    x = []",
+                "while True:\n    try:\n        a()\n    except OSError:\n        break",
+                "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
+            ],
+            &[
+                "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
+                "try:\n    x = a()\nexcept Exception as error:\n    x = error",
+                "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
+                "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
+                "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
+                "try:\n    a()\nexcept Exception:\n    pass",
+            ],
+        );
+        // An allowed error is no longer a bad example.
+        info.bad.retain(|snippet| {
+            !allow.iter().any(|name| {
+                [":", " as "]
+                    .iter()
+                    .any(|after| snippet.contains(&format!("except {name}{after}")))
+            })
+        });
+        Ok(Self { info, allow })
+    }
+
+    /// Whether this can only catch errors that are allowed.
+    fn allows(&self, caught: &Expr) -> bool {
+        match caught {
+            Expr::Tuple(errors) => {
+                !errors.is_empty() && errors.iter().all(|error| self.allows(error))
+            }
+            _ => UnqualifiedName::from_expr(caught)
+                .is_some_and(|name| self.allow.contains(&name.to_string())),
         }
     }
 }
@@ -131,7 +163,12 @@ impl Rule for SilentFallback {
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         for handler in handlers(stmt) {
             // Doing nothing at all is the other rule.
-            if does_nothing(&handler.body) {
+            if does_nothing(&handler.body)
+                || handler
+                    .type_
+                    .as_deref()
+                    .is_some_and(|kind| self.allows(kind))
+            {
                 continue;
             }
             let mut reader = Reaction {
@@ -188,6 +225,12 @@ impl<'a> Visitor<'a> for Reaction<'_> {
     }
 }
 
+fn is_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(char::is_numeric)
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.
 fn reads_current_error(function: &Expr) -> bool {
     matches!(last_name(function), Some("format_exc" | "exc_info"))
@@ -230,4 +273,23 @@ fn header(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> TextRange
         handler.start() + size(text.find(':').unwrap_or(text.len()))
     });
     TextRange::new(handler.start(), end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_allowed_error_removes_a_bad_example() {
+        let bad = |allow: &str| {
+            SilentFallback::new(vec![allow.to_string()])
+                .expect("the name is valid")
+                .info
+                .bad
+        };
+        let all = bad("Unused");
+        assert_eq!(bad("Key"), all);
+        assert_eq!(bad("KeyError").len(), all.len() - 2);
+        assert_eq!(bad("Exception").len(), all.len() - 3);
+    }
 }

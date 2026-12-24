@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use guardlint_core::ast::{Expr, ExprContext, Stmt, StmtClassDef, StmtFunctionDef};
+use guardlint_core::ast::{Arguments, Expr, ExprContext, Stmt, StmtClassDef, StmtFunctionDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
@@ -39,7 +39,8 @@ impl DynamicAccess {
                 "no-dynamic-access",
                 "Bans getattr, setattr, hasattr, delattr and their stand-ins.",
                 "Use the attribute directly. If the type is not certain, make it certain: add the \
-                 attribute to the class, use a Protocol, or check with isinstance.",
+                 attribute to the class, use a Protocol, or check with isinstance. If the name is \
+                 a variable, keep the values in a dictionary and look the name up there.",
                 &[
                     "getattr(user, 'name')",
                     "getattr(user, 'name', None)",
@@ -88,11 +89,35 @@ impl Rule for DynamicAccess {
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
         let name = found.target.name.trim_start_matches("builtins.");
-        report.report(
-            found.range,
-            format!("`{name}` hides which attribute is used from the type checker"),
-        );
+        let problem = if found
+            .call
+            .is_some_and(|call| looks_up_a_variable(name, &call.arguments))
+        {
+            "uses an attribute whose name is not a plain string"
+        } else {
+            "hides which attribute is used from the type checker"
+        };
+        report.report(found.range, format!("`{name}` {problem}"));
     }
+}
+
+/// Whether a call to one of the targets of [`DynamicAccess`] names an attribute with anything but
+/// a plain string. Then there is no attribute that could be written instead.
+fn looks_up_a_variable(function: &str, arguments: &Arguments) -> bool {
+    let names = match function {
+        "operator.attrgetter" => 0..arguments.args.len(),
+        "operator.methodcaller" => 0..1,
+        _ => 1..2,
+    };
+    let mut positional = arguments.args.iter().take(names.end).enumerate();
+    // The only one of them that takes the name as a keyword.
+    let mut keywords = arguments.keywords.iter().filter(|keyword| {
+        function == "inspect.getattr_static"
+            && keyword.arg.as_ref().is_none_or(|name| name == "attr")
+    });
+    positional.any(|(index, argument)| {
+        argument.is_starred_expr() || index >= names.start && !argument.is_string_literal_expr()
+    }) || keywords.any(|keyword| !keyword.value.is_string_literal_expr())
 }
 
 /// The ways around [`DynamicAccess`].

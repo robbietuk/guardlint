@@ -1,6 +1,8 @@
 //! Comments that announce unfinished or leftover work.
 
-use anyhow::Result;
+use std::ops::Range;
+
+use anyhow::{Result, bail};
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::ast::visitor::{Visitor, walk_stmt};
 use guardlint_core::ast::{Expr, Stmt};
@@ -18,66 +20,76 @@ impl Plugin for Comments {
         "comments"
     }
 
-    fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
-        Ok(vec![
-            Box::new(Phrases::new(
-                r"(?i)\b(?:backwards?[\s-]compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
-                "says that old behaviour is being kept",
-                describe(
-                    "no-compat",
-                    "Bans comments about backwards compatibility and legacy code.",
-                    "Change every caller and delete the old path, instead of keeping both. If other \
-                     people depend on it, say who and until when.",
-                    &[
-                        "# kept for backwards compatibility\nx = 1",
-                        "x = 1  # legacy name",
-                        "def f():\n    \"\"\"Old entry point, for existing callers.\"\"\"",
-                    ],
-                    &["# compares two versions\nx = 1", "x = 'legacy'"],
-                ),
-            )),
-            Box::new(Phrases::new(
-                r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
-                "says that this is not finished",
-                describe(
-                    "no-unfinished",
-                    "Bans comments that admit the work is not finished.",
-                    "Finish it now, or open an issue and link to it from the exception.",
-                    &[
-                        "# TODO: handle errors\nx = 1",
-                        "x = 1  # hard-coded for now",
-                        "# In a real implementation this would call the API\nx = 1",
-                        "def f():\n    \"\"\"Placeholder.\"\"\"",
-                    ],
-                    &[
-                        "# holds the place of a missing row\nx = 1",
-                        "todo = 1",
-                        "x = 'TODO'",
-                    ],
-                ),
-            )),
-            Box::new(Phrases::new(
-                r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
-                "describes a change, not the code",
-                describe(
-                    "no-change-notes",
-                    "Bans comments that narrate an edit.",
-                    "Describe the code as it is, or delete the comment. What changed belongs in the \
-                     commit message.",
-                    &[
-                        "# Now uses the cache\nx = 1",
-                        "# Changed: use a set\nx = 1",
-                        "x = 1  # previously 2",
-                        "# This is no longer needed\nx = 1",
-                    ],
-                    &[
-                        "# The cache holds the last ten slices\nx = 1",
-                        "# new rows go last\nx = 1",
-                        "# Now remove the edges\nx = 1",
-                    ],
-                ),
-            )),
-        ])
+    fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        let compat = Phrases::new(
+            r"(?i)\b(?:backwards?[\s-]compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
+            "may mean that old behaviour is being kept",
+            describe(
+                "no-compat",
+                "Bans comments about backwards compatibility and legacy code.",
+                "Change every caller and delete the old path, instead of keeping both. If other \
+                 people depend on it, say who and until when. If “legacy” is only part of a \
+                 name, say that in an exception.",
+                &[
+                    "# kept for backwards compatibility\nx = 1",
+                    "x = 1  # legacy name",
+                    "def f():\n    \"\"\"Old entry point, for existing callers.\"\"\"",
+                ],
+                &["# compares two versions\nx = 1", "x = 'legacy'"],
+            ),
+        );
+        let unfinished = Phrases::new(
+            r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
+            "may mean that this is not finished",
+            describe(
+                "no-unfinished",
+                "Bans comments that admit the work is not finished.",
+                "Finish it now, or open an issue and link to it from the exception. If the \
+                 wording means something else, such as a temporary file, say that in \
+                 an exception.",
+                &[
+                    "# TODO: handle errors\nx = 1",
+                    "x = 1  # hard-coded for now",
+                    "# In a real implementation this would call the API\nx = 1",
+                    "def f():\n    \"\"\"Placeholder.\"\"\"",
+                ],
+                &[
+                    "# holds the place of a missing row\nx = 1",
+                    "todo = 1",
+                    "x = 'TODO'",
+                ],
+            ),
+        );
+        let change_notes = Phrases::new(
+            r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
+            "may describe a change, not the code",
+            describe(
+                "no-change-notes",
+                "Bans comments that narrate an edit.",
+                "Describe the code as it is, or delete the comment. What changed belongs in the \
+                 commit message. If “no longer” or “previously” is about what happens while \
+                 the program runs, say that in an exception.",
+                &[
+                    "# Now uses the cache\nx = 1",
+                    "# Changed: use a set\nx = 1",
+                    "x = 1  # previously 2",
+                    "# This is no longer needed\nx = 1",
+                ],
+                &[
+                    "# The cache holds the last ten slices\nx = 1",
+                    "# new rows go last\nx = 1",
+                    "# Now remove the edges\nx = 1",
+                ],
+            ),
+        );
+        [compat, unfinished, change_notes]
+            .into_iter()
+            .map(|mut rule| {
+                let allow: Option<Vec<String>> = config.option(&rule.info.name, "allow")?;
+                rule.allow(&allow.unwrap_or_default())?;
+                Ok(Box::new(rule) as Box<dyn Rule>)
+            })
+            .collect()
     }
 }
 
@@ -86,6 +98,8 @@ struct Phrases {
     info: RuleInfo,
     regex: Regex,
     problem: &'static str,
+    /// Wording that the project allows.
+    allowed: Vec<Regex>,
 }
 
 impl Phrases {
@@ -94,7 +108,52 @@ impl Phrases {
             info,
             regex: Regex::new(regex).expect("built-in patterns are valid"),
             problem,
+            allowed: Vec::new(),
         }
+    }
+
+    /// Leaves out what is found inside one of these phrases.
+    fn allow(&mut self, phrases: &[String]) -> Result<()> {
+        for phrase in phrases {
+            let phrase = phrase.trim_start_matches('#').trim();
+            let allowed = whole_phrase(phrase)?;
+            // A phrase that allows nothing would be a mistake that nobody notices.
+            let comment = format!("# {phrase} ");
+            let ranges = ranges(&allowed, &comment);
+            if !self
+                .regex
+                .find_iter(&comment)
+                .any(|found| is_inside(&wording(&found), &ranges))
+            {
+                bail!(
+                    "`allow` in [rules.\"comments/{}\"] has no wording that this rule reports: \"{phrase}\"",
+                    self.info.name
+                );
+            }
+            self.allowed.push(allowed);
+        }
+        let mut bad = std::mem::take(&mut self.info.bad);
+        // One that the rule misses anyway stays, so that `guardlint test` fails.
+        bad.retain(|snippet| !self.regex.is_match(snippet) || !self.find(snippet).is_empty());
+        self.info.bad = bad;
+        Ok(())
+    }
+
+    /// What the project does not allow, and where its wording is.
+    fn find<'t>(&self, text: &'t str) -> Vec<(regex::Match<'t>, Range<usize>)> {
+        let mut found: Vec<_> = self
+            .regex
+            .find_iter(text)
+            .map(|found| (found, wording(&found)))
+            .collect();
+        for allowed in &self.allowed {
+            if found.is_empty() {
+                break;
+            }
+            let ranges = ranges(allowed, text);
+            found.retain(|(_, words)| !is_inside(words, &ranges));
+        }
+        found
     }
 }
 
@@ -104,26 +163,68 @@ impl Rule for Phrases {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        let mut places = Docstrings(Vec::new());
-        places.visit_body(&file.module().body);
+        let mut places = standalone_strings(file);
         let comments = file
             .tokens()
             .iter()
             .filter(|t| t.kind() == TokenKind::Comment);
-        places.0.extend(comments.map(Ranged::range));
-        for place in places.0 {
-            for found in self.regex.find_iter(file.text(place)) {
-                let shown = found.as_str().trim_start_matches('#').trim();
+        places.extend(comments.map(Ranged::range));
+        for place in places {
+            let text = file.text(place);
+            for (found, words) in self.find(text) {
                 report.report(
                     range_in(place, found),
-                    format!("“{shown}” {}", self.problem),
+                    format!("“{}” {}", &text[words], self.problem),
                 );
             }
         }
     }
 }
 
+/// Where the words are in what was found, without the `#`, colon and spaces around them.
+fn wording(found: &regex::Match) -> Range<usize> {
+    let words = found.as_str().trim_start_matches('#').trim_start();
+    let start = found.end() - words.len();
+    start..start + words.trim_end().trim_end_matches(':').len()
+}
+
+/// Finds a phrase in any case and with any spacing, but not as part of a longer word.
+fn whole_phrase(phrase: &str) -> Result<Regex> {
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let words: Vec<String> = phrase.split_whitespace().map(regex::escape).collect();
+    let start = if is_word(phrase.chars().next()) {
+        r"\b"
+    } else {
+        ""
+    };
+    let end = if is_word(phrase.chars().next_back()) {
+        r"\b"
+    } else {
+        ""
+    };
+    Ok(Regex::new(&format!(
+        "(?i){start}{}{end}",
+        words.join(r"\s+")
+    ))?)
+}
+
+fn ranges(regex: &Regex, text: &str) -> Vec<Range<usize>> {
+    regex.find_iter(text).map(|found| found.range()).collect()
+}
+
+/// Whether one of `ranges`, which are in order and do not overlap, holds all of `words`.
+fn is_inside(words: &Range<usize>, ranges: &[Range<usize>]) -> bool {
+    let after = ranges.partition_point(|range| range.start <= words.start);
+    after > 0 && words.end <= ranges[after - 1].end
+}
+
 /// Every string that is a statement of its own: a docstring, or as good as one.
+pub(crate) fn standalone_strings(file: &FileContext) -> Vec<TextRange> {
+    let mut strings = Docstrings(Vec::new());
+    strings.visit_body(&file.module().body);
+    strings.0
+}
+
 struct Docstrings(Vec<TextRange>);
 
 impl<'a> Visitor<'a> for Docstrings {
@@ -139,4 +240,23 @@ impl<'a> Visitor<'a> for Docstrings {
 
     // Statements hold every docstring, so there is nothing to find inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_allowed_phrase_removes_a_bad_example() {
+        let bad = |allow: &str| {
+            let info = describe("no-hack", "", "", &["# a hack", "# not matched"], &[]);
+            let mut rule = Phrases::new(r"hack", "", info);
+            rule.allow(&[allow.to_string()])
+                .expect("the phrase is reported");
+            rule.info.bad
+        };
+        // A rule that misses its own example must keep it, so that `guardlint test` fails.
+        assert_eq!(bad("nice hack"), ["# a hack", "# not matched"]);
+        assert_eq!(bad("a hack"), ["# not matched"]);
+    }
 }
