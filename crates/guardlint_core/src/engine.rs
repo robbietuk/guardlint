@@ -13,7 +13,7 @@ use crate::config::{Config, Environment, PluginConfig};
 use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
-use crate::ignores::{self, Ignore};
+use crate::ignores::{self, Ignore, Run};
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
 use crate::{Ranged, TextRange};
@@ -57,6 +57,8 @@ pub(crate) struct Job {
 pub struct Report {
     /// The files that were checked, relative to the project root.
     pub paths: Vec<String>,
+    /// Whether this was a run on the whole project.
+    pub(crate) is_whole: bool,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
     findings: Vec<Vec<Finding>>,
@@ -183,12 +185,20 @@ impl Engine {
         let missing: BTreeSet<&str> = names
             .by_import
             .iter()
+            .filter(|&&id| !project.hidden.contains(&names.all[id]))
             .filter_map(|&id| names.all[id].split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
             |prefix| format!("looked in {}", prefix.display()),
         );
+        let hidden = project.hidden.iter().map(|name| {
+            let module = name.split('.').next().unwrap_or(name);
+            format!(
+                "the project has its own module `{module}`, which hides the one in the standard \
+                 library, so rules about `{name}` only match by import name"
+            )
+        });
         let notes = missing
             .into_iter()
             .map(|package| {
@@ -198,6 +208,7 @@ impl Engine {
                      configuration to the project's environment."
                 )
             })
+            .chain(hidden)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -239,7 +250,8 @@ impl Engine {
         } else {
             self.config.include.clone()
         };
-        let paths = if paths.is_empty() { &default } else { paths };
+        let is_whole = paths.is_empty();
+        let paths = if is_whole { &default } else { paths };
         let root = &self.config.root;
         let jobs: Vec<Job> = files::find(root, paths, &exclude)?
             .into_iter()
@@ -257,7 +269,15 @@ impl Engine {
                  configuration, and at .gitignore."
             );
         }
-        self.run(&jobs)
+        Ok(Report {
+            is_whole,
+            ..self.run(&jobs)?
+        })
+    }
+
+    /// Whether the configuration excludes a file, given relative to the project root.
+    pub(crate) fn excludes(&self, path: &str) -> Result<bool> {
+        Ok(PathMatcher::new(&self.config.exclude)?.matches(path))
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -292,6 +312,7 @@ impl Engine {
             .collect();
         Ok(Report {
             paths,
+            is_whole: false,
             exceptions,
             findings,
         })
@@ -433,7 +454,7 @@ impl Checker {
         }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
-            result.long_strings = ignores::long_strings(file.tokens(), |range| file.span(range));
+            result.runs = ignores::runs(source, file.tokens(), |range| file.span(range));
         }
         Ok(())
     }
@@ -487,7 +508,7 @@ impl Checker {
             let entry = &self.rules[rule];
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &span, &result.long_strings) {
+                if ignore.covers(&entry.id, &span, &result.runs) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -548,7 +569,7 @@ struct FileResult {
     found: Vec<(usize, Span, String)>,
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
-    long_strings: Vec<(usize, usize)>,
+    runs: Vec<Run>,
     problems: Vec<Finding>,
 }
 

@@ -718,9 +718,11 @@ e = 1  # pyright: reportAny=false
 f = 1  # mypy: disable-error-code="x"
 g = 1  # type: ignore[x]  # noqa: F401  # the stub is out of date
 h = 1  # pragma: no cover
+i = 1  # type: ignore  # yapf: disable
+j = 1  # noqa  # noinspection PyUnresolvedReferences
 "#;
     let rule = "typing/no-unexplained-ignore";
-    let expected: Vec<String> = (1..=6).map(|line| format!("{line} {rule}")).collect();
+    let expected = [1, 2, 3, 4, 5, 6, 9, 10].map(|line| format!("{line} {rule}"));
     assert_eq!(built_in(rule, source), expected);
 
     let bare = "getattr(1, 'a')  # guardlint: ignore[attributes/no-dynamic-access]  # noqa\n";
@@ -777,6 +779,53 @@ def g():
 "#;
     let files = [("guardlint.toml", config), ("a.py", source)];
     assert_eq!(findings(&files), Vec::<String>::new());
+}
+
+#[test]
+fn an_exception_covers_no_more_than_it_has_to() {
+    let config = "select = []\n[[text]]\nid = \"bad\"\nregex = \"BAD\"\nmessage = \"No.\"\n";
+    let ignore = "# guardlint: ignore[local/bad] fine";
+    for (source, left) in [
+        // At the end of a file.
+        ("x = 1\nIGNORE\n# BAD\n", vec![]),
+        ("x = 1\nIGNORE\n\n# BAD", vec![]),
+        // Only the first comment, and the code.
+        ("IGNORE\n# BAD\n# BAD\nBAD = 1\nBAD = 2\n", vec![3, 5]),
+        ("IGNORE\n# BAD\n\n# BAD\n", vec![4]),
+        (
+            "IGNORE\n# guardlint: ignore[local/other] x\n# BAD\n",
+            vec![],
+        ),
+        ("IGNORE\nBAD = 1  IGNORE\nx = 1\nBAD = 1\n", vec![4]),
+        // Code next to a long string has its own place for an exception.
+        ("f(BAD, '''\n''')  IGNORE\n", vec![1]),
+        ("IGNORE\nf('''\n''', BAD)\n", vec![3]),
+        ("IGNORE\nf(f'''\n''', BAD)\n", vec![3]),
+        ("IGNORE\nf('''\n''', BAD, '''\n''')\n", vec![]),
+        ("f('''BAD\nBAD\nBAD''')  IGNORE\n", vec![]),
+        // A line that ends with a backslash has none.
+        ("x = 'a' \\\n  'BAD' \\\n  'c'  IGNORE\n", vec![]),
+        ("IGNORE\nx = 'a' \\\n  'BAD' \\\n  'c'\n", vec![]),
+        ("x = BAD + \\\n  BAD + \\\n  1  IGNORE\n", vec![1]),
+        (
+            "x = '''\n''' \\\n  '''BAD\n''' \\\n  '''\n'''  IGNORE\n",
+            vec![],
+        ),
+        ("IGNORE\nx = (1 +\n  BAD +\n  1)\n", vec![3]),
+    ] {
+        let found: Vec<String> = findings(&[
+            ("guardlint.toml", config),
+            ("a.py", &source.replace("IGNORE", ignore)),
+        ])
+        .into_iter()
+        .filter(|found| found.ends_with("local/bad"))
+        .collect();
+        let left: Vec<String> = left
+            .iter()
+            .map(|line| format!("{line} local/bad"))
+            .collect();
+        assert_eq!(found, left, "{source}");
+    }
 }
 
 #[test]
@@ -850,6 +899,18 @@ fn a_record_with_nothing_left_in_a_file_says_so() {
     assert_eq!(run(folder.path(), &["check", "--select", "typing"]).err, "");
     fs::remove_file(folder.path().join("a.py")).unwrap();
     assert!(run(folder.path(), &["check"]).err.contains("are gone"));
+
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    fs::write(folder.path().join("c.py"), "x = 1\n").unwrap();
+    for config in ["exclude = [\"b.py\"]", "include = [\"c.py\"]"] {
+        fs::write(folder.path().join("guardlint.toml"), config).unwrap();
+        let outcome = run(folder.path(), &["check"]);
+        assert!(
+            outcome.err.contains("are gone"),
+            "{config}: {}",
+            outcome.err
+        );
+    }
 }
 
 const PLUGIN: &str = r#"
@@ -861,17 +922,31 @@ def noisy(file):
 "#;
 
 fn run_plugin(code: &str) -> Outcome {
+    run_plugin_on("x = 1\n", code)
+}
+
+fn run_plugin_on(source: &str, code: &str) -> Outcome {
     let folder = project(&[
         (
             "guardlint.toml",
             "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n",
         ),
         ("rules.py", &PLUGIN.replace("CODE", code)),
-        ("a.py", "x = 1\n"),
+        ("a.py", source),
     ]);
     let outcome = run(folder.path(), &["check", "a.py"]);
     assert!(!folder.path().join("__pycache__").exists());
     outcome
+}
+
+#[test]
+fn a_python_rule_that_raises_anything_ends_the_run() {
+    let thread = "\n    import threading, time\n    threading.Thread(target=time.sleep, args=(60,)).start()\n    raise KeyboardInterrupt";
+    let start = std::time::Instant::now();
+    let outcome = run_plugin(thread);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.contains("KeyboardInterrupt"), "{}", outcome.err);
+    assert!(start.elapsed().as_secs() < 30, "it waited for the thread");
 }
 
 #[test]
@@ -928,6 +1003,34 @@ fn classes_are_read_through_their_constructor() {
     let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
     let out = run(folder.path(), &["check"]).out;
     assert!(out.contains("`A` has 2 attributes"), "{out}");
+}
+
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_code() {
+    let config = "select = []\n[[text]]\nid = \"start\"\nregex = \"^x\"\nmessage = \"No.\"\n";
+    let ignored = "\u{feff}# guardlint: ignore[local/start] fine\nx = 1\n";
+    for (source, lines) in [
+        (
+            "\u{feff}x = 1\nx = 2\n",
+            vec!["1 local/start", "2 local/start"],
+        ),
+        (ignored, vec![]),
+    ] {
+        assert_eq!(
+            findings(&[("guardlint.toml", config), ("a.py", source)]),
+            lines
+        );
+    }
+    let outcome = run_plugin_on(
+        "\u{feff}x = lambda: 1\n",
+        "yield file.tree.body[0].value, file.source[0]",
+    );
+    assert!(
+        outcome.out.starts_with("a.py:1:5: python/noisy: x"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
 }
 
 #[test]
@@ -1002,6 +1105,94 @@ c = f"""
 }
 
 #[test]
+fn a_broken_pyproject_above_the_project_is_an_error_only_when_it_is_about_guardlint() {
+    for (above, code) in [("[project\n", 1), ("[tool.guardlint\n", 2)] {
+        let folder = project(&[
+            ("pyproject.toml", above),
+            ("a/pyproject.toml", "[project]\nname = \"a\"\n"),
+            ("a/a.py", "getattr(1, 'x')\n"),
+        ]);
+        let outcome = run(&folder.path().join("a"), &["check"]);
+        assert_eq!(outcome.code, code, "{}{}", outcome.out, outcome.err);
+    }
+}
+
+#[test]
+fn a_configuration_given_through_a_parent_folder_works_the_same() {
+    let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"pkg/old.py\"]\n");
+    let folder = project(&[
+        ("guardlint.toml", &config),
+        ("pkg/old.py", "getattr(1, 'x')\n"),
+        ("pkg/deep/recorded.py", "getattr(1, 'x')\n"),
+    ]);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    let inside = folder.path().join("pkg/deep");
+    let outcome = run(
+        &inside,
+        &["check", "--config", "../../guardlint.toml", ".."],
+    );
+    assert_eq!(
+        outcome.out, "0 problems in 2 files, and 1 recorded earlier\n",
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_star_in_a_path_stays_in_one_folder() {
+    let files = [
+        ("pkg/a.py", "getattr(1, 'x')\n"),
+        ("pkg/deep/b.py", "getattr(1, 'x')\n"),
+    ];
+    for (exclude, count) in [
+        ("pkg/*.py", 1),
+        ("pkg/**/*.py", 0),
+        ("*/*.py", 1),
+        ("**/b.py", 1),
+        ("p*", 0),
+    ] {
+        let folder = project(&files);
+        fs::write(
+            folder.path().join("guardlint.toml"),
+            format!("exclude = [\"{exclude}\"]"),
+        )
+        .unwrap();
+        let outcome = run(folder.path(), &["check", "pkg/a.py", "pkg/deep/b.py"]);
+        assert_eq!(
+            outcome.out.matches("no-dynamic-access: `").count(),
+            count,
+            "{exclude}"
+        );
+    }
+}
+
+#[test]
+fn a_module_that_hides_the_standard_library_is_not_an_error() {
+    let own = "def mine(): ...\n";
+    let source = "import operator\nfrom operator import attrgetter as g\noperator.attrgetter('a')\ng('a')\noperator.mine()\n";
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("operator.py", own),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("its own module `operator`"),
+        "{}",
+        outcome.err
+    );
+    assert!(!outcome.err.contains("not installed"), "{}", outcome.err);
+    assert_eq!(outcome.out.matches("a.py:3:").count(), 1, "{}", outcome.out);
+    assert_eq!(outcome.out.matches("a.py:4:").count(), 1, "{}", outcome.out);
+    assert_eq!(outcome.out.matches("a.py:5:").count(), 0, "{}", outcome.out);
+    // A misspelt name in another module is still an error.
+    let config = BAN.replace("builtins.getattr", "mine.nothing");
+    let folder = project(&[("guardlint.toml", &config), ("mine.py", own)]);
+    assert_eq!(run(folder.path(), &["check"]).code, 2);
+}
+
+#[test]
 fn a_subproject_without_settings_uses_the_ones_above_it() {
     let folder = project(&[
         ("guardlint.toml", BAN),
@@ -1026,7 +1217,7 @@ fn a_subproject_without_settings_uses_the_ones_above_it() {
 
 #[test]
 fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
-    let cases: [(&str, &[usize]); 9] = [
+    let cases: [(&str, &[usize]); 14] = [
         (
             "import functools\ngetattr = functools.partial(getattr, 1)\ngetattr('x')\n",
             &[2],
@@ -1042,6 +1233,28 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
         (
             "def f(getattr=getattr):\n    return getattr(1, 'x')\n",
             &[1, 2],
+        ),
+        // Code that never runs here has no types, so what the name was assigned decides.
+        (
+            "import sys\ngetattr = getattr\nif sys.version_info < (3, 0):\n    getattr(1, 'x')\n",
+            &[2, 4],
+        ),
+        (
+            "import sys\nif sys.version_info < (3, 0):\n    getattr = getattr\n    getattr(1, 'x')\n",
+            &[3, 4],
+        ),
+        (
+            "import sys\ndef getattr(a, b): ...\nif sys.version_info < (3, 0):\n    getattr(1, 'x')\n",
+            &[],
+        ),
+        (
+            "import sys\ngetattr = len\nif sys.version_info < (3, 0):\n    getattr('x')\n",
+            &[],
+        ),
+        // ty gives both uses the same type, so the last one is reported too, to not miss the first.
+        (
+            "def f():\n    global getattr\n    getattr(1, 'x')\n    getattr = len\n    getattr('x')\n",
+            &[3, 5],
         ),
         // These are never the builtin.
         ("def getattr(a, b): ...\ngetattr(1, 'x')\n", &[]),

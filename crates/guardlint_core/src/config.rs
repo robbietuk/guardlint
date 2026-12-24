@@ -55,7 +55,9 @@ impl Config {
     /// Finds the nearest settings in `start` and the folders above it.
     ///
     /// A `pyproject.toml` without settings does not end the search, since a package inside a
-    /// larger project has one too. The nearest is the project only when there are no settings.
+    /// larger project has one too. The nearest is the project only when there are no settings. One
+    /// that can't be read as TOML is an error only when it mentions guardlint, because it may
+    /// belong to something else that this project happens to be in.
     pub fn discover(start: &Path) -> Result<Self> {
         let mut nearest = None;
         for folder in start.ancestors() {
@@ -65,7 +67,11 @@ impl Config {
             }
             let pyproject = folder.join("pyproject.toml");
             if pyproject.is_file() {
-                if let Some(table) = pyproject_table(&pyproject)? {
+                let table = match pyproject_table(&pyproject) {
+                    Err(error) if mentions_guardlint(&pyproject)? => return Err(error),
+                    found => found.unwrap_or_default(),
+                };
+                if let Some(table) = table {
                     return Self::from_table(table, folder)
                         .with_context(|| format!("in {}", pyproject.display()));
                 }
@@ -99,7 +105,8 @@ impl Config {
         }
         let mut config: Self = table.try_into()?;
         config.sections = sections;
-        config.root = std::path::absolute(root)?;
+        // Without the `..` in `--config ../guardlint.toml`, which paths of files do not have.
+        config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
         Ok(config)
     }
 
@@ -135,6 +142,11 @@ fn read_toml(path: &Path) -> Result<toml::Table> {
         .with_context(|| format!("could not read {}", path.display()))?;
     text.parse()
         .with_context(|| format!("could not read {}", path.display()))
+}
+
+fn mentions_guardlint(path: &Path) -> Result<bool> {
+    let text = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(String::from_utf8_lossy(&text).contains("guardlint"))
 }
 
 fn pyproject_table(path: &Path) -> Result<Option<toml::Table>> {

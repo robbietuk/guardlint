@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use guardlint_core::ast::{ExceptHandler, ExceptHandlerExceptHandler, Expr, Stmt};
+use guardlint_core::ast::{ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprLambda, Stmt};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
@@ -105,6 +105,8 @@ impl SilentFallback {
                     "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
                     "while True:\n    try:\n        a()\n    except OSError:\n        break",
                     "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
+                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
+                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 ],
                 &[
                     "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -112,6 +114,8 @@ impl SilentFallback {
                     "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
                     "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
                     "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
+                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda error=error: error",
+                    "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: error)",
                     "try:\n    a()\nexcept Exception:\n    pass",
                 ],
             ),
@@ -137,6 +141,7 @@ impl Rule for SilentFallback {
             let mut reader = Reaction {
                 error: handler.name.as_deref(),
                 in_value: false,
+                in_call: false,
                 found: false,
             };
             reader.visit_body(&handler.body);
@@ -157,6 +162,8 @@ struct Reaction<'a> {
     error: Option<&'a str>,
     /// Inside what is returned or assigned.
     in_value: bool,
+    /// Inside the arguments of a call.
+    in_call: bool,
     found: bool,
 }
 
@@ -179,13 +186,53 @@ impl<'a> Visitor<'a> for Reaction<'_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.found |= match expr {
-            Expr::Lambda(_) => return,
+            Expr::Lambda(lambda) => {
+                // The defaults are worked out here. The body can only use the error when the lambda
+                // is called before the handler ends, as in `retry(lambda: log(error))`: Python
+                // deletes the name after that, so `return lambda: error` loses the error.
+                if let Some(parameters) = &lambda.parameters {
+                    self.visit_parameters(parameters);
+                }
+                self.found |= self.in_call && self.error.is_some_and(|name| uses(lambda, name));
+                return;
+            }
             Expr::Call(call) => !self.in_value || reads_current_error(&call.func),
             Expr::Name(name) => name.ctx.is_load() && self.error == Some(name.id.as_str()),
             _ => false,
         };
+        let outside = self.in_call;
+        self.in_call |= expr.is_call_expr();
         walk_expr(self, expr);
+        self.in_call = outside;
     }
+}
+
+/// Whether the body of a lambda uses `name`, and not a parameter of its own that is called that.
+fn uses(lambda: &ExprLambda, name: &str) -> bool {
+    struct Finder<'n> {
+        name: &'n str,
+        found: bool,
+    }
+    impl<'a> Visitor<'a> for Finder<'_> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            self.found |= match expr {
+                Expr::Name(name) => name.ctx.is_load() && name.id.as_str() == self.name,
+                Expr::Lambda(lambda) => {
+                    self.found |= uses(lambda, self.name);
+                    return;
+                }
+                _ => false,
+            };
+            walk_expr(self, expr);
+        }
+    }
+    let is_own = lambda
+        .parameters
+        .as_ref()
+        .is_some_and(|parameters| parameters.includes(name));
+    let mut finder = Finder { name, found: false };
+    finder.visit_expr(&lambda.body);
+    finder.found && !is_own
 }
 
 /// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.

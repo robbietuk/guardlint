@@ -4,12 +4,12 @@ use anyhow::{Context, Result, bail};
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
     FileContext, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution, Rule, RuleInfo,
-    Target, TextRange, TextSize, Use,
+    Target, TextRange, Use,
 };
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::{range_in, size};
+use crate::range_in;
 
 pub(crate) struct Local;
 
@@ -292,8 +292,7 @@ impl Rule for TextRule {
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         if self.place == Place::File {
-            let end = size(file.source().len());
-            self.search(file, TextRange::new(TextSize::default(), end), report);
+            self.search(file, file.text_range(), report);
             return;
         }
         for token in file.tokens() {

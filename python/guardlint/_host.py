@@ -151,6 +151,20 @@ def answer(request: Request) -> dict[str, object]:
 
 
 def main() -> None:
+    try:
+        serve()
+    # guardlint: ignore[exceptions/no-swallowed-errors] it was stopped, so nobody waits
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        sys.stderr.flush()
+        # A thread that a plugin started would otherwise keep this process, and guardlint, waiting.
+        os._exit(0)
+
+
+def serve() -> None:
     # A plugin may print, so keep the real output for answers and send prints to stderr.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -162,11 +176,8 @@ def main() -> None:
         try:
             request: Request = json.loads(line)
             result = answer(request)
-        except (Exception, SystemExit):
+        except BaseException:  # so that `KeyboardInterrupt` is an answer too
             result = {"error": traceback.format_exc()}
         out.write(json.dumps(result) + "\n")
         out.flush()
     sys.stdout.flush()
-    sys.stderr.flush()
-    # A thread that a plugin started would otherwise keep this process, and guardlint, waiting.
-    os._exit(0)

@@ -271,7 +271,7 @@ impl Rule for PythonRule {
         if self.targets.is_empty() {
             report.defer(
                 TextRange::empty(TextSize::default()),
-                json!({ "path": file.path(), "source": file.source() }),
+                json!({ "path": file.path(), "source": file.text(file.text_range()) }),
             );
         }
     }
