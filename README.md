@@ -1,5 +1,11 @@
 # guardlint
 
+[![CI](https://github.com/robbietuk/guardlint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/robbietuk/guardlint/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release to PyPI](https://github.com/robbietuk/guardlint/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/robbietuk/guardlint/actions/workflows/release.yml)
+[![PyPI version](https://img.shields.io/pypi/v/guardlint)](https://pypi.org/project/guardlint/)
+[![Python version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Frobbietuk%2Fguardlint%2Fmain%2Fpyproject.toml)](https://github.com/robbietuk/guardlint/blob/main/pyproject.toml)
+[![Licence](https://img.shields.io/github/license/robbietuk/guardlint?label=licence)](https://github.com/robbietuk/guardlint/blob/main/LICENSE)
+
 guardlint is a Python linter for agentic workflows. It checks code as AI agents write it,
 and tells them what to look at again before a person has to.
 
