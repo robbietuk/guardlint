@@ -160,17 +160,20 @@ fn runs_python(path: &Path) -> std::io::Result<bool> {
     let line = start.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
     Ok(line.starts_with(b"#!")
         && String::from_utf8_lossy(line)
-            .split(|c: char| c.is_whitespace() || c == '/' || c == '!')
-            .any(|word| word.starts_with("python") || word.starts_with("pypy")))
+            .split_whitespace()
+            .filter_map(|word| word.trim_start_matches("#!").rsplit('/').next())
+            // `uv run --script` runs Python too.
+            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv"))
 }
 
 /// Files that are in the repository although `.gitignore` lists them. Git checks them in, and
 /// pre-commit names them, so they are part of the project.
 fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
     let output = Command::new("git")
-        // This one setting could start a program.
+        // These could start a program that the repository's own git settings name.
         .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
         .args(["--cached", "--ignored", "--exclude-standard"])
+        .env("GIT_NO_LAZY_FETCH", "1")
         .current_dir(folder)
         // Set inside a git hook, and relative to another folder.
         .env_remove("GIT_DIR")

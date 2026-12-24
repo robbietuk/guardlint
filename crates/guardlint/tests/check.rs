@@ -1362,6 +1362,7 @@ fn naming_each_file_finds_the_same_as_checking_the_project() {
     let config = format!("include = [\"src\", \"tool\"]\nexclude = [\"src/gen\"]\n{BAN}");
     let bad = "getattr(1, 'a')\n";
     let script = format!("#!/usr/bin/env python3\n{bad}");
+    let uv_script = format!("#!/usr/bin/env -S uv run --script\n{bad}");
     let names = [
         "src/a.py",
         "src/b.pyi",
@@ -1375,7 +1376,9 @@ fn naming_each_file_finds_the_same_as_checking_the_project() {
     files.extend([
         ("tool", script.as_str()),
         ("src/run", script.as_str()),
+        ("src/script", uv_script.as_str()),
         ("src/shell", "#!/bin/sh\necho python\n"),
+        ("src/bash", "#!/opt/python-tools/bin/bash\necho python\n"),
         ("src/LICENSE", "getattr(1, 'a')\n"),
         ("src/.gitignore", "kept\nbuilt.py\n"),
     ]);
@@ -1397,6 +1400,7 @@ fn naming_each_file_finds_the_same_as_checking_the_project() {
         "src/b.pyi",
         "src/kept/c.py",
         "src/run",
+        "src/script",
         "src/window.pyw",
         "tool",
     ];
@@ -1404,7 +1408,7 @@ fn naming_each_file_finds_the_same_as_checking_the_project() {
 
     let mut arguments = vec!["check"];
     arguments.extend(names);
-    arguments.extend(["tool", "src/run"]);
+    arguments.extend(["tool", "src/run", "src/script"]);
     let each = run(folder.path(), &arguments);
     assert_eq!(each.out, whole.out);
     assert!(each.err.contains("1 file was named but"), "{}", each.err);
