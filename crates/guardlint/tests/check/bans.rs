@@ -173,6 +173,7 @@ fn a_package_somewhere_in_the_project_is_found_once_src_names_its_folder() {
     let mut files = vec![
         ("guardlint.toml", config.as_str()),
         ("packages/billing/src/billing/__init__.py", ""),
+        ("tests/billing.py", ""),
         (
             "packages/billing/src/billing/api.py",
             "class Client:\n    def send(self): ...\ndef make() -> Client: ...\n",

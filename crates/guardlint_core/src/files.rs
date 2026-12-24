@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -206,24 +207,50 @@ fn walk(path: &Path) -> ignore::WalkBuilder {
     walk
 }
 
-/// The folder in the project that holds a package or module with this name: the nearest to the
-/// root, relative to it.
-pub(crate) fn folder_of_package(root: &Path, package: &str) -> Option<String> {
-    let module = format!("{package}.py");
-    walk(root)
-        .build()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            name == module.as_str()
-                || (name == package && entry.path().join("__init__.py").is_file())
+/// The folder in the project that holds each of these packages or modules, relative to the root. A
+/// package goes before a single file, and then the nearest to the root. Looks for all of them at
+/// once, because a large project takes a while to go through.
+pub(crate) fn folders_of_packages<'a>(
+    root: &Path,
+    packages: &BTreeSet<&'a str>,
+) -> BTreeMap<&'a str, String> {
+    let mut found: BTreeMap<&str, (bool, usize, String)> = BTreeMap::new();
+    if packages.is_empty() {
+        return BTreeMap::new();
+    }
+    for entry in walk(root).build().flatten() {
+        let Some(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let module = name.strip_suffix(".py");
+        let Some(package) = packages.get(module.unwrap_or(name)) else {
+            continue;
+        };
+        if module.is_none() && !entry.path().join("__init__.py").is_file() {
+            continue;
+        }
+        let Some(folder) = entry.path().parent() else {
+            continue;
+        };
+        let place = (module.is_some(), entry.depth(), display_path(root, folder));
+        match found.get(package) {
+            Some(nearest) if *nearest <= place => {}
+            _ => {
+                found.insert(package, place);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(package, (_, _, folder))| {
+            let folder = if folder.is_empty() {
+                ".".to_string()
+            } else {
+                folder
+            };
+            (package, folder)
         })
-        .filter_map(|entry| Some((entry.depth(), display_path(root, entry.path().parent()?))))
-        .min()
-        .map(|(_, folder)| match folder.as_str() {
-            "" => ".".to_string(),
-            _ => folder,
-        })
+        .collect()
 }
 
 /// Everything in the project, with each ignored folder itself but not what is in it.
