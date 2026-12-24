@@ -131,10 +131,8 @@ pub(crate) fn find_environment(
     let found = if let Some(python) = &config.python {
         let path = crate::files::absolute(&config.root, python);
         Some(open(path, SysPrefixPathOrigin::PythonCliFlag)?)
-    } else if let Some(found) = local
-        .is_dir()
-        .then(|| open(local, SysPrefixPathOrigin::LocalVenv).ok())
-        .flatten()
+    } else if local.is_dir()
+        && let Ok(found) = open(local, SysPrefixPathOrigin::LocalVenv)
     {
         Some(found)
     } else {
@@ -431,9 +429,15 @@ impl<'db> Resolver<'db> {
     }
 }
 
-impl OpenFile<'_> {
+impl<'db> OpenFile<'db> {
     pub(crate) fn tokens(&self) -> &Tokens {
         self.module.tokens(self.model.db())
+    }
+
+    /// The type of an expression, unless ty knows nothing about it.
+    fn known_type(&self, expr: &Expr) -> Option<Type<'db>> {
+        expr.inferred_type(&self.model)
+            .filter(|found| !matches!(found, Type::Dynamic(_)))
     }
 }
 
@@ -451,10 +455,7 @@ pub(crate) type FileTypes<'a> = &'a dyn FileTypeSource;
 
 impl FileTypeSource for OpenFile<'_> {
     fn type_name(&self, expr: &Expr) -> Option<String> {
-        let found = expr.inferred_type(&self.model)?;
-        if matches!(found, Type::Dynamic(_)) {
-            return None;
-        }
+        let found = self.known_type(expr)?;
         let environment = self.model.program_environment();
         Some(found.display(self.model.db(), &environment).to_string())
     }
@@ -469,12 +470,7 @@ impl FileTypeSource for OpenFile<'_> {
     }
 
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
-        if expr
-            .inferred_type(&self.model)
-            .is_none_or(|found| matches!(found, Type::Dynamic(_)))
-        {
-            return None;
-        }
+        self.known_type(expr)?;
         // ty looks attributes up from code, so ask about `expr.name` as if it were written.
         let question = ExprAttribute {
             node_index: AtomicNodeIndex::NONE,

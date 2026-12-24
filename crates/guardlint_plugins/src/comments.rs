@@ -9,7 +9,7 @@ use guardlint_core::{
 };
 use regex::Regex;
 
-use crate::describe;
+use crate::{describe, range_in};
 
 pub(crate) struct Comments;
 
@@ -115,10 +115,7 @@ impl Rule for Phrases {
             for found in self.regex.find_iter(file.text(place)) {
                 let shown = found.as_str().trim_start_matches('#').trim();
                 report.report(
-                    TextRange::new(
-                        place.start() + crate::local::size(found.start()),
-                        place.start() + crate::local::size(found.end()),
-                    ),
+                    range_in(place, found),
                     format!("“{shown}” {}", self.problem),
                 );
             }

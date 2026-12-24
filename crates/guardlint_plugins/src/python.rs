@@ -9,10 +9,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use guardlint_core::ast::ArgOrKeyword;
 use guardlint_core::{
     Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Resolution, Rule,
-    RuleInfo, Span, Target, TextRange, TextSize, Use,
+    RuleInfo, Target, TextRange, TextSize, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -131,14 +130,7 @@ struct DescribedRule {
 
 #[derive(Deserialize)]
 struct Answer {
-    found: Vec<Found>,
-}
-
-#[derive(Deserialize)]
-struct Found {
-    item: usize,
-    span: Option<Span>,
-    message: String,
+    found: Vec<Decision>,
 }
 
 /// The Python process.
@@ -245,22 +237,20 @@ impl Rule for PythonRule {
     }
 
     fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
-        let arguments: Vec<Value> = found.call.map_or_else(Vec::new, |call| {
-            call.arguments
-                .iter_source_order()
-                .map(|argument| {
-                    let (value, keyword) = match argument {
-                        ArgOrKeyword::Arg(value) => (value, None),
-                        ArgOrKeyword::Keyword(keyword) => (&keyword.value, keyword.arg.as_deref()),
-                    };
-                    json!({
-                        "text": file.text(value),
-                        "type": file.type_name(value),
-                        "keyword": keyword,
-                    })
+        let arguments: Vec<Value> = found
+            .call
+            .into_iter()
+            .flat_map(|call| call.arguments.iter_source_order())
+            .map(|argument| {
+                let value = argument.value();
+                let keyword = argument.as_keyword().and_then(|named| named.arg.as_deref());
+                json!({
+                    "text": file.text(value),
+                    "type": file.type_name(value),
+                    "keyword": keyword,
                 })
-                .collect()
-        });
+            })
+            .collect();
         let span = file.span(found.range);
         report.defer(
             found.range,
@@ -298,14 +288,6 @@ impl Rule for PythonRule {
             "uses"
         };
         let answer: Answer = worker.ask(&json!({ "run": self.info.name, kind: items }))?;
-        Ok(answer
-            .found
-            .into_iter()
-            .map(|found| Decision {
-                item: found.item,
-                span: found.span,
-                message: found.message,
-            })
-            .collect())
+        Ok(answer.found)
     }
 }

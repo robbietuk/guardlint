@@ -123,11 +123,11 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
 
 
 def span_of(file: File, where: Where) -> Span:
+    lines = file.source.splitlines()
     if isinstance(where, int):
-        if not 1 <= where <= max(1, len(file.source.splitlines())):
+        if not 1 <= where <= max(1, len(lines)):
             raise ValueError(f"{file.path} has no line {where}")
         return Span(line=where, column=1, end_line=where, end_column=1)
-    lines = file.source.splitlines()
     end_line = where.end_lineno or where.lineno
     end_offset = where.end_col_offset if where.end_col_offset is not None else where.col_offset
     return Span(

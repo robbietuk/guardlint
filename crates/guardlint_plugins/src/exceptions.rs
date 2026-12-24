@@ -7,7 +7,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::describe;
+use crate::{describe, last_name, size};
 
 pub(crate) struct Exceptions;
 
@@ -190,12 +190,7 @@ impl<'a> Visitor<'a> for Reaction<'_> {
 
 /// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.
 fn reads_current_error(function: &Expr) -> bool {
-    let name = match function {
-        Expr::Name(name) => name.id.as_str(),
-        Expr::Attribute(attribute) => attribute.attr.as_str(),
-        _ => return false,
-    };
-    matches!(name, "format_exc" | "exc_info")
+    matches!(last_name(function), Some("format_exc" | "exc_info"))
 }
 
 fn handlers(stmt: &Stmt) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {
@@ -225,16 +220,14 @@ fn caught(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> String {
 
 /// The `except` line, so that a long body does not move the finding.
 fn header(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> TextRange {
-    let start = handler.start();
-    let text = file.text(handler);
     let named_end = handler
         .name
         .as_ref()
         .map(Ranged::end)
         .or_else(|| handler.type_.as_ref().map(|kind| kind.end()));
     let end = named_end.unwrap_or_else(|| {
-        let length = text.find(':').unwrap_or(text.len());
-        start + crate::local::size(length)
+        let text = file.text(handler);
+        handler.start() + size(text.find(':').unwrap_or(text.len()))
     });
-    TextRange::new(start, end)
+    TextRange::new(handler.start(), end)
 }

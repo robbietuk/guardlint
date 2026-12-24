@@ -6,6 +6,7 @@
 //! Both the pattern and the file become plain trees of nodes, which are then compared.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
 use regex::Regex;
@@ -15,6 +16,10 @@ use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, TraversalSignal
 use crate::ast::{AnyNodeRef, ModModule, Stmt};
 use crate::context::FileContext;
 use crate::{Ranged, TextRange};
+
+static BLANK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\$\$([A-Z_][A-Z0-9_]*)|\$([A-Z_][A-Z0-9_]*)").expect("the pattern is valid")
+});
 
 const ONE: &str = "__guardlint_one_";
 const MANY: &str = "__guardlint_many_";
@@ -171,9 +176,7 @@ pub struct Pattern {
 
 impl Pattern {
     pub fn parse(text: &str) -> Result<Self> {
-        let blank = Regex::new(r"\$\$\$([A-Z_][A-Z0-9_]*)|\$([A-Z_][A-Z0-9_]*)")
-            .expect("the pattern is valid");
-        let source = blank.replace_all(text.trim(), |found: &regex::Captures| {
+        let source = BLANK.replace_all(text.trim(), |found: &regex::Captures| {
             match (found.get(1), found.get(2)) {
                 (Some(many), _) => format!("{MANY}{}", many.as_str()),
                 (_, Some(one)) => format!("{ONE}{}", one.as_str()),
