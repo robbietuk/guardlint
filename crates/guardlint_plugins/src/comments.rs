@@ -7,7 +7,7 @@ use guardlint_core::ast::token::TokenKind;
 use guardlint_core::ast::visitor::{Visitor, walk_stmt};
 use guardlint_core::ast::{Expr, Stmt};
 use guardlint_core::{
-    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange,
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, directives,
 };
 use regex::Regex;
 
@@ -163,7 +163,10 @@ impl Rule for Phrases {
             .filter(|t| t.kind() == TokenKind::Comment);
         places.extend(comments.map(Ranged::range));
         for place in places {
-            let text = file.text(place);
+            let mut text = file.text(place);
+            if text.starts_with('#') {
+                text = directives::before_exception(text);
+            }
             for found in self.regex.find_iter(text) {
                 let words = wording(&found);
                 if self

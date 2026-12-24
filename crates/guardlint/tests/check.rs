@@ -1253,3 +1253,33 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
         assert_eq!(found, expected, "{source}");
     }
 }
+
+#[test]
+fn the_reason_of_an_exception_is_not_a_comment_about_the_code() {
+    let source = r#"getattr(1, "a")  # guardlint: ignore[attributes/no-dynamic-access] legacy plugins need it
+getattr(1, "a")  # legacy  # guardlint: ignore[attributes/no-dynamic-access] set at run time
+def f():
+    """Say guardlint: ignore[a/b] in a comment. TODO: explain."""
+"#;
+    assert_eq!(
+        built_in("comments", source),
+        ["2 comments/no-compat", "4 comments/no-unfinished"]
+    );
+}
+
+#[test]
+fn an_exception_needs_a_reason_that_can_be_read() {
+    let start = "getattr(1, 'a')  # guardlint: ignore[attributes/no-dynamic-access]";
+    for reason in ["x", "ok", "a b", "\u{3164}\u{3164}\u{3164}\u{3164}"] {
+        let source = format!("{start} {reason}\n");
+        assert_eq!(
+            built_in("attributes", &source),
+            ["1 guardlint/bad-ignore"],
+            "{reason}"
+        );
+    }
+    for reason in ["C API", "run-time name", "動的"] {
+        let source = format!("{start} {reason}\n");
+        assert!(built_in("attributes", &source).is_empty(), "{reason}");
+    }
+}
