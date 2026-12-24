@@ -437,26 +437,29 @@ that the Linux packages are built in are not pinned.
 
 **Why:** the packages were nearly all of CI's 7 to 17 minutes. Link-time optimization repeats
 work on ty and Ruff in every build, up to six minutes on an Intel Mac, and no cache can help. So
-CI builds with the `ci` profile, which leaves it out. Releases and trial releases keep it: checking
-5,282 files took 5.5 s with it and 6.0 s without.
-**What this can miss:** a fault that only link-time optimization causes shows up in a trial or at the
+CI builds with the `ci` profile, which leaves it out and optimizes the rest lightly. Releases and
+trial releases get all of it: link-time optimization alone took a check of 5,282 files from 6.0 s
+to 5.5 s.
+**What this can miss:** a fault that only full optimization causes shows up in a trial or at the
 version tag, not in the pull request. The tag still builds, installs and runs every package
 before anything is uploaded.
-**The caches differ by system:** macOS and Windows keep the compiled dependencies as one archive.
-Linux packages are built in a container that the archive does not suit, so they use sccache.
-**When it is still slow:** the first run after an upgrade of Rust or a dependency finds no cache. It
-took 13 and a half minutes, nearly all on the Intel Mac.
-**To change:** easy: `PROFILE` in `package.yml`.
+**The tests get more optimization, not less:** they start guardlint again and again, and an
+unoptimized ty made that slow. Light optimization halves their time. Only CI does this, because it
+makes the first build slower.
+**When it is still slow:** the first run after an upgrade of Rust finds no cache, and after an
+upgrade of Ruff's and ty's libraries it finds little that it can use. That took 8 minutes.
+**To change:** easy: `PROFILE` in `package.yml`, `profile.ci` in `Cargo.toml`, and the test job in
+`ci.yml`.
 
 ## 44. What can hardly be the target is not reported as possible
 
 **Why:** decision 7 reports a banned name on any object with no known type. On changedetection.io
-0.71.5, a ban on `requests.get` and `requests.Session.get` gave 3,756 findings for two real uses, and
+0.71.5 without its tests, a ban on `requests.get` and `requests.Session.get` gave 3,756 findings for two real uses, and
 nobody can assess that many. Now a ban leaves out two kinds, unless it sets `unknown = "report"`:
 
 - **A function of a module.** `thing.dumps()` is `json.dumps` only if somebody passed the module around.
 - **An awaited call, when what the target returns is known and can't be awaited.** The same goes for
-  `async with` and `async for`.
+  `async with`, and for `async for` as a statement.
 
 Several names of one ban in one place are one finding. As text, only the first 20 possible findings of
 a rule are printed, with the number of the others. They still count, and JSON has them all.

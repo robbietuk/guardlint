@@ -6,7 +6,7 @@
 [![Python version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Frobbietuk%2Fguardlint%2Fmain%2Fpyproject.toml)](https://github.com/robbietuk/guardlint/blob/main/pyproject.toml)
 [![Licence](https://img.shields.io/github/license/robbietuk/guardlint?label=licence)](https://github.com/robbietuk/guardlint/blob/main/LICENSE)
 
-guardlint is a Python linter for agentic workflows. It checks code as AI agents write it,
+guardlint is a Python linter for agentic workflows. It checks the code AI agents write,
 and tells them what to look at again before a person has to.
 
 You write down what your project has agreed on, and guardlint enforces it. It follows aliases, imports
@@ -84,6 +84,46 @@ Nothing in `save.py` says that `db` is a connection. guardlint knows it from the
 guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`. Do that for a common
 method name, such as `get`, in code with few type hints.
 
+## What it can do
+
+**Find what you ban**
+
+- [Ban a function, class or method](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#bans-a-function-class-method-or-module),
+  also under another name, through a re-export or on a subclass.
+- Ban a module where it is imported directly, though not through a re-export.
+- [Match a shape of code](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#patterns-a-shape-of-code), such as `subprocess.run`
+  with `shell=True`. This compares spelling, so an alias is missed.
+- [Match text](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#text-a-regular-expression) in comments, strings or whole files
+  with a regular expression.
+- [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
+  their types, or on a whole file.
+- Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
+
+**Deal with what it finds**
+
+- Say what to do instead, in your own words.
+- Keep an [exception](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#exceptions) on the line, or right above it, with its reason, and
+  list them all for review. One without a reason, or that no longer matches anything, fails the check.
+- [Record old violations](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#starting-on-code-that-already-has-violations), so that only
+  new ones and changed ones fail.
+- [Switch a lint off for some folders](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#settings-for-one-rule), or
+  [allow what is normal in your project](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#allowing-what-is-normal-in-your-project).
+
+**Fit into your project**
+
+- Test each lint on its own good and bad snippets, with `guardlint test`.
+- Run in the terminal, in pre-commit and in CI, and print text, JSON or GitHub annotations.
+- Tell Claude Code about each file right after it edits it, with
+  [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+- Work beside a formatter: exceptions and recorded violations survive a change of layout.
+
+**Not yet**
+
+- Tell most calls of a common method, such as `get`, from others in code with few type hints
+  ([#106](https://github.com/robbietuk/guardlint/issues/106)). `unknown = "ignore"` leaves out the uncertain ones.
+
+It does not fix code for you, or check languages other than Python.
+
 ## Why not just Ruff?
 
 Use [Ruff](https://docs.astral.sh/ruff/) too. It has hundreds more rules, fixes many of them for you and
@@ -100,7 +140,7 @@ formats code. guardlint is for what your project wants to ban and Ruff can't exp
 | --- | --- |
 | A type checker, such as ty, Pyrefly or mypy | It finds mistakes in types. `db.commit()` is not one, so it passes |
 | [Pylint](https://pylint.readthedocs.io) | It infers types and takes plugins, but it is much slower and each custom rule is a Python class |
-| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands, and the changes in a pull request, with packs of rules. guardlint checks whole Python projects, and its bans follow types |
+| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands, and the changes in a pull request, with packs of rules and your own. guardlint checks whole Python projects, and its bans follow types |
 
 **Speed.** On Pylint's own source, 53,819 lines, guardlint ran four checks in 0.15 seconds. Pylint
 took 4.70 seconds for the same four.
@@ -162,11 +202,12 @@ guardlint's lints are simple on purpose. Each looks for one thing and aims to re
 guessing whether it is justified. A false alarm costs a moment's thought, but nobody finds out about a
 silent miss. The agent, or a person, then decides about each finding: fix it, or say why it stays.
 
-This one stays, and the reason is on the line for a reviewer to read:
+This one stays, and the reason is right above it for a reviewer to read:
 
 ```python
 def load_handler(module: ModuleType, handler_name: str) -> Handler:
-    return getattr(module, handler_name)  # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
+    # guardlint: ignore[attributes/no-dynamic-access] the plugin loader needs the name at run time
+    return getattr(module, handler_name)
 ```
 
 ### In an agent's loop
@@ -255,7 +296,7 @@ It is written for coding agents. To have yours use it, put this in your project'
 
 ```markdown
 Run `guardlint check` before you finish. For each finding, fix the code, or add
-`# guardlint: ignore[plugin/rule] reason` if the rule does not apply there.
+`# guardlint: ignore[plugin/rule] reason` on the line above if the rule does not apply there.
 To add a lint, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
 ```
 
@@ -268,9 +309,15 @@ A lint should be complete, so a miss is a bug. These are known:
 - Calls to a banned function through an attribute that renames it, such as `Box.grab`
   after `grab = getattr` in the class
   ([#18](https://github.com/robbietuk/guardlint/issues/18)).
+- A banned module that is imported through a re-export.
+- Methods of a package that is not installed in your project's environment. guardlint warns, but
+  reports no calls to them on an object, such as `session.post()`, not even as possible.
 
 A ban on one class's method depends on knowing the type of the object. Where nothing says
-what it is, guardlint reports the call as possible rather than drop it, unless the ban opts out.
+what it is, guardlint reports the call as possible rather than drop it, unless the ban opts out or
+the class's package is not installed.
+
+Patterns compare spelling, so they miss aliases by design. Use a ban where that matters.
 
 Next are [more ideas for lints](https://github.com/robbietuk/guardlint/issues/13).
 
