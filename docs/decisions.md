@@ -237,3 +237,32 @@ too big can also grow further. And nothing on the agent's own machine can stop i
 `--allow-more` or editing the record, so the documentation says how to require a person's review
 of that file on GitHub.
 **To change:** easy before the first release, since the file's format changes with it.
+
+## 28. Less noise from truer messages and settings, not from fewer matches
+
+**Why:** reviewing ten or so findings of each rule showed which ones are mostly noise (issue 25).
+Decision 7 says to report every match, so leaving some out by default would hide real ones: "no
+longer" mostly describes what happens at run time, but "this setting no longer has any effect" is a
+note about an edit, and no simple test tells them apart. So on six packages (855 files) the
+default settings still report the same 2,162 places. What changed is what they say, and what a
+project can leave out itself:
+
+| Rule | What changed | Findings before | After |
+| --- | --- | --- | --- |
+| `no-dynamic-access` | A name that is not a plain string gets its own message, and advice | 510 | 510, of which 155 with the new message |
+| `no-change-notes` | The message says *may*. `allow` takes phrases | 85 | 85 |
+| `no-unfinished` | The same | 222 | 222 |
+| `no-compat` | The same | 42 | 42, or 32 with "legacy Windows" and "Windows legacy" allowed |
+| `no-silent-fallback` | `allow` takes errors | 267 | 267, or 135 with the four errors below allowed |
+| `max-file-lines` | `count = "code"` | 66 | 66, or 19 with it |
+
+The four errors are `KeyError`, `StopIteration`, `AttributeError` and `ImportError`. They are not
+allowed by default, because a hidden `AttributeError` or `ImportError` is often a real bug.
+`max-file-lines` counts every line by default because Pylint does (decision 15).
+
+An allowed error is compared by spelling and not followed through imports, so an alias is reported
+rather than missed. A class of your own that is also called `KeyError` would be allowed by mistake.
+The comment rules say *may* for every wording, `TODO` too. Listing which wording is doubtful was
+tried, and still made false claims about "workaround" and "added by". `guardlint test` skips the
+built-in bad examples that a project allows, so its settings can't make them fail.
+**To change:** easy. Each default is one value, and can change on its own.

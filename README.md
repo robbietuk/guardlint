@@ -47,10 +47,10 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
 $ guardlint check accounts.py
 accounts.py:5:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
 accounts.py:9:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
-accounts.py:13:12: attributes/no-dynamic-access: `getattr` hides which attribute is used from the type checker
+accounts.py:13:12: attributes/no-dynamic-access: `getattr` uses an attribute whose name is not a plain string
 
 How to fix:
-  attributes/no-dynamic-access: Use the attribute directly. If the type is not certain, make it certain: add the attribute to the class, use a Protocol, or check with isinstance.
+  attributes/no-dynamic-access: Use the attribute directly. If the type is not certain, make it certain: add the attribute to the class, use a Protocol, or check with isinstance. If the name is a variable, keep the values in a dictionary and look the name up there.
 
 Look at each one. Fix it, or if the rule does not apply there, say why on that line:
   # guardlint: ignore[plugin/rule] the reason
@@ -87,7 +87,9 @@ finding cannot be skipped by not running it.
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer
 matches anything is itself a finding. `guardlint exceptions` lists them all with their
 reasons, so the assessments can be reviewed together. If a lint's findings rarely apply in
-your project, limit it to the folders where they do, or remove it.
+your project, limit it to the folders where they do,
+[allow what is normal there](docs/configuration.md#allowing-what-is-normal-in-your-project), or
+remove it.
 
 ## Where the lints come from
 
