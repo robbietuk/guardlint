@@ -193,3 +193,12 @@ check of them still holds. The workflow proves who it is to TestPyPI (trusted pu
 is no token to store or leak. It starts by hand, because uploads are public. CI and the trial build
 wheels with the same steps, in `package.yml`.
 **To change:** easy.
+
+## 30. A script of our own collects the third-party licences
+
+**Why:** `cargo-about` is the usual tool, but 25 of the crates, Ruff's and ty's, are published
+without a licence file, and each would need its own entry with a checksum. It also leaves out
+the standard library and what is copied inside a crate, such as typeshed. The script copies the
+texts word for word, and stops when a crate has none. The file is committed, so that installing
+from a checkout includes it and a new licence shows up in review.
+**To change:** easy.

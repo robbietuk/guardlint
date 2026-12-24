@@ -36,6 +36,12 @@ They are in `Cargo.toml`, and a warning fails CI: Clippy's default and `pedantic
 `unsafe`, no `unwrap` outside tests, and no `pub` on something only its own crate uses. To
 except one place, write `#[expect(clippy::name, reason = "...")]`.
 
+## Third-party licences
+
+The compiled program contains other projects' code, so the package carries their licences in
+`THIRD-PARTY-LICENSES.txt`. After changing a dependency or the Rust version, run
+`python3 .github/third_party_licenses.py` and commit the result. CI fails if it is out of date.
+
 ## Versions
 
 The version is in `Cargo.toml`, and the Python package takes it from there. It has three parts,

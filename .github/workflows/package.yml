@@ -44,6 +44,11 @@ jobs:
           args: --release --locked --out dist
           manylinux: auto
           sccache: "true"
+      - name: Check that the licences are in the package
+        run: |
+          python3 -m zipfile --list dist/*.whl > contents.txt
+          grep -F '.dist-info/licenses/LICENSE' contents.txt
+          grep -F '.dist-info/licenses/THIRD-PARTY-LICENSES.txt' contents.txt
       - name: Install with pip
         run: |
           python3 -m venv pip-env
