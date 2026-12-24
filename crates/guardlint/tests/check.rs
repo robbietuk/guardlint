@@ -901,21 +901,26 @@ const ENDLESS: [&str; 2] = [
     "import re; re.match('(a|a)+$', 'a' * 99 + 'b')",
 ];
 
+fn after_printing(code: &str) -> String {
+    format!("print('started')\n    {code}")
+}
+
 #[test]
 fn a_python_rule_that_never_ends_is_stopped_and_named() {
     for code in ENDLESS {
+        let code = after_printing(code);
         let folder = project(&[
             (
                 "guardlint.toml",
                 "select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 5\n",
             ),
-            ("rules.py", &PLUGIN.replace("CODE", code)),
+            ("rules.py", &PLUGIN.replace("CODE", &code)),
             ("a.py", "x = 1\n"),
         ]);
         let start = Instant::now();
         let outcome = run(folder.path(), &["check"]);
         assert_eq!(outcome.code, 2, "{code}");
-        for part in ["`python/noisy`", "limit of 5s", "`time-limit`"] {
+        for part in ["started", "`python/noisy`", "limit of 5s", "`time-limit`"] {
             assert!(outcome.err.contains(part), "{code}: {}", outcome.err);
         }
         assert!(start.elapsed() < Duration::from_secs(20), "{code}");
@@ -964,6 +969,43 @@ fn the_time_limit_is_for_each_rule_and_not_the_whole_run() {
 }
 
 #[test]
+fn each_python_file_is_a_module_of_its_own() {
+    let rule = |name: &str, first: &str| {
+        format!(
+            "import sys, helper\n{first}\nfrom guardlint import file_rule\nNAME = '{name}'\n\
+             @file_rule(help='')\ndef {name}(file):\n    'Doc.'\n    \
+             yield 1, 'sees ' + sys.modules[__name__].NAME\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['a.py', 'b.py', 'c.py']\n",
+        ),
+        ("a.py", &rule("a", "")),
+        ("b.py", &rule("b", "del sys.modules['helper']")),
+        ("c.py", &rule("c", "")),
+        ("helper.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["check", "helper.py"]);
+    for name in ["a", "b", "c"] {
+        let expected = format!("python/{name}: sees {name}\n");
+        assert!(outcome.out.contains(&expected), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn what_a_python_rule_prints_is_kept() {
+    let outcome = run_plugin("print('the end', end=''); yield 1, 'bad'");
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert_eq!(outcome.err, "the end");
+
+    // Closing it is odd, but nothing is wrong with the rule.
+    let outcome = run_plugin("import sys; sys.stdout.close(); yield 1, 'bad'");
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+}
+
+#[test]
 fn a_time_limit_must_be_a_positive_number() {
     for limit in ["0", "-1", "'fast'"] {
         let settings = format!("[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
@@ -984,9 +1026,7 @@ fn python_stops_when_guardlint_is_stopped() {
     for (code, limit) in ENDLESS.into_iter().zip([60, 5]) {
         let settings =
             format!("select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
-        let code = format!("print('started', flush=True); {code}");
-        // `while` can't follow another statement on its line.
-        let code = code.replace("; while", "\n    while");
+        let code = after_printing(code);
         let folder = project(&[
             ("guardlint.toml", &settings),
             ("rules.py", &PLUGIN.replace("CODE", &code)),

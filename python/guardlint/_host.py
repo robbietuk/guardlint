@@ -6,8 +6,11 @@ Requests and answers are one JSON object per line. The program starts this with
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import importlib.util
+import io
+import itertools
 import json
 import os
 import queue
@@ -65,13 +68,15 @@ class Found(TypedDict):
     message: str
 
 
+numbers = itertools.count()
+
+
 def load(path: str) -> dict[str, object]:
     # Lets a plugin import a module that sits next to it.
     folder = str(Path(path).parent)
     if folder not in sys.path:
         sys.path.append(folder)
-    # Any name that no other module has will do.
-    spec = importlib.util.spec_from_file_location(f"guardlint_plugin_{len(sys.modules)}", path)
+    spec = importlib.util.spec_from_file_location(f"guardlint_plugin_{next(numbers)}", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"{path} is not a Python file")
     module = importlib.util.module_from_spec(spec)
@@ -175,6 +180,9 @@ def main() -> None:
     # A plugin may print, so keep the real output for answers and send prints to stderr.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    # Shows what a rule printed even if the rule is stopped.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(line_buffering=True)
     # The same goes for input: a plugin that asks for some must not wait for a request.
     requests = os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8")
     nothing = os.open(os.devnull, os.O_RDWR)
@@ -192,5 +200,8 @@ def main() -> None:
         except BaseException:
             result = json.dumps({"error": traceback.format_exc()})
         faulthandler.cancel_dump_traceback_later()
+        # The process ends without doing this. A plugin may have closed the output.
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout.flush()
         out.write(result + "\n")
         out.flush()

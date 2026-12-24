@@ -172,8 +172,7 @@ impl Worker {
         }
         let python = interpreter(environment);
         let mut process = Command::new(&python)
-            // Unbuffered, so that what a rule printed is seen even if the rule is stopped.
-            .args(["-I", "-u"])
+            .arg("-I")
             // A cache next to the rules would clutter the project, and can be out of date.
             .arg("-X")
             .arg(format!(
