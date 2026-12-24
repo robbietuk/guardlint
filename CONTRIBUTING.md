@@ -66,10 +66,23 @@ as in 0.2.1:
 
 Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user would notice.
 
-To prepare a release, set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock`
-follows, and rename `## Unreleased` to the version and date, as in `## 0.2.1 (2026-01-31)`. After
-merging, tag that commit `v0.2.1`. CI fails if the tag, version and changelog disagree. Tagging
-does not publish anything yet: see [issue 66](https://github.com/robbietuk/guardlint/issues/66).
+### Release
+
+1. In a pull request, set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock`
+   follows, and rename `## Unreleased` to the version and date, as in `## 0.2.1 (2026-01-31)`.
+2. After merging, tag that commit on `main` and push the tag:
+   `git tag v0.2.1 && git push origin v0.2.1`.
+3. The *Release to PyPI* workflow runs everything CI does, builds the packages and then waits.
+   Check that the commit is on `main`, then approve it on its page to upload them. It then installs guardlint from PyPI and creates a release
+   on GitHub.
+
+A version on PyPI can't be replaced. The workflow stops before it builds if the tag is not on
+`main`, or if the `pypi` environment has no required reviewer, and before it uploads if the tag,
+version and changelog disagree. If a job after the approval fails, run only the failed jobs again.
+
+PyPI trusts the workflow through a publisher set up there. In the repository settings, the `pypi`
+environment is limited to tags matching `v*` and has the owner as required reviewer, with
+"Prevent self-review" off.
 
 ### Trial release
 

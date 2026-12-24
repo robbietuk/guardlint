@@ -36,7 +36,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      # Pinned by commit, because these take part in making what gets published.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - name: Make it a trial version
         if: inputs.dev-number
@@ -46,14 +47,16 @@ jobs:
           sed "s/^version = \"\(.*\)\"/version = \"\1-dev.$DEV_NUMBER\"/" Cargo.toml > Cargo.toml.new
           mv Cargo.toml.new Cargo.toml
           cargo update --workspace
-      - uses: astral-sh/setup-uv@v7
-      - uses: PyO3/maturin-action@v1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: build
+          maturin-version: v1.17.0
           args: --release --locked --out dist
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.libc }}
-          sccache: "true"
+          # A release is built from nothing but the source, without what earlier builds left.
+          sccache: ${{ github.ref_type != 'tag' }}
       - name: Check that the licences are in the package
         run: |
           python3 -m zipfile --list dist/*.whl > contents.txt
@@ -84,7 +87,7 @@ jobs:
           export PATH="$(uv tool dir --bin):$PATH"
           guardlint test
           guardlint check --format github
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.name }}
           path: dist

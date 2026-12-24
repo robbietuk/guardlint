@@ -43,35 +43,9 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
 
   install:
-    name: Install from TestPyPI (${{ matrix.os }})
+    name: Install
     needs: publish
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install with pip
-        env:
-          DEV_NUMBER: ${{ github.run_number }}
-        run: |
-          # Git may check files out with Windows line endings.
-          version="$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p').dev$DEV_NUMBER"
-          python3 -m venv env
-          if [ -d env/Scripts ]; then bin=env/Scripts; else bin=env/bin; fi
-          # A new version can take a few minutes to appear in the index.
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if "$bin/python" -m pip install --no-cache-dir --no-deps --only-binary :all: \
-              --index-url https://test.pypi.org/simple/ "guardlint==$version"; then
-              break
-            fi
-            if [ "$attempt" = 10 ]; then exit 1; fi
-            sleep 30
-          done
-          "$bin/guardlint" --version
-          "$bin/guardlint" test
-          "$bin/guardlint" check --format github
+    uses: ./.github/workflows/install.yml
+    with:
+      index-url: https://test.pypi.org/simple/
+      dev-number: ${{ github.run_number }}
