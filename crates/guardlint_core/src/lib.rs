@@ -1,0 +1,33 @@
+//! The guardlint engine.
+//!
+//! The core knows how to read Python, work out what a name refers to, and run rules.
+//! It ships no rules of its own: every rule comes from a [`Plugin`].
+//!
+//! Only [`semantic`] talks to ty. Rules see Ruff's syntax tree, re-exported as [`ast`],
+//! and ask questions about names and types through [`FileContext`].
+
+mod baseline;
+mod config;
+mod context;
+mod engine;
+mod examples;
+mod files;
+mod finding;
+mod ignores;
+mod pattern;
+mod rule;
+mod semantic;
+
+pub use baseline::{Baseline, Compared};
+pub use config::{Config, Environment, PluginConfig, RuleOptions};
+pub use context::{FileContext, Reporter};
+pub use engine::{Engine, Exception, Report, RuleEntry};
+pub use examples::{ExampleFailure, ExampleReport};
+pub use files::PathMatcher;
+pub use finding::{Finding, Span};
+pub use pattern::{Match, Pattern};
+pub use rule::{Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
+
+pub use ruff_python_ast as ast;
+pub use ruff_python_ast::token::TokenKind;
+pub use ruff_text_size::{Ranged, TextRange, TextSize};

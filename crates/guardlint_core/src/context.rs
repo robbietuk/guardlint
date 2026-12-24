@@ -1,0 +1,113 @@
+use std::cell::OnceCell;
+
+use ruff_source_file::LineIndex;
+
+use crate::ast::token::Tokens;
+use crate::ast::{Expr, ModModule};
+use crate::finding::Span;
+use crate::pattern::Tree;
+use crate::semantic::FileTypes;
+use crate::{Ranged, TextRange};
+
+/// Everything a rule can see about one file.
+pub struct FileContext<'a> {
+    path: &'a str,
+    source: &'a str,
+    module: &'a ModModule,
+    tokens: &'a Tokens,
+    lines: LineIndex,
+    types: FileTypes<'a>,
+    tree: OnceCell<Tree>,
+}
+
+impl<'a> FileContext<'a> {
+    pub(crate) fn new(
+        path: &'a str,
+        source: &'a str,
+        module: &'a ModModule,
+        tokens: &'a Tokens,
+        lines: LineIndex,
+        types: FileTypes<'a>,
+    ) -> Self {
+        Self {
+            path,
+            source,
+            module,
+            tokens,
+            lines,
+            types,
+            tree: OnceCell::new(),
+        }
+    }
+
+    /// The path relative to the project root, with forward slashes.
+    pub fn path(&self) -> &'a str {
+        self.path
+    }
+
+    pub fn source(&self) -> &'a str {
+        self.source
+    }
+
+    pub fn module(&self) -> &'a ModModule {
+        self.module
+    }
+
+    pub fn tokens(&self) -> &'a Tokens {
+        self.tokens
+    }
+
+    pub fn text(&self, ranged: impl Ranged) -> &'a str {
+        &self.source[ranged.range()]
+    }
+
+    /// The type of an expression as ty would print it, or `None` when it is not known.
+    pub fn type_name(&self, expr: &Expr) -> Option<String> {
+        self.types.type_name(expr)
+    }
+
+    /// Whether a value or class has an attribute, set anywhere in it or in what it inherits
+    /// from. `None` when its type is not known.
+    pub fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
+        self.types.has_attribute(expr, name)
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.source.lines().count()
+    }
+
+    pub fn span(&self, range: TextRange) -> Span {
+        let start = self.lines.line_column(range.start(), self.source);
+        let end = self.lines.line_column(range.end(), self.source);
+        Span {
+            line: start.line.get(),
+            column: start.column.get(),
+            end_line: end.line.get(),
+            end_column: end.column.get(),
+        }
+    }
+
+    /// The file as a plain tree, built once and shared by every pattern.
+    pub(crate) fn tree(&self) -> &Tree {
+        self.tree
+            .get_or_init(|| Tree::of_module(self.module, self.source))
+    }
+}
+
+/// Collects what one rule finds in one file.
+#[derive(Default)]
+pub struct Reporter {
+    pub(crate) findings: Vec<(TextRange, String)>,
+    pub(crate) deferred: Vec<(TextRange, serde_json::Value)>,
+}
+
+impl Reporter {
+    pub fn report(&mut self, at: impl Ranged, message: impl Into<String>) {
+        self.findings.push((at.range(), message.into()));
+    }
+
+    /// Sets something aside for [`crate::Rule::finish`].
+    pub fn defer(&mut self, at: impl Ranged, payload: serde_json::Value) {
+        self.deferred.push((at.range(), payload));
+    }
+}

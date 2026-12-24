@@ -1,0 +1,208 @@
+//! The `guardlint` command.
+
+mod output;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry};
+use output::Format;
+
+/// Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run.
+const BROKEN: u8 = 1;
+const FAILED: u8 = 2;
+
+#[derive(Parser)]
+#[command(version, about = "A fast, pluggable guardrail linter for Python")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check Python files against the rules.
+    Check {
+        /// Files or folders. Defaults to `include` in the configuration, or the whole project.
+        paths: Vec<PathBuf>,
+        /// How to print findings.
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
+        #[command(flatten)]
+        shared: Shared,
+    },
+    /// Record today's violations, so that only new ones fail.
+    Baseline {
+        /// Record new violations too, when a record already exists.
+        #[arg(long)]
+        allow_more: bool,
+        /// The configuration file. Found automatically when not given.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// List every inline exception with its reason, so that they can be reviewed.
+    Exceptions {
+        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        shared: Shared,
+    },
+    /// List the rules, and whether they run.
+    Rules {
+        #[command(flatten)]
+        shared: Shared,
+    },
+    /// Run each rule on its own good and bad examples.
+    Test {
+        #[command(flatten)]
+        shared: Shared,
+    },
+}
+
+#[derive(Args)]
+struct Shared {
+    /// The configuration file. Found automatically when not given.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Run only these rules or plugins. May be repeated or separated by commas.
+    #[arg(long, value_delimiter = ',')]
+    select: Vec<String>,
+}
+
+impl Shared {
+    fn engine(&self, here: &Path, select: &[String]) -> Result<Engine> {
+        let config = match &self.config {
+            Some(path) => Config::from_file(&here.join(path))?,
+            None => Config::discover(here)?,
+        };
+        let engine = Engine::new(config, &guardlint_plugins::all(), select)?;
+        for note in engine.notes() {
+            eprintln!("warning: {note}");
+        }
+        Ok(engine)
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::from(FAILED)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let here = std::env::current_dir().context("could not find the current folder")?;
+    let mut out = std::io::stdout().lock();
+    let clean = match cli.command {
+        Command::Check {
+            paths,
+            format,
+            shared,
+        } => {
+            let engine = shared.engine(&here, &shared.select)?;
+            let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
+            let report = engine.check(&paths)?;
+            let files = report.files;
+            let found = report.into_findings();
+            let compared = match Baseline::load(engine.root())? {
+                Some(baseline) => baseline.compare(found),
+                None => Compared {
+                    new: found,
+                    ..Compared::default()
+                },
+            };
+            if compared.can_shrink {
+                eprintln!("note: some recorded violations are gone. Run `guardlint baseline`.");
+            }
+            output::print(&mut out, format, &compared, files)?;
+            compared.new.is_empty()
+        }
+        Command::Baseline { allow_more, config } => {
+            // Always the whole project with every rule, since the record replaces the old one.
+            let shared = Shared {
+                config,
+                select: Vec::new(),
+            };
+            let engine = shared.engine(&here, &[])?;
+            let old = Baseline::load(engine.root())?;
+            let new = Baseline::of(engine.check(&[])?.findings());
+            new.save(engine.root(), old.as_ref(), allow_more)?;
+            let count = output::count(new.total(), "violation");
+            let path = Baseline::path(engine.root());
+            writeln!(out, "recorded {count} in {}", path.display())?;
+            true
+        }
+        Command::Exceptions { paths, shared } => {
+            let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
+            let report = shared.engine(&here, &shared.select)?.check(&paths)?;
+            for found in &report.exceptions {
+                let rules = found.rules.join(", ");
+                writeln!(
+                    out,
+                    "{}:{}: {rules}: {}",
+                    found.path, found.line, found.reason
+                )?;
+            }
+            let count = output::count(report.exceptions.len(), "exception");
+            writeln!(out, "{count} in {}", output::count(report.files, "file"))?;
+            true
+        }
+        Command::Rules { shared } => {
+            let engine = shared.engine(&here, &shared.select)?;
+            list(&mut out, "Running", engine.rules())?;
+            list(&mut out, "Not running", engine.unselected_rules())?;
+            true
+        }
+        Command::Test { shared } => {
+            // Rules that are off by default still have to work, so test everything.
+            let all = ["all".to_string()];
+            let select = if shared.select.is_empty() {
+                &all[..]
+            } else {
+                &shared.select[..]
+            };
+            let report = shared.engine(&here, select)?.test_examples()?;
+            for rule in &report.untested {
+                writeln!(
+                    out,
+                    "warning: {rule} has no bad example, so nothing shows it works"
+                )?;
+            }
+            for failure in &report.failures {
+                writeln!(out, "{}: {}", failure.rule, failure.problem)?;
+                for line in failure.snippet.trim_end().lines() {
+                    writeln!(out, "    {line}")?;
+                }
+            }
+            writeln!(
+                out,
+                "{} examples checked, {} failed",
+                report.checked,
+                report.failures.len()
+            )?;
+            report.failures.is_empty()
+        }
+    };
+    Ok(if clean {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(BROKEN)
+    })
+}
+
+fn list(out: &mut impl Write, title: &str, rules: &[RuleEntry]) -> Result<()> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "{title}:")?;
+    let width = rules.iter().map(|rule| rule.id.len()).max().unwrap_or(0);
+    for rule in rules {
+        writeln!(out, "  {:width$}  {}", rule.id, rule.info().summary)?;
+    }
+    Ok(())
+}

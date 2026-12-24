@@ -1,0 +1,39 @@
+//! The plugins that ship with guardlint.
+//!
+//! To add one, write a module with a type that implements [`Plugin`] and list it in [`all`].
+
+mod attributes;
+mod comments;
+mod exceptions;
+mod local;
+mod python;
+mod structure;
+mod typing;
+
+use guardlint_core::{Plugin, RuleInfo};
+
+/// Every plugin, in the order their rules are listed.
+pub fn all() -> Vec<Box<dyn Plugin>> {
+    vec![
+        Box::new(attributes::Attributes),
+        Box::new(exceptions::Exceptions),
+        Box::new(typing::Typing),
+        Box::new(comments::Comments),
+        Box::new(structure::Structure),
+        Box::new(local::Local),
+        Box::new(python::Python),
+    ]
+}
+
+/// Describes a built-in rule. Built-in rules are on by default.
+fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) -> RuleInfo {
+    let owned = |snippets: &[&str]| snippets.iter().map(ToString::to_string).collect();
+    RuleInfo {
+        name: name.to_string(),
+        summary: summary.to_string(),
+        help: help.to_string(),
+        default: true,
+        bad: owned(bad),
+        good: owned(good),
+    }
+}

@@ -1,0 +1,46 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "guardlint"
+description = "A fast, pluggable guardrail linter for Python, written in Rust"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["linter", "static analysis", "agents", "guardrails", "pre-commit"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+# The version is the one in Cargo.toml.
+dynamic = ["version"]
+
+[project.urls]
+Source = "https://github.com/robbietuk/guardlint"
+Issues = "https://github.com/robbietuk/guardlint/issues"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/guardlint/Cargo.toml"
+python-source = "python"
+module-name = "guardlint"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ANN", "SIM", "RUF"]
+
+[tool.pyrefly]
+project-includes = ["python"]
+search-path = ["python"]
+python-version = "3.10"
+preset = "strict"

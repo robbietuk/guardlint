@@ -1,0 +1,308 @@
+//! Rules written in the configuration file: `[[ban]]`, `[[pattern]]` and `[[text]]`.
+
+use anyhow::{Context, Result, bail};
+use guardlint_core::ast::token::TokenKind;
+use guardlint_core::{
+    FileContext, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution, Rule, RuleInfo,
+    Target, TextRange, TextSize, Use,
+};
+use regex::Regex;
+use serde::Deserialize;
+
+pub struct Local;
+
+impl Plugin for Local {
+    fn name(&self) -> &str {
+        "local"
+    }
+
+    fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        let mut rules: Vec<Box<dyn Rule>> = Vec::new();
+        for ban in config.section::<Vec<Ban>>("ban")?.unwrap_or_default() {
+            rules.push(Box::new(ban.into_rule()?));
+        }
+        for pattern in config
+            .section::<Vec<PatternConfig>>("pattern")?
+            .unwrap_or_default()
+        {
+            rules.push(Box::new(pattern.into_rule()?));
+        }
+        for text in config
+            .section::<Vec<TextConfig>>("text")?
+            .unwrap_or_default()
+        {
+            rules.push(Box::new(text.into_rule()?));
+        }
+        Ok(rules)
+    }
+}
+
+fn info(
+    id: String,
+    summary: String,
+    help: String,
+    bad: Vec<String>,
+    good: Vec<String>,
+) -> RuleInfo {
+    RuleInfo {
+        name: id,
+        summary,
+        help,
+        default: true,
+        bad,
+        good,
+    }
+}
+
+fn check_id(id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        bail!("`{id}` is not a rule id: use letters, digits and dashes");
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Ban {
+    id: String,
+    names: Vec<String>,
+    message: String,
+    /// What to do when the type of the object is not known.
+    #[serde(default)]
+    unknown: Unknown,
+    #[serde(default)]
+    bad: Vec<String>,
+    #[serde(default)]
+    good: Vec<String>,
+}
+
+#[derive(Deserialize, Default, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Unknown {
+    Ignore,
+    /// Report it as possible, so that someone can judge it. Missing it would be worse.
+    #[default]
+    Report,
+}
+
+impl Ban {
+    fn into_rule(self) -> Result<BanRule> {
+        check_id(&self.id)?;
+        if self.names.is_empty() {
+            bail!("the ban `{}` has no names", self.id);
+        }
+        let summary = format!("Bans `{}`.", self.names.join("`, `"));
+        let report_unknown = self.unknown == Unknown::Report;
+        Ok(BanRule {
+            targets: self
+                .names
+                .into_iter()
+                .map(|name| Target {
+                    name,
+                    report_unknown,
+                })
+                .collect(),
+            info: info(self.id, summary, self.message, self.bad, self.good),
+        })
+    }
+}
+
+struct BanRule {
+    info: RuleInfo,
+    targets: Vec<Target>,
+}
+
+impl Rule for BanRule {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
+        let name = &found.target.name;
+        report.report(
+            found.range,
+            match found.resolution {
+                Resolution::Unknown => {
+                    format!("this may be `{name}`, which is banned: the object has no known type")
+                }
+                _ => format!("`{name}` is banned"),
+            },
+        );
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct PatternConfig {
+    id: String,
+    #[serde(rename = "match")]
+    pattern: OneOrMany,
+    message: String,
+    #[serde(default)]
+    bad: Vec<String>,
+    #[serde(default)]
+    good: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl PatternConfig {
+    fn into_rule(self) -> Result<PatternRule> {
+        check_id(&self.id)?;
+        let texts = match self.pattern {
+            OneOrMany::One(text) => vec![text],
+            OneOrMany::Many(texts) => texts,
+        };
+        let patterns = texts
+            .iter()
+            .map(|text| Pattern::parse(text))
+            .collect::<Result<_>>()
+            .with_context(|| format!("in the pattern `{}`", self.id))?;
+        let first = texts.first().map_or("", |text| text.trim());
+        let shown = first.lines().next().unwrap_or_default();
+        let more = if texts.len() > 1 || first.contains('\n') {
+            " …"
+        } else {
+            ""
+        };
+        let summary = format!("Bans code shaped like `{shown}{more}`.");
+        Ok(PatternRule {
+            patterns,
+            info: info(self.id, summary, self.message, self.bad, self.good),
+        })
+    }
+}
+
+struct PatternRule {
+    info: RuleInfo,
+    patterns: Vec<Pattern>,
+}
+
+impl Rule for PatternRule {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        for pattern in &self.patterns {
+            for found in pattern.find(file) {
+                let text = file.text(found.range);
+                let mut shown: String = text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(60)
+                    .collect();
+                if shown.len() < text.len() {
+                    shown.push_str(" …");
+                }
+                report.report(found.range, format!("`{shown}` has a banned shape"));
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct TextConfig {
+    id: String,
+    regex: String,
+    #[serde(rename = "in", default)]
+    place: Place,
+    message: String,
+    #[serde(default)]
+    bad: Vec<String>,
+    #[serde(default)]
+    good: Vec<String>,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Place {
+    /// The whole file, as text.
+    #[default]
+    File,
+    Comments,
+    /// String literals, docstrings included.
+    Strings,
+}
+
+impl TextConfig {
+    fn into_rule(self) -> Result<TextRule> {
+        check_id(&self.id)?;
+        // `^` and `$` mean the ends of a line, which is what a rule about text expects.
+        let regex = Regex::new(&format!("(?m){}", self.regex))
+            .with_context(|| format!("in the text rule `{}`", self.id))?;
+        if regex.is_match("") {
+            bail!("the regex of `{}` matches empty text", self.id);
+        }
+        let place = match self.place {
+            Place::File => "text",
+            Place::Comments => "comments",
+            Place::Strings => "strings",
+        };
+        let summary = format!("Bans {place} matching `{}`.", self.regex);
+        Ok(TextRule {
+            regex,
+            place: self.place,
+            info: info(self.id, summary, self.message, self.bad, self.good),
+        })
+    }
+}
+
+struct TextRule {
+    info: RuleInfo,
+    regex: Regex,
+    place: Place,
+}
+
+impl TextRule {
+    fn search(&self, file: &FileContext, range: TextRange, report: &mut Reporter) {
+        for found in self.regex.find_iter(file.text(range)) {
+            let start = range.start() + size(found.start());
+            let at = TextRange::new(start, range.start() + size(found.end()));
+            let shown = found.as_str().trim().lines().next().unwrap_or_default();
+            report.report(at, format!("`{shown}` is banned text"));
+        }
+    }
+}
+
+pub(crate) fn size(offset: usize) -> TextSize {
+    TextSize::try_from(offset).expect("Ruff only reads files under 4 GB")
+}
+
+impl Rule for TextRule {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if self.place == Place::File {
+            let end = size(file.source().len());
+            self.search(file, TextRange::new(TextSize::default(), end), report);
+            return;
+        }
+        for token in file.tokens() {
+            let wanted = match token.kind() {
+                TokenKind::Comment => self.place == Place::Comments,
+                TokenKind::String | TokenKind::FStringMiddle | TokenKind::TStringMiddle => {
+                    self.place == Place::Strings
+                }
+                _ => false,
+            };
+            if wanted {
+                self.search(file, token.range(), report);
+            }
+        }
+    }
+}

@@ -1,0 +1,156 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+
+use anyhow::Result;
+use clap::ValueEnum;
+use guardlint_core::{Compared, Finding};
+
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+pub enum Format {
+    /// One line for each finding, then how to fix each rule once.
+    #[default]
+    Text,
+    /// A JSON list.
+    Json,
+    /// Annotations for GitHub Actions.
+    Github,
+}
+
+pub fn print(
+    out: &mut impl Write,
+    format: Format,
+    compared: &Compared,
+    files: usize,
+) -> Result<()> {
+    let findings = &compared.new;
+    match format {
+        Format::Text => text(out, compared, files),
+        Format::Json => {
+            serde_json::to_writer_pretty(&mut *out, findings)?;
+            writeln!(out)?;
+            Ok(())
+        }
+        Format::Github => {
+            for finding in findings {
+                writeln!(out, "{}", annotation(finding))?;
+            }
+            summary(out, compared, files)
+        }
+    }
+}
+
+fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
+    let mut help = BTreeMap::new();
+    for finding in &compared.new {
+        let Finding {
+            path,
+            span,
+            rule,
+            message,
+            ..
+        } = finding;
+        writeln!(
+            out,
+            "{path}:{}:{}: {rule}: {message}",
+            span.line, span.column
+        )?;
+        if !finding.help.is_empty() {
+            help.insert(rule, &finding.help);
+        }
+    }
+    // Printed once per rule, so that many findings do not bury the instruction.
+    if !help.is_empty() {
+        writeln!(out, "\nHow to fix:")?;
+        for (rule, text) in help {
+            writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
+        }
+        writeln!(
+            out,
+            "\nLook at each one. Fix it, or if the rule does not apply there, say why on that line:\n  \
+             # guardlint: ignore[plugin/rule] the reason\n"
+        )?;
+    }
+    summary(out, compared, files)
+}
+
+fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
+    let problems = count(compared.new.len(), "problem");
+    write!(out, "{problems} in {}", count(files, "file"))?;
+    if compared.recorded > 0 {
+        write!(out, ", and {} recorded earlier", compared.recorded)?;
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+pub fn count(number: usize, thing: &str) -> String {
+    format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
+}
+
+/// See <https://docs.github.com/actions/reference/workflow-commands-for-github-actions>.
+fn annotation(finding: &Finding) -> String {
+    let data = |text: &str| {
+        text.replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A")
+    };
+    let property = |text: &str| data(text).replace(':', "%3A").replace(',', "%2C");
+    let body = if finding.help.is_empty() {
+        finding.message.clone()
+    } else {
+        format!("{}\n{}", finding.message, finding.help.trim())
+    };
+    format!(
+        "::error file={},line={},col={},endLine={},title={}::{}",
+        property(&finding.path),
+        finding.span.line,
+        finding.span.column,
+        finding.span.end_line,
+        property(&finding.rule),
+        data(&body)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guardlint_core::Span;
+
+    fn finding() -> Finding {
+        Finding {
+            path: "a,b.py".into(),
+            span: Span {
+                line: 3,
+                column: 5,
+                end_line: 3,
+                end_column: 9,
+            },
+            rule: "local/x".into(),
+            message: "100% bad".into(),
+            help: "Do this.\nThen that.".into(),
+        }
+    }
+
+    #[test]
+    fn github_annotations_are_escaped() {
+        assert_eq!(
+            annotation(&finding()),
+            "::error file=a%2Cb.py,line=3,col=5,endLine=3,title=local/x::100%25 bad%0ADo this.%0AThen that."
+        );
+    }
+
+    #[test]
+    fn text_prints_help_once_per_rule() {
+        let compared = Compared {
+            new: vec![finding(), finding()],
+            recorded: 4,
+            can_shrink: false,
+        };
+        let mut out = Vec::new();
+        print(&mut out, Format::Text, &compared, 1).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert_eq!(shown.matches("Do this.").count(), 1);
+        assert!(shown.starts_with("a,b.py:3:5: local/x: 100% bad\n"));
+        assert!(shown.ends_with("2 problems in 1 file, and 4 recorded earlier\n"));
+    }
+}

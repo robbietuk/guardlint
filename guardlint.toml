@@ -1,0 +1,2 @@
+# guardlint checks its own Python code.
+include = ["python"]

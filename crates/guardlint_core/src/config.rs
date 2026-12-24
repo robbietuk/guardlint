@@ -1,0 +1,206 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+/// `guardlint.toml`, or `[tool.guardlint]` in `pyproject.toml`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Config {
+    /// The folder that every other path is relative to.
+    #[serde(skip)]
+    pub root: PathBuf,
+    /// What to check when no path is given. Defaults to the whole project.
+    #[serde(default)]
+    pub include: Vec<PathBuf>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Folders that imports start from. Defaults to `src` if it exists, and the root.
+    #[serde(default)]
+    pub src: Vec<PathBuf>,
+    /// The project's virtual environment. Defaults to `.venv`, then the active one.
+    pub python: Option<PathBuf>,
+    /// Replaces the default set of built-in rules.
+    pub select: Option<Vec<String>>,
+    /// Adds to the default set.
+    #[serde(default)]
+    pub extend_select: Vec<String>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    /// Settings by rule id.
+    #[serde(default)]
+    pub rules: BTreeMap<String, RuleOptions>,
+    /// Everything else belongs to a plugin, such as `[[ban]]`.
+    #[serde(default, skip)]
+    pub sections: BTreeMap<String, toml::Value>,
+}
+
+/// Settings every rule has, plus the rule's own.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct RuleOptions {
+    /// Files where the rule does not apply.
+    #[serde(default)]
+    pub allow_in: Vec<String>,
+    /// Replaces the rule's own help text.
+    pub message: Option<String>,
+    #[serde(flatten)]
+    pub own: toml::Table,
+}
+
+/// Where the project's Python lives. Plugins that run Python need it.
+#[derive(Debug, Clone, Default)]
+pub struct Environment {
+    pub root: PathBuf,
+    /// The folder of the virtual environment, when there is one.
+    pub prefix: Option<PathBuf>,
+}
+
+impl Config {
+    /// Finds the nearest settings in `start` and the folders above it.
+    ///
+    /// A `pyproject.toml` without settings does not end the search, since a package inside a
+    /// larger project has one too. The nearest is the project only when there are no settings.
+    pub fn discover(start: &Path) -> Result<Self> {
+        let mut nearest = None;
+        for folder in start.ancestors() {
+            let own = folder.join("guardlint.toml");
+            if own.is_file() {
+                return Self::from_file(&own);
+            }
+            let pyproject = folder.join("pyproject.toml");
+            if pyproject.is_file() {
+                if let Some(table) = pyproject_table(&pyproject)? {
+                    return Self::from_table(table, folder)
+                        .with_context(|| format!("in {}", pyproject.display()));
+                }
+                nearest.get_or_insert(folder);
+            }
+        }
+        Self::from_table(toml::Table::new(), nearest.unwrap_or(start))
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self> {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let table = if path
+            .file_name()
+            .is_some_and(|name| name == "pyproject.toml")
+        {
+            pyproject_table(path)?
+                .with_context(|| format!("{} has no [tool.guardlint]", path.display()))?
+        } else {
+            read_toml(path)?
+        };
+        Self::from_table(table, folder).with_context(|| format!("in {}", path.display()))
+    }
+
+    pub fn from_table(mut table: toml::Table, root: &Path) -> Result<Self> {
+        // Arrays of tables and the `plugins` table are owned by plugins, which check them.
+        let mut sections = BTreeMap::new();
+        for name in ["ban", "pattern", "text", "python-plugins"] {
+            if let Some(value) = table.remove(name) {
+                sections.insert(name.to_string(), value);
+            }
+        }
+        let mut config: Self = table.try_into()?;
+        config.sections = sections;
+        config.root = std::path::absolute(root)?;
+        Ok(config)
+    }
+
+    /// Folders that imports start from, as absolute paths that exist.
+    pub(crate) fn source_roots(&self) -> Result<Vec<PathBuf>> {
+        if self.src.is_empty() {
+            let src = self.root.join("src");
+            let mut roots = Vec::new();
+            if src.is_dir() {
+                roots.push(src);
+            }
+            roots.push(self.root.clone());
+            return Ok(roots);
+        }
+        self.src
+            .iter()
+            .map(|path| {
+                let path = crate::files::absolute(&self.root, path);
+                if !path.is_dir() {
+                    bail!(
+                        "`src` names a folder that does not exist: {}",
+                        path.display()
+                    );
+                }
+                Ok(path)
+            })
+            .collect()
+    }
+}
+
+fn read_toml(path: &Path) -> Result<toml::Table> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    text.parse()
+        .with_context(|| format!("could not read {}", path.display()))
+}
+
+fn pyproject_table(path: &Path) -> Result<Option<toml::Table>> {
+    let mut table = read_toml(path)?;
+    let Some(toml::Value::Table(mut tool)) = table.remove("tool") else {
+        return Ok(None);
+    };
+    match tool.remove("guardlint") {
+        None => Ok(None),
+        Some(toml::Value::Table(own)) => Ok(Some(own)),
+        Some(_) => bail!("[tool.guardlint] in {} must be a table", path.display()),
+    }
+}
+
+/// The part of the configuration that one plugin may read.
+///
+/// The core notes what was read, so that a misspelt option is an error, not a silent no-op.
+pub struct PluginConfig<'a> {
+    pub(crate) plugin: String,
+    pub(crate) config: &'a Config,
+    pub(crate) environment: &'a Environment,
+    pub(crate) read: BTreeSet<(String, String)>,
+}
+
+impl PluginConfig<'_> {
+    pub fn environment(&self) -> &Environment {
+        self.environment
+    }
+
+    /// An option of one of this plugin's rules, such as `max` in `[rules."structure/max-file-lines"]`.
+    pub fn option<T: DeserializeOwned>(&mut self, rule: &str, key: &str) -> Result<Option<T>> {
+        let id = format!("{}/{rule}", self.plugin);
+        self.read.insert((id.clone(), key.to_string()));
+        let Some(value) = self
+            .config
+            .rules
+            .get(&id)
+            .and_then(|options| options.own.get(key))
+        else {
+            return Ok(None);
+        };
+        value
+            .clone()
+            .try_into()
+            .map(Some)
+            .with_context(|| format!("bad value for `{key}` in [rules.\"{id}\"]"))
+    }
+
+    /// A top-level section, such as every `[[ban]]`.
+    pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        self.config
+            .sections
+            .get(name)
+            .map(|value| {
+                value
+                    .clone()
+                    .try_into()
+                    .with_context(|| format!("in `{name}`"))
+            })
+            .transpose()
+    }
+}
