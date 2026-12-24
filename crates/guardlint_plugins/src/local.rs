@@ -129,7 +129,10 @@ impl Rule for BanRule {
             found.range,
             match found.resolution {
                 Resolution::Unknown => {
-                    format!("this may be `{name}`, which is banned: the object has no known type")
+                    format!(
+                        "this may be `{name}`, which is banned: the object, or a class it \
+                         inherits from, has no known type"
+                    )
                 }
                 _ => format!("`{name}` is banned"),
             },

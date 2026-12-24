@@ -17,6 +17,7 @@ mod finding;
 mod ignores;
 mod pattern;
 mod place;
+mod replaced;
 mod rule;
 mod semantic;
 
