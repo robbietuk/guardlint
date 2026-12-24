@@ -1057,3 +1057,290 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
         assert_eq!(found, expected, "{source}");
     }
 }
+
+#[test]
+fn a_project_is_checked_with_its_own_settings_from_outside() {
+    let folder = project(&[
+        ("one/guardlint.toml", BAN),
+        ("one/src/a.py", "getattr(1, 'a')\nhasattr(1, 'a')\n"),
+        ("two/guardlint.toml", BAN),
+        ("two/a.py", "x = 1\n"),
+        ("loose.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "one/src"]);
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.out.starts_with("src/a.py:1:1: local/dynamic")
+            && outcome.out.ends_with("1 problem in 1 file\n"),
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.err.contains("guardlint.toml"), "{}", outcome.err);
+    // Another project's settings do not hide it either.
+    let outcome = run(&folder.path().join("two"), &["check", "../one"]);
+    assert!(outcome.out.contains("local/dynamic"), "{}", outcome.out);
+    // A file with no settings of its own goes along.
+    let outcome = run(folder.path(), &["check", "one", "loose.py"]);
+    assert!(outcome.out.contains("in 2 files"), "{}", outcome.out);
+    // One run has one set of rules.
+    let outcome = run(folder.path(), &["check", "one", "two"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("--config"), "{}", outcome.err);
+}
+
+#[test]
+fn settings_that_a_run_passes_over_are_named() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("inner/pyproject.toml", "[tool.guardlint]\nselect = []\n"),
+        ("inner/a.py", "getattr(1, 'a')\n"),
+        ("b.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "inner/a.py"]);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.err.contains("not used"), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["check", "b.py"]).err, "");
+}
+
+#[test]
+fn github_paths_start_at_the_repository() {
+    let folder = project(&[
+        (".git/HEAD", ""),
+        ("back/guardlint.toml", BAN),
+        ("back/a.py", "getattr(1, 'a')\n"),
+        ("tools/b.py", "getattr(1, 'a')\n"),
+    ]);
+    let config = ["--config", "back/guardlint.toml", "--format", "github"];
+    for paths in [&["check"][..], &["check", "back", "tools"]] {
+        let outcome = run(folder.path(), &[paths, &config].concat());
+        assert!(
+            outcome.out.starts_with("::error file=back/a.py,"),
+            "{}",
+            outcome.out
+        );
+        assert_eq!(
+            outcome.out.contains("file=tools/b.py,"),
+            paths.len() > 1,
+            "{}",
+            outcome.out
+        );
+    }
+}
+
+#[test]
+fn an_exception_above_a_statement_covers_all_of_it_but_not_its_body() {
+    let source = r#"# guardlint: ignore[local/dynamic] one statement
+call(
+    getattr(1, "a"),
+
+    getattr(1, "b"),
+)
+getattr(1, "c")
+# guardlint: ignore[local/dynamic] the function and its decorators
+@first(getattr)
+# a comment
+@second(
+    getattr,
+)
+def outer(
+    a=getattr,
+):
+    getattr(1, "d")
+    return [
+        1,
+        # guardlint: ignore[local/dynamic] inside a statement, only the next line
+        getattr(1, "e"),
+        getattr(1, "f"),
+    ]
+@first
+# guardlint: ignore[local/dynamic] after a decorator
+def other(a=getattr):
+    # guardlint: ignore[local/dynamic] the header
+    if getattr(
+        1, "g"
+    ) and getattr(1, "h"):
+        getattr(1, "i")
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN), ("a.py", source)]),
+        [
+            "7 local/dynamic",
+            "17 local/dynamic",
+            "22 local/dynamic",
+            "31 local/dynamic"
+        ]
+    );
+}
+
+#[test]
+fn an_exception_above_a_decorator_covers_the_class() {
+    let config = r#"
+select = ["structure"]
+[rules."structure/max-instance-attributes"]
+max = 1
+"#;
+    let source = r"# guardlint: ignore[structure/max-instance-attributes] mirrors the table
+@register
+class Row:
+    def __init__(self):
+        self.a = 1
+        self.b = 2
+";
+    let files = [("guardlint.toml", config), ("a.py", source)];
+    assert_eq!(findings(&files), Vec::<String>::new());
+}
+
+#[test]
+fn an_exception_above_the_last_statement_says_nothing_about_what_ends_there() {
+    let config = r#"
+select = []
+[[pattern]]
+id = "no-if"
+match = """
+if $A:
+    $$$B
+"""
+message = "Do not."
+"#;
+    let source = r"if a:
+    x = 1
+    # guardlint: ignore[local/no-if] the inner one
+    if b(
+        1,
+    ): pass
+";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["1 local/no-if"]
+    );
+}
+
+#[test]
+fn path_patterns_that_match_nothing_are_named() {
+    let config = format!(
+        r#"exclude = ["odl", "old/*.py", "present"]
+{BAN}
+[rules."local/dynamic"]
+allow-in = ["a.py", "**/laoder.py"]
+[rules."attributes/no-dynamic-access"]
+allow-in = ["off/**"]
+"#
+    );
+    let folder = project(&[
+        ("guardlint.toml", &config),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("old/a.py", "x = 1\n"),
+        ("present/notes.txt", ""),
+    ]);
+    for arguments in [&["check"][..], &["check", "."], &["baseline"]] {
+        let err = run(folder.path(), arguments).err;
+        assert!(
+            err.contains("`odl`") && err.contains("`**/laoder.py`"),
+            "{err}"
+        );
+        assert_eq!(err.lines().count(), 2, "{err}");
+    }
+    // Part of the project says nothing about the rest.
+    assert_eq!(run(folder.path(), &["check", "a.py"]).err, "");
+}
+
+#[test]
+fn the_list_of_exceptions_says_which_files_are_missing_from_it() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "x = 1  # guardlint: ignore[local/dynamic] why\n"),
+        ("b.py", "def (  # guardlint: ignore[local/dynamic] lost\n"),
+    ]);
+    let outcome = run(folder.path(), &["exceptions"]);
+    assert_eq!(outcome.code, 0);
+    assert!(
+        outcome
+            .out
+            .ends_with("1 exception in 2 files, and 1 file could not be checked\n"),
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.err.contains("b.py"), "{}", outcome.err);
+}
+
+#[test]
+fn files_in_a_declared_encoding_are_read_as_python_reads_them() {
+    let folder = project(&[("guardlint.toml", BAN)]);
+    let write = |name: &str, bytes: &[u8]| fs::write(folder.path().join(name), bytes).unwrap();
+    let latin = b"# -*- coding: latin-1 -*-\nx = '\xe9\xe8'; getattr(1, 'a')\n";
+    write("a.py", latin);
+    write(
+        "b.py",
+        b"#!/usr/bin/python\n# vim: set fileencoding=shift_jis :\nx = '\x83\x5c'; getattr(1, 'a')\n",
+    );
+    // Not a declaration: it is on the second line, but the first one holds code.
+    write("c.py", b"x = 1\n# coding: latin-1\ny = '\xe9'\n");
+    write("d.py", b"# coding: klingon\ny = '\xe9'\n");
+    write("e.py", b"# coding: klingon\ngetattr(1, 'a')\n");
+    write("f.py", b"# coding: ascii\ny = '\xe9'\n");
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().take(6).collect();
+    assert!(
+        lines[0].starts_with("a.py:2:11: local/dynamic"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("b.py:3:10: local/dynamic"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with("c.py:1:1: guardlint/syntax-error") && lines[2].contains("UTF-8"),
+        "{lines:?}"
+    );
+    assert!(lines[3].contains("klingon"), "{lines:?}");
+    assert!(lines[4].starts_with("e.py:2:1: local/dynamic"), "{lines:?}");
+    assert!(lines[5].contains("ascii"), "{lines:?}");
+}
+
+#[test]
+fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
+    let deep = 100_000;
+    let sum = format!("x = 1\ny = {}1\n", "1 + ".repeat(deep));
+    let brackets = format!("x = {}1{}\n", "(".repeat(deep), ")".repeat(deep));
+    let calls = format!("x = f{}\n", "()".repeat(deep));
+    let lambdas = format!("x = {}1\n", "lambda a, b: ".repeat(deep));
+    // Long, but not deep.
+    let list = format!("x = [{}]\n", "-1, f(2), ".repeat(deep));
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", &sum),
+        ("b.py", &brackets),
+        ("c.py", &calls),
+        ("d.py", &lambdas),
+        ("e.py", &list),
+        ("f.py", "from a import x\ngetattr(1, 'a')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().take(5).collect();
+    for (line, path) in lines.iter().zip(["a.py", "b.py", "c.py", "d.py"]) {
+        assert!(
+            line.starts_with(path) && line.contains("nested too deeply"),
+            "{lines:?} {}",
+            outcome.err
+        );
+    }
+    assert!(lines[4].starts_with("f.py:2:1: local/dynamic"), "{lines:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hidden_and_linked_files_are_checked_only_when_named() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", ""),
+        (".hidden/b.py", "getattr(1, 'a')\n"),
+    ]);
+    for (from, to) in [(".hidden", "linked"), (".hidden/b.py", "c.py")] {
+        std::os::unix::fs::symlink(from, folder.path().join(to)).unwrap();
+    }
+    assert_eq!(run(folder.path(), &["check"]).out, "0 problems in 1 file\n");
+    for path in [".hidden", "linked", "c.py"] {
+        let out = run(folder.path(), &["check", path]).out;
+        assert!(out.ends_with("1 problem in 1 file\n"), "{path}: {out}");
+    }
+}

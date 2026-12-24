@@ -5,6 +5,11 @@ nearest one above the current folder is used, and every path in it is relative t
 `pyproject.toml` without that table is passed over, so a package inside a larger project follows
 the larger project's settings.
 
+Paths outside the current folder's project are checked with their own settings, so
+`guardlint check project` works from anywhere. guardlint says so when it does that, and when it
+passes over settings that are nearer to a file. One run uses one settings file: paths from two
+projects with different settings are an error, unless `--config` names the file to use.
+
 ```toml
 include = ["src"]              # what to check when no path is given; default: everything
 exclude = ["src/vendored"]     # files and folders to skip; .gitignore is honoured already
@@ -15,6 +20,10 @@ select = ["attributes"]        # replaces the default set of built-in rules
 extend-select = ["structure"]  # adds to it
 ignore = ["attributes/no-dict-access"]
 ```
+
+Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
+one anyway, name it on the command line. When guardlint checks the whole project, it warns about
+patterns in `exclude` and `allow-in` that match nothing.
 
 A selector is a rule (`attributes/no-dynamic-access`), a plugin (`attributes`) or `all`.
 Rules you write yourself always run unless they are in `ignore`.
@@ -129,7 +138,9 @@ agent, then decides about each finding: fix it, or record why the rule does not 
 value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access] name comes from config
 ```
 
-A comment on its own line covers the next line of code. An exception with no rule or no
+A comment on its own line covers the statement below it, however many lines that takes. For a
+function, a class or a block such as `if`, that is the decorators and the header, not the body.
+Between the lines of a statement, it covers the next line. An exception with no rule or no
 reason is an error, and so is one that no longer matches anything. `guardlint exceptions`
 lists them all with their reasons, for review.
 
@@ -164,7 +175,7 @@ because a change in one file can change what a name means in another.
 
 | Command | What it does |
 | --- | --- |
-| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output |
+| `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Records today's violations |
@@ -172,3 +183,7 @@ because a change in one file can change what a name means in another.
 
 Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.
+
+A file that guardlint can't read is a finding, `guardlint/syntax-error`. Files are read in the
+encoding they declare, as in `# coding: latin-1`. Code with more than 10,000 operators or brackets
+inside each other can't be read. Python can't run that either.

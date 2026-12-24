@@ -2,14 +2,13 @@
 
 mod output;
 
-use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry};
+use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry, STACK_SIZE};
 use output::Format;
 
 /// Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run.
@@ -73,16 +72,26 @@ struct Shared {
 }
 
 impl Shared {
-    fn engine(&self, here: &Path) -> Result<Engine> {
-        let config = match &self.config {
-            Some(path) => Config::from_file(&here.join(path))?,
-            None => Config::discover(here)?,
+    /// `paths` are what will be checked, when the user named any.
+    fn engine(&self, here: &Path, paths: &[PathBuf]) -> Result<Engine> {
+        let config = if let Some(path) = &self.config {
+            Config::from_file(&here.join(path))?
+        } else {
+            let found = Config::discover_for(here, paths)?;
+            for note in found.notes {
+                eprintln!("note: {note}");
+            }
+            found.config
         };
         let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
-        for note in engine.notes() {
-            eprintln!("warning: {note}");
-        }
+        warn(engine.notes());
         Ok(engine)
+    }
+}
+
+fn warn(notes: &[String]) {
+    for note in notes {
+        eprintln!("warning: {note}");
     }
 }
 
@@ -106,7 +115,18 @@ impl Write for Output<'_> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    // The first thread reads code too, and its own stack is small on some systems.
+    let result = std::thread::Builder::new()
+        .name("main".to_string())
+        .stack_size(STACK_SIZE)
+        .spawn(|| run(cli))
+        .map(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+    match result.context("could not start").flatten() {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -124,9 +144,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             format,
             shared,
         } => {
-            let engine = shared.engine(&here)?;
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
+            let engine = shared.engine(&here, &paths)?;
             let report = engine.check(&paths)?;
+            warn(&report.notes);
             let files = report.paths.len();
             let compared = match Baseline::load(engine.root())? {
                 Some(baseline) => baseline.compare(&engine, report),
@@ -138,7 +159,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if compared.can_shrink {
                 eprintln!("note: some recorded violations are gone. Run `guardlint baseline`.");
             }
-            output::print(&mut out, format, &compared, files)?;
+            output::print(&mut out, format, &compared, files, engine.root())?;
             compared.new.is_empty()
         }
         Command::Baseline { allow_more, config } => {
@@ -147,15 +168,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 config,
                 select: Vec::new(),
             };
-            let engine = shared.engine(&here)?;
+            let engine = shared.engine(&here, &[])?;
             let old = Baseline::load(engine.root())?;
             let report = engine.check(&[])?;
-            let readable: HashSet<&str> = report.readable().collect();
-            let unread = report
-                .paths
-                .iter()
-                .find(|path| !readable.contains(path.as_str()));
-            if let Some(path) = unread {
+            warn(&report.notes);
+            if let Some(path) = report.unreadable().next() {
                 bail!(
                     "{path} could not be checked, so nothing was recorded. See `guardlint check`."
                 );
@@ -169,7 +186,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
-            let report = shared.engine(&here)?.check(&paths)?;
+            let report = shared.engine(&here, &paths)?.check(&paths)?;
+            warn(&report.notes);
             for found in &report.exceptions {
                 let rules = found.rules.join(", ");
                 writeln!(
@@ -179,15 +197,31 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 )?;
             }
             let count = output::count(report.exceptions.len(), "exception");
-            writeln!(
+            write!(
                 out,
                 "{count} in {}",
                 output::count(report.paths.len(), "file")
             )?;
+            let mut missing = 0;
+            for path in report.unreadable() {
+                eprintln!(
+                    "warning: {path} could not be checked, so its exceptions are not listed. See \
+                     `guardlint check`."
+                );
+                missing += 1;
+            }
+            if missing > 0 {
+                write!(
+                    out,
+                    ", and {} could not be checked",
+                    output::count(missing, "file")
+                )?;
+            }
+            writeln!(out)?;
             true
         }
         Command::Rules { shared } => {
-            let engine = shared.engine(&here)?;
+            let engine = shared.engine(&here, &[])?;
             list(&mut out, "Running", engine.rules())?;
             list(&mut out, "Not running", engine.unselected_rules())?;
             true
@@ -197,7 +231,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if shared.select.is_empty() {
                 shared.select.push("all".to_string());
             }
-            let report = shared.engine(&here)?.test_examples()?;
+            let report = shared.engine(&here, &[])?.test_examples()?;
             for rule in &report.untested {
                 writeln!(
                     out,

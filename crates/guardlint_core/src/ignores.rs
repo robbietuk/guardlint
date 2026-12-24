@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::ast::token::{TokenKind, Tokens};
+use crate::ast::token::{Token, TokenKind, Tokens};
 use crate::directives;
 use crate::finding::Span;
 use crate::{Ranged, TextRange};
@@ -20,15 +20,18 @@ pub(crate) struct Ignore {
     /// Empty when none was given.
     pub reason: String,
     pub span: Span,
-    /// The line of code the exception is about.
+    /// The line of code the exception is about, or the first of several.
     pub line: usize,
+    /// The last line of the statement below an exception that has a line to itself.
+    last_line: usize,
     /// Whether no code comes before it, so that it can speak for the whole file.
     at_top: bool,
 }
 
 impl Ignore {
-    /// An exception covers a finding that starts or ends on its line. One above the code also
-    /// covers the comments between it and the code, which have no other place for it.
+    /// An exception covers a finding that starts or ends on its line. One above the code covers
+    /// what starts in the statement below it, and the comments in between, which have no other
+    /// place for it.
     ///
     /// `strings` holds the lines of each string that spans several. A comment can't go inside
     /// one, so what is found there counts as being on its first and last line too.
@@ -37,10 +40,11 @@ impl Ignore {
             return false;
         }
         let own_line = self.span.line.min(self.line);
-        let covered = own_line..=self.line;
+        let covered = own_line..=self.last_line;
         let whole_file = (span.line, span.column, span.end_line, span.end_column) == (1, 1, 1, 1);
         covered.contains(&span.line)
-            || covered.contains(&span.end_line)
+            // Not the whole statement, since what surrounds it may end where it does.
+            || (own_line..=self.line).contains(&span.end_line)
             || (whole_file && self.at_top)
             || strings.iter().any(|(first, last)| {
                 (*first..=*last).contains(&span.line)
@@ -88,13 +92,16 @@ pub(crate) fn find(
     }
     let mut found = Vec::new();
     let mut at_top = true;
-    for token in tokens {
+    let mut in_statement = false;
+    for (index, token) in tokens.iter().enumerate() {
         if token.kind() != TokenKind::Comment {
             // A docstring is not code yet.
             at_top &= matches!(
                 token.kind(),
                 TokenKind::String | TokenKind::Newline | TokenKind::NonLogicalNewline
             );
+            in_statement = token.kind() != TokenKind::Newline
+                && (in_statement || !between_statements(token.kind()));
             continue;
         }
         let Some(captures) = COMMENT.captures(&source[token.range()]) else {
@@ -114,6 +121,14 @@ pub(crate) fn find(
         let start = usize::from(token.range().start());
         let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
         let alone = source[line_start..start].trim().is_empty();
+        let (line, last_line) = if !alone {
+            (span.line, span.line)
+        } else if in_statement {
+            let line = next_code_line(source, span.line);
+            (line, line)
+        } else {
+            next_statement(&tokens[index..], &span_of).unwrap_or((span.line, span.line))
+        };
         found.push(Ignore {
             rules,
             reason: if directives::gives_reason(reason) {
@@ -121,11 +136,8 @@ pub(crate) fn find(
             } else {
                 String::new()
             },
-            line: if alone {
-                next_code_line(source, span.line)
-            } else {
-                span.line
-            },
+            line,
+            last_line,
             span,
             at_top,
         });
@@ -133,7 +145,40 @@ pub(crate) fn find(
     found
 }
 
-/// A comment on its own line covers the next line that holds code.
+fn between_statements(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Comment
+            | TokenKind::NonLogicalNewline
+            | TokenKind::Newline
+            | TokenKind::Indent
+            | TokenKind::Dedent
+    )
+}
+
+/// The first and last line of the statement that `tokens` start with. That is the header of one
+/// with a body, such as `if` or `def`, with the decorators above it.
+fn next_statement(tokens: &[Token], span_of: impl Fn(TextRange) -> Span) -> Option<(usize, usize)> {
+    let mut rest = tokens.iter();
+    let mut first_line = None;
+    loop {
+        let start = rest.find(|token| !between_statements(token.kind()))?;
+        if start.kind() == TokenKind::EndOfFile {
+            return None;
+        }
+        let first_line = *first_line.get_or_insert_with(|| span_of(start.range()).line);
+        let last = rest
+            .by_ref()
+            .take_while(|token| token.kind() != TokenKind::Newline)
+            .last()
+            .unwrap_or(start);
+        if start.kind() != TokenKind::At {
+            return Some((first_line, span_of(last.range()).end_line));
+        }
+    }
+}
+
+/// The next line that holds code. Used inside a statement, where a comment is about one line.
 fn next_code_line(source: &str, comment_line: usize) -> usize {
     source
         .lines()

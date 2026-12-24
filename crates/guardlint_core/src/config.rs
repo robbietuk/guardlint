@@ -31,6 +31,12 @@ pub struct Config {
     pub sections: BTreeMap<String, toml::Value>,
 }
 
+/// The settings for some paths, and what the user should know about the choice.
+pub struct Discovered {
+    pub config: Config,
+    pub notes: Vec<String>,
+}
+
 /// Settings every rule has, plus the rule's own.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -57,22 +63,86 @@ impl Config {
     /// A `pyproject.toml` without settings does not end the search, since a package inside a
     /// larger project has one too. The nearest is the project only when there are no settings.
     pub fn discover(start: &Path) -> Result<Self> {
-        let mut nearest = None;
-        for folder in start.ancestors() {
-            let own = folder.join("guardlint.toml");
-            if own.is_file() {
-                return Self::from_file(&own);
-            }
-            let pyproject = folder.join("pyproject.toml");
-            if pyproject.is_file() {
-                if let Some(table) = pyproject_table(&pyproject)? {
-                    return Self::from_table(table, folder)
-                        .with_context(|| format!("in {}", pyproject.display()));
+        if let Some(file) = settings_file(start)? {
+            return Self::from_file(&file);
+        }
+        let nearest = start
+            .ancestors()
+            .find(|folder| folder.join("pyproject.toml").is_file());
+        Self::from_table(toml::Table::new(), nearest.unwrap_or(start))
+    }
+
+    /// Finds the settings for checking `paths` from the folder `here`.
+    ///
+    /// Those of `here` hold for everything in their project. Paths elsewhere bring their own.
+    pub fn discover_for(here: &Path, paths: &[PathBuf]) -> Result<Discovered> {
+        let same = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let local = settings_file(here)?;
+        let folders: BTreeSet<PathBuf> = paths
+            .iter()
+            .map(|path| crate::files::absolute(here, path))
+            .filter(|path| path.exists())
+            .filter_map(|path| {
+                if path.is_dir() {
+                    Some(path)
+                } else {
+                    path.parent().map(Path::to_path_buf)
                 }
-                nearest.get_or_insert(folder);
+            })
+            .collect();
+        let mut notes = Vec::new();
+        // By their real path, since a link can lead to the same file.
+        let mut wanted = BTreeMap::new();
+        let mut passed_over = BTreeSet::new();
+        for folder in folders {
+            if let Some(local) = &local
+                && let Some(project) = local.parent()
+                && folder.starts_with(project)
+            {
+                wanted.insert(same(local), local.clone());
+                // Settings that can't be read do not matter when they are not used.
+                if let Ok(Some(own)) = settings_file(&folder)
+                    && own != *local
+                {
+                    passed_over.insert(own);
+                }
+            } else if let Some(own) = settings_file(&folder)? {
+                wanted.entry(same(&own)).or_insert(own);
             }
         }
-        Self::from_table(toml::Table::new(), nearest.unwrap_or(start))
+        if wanted.len() > 1 {
+            let files: Vec<String> = wanted
+                .values()
+                .map(|file| format!("  {}", file.display()))
+                .collect();
+            bail!(
+                "these paths belong to projects with different settings:\n{}\n\
+                 Check one project at a time, or choose with --config.",
+                files.join("\n")
+            );
+        }
+        let Some(file) = wanted.into_values().next() else {
+            return Ok(Discovered {
+                config: Self::discover(here)?,
+                notes,
+            });
+        };
+        for own in passed_over {
+            notes.push(format!(
+                "{} is not used, because this run started in the project of {}. To use it, run \
+                 guardlint in its folder, or pass it to --config.",
+                own.display(),
+                file.display()
+            ));
+        }
+        let config = Self::from_file(&file)?;
+        if !here.starts_with(&config.root) {
+            notes.push(format!(
+                "using the settings in {}. Paths are relative to its folder.",
+                file.display()
+            ));
+        }
+        Ok(Discovered { config, notes })
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
@@ -128,6 +198,21 @@ impl Config {
             })
             .collect()
     }
+}
+
+/// The nearest file with settings, in `start` and the folders above it.
+fn settings_file(start: &Path) -> Result<Option<PathBuf>> {
+    for folder in start.ancestors() {
+        let own = folder.join("guardlint.toml");
+        if own.is_file() {
+            return Ok(Some(own));
+        }
+        let pyproject = folder.join("pyproject.toml");
+        if pyproject.is_file() && pyproject_table(&pyproject)?.is_some() {
+            return Ok(Some(pyproject));
+        }
+    }
+    Ok(None)
 }
 
 fn read_toml(path: &Path) -> Result<toml::Table> {

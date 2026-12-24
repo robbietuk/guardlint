@@ -16,10 +16,8 @@ use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore};
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
 use crate::semantic::{FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment};
+use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange};
-
-/// ty recurses deeply on some code, so worker threads get more than the default stack.
-const STACK_SIZE: usize = 16 * 1024 * 1024;
 
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
 const INTERNAL_ERROR: &str = "guardlint/internal-error";
@@ -59,6 +57,8 @@ pub struct Report {
     pub paths: Vec<String>,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
+    /// Things the user should know that are not findings.
+    pub notes: Vec<String>,
     findings: Vec<Vec<Finding>>,
 }
 
@@ -83,13 +83,23 @@ impl Report {
 
     /// The files that could be checked.
     pub fn readable(&self) -> impl Iterator<Item = &str> {
+        self.paths_where(true)
+    }
+
+    /// The files that could not be checked.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> {
+        self.paths_where(false)
+    }
+
+    fn paths_where(&self, readable: bool) -> impl Iterator<Item = &str> {
         self.paths
             .iter()
             .zip(&self.findings)
-            .filter(|(_, findings)| {
-                !findings
-                    .iter()
-                    .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
+            .filter(move |(_, findings)| {
+                readable
+                    != findings
+                        .iter()
+                        .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
             })
             .map(|(path, _)| path.as_str())
     }
@@ -239,8 +249,12 @@ impl Engine {
         } else {
             self.config.include.clone()
         };
-        let paths = if paths.is_empty() { &default } else { paths };
         let root = &self.config.root;
+        let whole = paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| files::absolute(root, path) == *root);
+        let paths = if paths.is_empty() { &default } else { paths };
         let jobs: Vec<Job> = files::find(root, paths, &exclude)?
             .into_iter()
             .map(|path| Job { path, only: None })
@@ -257,7 +271,27 @@ impl Engine {
                  configuration, and at .gitignore."
             );
         }
-        self.run(&jobs)
+        let mut report = self.run(&jobs)?;
+        // Only a run on the whole project can tell that a pattern matches nothing in it.
+        if whole {
+            let unused = |list: &str, patterns: &PathMatcher| -> Vec<String> {
+                patterns
+                    .unused(root)
+                    .map(|pattern| {
+                        format!(
+                            "{list} has `{pattern}`, which matches nothing that would otherwise \
+                             be checked. Check the spelling, or delete it."
+                        )
+                    })
+                    .collect()
+            };
+            report.notes = unused("`exclude`", &exclude);
+            for rule in &self.checker.rules {
+                let list = format!("`allow-in` for `{}`", rule.id);
+                report.notes.extend(unused(&list, &rule.allow_in));
+            }
+        }
+        Ok(report)
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -293,6 +327,7 @@ impl Engine {
         Ok(Report {
             paths,
             exceptions,
+            notes: Vec::new(),
             findings,
         })
     }

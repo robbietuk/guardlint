@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::Result;
 use clap::ValueEnum;
@@ -21,6 +22,7 @@ pub(crate) fn print(
     format: Format,
     compared: &Compared,
     files: usize,
+    root: &Path,
 ) -> Result<()> {
     let findings = &compared.new;
     match format {
@@ -31,8 +33,17 @@ pub(crate) fn print(
             Ok(())
         }
         Format::Github => {
+            let repository = root.ancestors().find(|folder| folder.join(".git").exists());
             for finding in findings {
-                writeln!(out, "{}", annotation(finding))?;
+                // GitHub shows a finding on its line only if the path starts at the repository.
+                let full = root.join(&finding.path);
+                let path = repository
+                    .and_then(|repository| full.strip_prefix(repository).ok())
+                    .map_or_else(
+                        || finding.path.clone(),
+                        |path| path.to_string_lossy().replace('\\', "/"),
+                    );
+                writeln!(out, "{}", annotation(finding, &path))?;
             }
             summary(out, compared, files)
         }
@@ -88,7 +99,7 @@ pub(crate) fn count(number: usize, thing: &str) -> String {
 }
 
 /// See <https://docs.github.com/actions/reference/workflow-commands-for-github-actions>.
-fn annotation(finding: &Finding) -> String {
+fn annotation(finding: &Finding, path: &str) -> String {
     let data = |text: &str| {
         text.replace('%', "%25")
             .replace('\r', "%0D")
@@ -102,7 +113,7 @@ fn annotation(finding: &Finding) -> String {
     };
     format!(
         "::error file={},line={},col={},endLine={},title={}::{}",
-        property(&finding.path),
+        property(path),
         finding.span.line,
         finding.span.column,
         finding.span.end_line,
@@ -134,8 +145,8 @@ mod tests {
     #[test]
     fn github_annotations_are_escaped() {
         assert_eq!(
-            annotation(&finding()),
-            "::error file=a%2Cb.py,line=3,col=5,endLine=3,title=local/x::100%25 bad%0ADo this.%0AThen that."
+            annotation(&finding(), "x/a,b.py"),
+            "::error file=x/a%2Cb.py,line=3,col=5,endLine=3,title=local/x::100%25 bad%0ADo this.%0AThen that."
         );
     }
 
@@ -147,7 +158,7 @@ mod tests {
             can_shrink: false,
         };
         let mut out = Vec::new();
-        print(&mut out, Format::Text, &compared, 1).unwrap();
+        print(&mut out, Format::Text, &compared, 1, Path::new("")).unwrap();
         let shown = String::from_utf8(out).unwrap();
         assert_eq!(shown.matches("Do this.").count(), 1);
         assert!(shown.starts_with("a,b.py:3:5: local/x: 100% bad\n"));

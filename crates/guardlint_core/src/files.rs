@@ -1,26 +1,53 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
 /// A set of glob patterns, relative to the project root. A folder also matches what is inside it.
 #[derive(Debug, Clone, Default)]
-pub struct PathMatcher(GlobSet);
+pub struct PathMatcher {
+    /// Two for each pattern: itself, and what is inside it.
+    globs: GlobSet,
+    /// Each pattern, and whether it matched anything yet. Copies share this.
+    patterns: Arc<[(String, AtomicBool)]>,
+}
 
 impl PathMatcher {
     pub fn new(patterns: &[String]) -> Result<Self> {
         let mut set = GlobSetBuilder::new();
+        let mut seen = Vec::new();
         for pattern in patterns {
             let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
             for glob in [pattern.to_string(), format!("{pattern}/**")] {
                 set.add(Glob::new(&glob).with_context(|| format!("bad path pattern `{pattern}`"))?);
             }
+            seen.push((pattern.to_string(), AtomicBool::new(false)));
         }
-        Ok(Self(set.build()?))
+        Ok(Self {
+            globs: set.build()?,
+            patterns: seen.into(),
+        })
     }
 
     pub fn matches(&self, path: &str) -> bool {
-        self.0.is_match(path)
+        let found = self.globs.matches(path);
+        for index in &found {
+            self.patterns[index / 2].1.store(true, Ordering::Relaxed);
+        }
+        !found.is_empty()
+    }
+
+    /// The patterns that matched nothing so far. One that names something that exists is left out:
+    /// it is spelled right, and may be hidden or ignored by git as well.
+    pub(crate) fn unused(&self, root: &Path) -> impl Iterator<Item = &str> {
+        self.patterns
+            .iter()
+            .filter(move |(pattern, used)| {
+                !used.load(Ordering::Relaxed) && !root.join(pattern).exists()
+            })
+            .map(|(pattern, _)| pattern.as_str())
     }
 }
 
