@@ -48,7 +48,7 @@ applicable." This was read as: report every match, even a doubtful one, and make
 judgement explicit. So:
 
 - a banned method on an object with no known type is reported as possible, not dropped;
-- built-in rules are on by default;
+- built-in rules are on by default, apart from those in decisions 18 and 40;
 - the output asks for each finding to be fixed or given a written reason;
 - a reason is required, stale exceptions are errors, and `guardlint exceptions` lists every
   reason for review.
@@ -136,7 +136,7 @@ On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
 They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
-**To change:** easy, in `off_by_default`.
+**To change:** easy: remove `off_by_default` from the rule.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -388,4 +388,4 @@ are nearly always excepted teach people and agents to except without looking. Tw
 had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
 `no-unfinished` useful on mature libraries, so it is the first to look at again.
 The rules still report every match when they are on. guardlint turns them on for its own code.
-**To change:** easy, in `off_by_default`.
+**To change:** easy: remove `off_by_default` from the rule.

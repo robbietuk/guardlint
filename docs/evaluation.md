@@ -15,8 +15,9 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 | Python 3.13's library and its installed packages | 6,508 | over 2.2 million | | 3.7 s | not run |
 
 The speeds are from December 24. guardlint was 23 to 35 times faster on the same checks, over
-three runs of the benchmark on each of the first two. The default rules can take less time than the
-four checks, because some of the four are off by default.
+three runs of the benchmark on each of the first two. The default rules were timed when ten
+were on, and three of those are now off. They can take less time than the four checks, because
+`no-defined-outside-init` is one of the four and was already off.
 
 ## Does it find everything?
 

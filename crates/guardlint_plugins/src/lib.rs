@@ -35,7 +35,7 @@ fn off_by_default(info: RuleInfo) -> RuleInfo {
     }
 }
 
-/// Describes a built-in rule. Built-in rules are on by default.
+/// Describes a built-in rule. It is on, unless [`off_by_default`] wraps it.
 fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) -> RuleInfo {
     let owned = |snippets: &[&str]| snippets.iter().map(ToString::to_string).collect();
     RuleInfo {

@@ -38,8 +38,9 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Six built-in rules run only when `select` or `extend-select` names them or their plugin. Settings
-for a rule do not switch it on.
+Six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
+are not checked.
 
 **Three have findings that seldom lead to a change.** Turn them on where they suit your code:
 
@@ -203,7 +204,7 @@ A comment on its own line covers the statement below it, however many lines that
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
 Between the lines of a statement, it covers the next line. Exceptions go by line, so other code on
 a covered line is covered too. An exception with no rule or no reason is an error, and so is one
-that no longer matches anything. A reason has at least four letters, also after another tool's
+that no longer matches anything, while its rule runs. A reason has at least four letters, also after another tool's
 comment such as `# noqa: E501`. `guardlint exceptions`
 lists them all with their reasons, for review.
 
@@ -226,6 +227,9 @@ deleting the file does not help.
 
 After adding a rule, name it, as in `guardlint baseline --allow-more local/no-print`. New
 violations of the other rules are then still refused.
+
+`guardlint baseline` also takes out the violations of rules that are off. To turn such a rule
+on again, record its violations with `--allow-more` and the rule's name.
 
 Each violation is recorded by its code and the function or class around it. Its code is the
 lines of the whole statement, of the whole `except` block, or of the condition or other
