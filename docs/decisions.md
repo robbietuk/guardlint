@@ -190,7 +190,8 @@ because each new one brings new lints, which would fail unrelated pull requests.
 **Why:** `guardlint check project` from outside the project used to ignore its settings. Paths
 outside the current folder's project now bring their own. Inside it, the project's settings still
 hold everywhere, even for a folder with its own: otherwise pre-commit would judge a file by which
-other files changed with it. guardlint names the settings it passed over.
+other files changed with it. For the same reason, paths that need different settings are an
+error. guardlint names the settings that a named path has and that are not used.
 **To change:** easy.
 
 ## 27. An exception above a statement covers the statement, but not a body
@@ -199,11 +200,12 @@ other files changed with it. guardlint names the settings it passed over.
 body of a function or class would hide findings that nobody looked at.
 **To change:** easy.
 
-## 28. Code nested more than 10,000 levels deep is not parsed
+## 28. Code that is nested too deeply is not parsed
 
 **Why:** the parser, ty and the rules all need more stack for each level, and Rust can't recover when
-it runs out, so one such file stopped the whole run. Operators and brackets are now counted first,
-and the file is reported. Python 3.13 can't compile such code either. Threads get 64 MB of
-stack, which is only used when needed.
+it runs out, so one such file stopped the whole run. Operators and brackets inside each other are
+now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 can't compile such
+code either. What is only long, such as `a or b or c`, does not count. Threads get 64 MB of stack,
+which is only used when needed. Counting adds about 2% to a run.
 **What this still misses:** nesting inside a string annotation is not counted.
 **To change:** easy.

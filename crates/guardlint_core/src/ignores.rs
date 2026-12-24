@@ -120,7 +120,10 @@ pub(crate) fn find(
         let span = span_of(token.range());
         let start = usize::from(token.range().start());
         let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
-        let alone = source[line_start..start].trim().is_empty();
+        let alone = source[line_start..start]
+            .trim_start_matches('\u{feff}')
+            .trim()
+            .is_empty();
         let (line, last_line) = if !alone {
             (span.line, span.line)
         } else if in_statement {
