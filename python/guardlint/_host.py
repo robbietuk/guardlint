@@ -22,7 +22,7 @@ import sys
 import threading
 import traceback
 import types
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TextIO, TypedDict
 
@@ -158,7 +158,7 @@ class RuleError(Exception):
 
 
 @contextlib.contextmanager
-def naming(place: str) -> Iterator[None]:
+def naming(place: str) -> Generator[None]:
     try:
         yield
     except BaseException:

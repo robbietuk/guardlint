@@ -35,13 +35,21 @@ other, and the first line of its docstring is its summary.
   Return or yield a message for each problem. See `Use` and `Argument` in
   [the package](../python/guardlint/__init__.py) for what it is given.
 - **`@file_rule`** calls the function with each whole file. Yield a line number, or a node of
-  `file.tree`, with a message. Every file is parsed again in Python, so this is slower.
-  Lines are counted as Python counts them. `file.source.split("\n")` agrees with that for most
-  files, but `splitlines()` also splits at form feeds and a few other characters.
+  `file.tree`, with a message. This is slower, because every file is parsed again in Python.
+  That happens once for all these rules: on Django, with 909 files, one rule that looks at every
+  node took 1.4 s and ten took 4.5 s. The rules share `file.tree`, so do not change it.
+  `file.lines` has the lines as Python counts them. `file.source.splitlines()` also splits at
+  form feeds and a few other characters.
+- **`run(*args, **options)`** gives a rule two arguments without a `keyword`, whose `text` is
+  `*args` and `**options`, with the stars.
+- **Code that several files need** goes in a file whose name starts with `_`, next to the rules:
+  `from ._helpers import WORD`. `from _helpers import WORD` works too, but prefers a `_helpers`
+  that is installed in the project's environment.
 
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
-import anything the project can. `print` is safe and goes to the error output. A rule that
-raises, asks for input or names a line that does not exist stops the run with exit code 2, because a crashed check must not look like a clean one.
+import anything the project can. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
+raises, asks for input or names a line that does not exist stops the run with exit code 2, because
+a crashed check must not look like a clean one. The error names the rule, the file and the line.
 
 So does a rule that takes longer than `time-limit` to check all the files, and the error names it.
 If guardlint itself is stopped, a rule that is still running is too: at once, or soon after its

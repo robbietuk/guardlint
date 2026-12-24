@@ -379,3 +379,15 @@ nearly all of them. The files are modules of one test program, so the build link
 the helpers are shared. Unit tests stay in the file they test until they get in the way of
 reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
 **To change:** easy.
+
+## 40. Rules in Python share each file, and get the project in parts
+
+**Why:** each rule used to get its own copy of every file and parse it again, so ten rules took
+10.6 s on Django. Now a file is parsed once for all of them. That takes 4.5 s, mostly for the
+rules' own work. The syntax trees of a large project would not all fit in memory, so the rules
+check 8 MB of source at a time.
+**What it costs:** the rule that uses `file.tree` first pays for the parsing within its time limit,
+and a rule that changes the tree changes it for the others.
+**Also:** each folder of rules is a package of its own, so two folders can both have a
+`_helpers.py`.
+**To change:** easy, but rules may come to rely on relative imports.

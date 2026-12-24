@@ -420,3 +420,169 @@ fn a_module_that_hides_the_standard_library_is_not_an_error() {
         assert_eq!(run(folder.path(), &["check"]).code, code, "{name}");
     }
 }
+
+#[test]
+fn python_rules_about_files_share_the_syntax_tree() {
+    let rules = "from guardlint import file_rule
+
+seen = []
+
+@file_rule(help='')
+def first(file):
+    'Keeps the trees.'
+    seen.append(file.tree)
+
+@file_rule(help='')
+def second(file):
+    'Gets the same trees.'
+    if any(file.tree is tree for tree in seen):
+        yield len(file.lines), 'the same'
+";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\nexclude = ['rules.py']\n[python-plugins]\npaths = ['rules.py']\n\
+             [rules.'python/first']\nallow-in = ['c.py']\n",
+        ),
+        ("rules.py", rules),
+        ("a.py", "x = 1\n"),
+        ("b.py", "x = 1\n\u{c}y = 2\n"),
+        ("c.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().take(3).collect();
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.contains("a.py:1:1: python/second"), "{lines:?}");
+    assert!(outcome.out.contains("b.py:2:1: python/second"), "{lines:?}");
+    assert!(!outcome.out.contains("c.py"), "{lines:?}");
+}
+
+#[test]
+fn a_large_project_is_checked_in_parts() {
+    // Two of these are more than one part.
+    let large = format!("x = 1\n{}bad = 1\n", "# comment\n".repeat(500_000));
+    let rule = |name: &str| {
+        format!(
+            "from guardlint import file_rule\n@file_rule(help='')\ndef {name}(file):\n    'Finds it.'\n    \
+             for number, line in enumerate(file.lines, 1):\n        \
+             if line.startswith('bad'):\n            yield number, 'bad'\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\nexclude = ['lint']\n[python-plugins]\npaths = ['lint']\n",
+        ),
+        ("lint/one.py", &rule("one")),
+        ("lint/two.py", &rule("two")),
+        ("a.py", &large),
+        ("b.py", &large),
+        ("c.py", &large),
+        ("d.py", "bad = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    for rule in ["one", "two"] {
+        for place in ["a.py:500002", "b.py:500002", "c.py:500002", "d.py:1"] {
+            let finding = format!("{place}:1: python/{rule}: bad");
+            assert!(outcome.out.contains(&finding), "{finding}");
+        }
+    }
+}
+
+#[test]
+fn a_python_rule_can_tell_unpacked_options_from_an_argument() {
+    let code = "from guardlint import rule
+@rule(uses=['builtins.print'], help='')
+def show(use):
+    'Shows the arguments.'
+    yield ' '.join(f'{a.keyword}={a.text}' for a in use.arguments)
+";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        ("rules.py", code),
+        (
+            "a.py",
+            "a = [1]\no = {'end': ''}\nprint(o, *a, sep='', **o)\n",
+        ),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("None=o None=*a sep='' None=**o"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}
+
+#[test]
+fn each_folder_of_python_rules_has_its_own_helpers() {
+    let rule = |name: &str, import: &str| {
+        format!(
+            "from guardlint import file_rule\n{import}\n@file_rule(help='')\ndef {name}(file):\n    \
+             'Says it.'\n    yield 1, WORD\n"
+        )
+    };
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\nexclude = ['one', 'two']\n[python-plugins]\npaths = ['one', 'two']\n",
+        ),
+        ("one/a.py", &rule("a", "from ._helpers import WORD")),
+        ("one/b.py", &rule("b", "from _helpers import WORD")),
+        ("one/_helpers.py", "WORD = 'from one'\n"),
+        ("two/c.py", &rule("c", "from ._helpers import WORD")),
+        ("two/d.py", &rule("d", "from _helpers import WORD")),
+        ("two/_helpers.py", "WORD = 'from two'\n"),
+        ("x.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    for finding in [
+        "python/a: from one",
+        "python/b: from one",
+        "python/c: from two",
+        "python/d: from two",
+    ] {
+        assert!(
+            outcome.out.contains(finding),
+            "{finding}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+}
+
+#[test]
+fn an_error_in_a_python_rule_names_the_rule_the_file_and_the_line() {
+    let file_rule = "from guardlint import file_rule\n@file_rule(help='')\ndef noisy(file):\n    \
+                     'Fails.'\n    if file.path == 'b.py':\n        raise ValueError('oops')\n    \
+                     return []\n";
+    let use_rule = "from guardlint import rule\n@rule(uses=['builtins.print'], help='')\n\
+                    def noisy(use):\n    'Fails.'\n    raise ValueError('oops')\n";
+    // A rule that works runs first, and must not get the blame.
+    let fine = "from guardlint import file_rule\n@file_rule(help='')\ndef fine(file):\n    \
+                'Finds nothing.'\n    return []\n";
+    for (code, place) in [
+        (file_rule, "checking b.py:"),
+        (use_rule, "checking b.py:2:"),
+    ] {
+        let folder = project(&[
+            (
+                "guardlint.toml",
+                "select = []\nexclude = ['lint']\n[python-plugins]\npaths = ['lint']\n",
+            ),
+            ("lint/a.py", fine),
+            ("lint/b.py", code),
+            ("a.py", "x = 1\n"),
+            ("b.py", "x = 1\nprint(x)\n"),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        for part in ["`python/noisy`", place, "ValueError: oops"] {
+            assert!(outcome.err.contains(part), "{part}: {}", outcome.err);
+        }
+    }
+}
