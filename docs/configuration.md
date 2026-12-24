@@ -74,12 +74,16 @@ good = ["{}.get('key')"]
 ```
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
-other things with the same name are not. Three details:
+other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
+and deleting it are uses too. Some details:
 
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
-  when nothing says what `thing` is. Set `unknown = "ignore"` to leave those out.
+  when nothing says what `thing` is, or when it inherits from a class that nothing is known
+  about. Set `unknown = "ignore"` to leave those out.
 - **Packages that are not installed.** guardlint warns, and matches by import name only.
   Methods can't be matched that way.
+- **Modules.** The import is reported. A use is reported only when no import names the module,
+  as in `import os` and then `os.path.join(...)`.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 

@@ -1057,3 +1057,322 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
         assert_eq!(found, expected, "{source}");
     }
 }
+
+/// A ban on each of `names`, one after the other, with the ids `ban0`, `ban1` and so on.
+fn bans(names: &[&str]) -> String {
+    let mut config = "select = []\n".to_string();
+    for (index, name) in names.iter().enumerate() {
+        config += &format!("[[ban]]\nid = 'ban{index}'\nnames = ['{name}']\nmessage = 'No.'\n");
+    }
+    config
+}
+
+/// The lines that a ban on `name` reports in `source`. Lines with "possible" have no certain type.
+fn banned_lines(name: &str, source: &str) -> Vec<String> {
+    let folder = project(&[("guardlint.toml", &bans(&[name])), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.strip_prefix("a.py:")?.splitn(3, ':');
+            let line = parts.next()?;
+            let possible = parts.nth(1)?.contains("this may be");
+            Some(format!("{line}{}", if possible { " possible" } else { "" }))
+        })
+        .collect()
+}
+
+/// The lines of `source` that end in `# bad`, or in `# possible`.
+fn marked_lines(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line_number = index + 1;
+            if line.ends_with("# bad") {
+                Some(line_number.to_string())
+            } else if line.ends_with("# possible") {
+                Some(format!("{line_number} possible"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_ban_follows_super() {
+    let source = r#"import sqlite3
+from functools import cached_property
+class Mine(sqlite3.Connection):
+    def commit(self):
+        super().commit()  # bad
+        super(Mine, self).commit()  # bad
+        above = super()
+        above.commit()  # bad
+        super().rollback()
+class Below(Mine):
+    def commit(self):
+        super().commit()
+        super(Mine, self).commit()  # bad
+class Repo:
+    def commit(self): ...
+class Child(Repo, sqlite3.Connection):
+    def commit(self):
+        super().commit()
+class Alone:
+    def commit(self):
+        super().commit()
+"#;
+    assert_eq!(
+        banned_lines("sqlite3.Connection.commit", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn a_ban_follows_super_to_any_kind_of_attribute() {
+    let library = r#"from functools import cached_property
+class Base:
+    limit = 1
+    @property
+    def size(self): return 1
+    @cached_property
+    def total(self): return 1
+    @classmethod
+    def make(cls): ...
+"#;
+    for name in ["limit", "size", "total", "make"] {
+        let source = format!(
+            "import lib\nclass A(lib.Base):\n    @classmethod\n    def x(cls):\n        \
+             return super().{name}\n    def y(self):\n        return super().{name}\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("guardlint.toml", &bans(&[&format!("lib.Base.{name}")])),
+                ("lib.py", library),
+                ("a.py", &source),
+            ]),
+            ["5 local/ban0", "7 local/ban0"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_method_that_may_come_from_an_unknown_base_is_reported_as_possible() {
+    let source = r#"from mystery import Base
+class Mine(Base):
+    def save(self):
+        self.commit()  # possible
+        super().commit()  # possible
+    @classmethod
+    def make(cls):
+        cls.commit()  # possible
+class Below(Mine): ...
+class Own(Base):
+    def commit(self):
+        super().commit()  # possible
+    def save(self):
+        self.commit()
+class Alone:
+    def save(self):
+        self.commit()
+def f(a: Mine, b: Below, c: Own, d: Alone, e: Mine | None):
+    a.commit()  # possible
+    b.commit()  # possible
+    c.commit()
+    d.commit()
+    if e: e.commit()  # possible
+"#;
+    assert_eq!(
+        banned_lines("sqlite3.Connection.commit", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn a_ban_covers_assigning_and_deleting() {
+    let source = r#"import os
+import os as o
+os.environ = {}  # bad
+o.environ = {}  # bad
+del os.environ  # bad
+os.environ |= {}  # bad
+os.environ: dict = {}  # bad
+for os.environ in []: pass  # bad
+(os.environ, x) = 1, 2  # bad
+environ = {}
+class Box:
+    def __init__(self): self.environ = 1
+def f(box: Box): box.environ = 2
+"#;
+    assert_eq!(banned_lines("os.environ", source), marked_lines(source));
+
+    let source = r#"import sqlite3
+def f(known: sqlite3.Connection, unknown):
+    known.row_factory = None  # bad
+    del known.row_factory  # bad
+    unknown.row_factory = None  # possible
+    del unknown.row_factory  # possible
+"#;
+    assert_eq!(
+        banned_lines("sqlite3.Connection.row_factory", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn a_ban_covers_a_subclass_that_assigns_to_the_attribute_itself() {
+    let source = r#"import sqlite3
+class Mine(sqlite3.Connection):
+    def __init__(self):
+        self.row_factory = None  # bad
+        self.commit = print  # bad
+        self.other = 1
+    def save(self):
+        self.commit()
+        return self.row_factory  # bad
+class Below(Mine):
+    def load(self):
+        self.row_factory = 1  # bad
+"#;
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            &bans(&[
+                "sqlite3.Connection.row_factory",
+                "sqlite3.Connection.commit",
+            ]),
+        ),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(
+        outcome.out.matches("is banned").count(),
+        marked_lines(source).len(),
+        "{}",
+        outcome.out
+    );
+    for line in marked_lines(source) {
+        assert!(outcome.out.contains(&format!("a.py:{line}:")), "{line}");
+    }
+}
+
+#[test]
+fn the_assignment_that_creates_a_banned_attribute_is_not_a_use_of_it() {
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", &bans(&["lib.Box.data"])),
+            (
+                "lib.py",
+                "class Box:\n    def __init__(self):\n        self.data = 1\n"
+            ),
+            ("a.py", "import lib\nlib.Box().data = 2\n"),
+        ]),
+        ["2 local/ban0"]
+    );
+}
+
+#[test]
+fn a_module_ban_covers_reaching_it_through_its_parent() {
+    let source = r#"import os
+import os as o
+import json
+os.path.join("a")  # bad
+o.path  # bad
+os.path = 1  # bad
+os.getcwd()
+json.path
+def f(os): os.path
+def g(thing): thing.path.join()
+"#;
+    assert_eq!(banned_lines("os.path", source), marked_lines(source));
+
+    // The import was reported already, and one report for each import is enough.
+    let source = "import os.path  # bad\nos.path.join('a')\n";
+    assert_eq!(banned_lines("os.path", source), marked_lines(source));
+}
+
+#[test]
+fn a_module_ban_is_not_about_a_function_with_the_same_name() {
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", &bans(&["pkg.thing", "pkg.other"])),
+            ("pkg/__init__.py", "from .thing import thing\n"),
+            ("pkg/thing.py", "def thing(): ...\n"),
+            ("pkg/other.py", ""),
+            ("a.py", "import pkg\npkg.thing()\npkg.other\n"),
+        ]),
+        // The first is in a.py, and the second is the import in the package itself.
+        ["3 local/ban1", "1 local/ban0"]
+    );
+}
+
+#[test]
+fn a_star_import_from_a_package_that_is_not_installed_brings_the_banned_names() {
+    let source = r#"from nosuchpkg import *
+get()  # bad
+api.post()  # bad
+api.put()
+other()
+def f(get): get()
+def g(api): api.post()
+"#;
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            &bans(&["nosuchpkg.get", "nosuchpkg.api.post"]),
+        ),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(
+        outcome.out.matches("is banned").count(),
+        2,
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.out.contains("a.py:2:1"), "{}", outcome.out);
+    assert!(outcome.out.contains("a.py:3:1"), "{}", outcome.out);
+
+    // The star replaces a builtin with the same name.
+    let source = "from nosuchpkg import *\nopen('a')  # bad\nprint(1)\n";
+    assert_eq!(banned_lines("nosuchpkg.open", source), marked_lines(source));
+}
+
+#[test]
+fn an_import_name_only_counts_where_it_refers_to_the_import() {
+    let source = r#"from nosuchpkg import get
+import nosuchpkg
+get()  # bad
+def a(get): return get()
+def b(nosuchpkg): nosuchpkg.get()
+def c():
+    get = 1
+    return get
+def d():
+    from other import get
+    return get()
+def e():
+    return get()  # bad
+lambda get: get
+[get for get in []]
+[get for _ in []]  # bad
+class K:
+    get = 3
+    def m(self): return get  # bad
+for _ in []:
+    get()  # bad
+    from nosuchpkg import get as h
+    h()  # bad
+"#;
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+
+    // Another function fills the name in, so it is not clear what it holds.
+    let source = "get = None\ndef load():\n    global get\n    from nosuchpkg import get\n\
+                  def use():\n    get()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+}

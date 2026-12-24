@@ -184,3 +184,16 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 26. A ban covers every use that may reach the target
+
+**Why:** each of these got past a ban: `super().commit()`, `self.commit()` when a base class has
+no known type, `os.environ = {}`, `os.path.join` after `import os`, and names from a star import.
+- What a base class with no known type may define is reported as possible.
+- Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. The
+  assignment that creates the attribute is not.
+- One report for the import of a banned module is enough, so its uses are reported only where no
+  import names it.
+
+**What this misses:** a banned module that another project file imports under a new name.
+**To change:** easy.
