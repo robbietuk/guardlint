@@ -1344,3 +1344,72 @@ fn hidden_and_linked_files_are_checked_only_when_named() {
         assert!(out.ends_with("1 problem in 1 file\n"), "{path}: {out}");
     }
 }
+
+/// Runs git without the settings of the person or machine that runs the tests.
+fn git(folder: &Path, arguments: &[&str]) {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", folder.join("none"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn naming_each_file_finds_the_same_as_checking_the_project() {
+    let config = format!("include = [\"src\", \"tool\"]\nexclude = [\"src/gen\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let script = format!("#!/usr/bin/env python3\n{bad}");
+    let names = [
+        "src/a.py",
+        "src/b.pyi",
+        "src/window.pyw",
+        "src/kept/c.py",
+        "src/gen/d.py",
+        "tests/t.py",
+    ];
+    let mut files = vec![("guardlint.toml", config.as_str())];
+    files.extend(names.map(|name| (name, bad)));
+    files.extend([
+        ("tool", script.as_str()),
+        ("src/run", script.as_str()),
+        ("src/shell", "#!/bin/sh\necho python\n"),
+        ("src/LICENSE", "getattr(1, 'a')\n"),
+        ("src/.gitignore", "kept\nbuilt.py\n"),
+    ]);
+    let folder = project(&files);
+    git(folder.path(), &["init", "-q"]);
+    git(folder.path(), &["add", "-f", "."]);
+    // Ignored and not tracked.
+    fs::write(folder.path().join("src/built.py"), bad).unwrap();
+
+    let whole = run(folder.path(), &["check"]);
+    let found: Vec<&str> = whole
+        .out
+        .lines()
+        .filter(|line| line.contains(": local/dynamic: `"))
+        .filter_map(|line| line.split(':').next())
+        .collect();
+    let expected = [
+        "src/a.py",
+        "src/b.pyi",
+        "src/kept/c.py",
+        "src/run",
+        "src/window.pyw",
+        "tool",
+    ];
+    assert_eq!(found, expected, "{}{}", whole.out, whole.err);
+
+    let mut arguments = vec!["check"];
+    arguments.extend(names);
+    arguments.extend(["tool", "src/run"]);
+    let each = run(folder.path(), &arguments);
+    assert_eq!(each.out, whole.out);
+    assert!(each.err.contains("1 file was named but"), "{}", each.err);
+
+    let only_outside = run(folder.path(), &["check", "tests/t.py"]);
+    assert_eq!(only_outside.code, 0, "{}", only_outside.out);
+    assert_eq!(run(folder.path(), &["check", "tests"]).code, 1);
+}
