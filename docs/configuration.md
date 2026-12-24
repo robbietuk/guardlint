@@ -294,6 +294,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - Both versions are checked with today's settings, rules and environment. A rule that the change
   adds is therefore silent about old code, and so is a file that the change takes out of `exclude`.
 - A file that can't be read is always reported. If only its old version can't be, all its findings are new.
+- A Python rule that fails on the old code gives a warning, and all it finds is reported as new.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a

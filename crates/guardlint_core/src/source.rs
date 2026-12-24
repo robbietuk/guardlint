@@ -1,7 +1,7 @@
 //! Reads files the way Python does, for guardlint's own use and for ty's.
 
-use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use encoding_rs::{Encoding, ISO_2022_JP};
@@ -17,7 +17,7 @@ use ruff_python_parser::Mode;
 use ruff_python_parser::lexer::lex;
 
 use crate::TokenKind;
-use crate::before::{Before, Old};
+use crate::before::{Before, FileKind, Old};
 
 /// How many operators may be inside each other, as each `+` in `a + b + c` is. Python 3.13
 /// can't compile that many either. Reading such code takes more stack for each level, and running out
@@ -47,22 +47,28 @@ impl PythonFiles {
         }
     }
 
-    fn read(&self, path: &SystemPath) -> Result<Vec<u8>> {
-        match self.old_file(path) {
-            Some(Old::Text(text)) => Ok(text.clone()),
-            Some(Old::Absent) => Err(ErrorKind::NotFound.into()),
-            None => std::fs::read(path.as_std_path()),
+    /// What was at a path. The same as now, when this is not about an earlier commit.
+    fn old<'a>(&'a self, path: &SystemPath) -> Old<'a> {
+        match &self.before {
+            Some(before) => before.at(path.as_std_path()),
+            None => Old::Same(path.as_std_path().to_path_buf()),
         }
     }
 
-    /// See [`Before::file`].
-    fn old_file(&self, path: &SystemPath) -> Option<&Old> {
-        self.before.as_ref()?.file(path.as_std_path())
+    fn read(&self, path: &SystemPath) -> Result<Vec<u8>> {
+        match self.old(path) {
+            Old::Text(text) => Ok(text.to_vec()),
+            Old::Folder(_) => Err(ErrorKind::IsADirectory.into()),
+            Old::Absent => Err(ErrorKind::NotFound.into()),
+            Old::Same(path) => std::fs::read(path),
+        }
     }
+}
 
-    fn old_folder(&self, path: &SystemPath) -> Option<&BTreeMap<String, bool>> {
-        self.before.as_ref()?.inside(path.as_std_path())
-    }
+/// ty's paths are text, and so was each path that these come from.
+fn utf8(path: PathBuf) -> Result<SystemPathBuf> {
+    SystemPathBuf::from_path_buf(path)
+        .map_err(|path| invalid(format!("{} is not valid Unicode", path.display())))
 }
 
 impl System for PythonFiles {
@@ -77,19 +83,19 @@ impl System for PythonFiles {
     }
 
     fn path_metadata(&self, path: &SystemPath) -> Result<Metadata> {
-        let old = |kind| Metadata::new(FileRevision::new(0), None, kind);
-        match self.old_file(path) {
-            Some(Old::Text(_)) => Ok(old(FileType::File)),
-            Some(Old::Absent) if !path.as_std_path().is_dir() => Err(ErrorKind::NotFound.into()),
-            _ if self.old_folder(path).is_some() => Ok(old(FileType::Directory)),
-            _ => self.disk.path_metadata(path),
+        let old = |kind| Ok(Metadata::new(FileRevision::new(0), None, kind));
+        match self.old(path) {
+            Old::Text(_) => old(FileType::File),
+            Old::Folder(_) => old(FileType::Directory),
+            Old::Absent => Err(ErrorKind::NotFound.into()),
+            Old::Same(path) => self.disk.path_metadata(&utf8(path)?),
         }
     }
     fn canonicalize_path(&self, path: &SystemPath) -> Result<SystemPathBuf> {
-        let is_gone = self.old_file(path).is_some() || self.old_folder(path).is_some();
-        match self.disk.canonicalize_path(path) {
-            Err(_) if is_gone => Ok(path.to_path_buf()),
-            result => result,
+        match self.old(path) {
+            Old::Text(_) | Old::Folder(_) => Ok(path.to_path_buf()),
+            Old::Absent => Err(ErrorKind::NotFound.into()),
+            Old::Same(path) => self.disk.canonicalize_path(&utf8(path)?),
         }
     }
     fn is_same_file(&self, first: &SystemPath, second: &SystemPath) -> Result<bool> {
@@ -105,7 +111,7 @@ impl System for PythonFiles {
         self.disk.command_executor()
     }
     fn read_to_notebook(&self, path: &SystemPath) -> std::result::Result<Notebook, NotebookError> {
-        if self.old_file(path).is_none() {
+        if self.before.is_none() {
             return self.disk.read_to_notebook(path);
         }
         let text = String::from_utf8(self.read(path)?).map_err(|_| invalid("not UTF-8".into()))?;
@@ -136,32 +142,44 @@ impl System for PythonFiles {
         &'a self,
         path: &SystemPath,
     ) -> Result<Box<dyn Iterator<Item = Result<DirectoryEntry>> + 'a>> {
-        if self.before.is_none() {
+        let Some(before) = &self.before else {
             return self.disk.read_directory(path);
-        }
-        let old = self.old_folder(path);
-        let on_disk = match self.disk.read_directory(path) {
+        };
+        let old = match self.old(path) {
+            Old::Folder(names) => Some(names),
+            Old::Same(_) => None,
+            Old::Text(_) => return Err(ErrorKind::NotADirectory.into()),
+            Old::Absent => return Err(ErrorKind::NotFound.into()),
+        };
+        let folder = path.to_path_buf();
+        let on_disk = utf8(before.followed(path.as_std_path()))?;
+        let on_disk = match self.disk.read_directory(&on_disk) {
             Err(_) if old.is_some() => None,
             result => Some(result?),
         };
         // What `old` names comes from there, and what was not there yet is left out.
-        let is_same = move |entry: &DirectoryEntry| {
-            let name = entry.path().file_name().unwrap_or_default();
-            old.is_none_or(|old| !old.contains_key(name)) && self.old_file(entry.path()).is_none()
-        };
-        let folder = path.to_path_buf();
-        let old = old.into_iter().flatten().map(move |(name, is_folder)| {
-            let kind = if *is_folder {
-                FileType::Directory
-            } else {
-                FileType::File
+        let same = on_disk.into_iter().flatten().filter_map({
+            let folder = folder.clone();
+            move |entry| {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => return Some(Err(error)),
+                };
+                let name = entry.path().file_name()?;
+                let path = folder.join(name);
+                let is_same = old.is_none_or(|old| !old.contains_key(name))
+                    && !matches!(self.old(&path), Old::Absent);
+                is_same.then(|| Ok(DirectoryEntry::new(path, entry.file_type())))
+            }
+        });
+        let old = old.into_iter().flatten().map(move |(name, kind)| {
+            let kind = match kind {
+                FileKind::File => FileType::File,
+                FileKind::Folder => FileType::Directory,
+                FileKind::Link => FileType::Symlink,
             };
             Ok(DirectoryEntry::new(folder.join(name), kind))
         });
-        let same = on_disk
-            .into_iter()
-            .flatten()
-            .filter(move |entry| entry.as_ref().map_or(true, is_same));
         Ok(Box::new(same.chain(old)))
     }
     fn walk_directory(&self, path: &SystemPath) -> WalkDirectoryBuilder {

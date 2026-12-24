@@ -345,7 +345,9 @@ impl Project {
         let probe = self.db.model(&self.probe)?;
         let module = parsed_module(&self.db, probe.python_file()).load(&self.db);
         for (name, statement) in bare {
-            if let Some(stmt) = module.syntax().body[statement].as_expr_stmt()
+            // An old project may lack a module of its own that has the name of a builtin.
+            if !is_old
+                && let Some(stmt) = module.syntax().body[statement].as_expr_stmt()
                 && !definitions(&probe, &stmt.value).is_empty()
             {
                 bail!("`{name}` needs its module. Write `builtins.{name}`.");

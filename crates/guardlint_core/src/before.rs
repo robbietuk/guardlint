@@ -3,7 +3,7 @@
 //! Nothing is checked out. The old version is the files on disk, apart from those that changed
 //! since, so it is read with the same environment and the same files that git ignores.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,23 +19,52 @@ pub struct Commit {
     /// As the user wrote it.
     pub name: String,
     id: String,
+    places: Places,
+}
+
+/// A project may be reached through a link, and git knows only where it really is. Here, a "real" path is
+/// one as git sees it.
+#[derive(Debug, Clone, Default)]
+struct Places {
     /// The top folder of the repository.
     top: PathBuf,
+    root: PathBuf,
+    real_root: PathBuf,
+}
+
+impl Places {
+    fn find(root: &Path) -> Result<Self> {
+        let ask = |what| -> Result<String> {
+            let answer = git::output(git::command(root).args(["rev-parse", what]))
+                .context("--since needs the project to be in a git repository")?;
+            let answer = String::from_utf8_lossy(&answer);
+            Ok(answer.trim_end_matches(['\n', '\r']).to_string())
+        };
+        let top = PathBuf::from(ask("--show-toplevel")?);
+        Ok(Self {
+            real_root: files::absolute(&top, Path::new(&ask("--show-prefix")?)),
+            root: root.to_path_buf(),
+            top,
+        })
+    }
+
+    fn real(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.root)
+            .map_or_else(|_| path.to_path_buf(), |rest| self.real_root.join(rest))
+    }
+
+    /// The other way round.
+    fn shown(&self, real: &Path) -> PathBuf {
+        real.strip_prefix(&self.real_root)
+            .map_or_else(|_| real.to_path_buf(), |rest| self.root.join(rest))
+    }
 }
 
 impl Commit {
     /// The last commit that `name` and the current one have in common, for the repository that
     /// `root` is in. What was done on the main branch since then is not part of the change.
     pub fn find(root: &Path, name: &str) -> Result<Self> {
-        let inside = git::output(git::command(root).args(["rev-parse", "--show-prefix"]))
-            .context("--since needs the project to be in a git repository")?;
-        let inside = String::from_utf8_lossy(&inside);
-        let depth = inside.split('/').filter(|part| !part.trim().is_empty());
-        let top = root
-            .ancestors()
-            .nth(depth.count())
-            .context("could not find the top folder of the repository")?;
-
+        let places = Places::find(root)?;
         let wanted = format!("{name}^{{commit}}");
         let asked = git::output(git::command(root).args(["rev-parse", "--verify", &wanted]));
         // git takes a name that starts with a dash for an option.
@@ -61,47 +90,59 @@ impl Commit {
         Ok(Self {
             name: name.to_string(),
             id: common,
-            top: top.to_path_buf(),
+            places,
         })
     }
 }
 
-/// A file that has changed since.
+/// What was at a path, as far as that differs from what is there now.
 #[derive(Debug)]
-pub(crate) enum Old {
-    Text(Vec<u8>),
+pub(crate) enum Old<'a> {
+    Text(&'a [u8]),
+    /// The names in it that lead to a file that has changed. The others are on disk.
+    Folder(&'a BTreeMap<String, FileKind>),
     /// It was not there yet.
     Absent,
+    /// The same as what is on disk at this path, which is another one if a link led there.
+    Same(PathBuf),
 }
 
-/// How the files at a commit differ from those on disk now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    File,
+    Folder,
+    Link,
+}
+
+/// The files at a commit that differ from those on disk now. Every path in here is a real one.
 #[derive(Debug, Default)]
 pub(crate) struct Before {
-    changed: HashMap<PathBuf, Old>,
-    /// What was in each folder that holds a changed file, and whether that is a folder.
-    folders: HashMap<PathBuf, BTreeMap<String, bool>>,
+    places: Places,
+    /// What was in each file that has changed, or `None` for one that was not there yet.
+    changed: HashMap<PathBuf, Option<Vec<u8>>>,
+    folders: HashMap<PathBuf, BTreeMap<String, FileKind>>,
+    /// Where each link led.
+    links: HashMap<PathBuf, PathBuf>,
     /// The old path of each file that was renamed.
     renamed: HashMap<PathBuf, PathBuf>,
     /// Every file that was there.
-    existed: BTreeSet<PathBuf>,
+    existed: HashSet<PathBuf>,
 }
 
 impl Before {
-    pub(crate) fn read(commit: &Commit) -> Result<Self> {
-        let top = &commit.top;
-        let listed = git::output(git::command(top).args([
-            "ls-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            "--full-tree",
-            &commit.id,
-        ]))
-        .context("could not list the files at the older commit")?;
+    /// `wanted` are the files that will be checked.
+    pub(crate) fn read(commit: &Commit, wanted: &[PathBuf]) -> Result<Self> {
+        let top = &commit.places.top;
         let mut before = Self {
-            existed: git::names(&listed).map(|name| top.join(name)).collect(),
+            places: commit.places.clone(),
             ..Self::default()
         };
+        before.list_files(&commit.id)?;
+        // Those of any kind are read. Others only if reading Python code can depend on them.
+        let wanted: HashSet<PathBuf> = wanted
+            .iter()
+            .flat_map(|path| [commit.places.real(path), before.follow(path)])
+            .collect();
 
         let changes = git::output(git::command(top).args([
             "diff",
@@ -117,6 +158,7 @@ impl Before {
         ]))
         .context("could not compare with the older commit")?;
         let mut old = Vec::new();
+        let mut old_links = Vec::new();
         let mut fields = git::names(&changes);
         while let Some(change) = fields.next() {
             // As in `:100644 100644 <old id> <new id> R086`, then the path, or two for a rename.
@@ -126,22 +168,25 @@ impl Before {
             };
             let mut path = || fields.next().map(|name| top.join(name));
             let from = path().context("git names no file for a change")?;
+            let mut is_wanted = wanted.contains(&from) || may_matter(&from);
             if status.starts_with('R') {
                 let to = path().context("git gives no new name for a renamed file")?;
-                before.changed.entry(to.clone()).or_insert(Old::Absent);
+                is_wanted |= wanted.contains(&to);
+                before.changed.entry(to.clone()).or_insert(None);
                 before.renamed.insert(to, from.clone());
             }
-            // The rest is no file, such as a link.
-            if mode.starts_with("100") {
-                if may_matter(&from) {
+            if mode == LINK {
+                old_links.push(from);
+            } else if mode.starts_with(FILE) {
+                if is_wanted {
                     old.push((from, id.to_string()));
                 }
             } else if status != "U" {
-                before.changed.entry(from).or_insert(Old::Absent);
+                before.changed.entry(from).or_insert(None);
             }
         }
         for (path, text) in contents(top, old)? {
-            before.changed.insert(path, Old::Text(text));
+            before.changed.insert(path, Some(text));
         }
 
         // Without these, a module would be there or not depending on `git add`.
@@ -156,48 +201,118 @@ impl Before {
         ]))
         .context("could not list the files that git does not track")?;
         for name in git::names(&new) {
-            before.changed.entry(top.join(name)).or_insert(Old::Absent);
+            // An environment that `.gitignore` does not list is still today's environment.
+            let is_installed = name
+                .split('/')
+                .any(|part| ["site-packages", "dist-packages"].contains(&part));
+            if !is_installed {
+                before.changed.entry(top.join(name)).or_insert(None);
+            }
         }
-        before.list_folders(top);
+        before.list_folders(&old_links);
         Ok(before)
     }
 
-    fn list_folders(&mut self, top: &Path) {
-        for (path, old) in &self.changed {
-            if matches!(old, Old::Absent) {
-                continue;
+    fn list_files(&mut self, commit: &str) -> Result<()> {
+        let top = &self.places.top;
+        let listed =
+            git::output(git::command(top).args(["ls-tree", "-r", "-z", "--full-tree", commit]))
+                .context("could not list the files at the older commit")?;
+        let mut links = Vec::new();
+        for entry in git::names(&listed) {
+            // As in `100644 blob <id>`, a tab and the path.
+            let (about, name) = entry
+                .split_once('\t')
+                .with_context(|| format!("could not understand how git lists a file: {entry}"))?;
+            let path = top.join(name);
+            if about.starts_with(LINK) {
+                let id = about.rsplit(' ').next().unwrap_or_default();
+                links.push((path, id.to_string()));
+            } else if about.starts_with(FILE) {
+                self.existed.insert(path);
             }
-            let mut is_folder = false;
+        }
+        for (path, target) in contents(top, links)? {
+            let folder = path.parent().unwrap_or(top);
+            let target = String::from_utf8_lossy(&target);
+            let target = files::absolute(folder, Path::new(&*target));
+            self.links.insert(path, target);
+        }
+        Ok(())
+    }
+
+    fn list_folders(&mut self, links: &[PathBuf]) {
+        let files = self.changed.iter().filter(|(_, text)| text.is_some());
+        let files = files.map(|(path, _)| (path.as_path(), FileKind::File));
+        let links = links.iter().map(|path| (path.as_path(), FileKind::Link));
+        for (path, mut kind) in files.chain(links) {
             for (inner, outer) in path.ancestors().zip(path.ancestors().skip(1)) {
                 if let Some(name) = inner.file_name() {
                     let name = name.to_string_lossy().into_owned();
                     let folder = self.folders.entry(outer.to_path_buf()).or_default();
-                    folder.insert(name, is_folder);
+                    folder.insert(name, kind);
                 }
-                if outer == top {
+                if outer == self.places.top {
                     break;
                 }
-                is_folder = true;
+                kind = FileKind::Folder;
             }
         }
     }
 
-    /// What a file was, if it changed.
-    pub(crate) fn file(&self, path: &Path) -> Option<&Old> {
-        self.changed.get(path)
+    /// The real path that `path` led to.
+    fn follow(&self, path: &Path) -> PathBuf {
+        let mut path = self.places.real(path);
+        if self.links.is_empty() {
+            return path;
+        }
+        // Links can go round in a circle.
+        for _ in 0..40 {
+            let next = path.ancestors().find_map(|part| {
+                let target = self.links.get(part)?;
+                Some(target.join(path.strip_prefix(part).ok()?))
+            });
+            let Some(next) = next else { break };
+            // `join` with nothing adds a slash.
+            path = next.components().collect();
+        }
+        path
     }
 
-    /// The files and folders in `folder` that hold or lead to a changed file, and whether each is a folder.
-    pub(crate) fn inside(&self, folder: &Path) -> Option<&BTreeMap<String, bool>> {
-        self.folders.get(folder)
+    /// Where on disk to look for what is still the same.
+    pub(crate) fn followed(&self, path: &Path) -> PathBuf {
+        self.places.shown(&self.follow(path))
+    }
+
+    pub(crate) fn at(&self, path: &Path) -> Old<'_> {
+        let path = self.follow(path);
+        if let Some(Some(text)) = self.changed.get(&path) {
+            return Old::Text(text);
+        }
+        if let Some(names) = self.folders.get(&path) {
+            return Old::Folder(names);
+        }
+        // Something new may be in the place of a folder, and so may a link to one.
+        if path.ancestors().any(|part| self.changed.contains_key(part)) {
+            return Old::Absent;
+        }
+        Old::Same(self.places.shown(&path))
     }
 
     /// Where a file was. `None` when it is new.
-    pub(crate) fn old_path<'a>(&'a self, path: &'a Path) -> Option<&'a Path> {
-        let old = self.renamed.get(path).map_or(path, PathBuf::as_path);
-        self.existed.contains(old).then_some(old)
+    pub(crate) fn old_path(&self, path: &Path) -> Option<PathBuf> {
+        if self.existed.contains(&self.follow(path)) {
+            return Some(path.to_path_buf());
+        }
+        let old = self.renamed.get(&self.places.real(path))?;
+        // Another file there now stands for the old one.
+        (!old.exists()).then(|| self.places.shown(old))
     }
 }
+
+/// How git writes what kind of file something is.
+const LINK: &str = "120000";
+const FILE: &str = "100";
 
 /// Whether reading Python code can depend on this file. That leaves out images and the like, which can be
 /// large.

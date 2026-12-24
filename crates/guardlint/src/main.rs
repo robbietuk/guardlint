@@ -170,6 +170,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut compared = compare(&engine, report)?;
             if let Some(commit) = &since {
                 compared = compared.since(&engine, commit)?;
+                let failed = compared.older.iter().flat_map(|older| &older.notes);
+                let notes: Vec<String> = failed
+                    .map(|why| {
+                        format!(
+                            "on the code at `{}`, {why}\nWhat such a rule finds is reported as new.",
+                            commit.name
+                        )
+                    })
+                    .collect();
+                warn(format, &notes);
             }
             if compared.gone > 0 {
                 let level = if exact_baseline { "error" } else { "note" };

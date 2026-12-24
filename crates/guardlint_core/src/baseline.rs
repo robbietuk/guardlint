@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::before::{Before, Commit};
+use crate::before::Commit;
 use crate::config::picks;
 use crate::engine::{Engine, Report, could_not_check};
 use crate::finding::Finding;
@@ -46,6 +46,8 @@ pub struct Older {
     /// The commit, as the user wrote it.
     pub since: String,
     pub count: usize,
+    /// Rules that failed on the old code, so that all they find looks new.
+    pub notes: Vec<String>,
 }
 
 impl Compared {
@@ -53,11 +55,11 @@ impl Compared {
     pub fn since(mut self, engine: &Engine, commit: &Commit) -> Result<Self> {
         let paths: BTreeSet<&str> = self.new.iter().map(|found| found.path.as_str()).collect();
         // Most runs find nothing, and then there is no need to read anything twice.
-        let old = if paths.is_empty() {
-            Vec::new()
+        let (old, notes) = if paths.is_empty() {
+            Default::default()
         } else {
             engine
-                .findings_before(Before::read(commit)?, &paths)
+                .check_before(commit, &paths)
                 .with_context(|| format!("while checking the code at `{}`", commit.name))?
         };
         let (before, now) = (places(&old), places(&self.new));
@@ -76,6 +78,7 @@ impl Compared {
         self.older = Some(Older {
             since: commit.name.clone(),
             count,
+            notes,
         });
         Ok(self)
     }
