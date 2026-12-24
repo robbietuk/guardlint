@@ -45,6 +45,10 @@ impl<'a> FileContext<'a> {
         }
     }
 
+    pub(crate) fn active(&self) -> Vec<&'a str> {
+        self.active.clone()
+    }
+
     /// The path relative to the project root, with forward slashes.
     pub fn path(&self) -> &'a str {
         self.path

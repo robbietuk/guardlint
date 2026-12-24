@@ -293,4 +293,15 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 star import, `name += 1` and a function inside a function that uses `global`.
 Also `import_module` calls with a computed or relative name, with `fromlist`, or where the file does
 not import `import_module` or `importlib` by name.
+
+## 30. A string counts as a type when ty reads it as one, or when it stands where a type goes
+
+**Why:** quoting a type was a way around any ban on it. ty knows which strings are types, so
+`d["Any"]` and `Literal["Any"]` are left alone. But ty skips code that never runs, some places such
+as `cast("Any", x)` in a decorator, and strings that it refuses, such as `r"Any"`, which Python
+accepts. So a string is also read when it stands in an annotation, a type alias, a base class, an
+argument of `cast`, `NewType`, `TypeVar` or `assert_type`, or in the brackets of a class or a form
+from `typing`, but not of an enum. Those go by scope and imports alone, and
+are reported at the whole string.
+Only strings that hold a word that could lead to a banned name are looked at, which keeps this fast.
 **To change:** easy.

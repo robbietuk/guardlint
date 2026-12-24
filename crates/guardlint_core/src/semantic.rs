@@ -17,6 +17,7 @@ use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::{SourceText, line_index, source_text};
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
+use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
 use tempfile::TempDir;
 use ty_module_resolver::{Db as ModuleDb, FallibleStrategy, SearchPathSettings};
@@ -31,7 +32,7 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
-use ty_python_semantic::types::{Type, TypeDefinition, TypeVarKind};
+use ty_python_semantic::types::{SpecialFormType, Type, TypeDefinition, TypeVarKind};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
@@ -41,8 +42,8 @@ use ty_python_semantic::{
 
 use crate::ast::token::Tokens;
 use crate::ast::{
-    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, Identifier,
-    StmtImportFrom,
+    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
+    Identifier, ModExpression, StmtImportFrom,
 };
 use crate::config::{Config, Environment};
 use crate::{Ranged, TextRange};
@@ -429,6 +430,24 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
+    /// Like [`Self::name_is`], for a name inside a string that ty did not read as a type.
+    pub(crate) fn name_in_string_is(
+        &self,
+        file: &OpenFile<'db>,
+        name: &ExprName,
+        string: &ExprStringLiteral,
+        targets: &[usize],
+    ) -> Vec<usize> {
+        // ty knows the string, but not the name, so the string says where to look from.
+        let found = definitions_for_name(
+            &file.model,
+            name.id.as_str(),
+            AnyNodeRef::ExprStringLiteral(string),
+            ImportAliasResolution::ResolveAliases,
+        );
+        self.matching(&found, targets)
+    }
+
     pub(crate) fn attribute_is(
         &self,
         file: &OpenFile<'db>,
@@ -668,6 +687,18 @@ impl<'db> Resolver<'db> {
     }
 }
 
+/// What stands in the brackets of `thing[...]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Brackets {
+    /// As in `list["Thing"]`.
+    Types,
+    /// As in `Annotated["Thing", "text"]`.
+    TypeThenValues,
+    /// As in `Literal["text"]` and `dictionary["key"]`.
+    Values,
+    Unknown,
+}
+
 impl<'db> OpenFile<'db> {
     pub(crate) fn tokens(&self) -> &Tokens {
         self.module.tokens(self.model.db())
@@ -830,6 +861,41 @@ impl<'db> OpenFile<'db> {
             others,
             in_functions,
             at_top_level: true,
+        }
+    }
+
+    /// Reads a string that ty takes for a type. The code in it is not part of the file's tree, so
+    /// only the `OpenFile` that comes with it can answer questions about that code.
+    pub(crate) fn enter_type(
+        &self,
+        string: &ExprStringLiteral,
+    ) -> Option<(Parsed<ModExpression>, Self)> {
+        let (inside, model) = self.model.enter_string_annotation(string)?;
+        let file = Self {
+            model,
+            module: self.module.clone(),
+            source: self.source.clone(),
+            lines: self.lines.clone(),
+        };
+        Some((inside, file))
+    }
+
+    /// What the brackets after an expression hold.
+    pub(crate) fn brackets(&self, expr: &Expr) -> Brackets {
+        match expr.inferred_type(&self.model) {
+            Some(Type::SpecialForm(SpecialFormType::Annotated)) => Brackets::TypeThenValues,
+            // An instance is a dictionary, for example.
+            Some(Type::SpecialForm(SpecialFormType::Literal) | Type::NominalInstance(_)) => {
+                Brackets::Values
+            }
+            // `Color["RED"]` is a member of an enum.
+            Some(Type::ClassLiteral(_))
+                if self.has_attribute(expr, "__members__") == Some(true) =>
+            {
+                Brackets::Values
+            }
+            Some(Type::SpecialForm(_) | Type::ClassLiteral(_)) => Brackets::Types,
+            _ => Brackets::Unknown,
         }
     }
 
