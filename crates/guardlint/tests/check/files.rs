@@ -1,0 +1,267 @@
+//! Which files are checked, and how they are read.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use super::{BAN, findings, project, run, run_plugin_on};
+
+/// Runs git without the settings of the person or machine that runs the tests.
+fn git(folder: &Path, arguments: &[&str]) {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", folder.join("none"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn a_file_that_cannot_be_parsed_is_reported() {
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN), ("a.py", "x = 1\ndef (\n")]),
+        ["2 guardlint/syntax-error"]
+    );
+}
+
+#[test]
+fn hidden_and_git_ignored_files_are_skipped() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        (".gitignore", "build/\n"),
+        ("build/a.py", "getattr(1, 'a')"),
+        (".tox/a.py", "getattr(1, 'a')"),
+        ("b.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.out, "0 problems in 1 file\n");
+}
+
+#[test]
+fn checking_nothing_is_an_error_unless_the_paths_were_given() {
+    let folder = project(&[("guardlint.toml", "exclude = [\"*\"]"), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("no Python files"), "{}", outcome.err);
+    // pre-commit names the changed files, and they may all be excluded.
+    assert_eq!(run(folder.path(), &["check", "a.py"]).code, 0);
+}
+
+#[test]
+fn ignore_files_outside_the_repository_do_not_hide_it() {
+    let folder = project(&[
+        (".git/HEAD", ""),
+        (".gitignore", ".worktrees/**\n"),
+        (".worktrees/new/.git", "gitdir: elsewhere"),
+        (".worktrees/new/.gitignore", "skipped.py\n"),
+        (".worktrees/new/skipped.py", "getattr(1, 'a')\n"),
+        (".worktrees/new/a.py", "getattr(1, 'a')\n"),
+    ]);
+    let outcome = run(&folder.path().join(".worktrees/new"), &["check"]);
+    assert!(
+        outcome.out.ends_with("1 problem in 1 file\n"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn paths_with_parent_parts_are_the_same_file() {
+    let folder = project(&[
+        ("guardlint.toml", "exclude = [\"old\"]"),
+        ("old/a.py", "getattr(1, 'a')\n"),
+        ("b.py", "x = 1\n"),
+    ]);
+    let outcome = run(
+        folder.path(),
+        &["check", "old/../b.py", "b.py", "old/../old/a.py"],
+    );
+    assert_eq!(outcome.out, "0 problems in 1 file\n");
+}
+
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_code() {
+    let config = "select = []\n[[text]]\nid = \"start\"\nregex = \"^x\"\nmessage = \"No.\"\n";
+    let ignored = "\u{feff}# guardlint: ignore[local/start] fine\nx = 1\n";
+    for (source, lines) in [
+        (
+            "\u{feff}x = 1\nx = 2\n",
+            vec!["1 local/start", "2 local/start"],
+        ),
+        (ignored, vec![]),
+    ] {
+        assert_eq!(
+            findings(&[("guardlint.toml", config), ("a.py", source)]),
+            lines
+        );
+    }
+    let outcome = run_plugin_on(
+        "\u{feff}x = lambda: 1\n",
+        "yield file.tree.body[0].value, file.source[0]",
+    );
+    assert!(
+        outcome.out.starts_with("a.py:1:5: python/noisy: x"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}
+
+#[test]
+fn files_in_a_declared_encoding_are_read_as_python_reads_them() {
+    let folder = project(&[("guardlint.toml", BAN)]);
+    let write = |name: &str, bytes: &[u8]| fs::write(folder.path().join(name), bytes).unwrap();
+    let latin = b"# -*- coding: latin-1 -*-\nx = '\xe9\xe8'; getattr(1, 'a')\n";
+    write("a.py", latin);
+    write(
+        "b.py",
+        b"#!/usr/bin/python\n# vim: set fileencoding=shift_jis :\nx = '\x83\x5c'; getattr(1, 'a')\n",
+    );
+    // Not a declaration: it is on the second line, but the first one holds code.
+    write("c.py", b"x = 1\n# coding: latin-1\ny = '\xe9'\n");
+    write("d.py", b"# coding: klingon\ny = '\xe9'\n");
+    write("e.py", b"# coding: klingon\ngetattr(1, 'a')\n");
+    write("f.py", b"# coding: ascii\ny = '\xe9'\n");
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().take(6).collect();
+    assert!(
+        lines[0].starts_with("a.py:2:11: local/dynamic"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("b.py:3:10: local/dynamic"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with("c.py:1:1: guardlint/syntax-error") && lines[2].contains("UTF-8"),
+        "{lines:?}"
+    );
+    assert!(lines[3].contains("klingon"), "{lines:?}");
+    assert!(lines[4].starts_with("e.py:2:1: local/dynamic"), "{lines:?}");
+    assert!(lines[5].contains("ascii"), "{lines:?}");
+}
+
+#[test]
+fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
+    let deep = 100_000;
+    let sum = format!("x = 1\ny = {}1\n", "1 + ".repeat(deep));
+    let brackets = format!("x = {}1{}\n", "(".repeat(deep), ")".repeat(deep));
+    let calls = format!("x = f{}\n", "()".repeat(deep));
+    let lambdas = format!("x = {}1\n", "lambda a, b: ".repeat(deep));
+    // Long, but not deep.
+    let list = format!("x = [{}]\n", "-1, f(2), ".repeat(deep));
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", &sum),
+        ("b.py", &brackets),
+        ("c.py", &calls),
+        ("d.py", &lambdas),
+        ("e.py", &list),
+        ("f.py", "from a import x\ngetattr(1, 'a')\n"),
+        // Within the limits, this must not run out of stack.
+        (
+            "g.py",
+            &format!(
+                "x = {}{}{}\n",
+                "max(1, ".repeat(990),
+                "-".repeat(9000) + "1",
+                ")".repeat(990)
+            ),
+        ),
+        (
+            "h.py",
+            &format!("x = {}\n", "print + ".repeat(9000) + "print"),
+        ),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().take(5).collect();
+    for (line, path) in lines.iter().zip(["a.py", "b.py", "c.py", "d.py"]) {
+        assert!(
+            line.starts_with(path) && line.contains("nested too deeply"),
+            "{lines:?} {}",
+            outcome.err
+        );
+    }
+    assert!(lines[4].starts_with("f.py:2:1: local/dynamic"), "{lines:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hidden_and_linked_files_are_checked_only_when_named() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", ""),
+        (".hidden/b.py", "getattr(1, 'a')\n"),
+    ]);
+    for (from, to) in [(".hidden", "linked"), (".hidden/b.py", "c.py")] {
+        std::os::unix::fs::symlink(from, folder.path().join(to)).unwrap();
+    }
+    assert_eq!(run(folder.path(), &["check"]).out, "0 problems in 1 file\n");
+    for path in [".hidden", "linked", "c.py"] {
+        let out = run(folder.path(), &["check", path]).out;
+        assert!(out.ends_with("1 problem in 1 file\n"), "{path}: {out}");
+    }
+}
+
+#[test]
+fn naming_each_file_finds_the_same_as_checking_the_project() {
+    let config = format!("include = [\"src\", \"tool\"]\nexclude = [\"src/gen\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let script = format!("#!/usr/bin/env python3\n{bad}");
+    let uv_script = format!("#!/usr/bin/env -S uv run --script\n{bad}");
+    let names = [
+        "src/a.py",
+        "src/b.pyi",
+        "src/window.pyw",
+        "src/kept/c.py",
+        "src/gen/d.py",
+        "tests/t.py",
+    ];
+    let mut files = vec![("guardlint.toml", config.as_str())];
+    files.extend(names.map(|name| (name, bad)));
+    files.extend([
+        ("tool", script.as_str()),
+        ("src/run", script.as_str()),
+        ("src/script", uv_script.as_str()),
+        ("src/shell", "#!/bin/sh\necho python\n"),
+        ("src/bash", "#!/opt/python-tools/bin/bash\necho python\n"),
+        ("src/LICENSE", "getattr(1, 'a')\n"),
+        ("src/.gitignore", "kept\nbuilt.py\n"),
+    ]);
+    let folder = project(&files);
+    git(folder.path(), &["init", "-q"]);
+    git(folder.path(), &["add", "-f", "."]);
+    // Ignored and not tracked.
+    fs::write(folder.path().join("src/built.py"), bad).unwrap();
+
+    let whole = run(folder.path(), &["check"]);
+    let found: Vec<&str> = whole
+        .out
+        .lines()
+        .filter(|line| line.contains(": local/dynamic: `"))
+        .filter_map(|line| line.split(':').next())
+        .collect();
+    let expected = [
+        "src/a.py",
+        "src/b.pyi",
+        "src/kept/c.py",
+        "src/run",
+        "src/script",
+        "src/window.pyw",
+        "tool",
+    ];
+    assert_eq!(found, expected, "{}{}", whole.out, whole.err);
+
+    let mut arguments = vec!["check"];
+    arguments.extend(names);
+    arguments.extend(["tool", "src/run", "src/script"]);
+    let each = run(folder.path(), &arguments);
+    assert_eq!(each.out, whole.out);
+    assert!(each.err.contains("1 file was named but"), "{}", each.err);
+
+    let only_outside = run(folder.path(), &["check", "tests/t.py"]);
+    assert_eq!(only_outside.code, 0, "{}", only_outside.out);
+    assert_eq!(run(folder.path(), &["check", "tests"]).code, 1);
+}

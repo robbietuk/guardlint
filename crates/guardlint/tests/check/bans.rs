@@ -1,0 +1,1113 @@
+//! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
+
+use super::{BAN, bans, check_marks_among, findings, marked_lines, project, run};
+
+#[test]
+fn a_ban_follows_the_name_through_aliases_but_not_look_alikes() {
+    let source = r#"import builtins
+from builtins import getattr as g
+class Box:
+    def getattr(self, name): return name
+getattr(1, "a")
+builtins.getattr(1, "a")
+g(1, "a")
+look = getattr
+Box().getattr("a")
+"getattr(1)"
+def inner():
+    def getattr(a, b): return b
+    return getattr(1, 2)
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", BAN), ("a.py", source)]),
+        [
+            "5 local/dynamic",
+            "6 local/dynamic",
+            "7 local/dynamic",
+            "8 local/dynamic"
+        ]
+    );
+}
+
+#[test]
+fn a_ban_follows_a_name_re_exported_under_another_name() {
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", BAN),
+            ("compat.py", "from builtins import getattr as read\n"),
+            ("a.py", "from compat import read\nread(1, 'a')\n"),
+        ]),
+        ["2 local/dynamic"]
+    );
+}
+
+#[test]
+fn a_method_ban_follows_the_type() {
+    let config = r#"
+select = []
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use the transaction helper."
+"#;
+    let source = r#"import sqlite3
+class Mine(sqlite3.Connection): ...
+class Repo:
+    def commit(self): ...
+def f(a: sqlite3.Connection, b: Mine, c: Repo, d, e: sqlite3.Connection | None):
+    a.commit()
+    b.commit()
+    c.commit()
+    d.commit()
+    if e: e.commit()
+sqlite3.connect("x").commit()
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        [
+            "6 local/commit",
+            "7 local/commit",
+            "9 local/commit",
+            "10 local/commit",
+            "11 local/commit"
+        ]
+    );
+    let relaxed = config.replace("message", "unknown = \"ignore\"\nmessage");
+    assert_eq!(
+        findings(&[("guardlint.toml", &relaxed), ("a.py", source)]),
+        [
+            "6 local/commit",
+            "7 local/commit",
+            "10 local/commit",
+            "11 local/commit"
+        ]
+    );
+}
+
+#[test]
+fn a_module_ban_covers_every_way_to_import_it() {
+    let config = r#"
+select = []
+[[ban]]
+id = "xml"
+names = ["xml.etree"]
+message = "Use defusedxml."
+"#;
+    let source = "import xml.etree.ElementTree as E\nfrom xml.etree import ElementTree\n\
+                  from xml import etree\nimport xml.dom\nfrom . import etree\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["1 local/xml", "2 local/xml", "3 local/xml"]
+    );
+}
+
+#[test]
+fn a_ban_on_a_package_that_is_not_installed_uses_import_names_and_says_so() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[[ban]]\nid = 'web'\nnames = ['nosuchpkg.api.get']\nmessage = 'No.'\n",
+        ),
+        (
+            "a.py",
+            "import nosuchpkg.api\nimport nosuchpkg.api as n\nfrom nosuchpkg.api import get as g\n\
+             nosuchpkg.api.get()\nn.get()\ng()\nn.post()\n",
+        ),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.err.contains("`nosuchpkg` is not installed"),
+        "{}",
+        outcome.err
+    );
+    assert!(outcome.out.contains("3 problems"), "{}", outcome.out);
+}
+
+#[test]
+fn a_ban_on_a_package_in_the_project_environment_follows_types() {
+    let config =
+        "select = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n";
+    let library = "class Session:\n    def get(self): ...\ndef open() -> Session: ...\n";
+    let packages = if cfg!(windows) {
+        ".venv/Lib/site-packages/webby/__init__.py"
+    } else {
+        ".venv/lib/python3.12/site-packages/webby/__init__.py"
+    };
+    let python = if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    };
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", config),
+            (".venv/pyvenv.cfg", "home = .\nversion = 3.12.0\n"),
+            (python, ""),
+            (packages, library),
+            ("a.py", "import webby\nwebby.open().get()\n"),
+        ]),
+        ["2 local/web"]
+    );
+}
+
+#[test]
+fn code_that_cannot_run_here_is_still_checked() {
+    let config = r#"
+select = ["typing"]
+[[ban]]
+id = "no-run"
+names = ["subprocess.run"]
+message = "Use our wrapper."
+"#;
+    let source = r#"import subprocess, sys
+import typing as t
+if sys.version_info < (3, 0):
+    x: t.Any = 1
+if sys.platform == "nowhere":
+    subprocess.run("x")
+def f():
+    return 1
+    t.cast(int, 1)
+"#;
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["4 typing/no-any", "6 local/no-run", "9 typing/no-cast"]
+    );
+}
+
+#[test]
+fn a_method_on_a_partly_known_object_is_reported_as_possible() {
+    let config = r#"
+select = []
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use the transaction helper."
+"#;
+    let source = r"class Repo:
+    def commit(self): ...
+def f(a, b=None, c: Repo | None = None):
+    if a: a.commit()
+    b.commit()
+    if a is not None:
+        a.commit()
+    if c: c.commit()
+";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["4 local/commit", "5 local/commit", "7 local/commit"]
+    );
+}
+
+#[test]
+fn a_module_ban_follows_relative_imports() {
+    let config = r#"
+select = []
+[[ban]]
+id = "internal"
+names = ["app.internal"]
+message = "Use app.api."
+"#;
+    let found = findings(&[
+        ("guardlint.toml", config),
+        ("app/__init__.py", ""),
+        ("app/internal.py", "x = 1\n"),
+        ("app/other.py", ""),
+        (
+            "app/a.py",
+            "from . import internal\nfrom .internal import x\nfrom . import other\n",
+        ),
+        ("app/sub/__init__.py", "from ..internal import x\n"),
+    ]);
+    assert_eq!(
+        found,
+        ["1 local/internal", "2 local/internal", "1 local/internal"]
+    );
+}
+
+#[test]
+fn a_package_that_is_not_installed_is_followed_through_every_import_of_a_name() {
+    let config = r#"
+select = []
+[[ban]]
+id = "loads"
+names = ["notinstalled.loads"]
+message = "Use json."
+"#;
+    let source = "try:\n    import notinstalled as j\nexcept ImportError:\n    import json as j\nj.loads('1')\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["5 local/loads"]
+    );
+}
+
+#[test]
+fn a_name_that_may_be_either_of_two_banned_functions_is_both() {
+    let config = r#"
+select = []
+[[ban]]
+id = "either"
+names = ["builtins.open", "os.open"]
+message = "Use the storage helper."
+"#;
+    let source = "import builtins, sys
+from os import open
+if sys.argv:
+    open = builtins.open
+open('x')
+";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    let last: Vec<&str> = outcome
+        .out
+        .lines()
+        .filter(|line| line.starts_with("a.py:5:"))
+        .collect();
+    assert_eq!(last.len(), 2, "{}", outcome.out);
+}
+
+#[test]
+fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
+    let cases: [(&str, &[usize]); 14] = [
+        (
+            "import functools\ngetattr = functools.partial(getattr, 1)\ngetattr('x')\n",
+            &[2],
+        ),
+        ("getattr = getattr\ngetattr(1, 'x')\n", &[1, 2]),
+        ("class A:\n    getattr = getattr\n", &[2]),
+        ("getattr(1, 'x')\ngetattr = None\n", &[1]),
+        // Either one may be meant after the `if`.
+        (
+            "import sys\nif sys.argv:\n    getattr = len\ngetattr(1, 'x')\n",
+            &[4],
+        ),
+        (
+            "def f(getattr=getattr):\n    return getattr(1, 'x')\n",
+            &[1, 2],
+        ),
+        // Code that never runs here has no types, so what the name was assigned decides.
+        (
+            "import sys\ngetattr = getattr\nif sys.version_info < (3, 0):\n    getattr(1, 'x')\n",
+            &[2, 4],
+        ),
+        (
+            "import sys\nif sys.version_info < (3, 0):\n    getattr = getattr\n    getattr(1, 'x')\n",
+            &[3, 4],
+        ),
+        (
+            "import sys\ndef getattr(a, b): ...\nif sys.version_info < (3, 0):\n    getattr(1, 'x')\n",
+            &[],
+        ),
+        (
+            "import sys\ngetattr = len\nif sys.version_info < (3, 0):\n    getattr('x')\n",
+            &[],
+        ),
+        // ty gives both uses the same type, so the last one is reported too, to not miss the first.
+        (
+            "def f():\n    global getattr\n    getattr(1, 'x')\n    getattr = len\n    getattr('x')\n",
+            &[3, 5],
+        ),
+        // These are never the builtin.
+        ("def getattr(a, b): ...\ngetattr(1, 'x')\n", &[]),
+        ("def f(getattr):\n    getattr(1, 'x')\n", &[]),
+        ("def f():\n    getattr = len\n    getattr('x')\n", &[]),
+    ];
+    for (source, lines) in cases {
+        let found = findings(&[("guardlint.toml", BAN), ("a.py", source)]);
+        let expected: Vec<String> = lines
+            .iter()
+            .map(|line| format!("{line} local/dynamic"))
+            .collect();
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// The lines that a ban on `name` reports in `source`. Lines with "possible" have no certain type.
+fn banned_lines(name: &str, source: &str) -> Vec<String> {
+    let folder = project(&[("guardlint.toml", &bans(&[name])), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.strip_prefix("a.py:")?.splitn(3, ':');
+            let line = parts.next()?;
+            let possible = parts.nth(1)?.contains("this may be");
+            Some(format!("{line}{}", if possible { " possible" } else { "" }))
+        })
+        .collect()
+}
+
+#[test]
+fn a_ban_follows_super() {
+    let source = r"import sqlite3
+from functools import cached_property
+class Mine(sqlite3.Connection):
+    def commit(self):
+        super().commit()  # bad
+        super(Mine, self).commit()  # bad
+        above = super()
+        above.commit()  # bad
+        super().rollback()
+class Below(Mine):
+    def commit(self):
+        super().commit()
+        super(Mine, self).commit()  # bad
+class Repo:
+    def commit(self): ...
+class Child(Repo, sqlite3.Connection):
+    def commit(self):
+        super().commit()
+class Alone:
+    def commit(self):
+        super().commit()
+";
+    assert_eq!(
+        banned_lines("sqlite3.Connection.commit", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn a_ban_follows_super_to_any_kind_of_attribute() {
+    let library = r"from functools import cached_property
+class Base:
+    limit = 1
+    @property
+    def size(self): return 1
+    @cached_property
+    def total(self): return 1
+    @classmethod
+    def make(cls): ...
+";
+    for name in ["limit", "size", "total", "make"] {
+        let source = format!(
+            "import lib\nclass A(lib.Base):\n    @classmethod\n    def x(cls):\n        \
+             return super().{name}\n    def y(self):\n        return super().{name}\n"
+        );
+        assert_eq!(
+            findings(&[
+                ("guardlint.toml", &bans(&[&format!("lib.Base.{name}")])),
+                ("lib.py", library),
+                ("a.py", &source),
+            ]),
+            ["5 local/ban0", "7 local/ban0"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_method_that_may_come_from_an_unknown_base_is_reported_as_possible() {
+    let source = r"from mystery import Base
+class Mine(Base):
+    def save(self):
+        self.commit()  # possible
+        super().commit()  # possible
+    @classmethod
+    def make(cls):
+        cls.commit()  # possible
+class Below(Mine): ...
+class Own(Base):
+    def commit(self):
+        super().commit()  # possible
+    def save(self):
+        self.commit()
+class Alone:
+    def save(self):
+        self.commit()
+def f(a: Mine, b: Below, c: Own, d: Alone, e: Mine | None):
+    a.commit()  # possible
+    b.commit()  # possible
+    c.commit()
+    d.commit()
+    if e: e.commit()  # possible
+";
+    assert_eq!(
+        banned_lines("sqlite3.Connection.commit", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn a_ban_covers_assigning_and_deleting() {
+    let source = r"import os
+import os as o
+os.environ = {}  # bad
+o.environ = {}  # bad
+del os.environ  # bad
+os.environ |= {}  # bad
+os.environ: dict = {}  # bad
+for os.environ in []: pass  # bad
+(os.environ, x) = 1, 2  # bad
+environ = {}
+class Box:
+    def __init__(self): self.environ = 1
+def f(box: Box): box.environ = 2
+";
+    assert_eq!(banned_lines("os.environ", source), marked_lines(source));
+
+    let source = r"import sqlite3
+def f(known: sqlite3.Connection, unknown):
+    known.row_factory = None  # bad
+    del known.row_factory  # bad
+    unknown.row_factory = None  # possible
+    del unknown.row_factory  # possible
+";
+    assert_eq!(
+        banned_lines("sqlite3.Connection.row_factory", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn a_ban_covers_a_subclass_that_assigns_to_the_attribute_itself() {
+    let source = r"import sqlite3
+class Mine(sqlite3.Connection):
+    def __init__(self):
+        self.row_factory = None  # bad
+        self.commit = print  # bad
+        self.other = 1
+    def save(self):
+        self.commit()
+        return self.row_factory  # bad
+class Below(Mine):
+    def load(self):
+        self.row_factory = 1  # bad
+";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            &bans(&[
+                "sqlite3.Connection.row_factory",
+                "sqlite3.Connection.commit",
+            ]),
+        ),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(
+        outcome.out.matches("is banned").count(),
+        marked_lines(source).len(),
+        "{}",
+        outcome.out
+    );
+    for line in marked_lines(source) {
+        assert!(outcome.out.contains(&format!("a.py:{line}:")), "{line}");
+    }
+}
+
+#[test]
+fn the_assignment_that_creates_a_banned_attribute_is_not_a_use_of_it() {
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", &bans(&["lib.Box.data"])),
+            (
+                "lib.py",
+                "class Box:\n    def __init__(self):\n        self.data = 1\n"
+            ),
+            ("a.py", "import lib\nlib.Box().data = 2\n"),
+        ]),
+        ["2 local/ban0"]
+    );
+}
+
+#[test]
+fn a_module_ban_covers_reaching_it_through_its_parent() {
+    let source = r#"import os
+import os as o
+import json
+os.path.join("a")  # bad
+o.path  # bad
+os.path = 1  # bad
+os.getcwd()
+json.path
+def f(os): os.path
+def g(thing): thing.path.join()
+"#;
+    assert_eq!(banned_lines("os.path", source), marked_lines(source));
+
+    // The import was reported already, and one report for each import is enough.
+    let source = "import os.path  # bad\nos.path.join('a')\n";
+    assert_eq!(banned_lines("os.path", source), marked_lines(source));
+}
+
+#[test]
+fn a_module_ban_is_not_about_a_function_with_the_same_name() {
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", &bans(&["pkg.thing", "pkg.other"])),
+            ("pkg/__init__.py", "from .thing import thing\n"),
+            ("pkg/thing.py", "def thing(): ...\n"),
+            ("pkg/other.py", ""),
+            ("a.py", "import pkg\npkg.thing()\npkg.other\n"),
+        ]),
+        // The first is in a.py, and the second is the import in the package itself.
+        ["3 local/ban1", "1 local/ban0"]
+    );
+}
+
+#[test]
+fn a_star_import_from_a_package_that_is_not_installed_brings_the_banned_names() {
+    let source = r"from nosuchpkg import *
+get()  # bad
+api.post()  # bad
+api.put()
+other()
+def f(get): get()
+def g(api): api.post()
+";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            &bans(&["nosuchpkg.get", "nosuchpkg.api.post"]),
+        ),
+        ("a.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(
+        outcome.out.matches("is banned").count(),
+        2,
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.out.contains("a.py:2:1"), "{}", outcome.out);
+    assert!(outcome.out.contains("a.py:3:1"), "{}", outcome.out);
+
+    // The star replaces a builtin with the same name.
+    let source = "from nosuchpkg import *\nopen('a')  # bad\nprint(1)\n";
+    assert_eq!(banned_lines("nosuchpkg.open", source), marked_lines(source));
+}
+
+#[test]
+fn a_star_import_brings_names_that_the_other_module_renamed() {
+    let folder = project(&[
+        ("guardlint.toml", &bans(&["builtins.getattr"])),
+        ("compat.py", "from builtins import getattr as grab\n"),
+        ("again.py", "from compat import *\nfrom loop import *\n"),
+        (
+            "loop.py",
+            "from again import *\nfrom compat import grab as take\n",
+        ),
+        ("a.py", "from compat import *\ngrab(1, 'x')\n"),
+        ("b.py", "from again import *\ngrab(1, 'x')\ntake(1, 'x')\n"),
+        ("c.py", "from compat import *\ndef f(grab): grab(1, 'x')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    for place in ["a.py:2:1", "b.py:2:1", "b.py:3:1"] {
+        assert!(outcome.out.contains(place), "{}", outcome.out);
+    }
+    assert_eq!(
+        outcome.out.matches("is banned").count(),
+        3,
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn importing_a_banned_module_by_its_name_as_text_is_an_import() {
+    let source = r#"import builtins
+import importlib
+import importlib as il
+from importlib import import_module
+importlib.import_module("subprocess").run("ls")  # bad
+il.import_module(name="subprocess")  # bad
+import_module("subprocess")  # bad
+__import__("subprocess").run("ls")  # bad
+builtins.__import__("subprocess")  # bad
+importlib.import_module("subprocess2")
+importlib.import_module(".subprocess", "pkg")
+importlib.import_module(input())
+importlib.reload("subprocess")
+importlib.__import__("subprocess")  # bad
+def f(import_module): import_module("subprocess")
+def g(__import__): __import__("subprocess")
+"#;
+    assert_eq!(banned_lines("subprocess", source), marked_lines(source));
+    let source = "__import__('nosuchpkg.api')  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg", source), marked_lines(source));
+}
+
+#[test]
+fn an_import_name_only_counts_where_it_refers_to_the_import() {
+    let source = r"from nosuchpkg import get
+import nosuchpkg
+get()  # bad
+def a(get): return get()
+def b(nosuchpkg): nosuchpkg.get()
+def c():
+    get = 1
+    return get
+def d():
+    from other import get
+    return get()
+def e():
+    return get()  # bad
+lambda get: get
+[get for get in []]
+[get for _ in []]  # bad
+class K:
+    get = 3
+    def m(self): return get  # bad
+for _ in []:
+    get()  # bad
+    from nosuchpkg import get as h
+    h()  # bad
+";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+
+    // Another function fills the name in, so it is not clear what it holds.
+    let source = "get = None\ndef load():\n    global get\n    from nosuchpkg import get\n\
+                  def use():\n    get()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+}
+
+/// Checks `source` against its own marks, next to the library `lib.py`.
+fn check_marks(name: &str, library: &str, source: &str) {
+    check_marks_among(name, &[("lib.py", library)], source);
+}
+
+#[test]
+fn a_ban_sees_through_generic_bases_and_attributes_made_in_init() {
+    let library = "from typing import Generic, TypeVar\nT = TypeVar('T')\n\
+                   class New[U]:\n    limit = 1\n    def __init__(self): self.data = 1\n\
+                   class Old(Generic[T]):\n    limit = 1\n    def __init__(self): self.data = 1\n";
+    for class in ["New", "Old"] {
+        let source = format!(
+            "import lib\nclass A(lib.{class}[int]):\n    def f(self): super().limit  # bad\n\
+             class B(lib.{class}[int]):\n    def f(self): self.limit = 2  # bad\n\
+             class C(B):\n    def f(self): self.limit = 2  # bad\n"
+        );
+        check_marks(&format!("lib.{class}.limit"), library, &source);
+        let source = format!(
+            "import lib\nclass A(lib.{class}[int]):\n    def f(self):\n        \
+             self.data = 2  # bad\n        self.data  # bad\n\
+             def g(a: A): a.data = 3  # bad\n"
+        );
+        check_marks(&format!("lib.{class}.data"), library, &source);
+    }
+}
+
+#[test]
+fn super_looks_in_the_same_order_as_python() {
+    let library = "class Meta(type):\n    size = 0\nclass A(metaclass=Meta):\n    limit = 1\n\
+                   class B(A): ...\nclass C(A):\n    limit = 2\n    size = 2\n";
+    let source = |mark: &str, other: &str| {
+        format!(
+            "import lib\nclass E(lib.B, lib.C):\n    def f(self):\n        super().limit{mark}\n\
+             class F(lib.B):\n    def f(self):\n        super().limit{other}\n\
+             class Mix:\n    def f(self):\n        super().limit\n\
+             class G(Mix, lib.C):\n    def f(self):\n        super(Mix, self).limit{mark}\n"
+        )
+    };
+    check_marks("lib.C.limit", library, &source("  # bad", ""));
+    check_marks("lib.A.limit", library, &source("", "  # bad"));
+    let source = "import lib\nclass E(lib.B, lib.C):\n    def f(self): super().size";
+    check_marks("lib.Meta.size", library, source);
+    check_marks("lib.C.size", library, &format!("{source}  # bad\n"));
+}
+
+#[test]
+fn assigning_over_an_unknown_base_is_reported_as_possible() {
+    let source = r"from typing import Any
+from unittest.mock import Mock
+from mystery import Base, Meta
+class A(Base):
+    def __init__(self): self.row_factory = None  # possible
+    def f(self): del self.row_factory  # possible
+class B(metaclass=Meta):
+    def f(self): super().row_factory
+class C(Any):
+    def f(self): super().row_factory
+Mock().row_factory
+";
+    check_marks("sqlite3.Connection.row_factory", "", source);
+}
+
+#[test]
+fn a_class_may_assign_to_the_attribute_it_declares() {
+    let source = r"class Box:
+    data: int
+    def __init__(self):
+        self.data = 1
+    def read(self):
+        return self.data  # bad
+class Small(Box):
+    def __init__(self):
+        self.data = 2  # bad
+";
+    check_marks("a.Box.data", "", source);
+}
+
+#[test]
+fn a_class_body_can_use_an_import_before_it_binds_the_name() {
+    let source = r"import nosuchpkg
+from nosuchpkg import get
+class A:
+    data = get()  # bad
+    def get(self): ...
+class B:
+    get = get  # bad
+class C:
+    @get  # bad
+    def get(self): return 1
+class D:
+    nosuchpkg = nosuchpkg.get()  # bad
+def f(get):
+    class E:
+        data = get()
+        get = 1
+";
+    check_marks("nosuchpkg.get", "", source);
+}
+
+#[test]
+fn a_star_import_replaces_what_came_before_it() {
+    let source = "def get(): ...\nfrom nosuchpkg import *\nget()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "from nosuchpkg import *\nget()  # bad\ndef get(): ...\nget()\n";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "try:\n    from nosuchpkg import *\nexcept ImportError:\n    \
+                  def get(): ...\nget()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+}
+
+#[test]
+fn a_star_import_counts_until_the_name_is_surely_replaced() {
+    for source in [
+        "from nosuchpkg import *\nget = wrap(get)  # bad\nget()\n",
+        "from nosuchpkg import *\nif x:\n    get = None\nget()  # bad\n",
+        "from nosuchpkg import *\nif x:\n    get = None\nelse:\n    get = 1\nget()\n",
+        "from nosuchpkg import *\ntry:\n    get  # bad\nexcept NameError:\n    get = None\n\
+         get()  # bad\n",
+        "from nosuchpkg import *\nfor get in x:\n    get()\nget()  # bad\n",
+        "from nosuchpkg import *\ndef f():\n    get()  # bad\nif x:\n    get = None\n",
+        "from nosuchpkg import *\ndef get(): ...\ndef f():\n    get()\n",
+        "from nosuchpkg import *\nwith x as get:\n    get()\nget()\n",
+        "from nosuchpkg import *\nif x:\n    from json import get\n    get()\n",
+        "def get(): ...\nget()\nfrom nosuchpkg import *\n",
+    ] {
+        check_marks("nosuchpkg.get", "", source);
+    }
+}
+
+#[test]
+fn a_name_replaced_after_a_star_import_is_not_reported() {
+    let source = r"import json, sys
+from nosuchpkg import *
+for get in open('a'):
+    print([get + k for k in 'ab'])
+    sorted('b', key=lambda k: get)
+if __name__ == '__main__':
+    get()  # bad
+    get = json.loads
+    rows = [get(k) for k in 'ab']
+    get = json.load
+if json:
+    def get(): ...
+    def inside(): return get()
+    class A:
+        held = get
+    get()
+get()  # bad
+try:
+    get()  # bad
+except KeyError as get:
+    print([get for k in 'ab'])
+match sys.argv:
+    case [get]:
+        get()
+    case _:
+        get()  # bad
+while json:
+    get()  # bad
+    get = 1
+    get()
+get()  # bad
+class B:
+    get = 1
+    held = get
+    def f(self): get()  # bad
+";
+    check_marks("nosuchpkg.get", "", source);
+    let source = "from nosuchpkg import *\nclass A:\n    get()  # bad\n    get = 1\n    held = get\n    \
+                  def f(self): get()  # bad\n";
+    check_marks("nosuchpkg.get", "", source);
+    let source = r"from nosuchpkg import *
+import json, re
+x = y = 1
+if x:
+    pass
+elif get := re.match('a', 'b'):
+    get.group()
+else:
+    get()
+z = [get.group() for k in 'ab' if (get := re.match('a', k))]
+";
+    check_marks("nosuchpkg.get", "", source);
+    let source = r"from contextlib import suppress
+from nosuchpkg import *
+x = y = 1
+class get(get):  # bad
+    held = get.x  # bad
+    other: get
+    def f(self) -> get: get()
+if x and (get := y):
+    get()
+";
+    check_marks("nosuchpkg.get", "", source);
+    let ways_to_replace = [
+        "from lib import *",
+        "try:\n    from json import get\nexcept ImportError:\n    sys.exit('no json')",
+        "try:\n    from json import get\nexcept ImportError:\n    get = None",
+        "try:\n    x()\nfinally:\n    get = None",
+        "if x:\n    get = 1\nelif y:\n    raise ValueError\nelse:\n    get = 2",
+        "with x:\n    get = 1",
+        "while True:\n    get = 1\n    if get: break",
+        "match x:\n    case 1: get = 1\n    case get: pass",
+        "get = False\ndef enable():\n    global get\n    get = True",
+        "print(get := 1)",
+        "while True:\n    try:\n        get = int(input())\n        break\n    except ValueError:\n        pass",
+        "for k in x:\n    pass\nelse:\n    get = 1",
+        "if x:\n    get = 1\nelse:\n    assert False",
+        "assert (get := x)",
+        "if sys.platform == 'no-such-platform':\n    sys.exit('no')\nelse:\n    get = 1",
+        "while True:\n    try:\n        break\n    finally:\n        get = 1",
+    ];
+    for replaced in ways_to_replace {
+        let source = format!(
+            "import sys\nfrom nosuchpkg import *\nx = y = 1\n{replaced}\nget()\ndef f(): get()\n"
+        );
+        check_marks("nosuchpkg.get", "def get(): ...\n", &source);
+    }
+}
+
+#[test]
+fn a_star_import_replaces_a_class_for_its_own_methods() {
+    let source = r"class get:
+    def copy(self): return get()  # bad
+try:
+    from nosuchpkg import *
+except ImportError:
+    get()
+";
+    check_marks("nosuchpkg.get", "", source);
+}
+
+#[test]
+fn a_star_import_counts_only_where_it_can_have_run() {
+    for source in [
+        "if x:\n    class get:\n        def copy(self): return get()\n    \
+         def f(): return get()\nelse:\n    from nosuchpkg import *\nget()  # bad\n",
+        "try:\n    import json\n    class get:\n        def copy(self): return get()\n\
+         except ImportError:\n    from nosuchpkg import *\n",
+        "try:\n    import json\nexcept ImportError:\n    def get(): return get()\nelse:\n    \
+         from nosuchpkg import *\n",
+        "match x:\n    case 1:\n        def get(): get()\n    case _:\n        \
+         from nosuchpkg import *\n",
+        "from nosuchpkg import *\nif sys.platform == 'no-such-platform':\n    pygame.quit()\n    \
+         get()  # bad\n",
+        "get = None\ntry:\n    from nosuchpkg import *\nexcept ImportError:\n    get()\nelse:\n    \
+         sys.exit(1)\nfinally:\n    get()  # bad\n",
+        "get = None\nwhile get is None:  # bad\n    try:\n        from nosuchpkg import *\n    \
+         except ImportError:\n        pass\nget()  # bad\n",
+        "get = None\nwhile True:\n    try:\n        from nosuchpkg import *\n    \
+         except ImportError:\n        pass\n    else:\n        break\nget()  # bad\n",
+    ] {
+        let source = format!("import pygame, sys\n{source}");
+        check_marks("nosuchpkg.get", "", &source);
+    }
+}
+
+#[test]
+fn a_name_that_is_only_sometimes_replaced_still_counts() {
+    let ways_to_keep = [
+        "with suppress(ImportError):\n    from json import get",
+        "while True:\n    if x:\n        get = 1\n    else:\n        break",
+        "while True:\n    if x: break\n    get = 1",
+        "while x:\n    get = 1",
+        "if x and (get := y): pass",
+        "z = (get := 1) if x else 2",
+        "x or (get := 1)",
+        "try:\n    get = y()\nexcept ValueError:\n    pass",
+        "match x:\n    case 1: get = 1",
+        "for k in x:\n    get = 1\n    break\nelse:\n    pass",
+        "get: int",
+    ];
+    for kept in ways_to_keep {
+        let source = format!(
+            "from contextlib import suppress\nfrom nosuchpkg import *\nx = y = 1\n{kept}\n\
+             get()  # bad\ndef f(): get()  # bad\n"
+        );
+        check_marks("nosuchpkg.get", "", &source);
+    }
+}
+
+#[test]
+fn a_module_ban_holds_where_the_package_may_be_something_else() {
+    let source = "try:\n    import json\nexcept ImportError:\n    json = None\n\
+                  json.decoder  # bad\n";
+    check_marks("json.decoder", "", source);
+    let source = "import os\nimport posixpath\ndef f(x):\n    m = os if x else posixpath\n    \
+                  m.path  # bad\n";
+    check_marks("os.path", "", source);
+    let source = "from os import *\npath.join('a')  # bad\ndef f(path): path.join\n";
+    check_marks("os.path", "", source);
+}
+
+#[test]
+fn both_ways_to_import_a_missing_module_count_under_one_name() {
+    let source = r"from nosuchpkg import api
+def f():
+    api.get()  # bad
+def g():
+    import nosuchpkg.api as api
+    api.get()  # bad
+";
+    check_marks("nosuchpkg.api.get", "", source);
+}
+
+#[test]
+fn a_class_for_another_platform_keeps_its_bases() {
+    let source = r"import sqlite3, sys
+from sqlite3 import Connection
+class Repo:
+    def commit(self): ...
+if sys.platform == 'no-such-platform':
+    class A(sqlite3.Connection):
+        def commit(self):
+            super().commit()  # bad
+        def save(self):
+            super().commit()  # bad
+    class B(Connection):
+        def save(self):
+            self.commit()  # bad
+            self.commit = print  # bad
+    class C(Repo):
+        def save(self):
+            self.commit()
+            super().commit()
+";
+    check_marks("sqlite3.Connection.commit", "", source);
+    let source = r"import sys
+class Browser:
+    def __init__(self): self.name = 'x'
+if sys.platform == 'no-such-platform':
+    class Edge(Browser):
+        def show(self): return self.name
+";
+    check_marks("threading.Thread.name", "", source);
+}
+
+#[test]
+fn a_class_for_another_platform_finds_its_bases_through_packages() {
+    let sub = "class Base:\n    def save(self): ...\nclass Plain: ...\n";
+    let source = r"import pkg.sub
+import pkg.sub as short
+import sys
+from pkg import sub
+from typing import Generic, List, NamedTuple, Protocol, TypeVar
+T = TypeVar('T')
+if sys.platform == 'no-such-platform':
+    class A(sub.Base):
+        def f(self): super().save()  # bad
+    class B(pkg.sub.Base):
+        def f(self): super().save()  # bad
+    class C(short.Base):
+        def f(self): super().save()  # bad
+    class D(sub.Plain):
+        def f(self): super().save()
+    class E(Generic[T]):
+        def f(self): super().save()
+    class F(Protocol[T]):
+        def f(self): super().save()
+    class G(List[int]):
+        def f(self): super().save()
+    class H(NamedTuple):
+        def f(self): super().save()
+    class I(sub.missing):
+        def f(self): super().save()  # possible
+    def inside():
+        class J(sub.Base):
+            def f(self): super().save()  # bad
+    def shadowed(sub):
+        class K(sub.Base):
+            def f(self): super().save()  # possible
+";
+    for init in ["", "from .sub import Plain\n", "from . import sub\n"] {
+        let package = [("pkg/__init__.py", init), ("pkg/sub.py", sub)];
+        check_marks_among("pkg.sub.Base.save", &package, source);
+    }
+}
+
+#[test]
+fn a_base_class_that_was_tested_keeps_its_type() {
+    let library = "class User:\n    limit = 1\n    def save(self): ...\nclass Plain: ...\n";
+    let source = r"try:
+    from lib import Plain, User
+except ImportError:
+    Plain = User = None
+if Plain:
+    class A(Plain):
+        def f(self): super().save()
+if User:
+    class B(User):
+        def f(self): super().save()  # bad
+if hasattr(Plain, 'x'):
+    class C(Plain):
+        def f(self): super().save()
+class D(Plain or object):
+    def f(self): super().save()
+def f(unknown):
+    if unknown:
+        class E(unknown):
+            def f(self): super().save()  # possible
+";
+    check_marks("lib.User.save", library, source);
+}
+
+#[test]
+fn super_follows_a_base_class_that_is_a_value() {
+    let library = "class User:\n    limit = 1\n    def save(self): ...\n\
+                   def model() -> type[User]: ...\nMade = type('Made', (User,), {})\n";
+    let source = r"import lib
+from collections import namedtuple
+from typing import TypeVar
+T = TypeVar('T')
+class A(lib.model()):
+    def f(self): super().save()  # bad
+def known(cls: type[lib.User]):
+    class B(cls):
+        def f(self): super().save()  # bad
+def unknown(cls: type[T]):
+    class C(cls):
+        def f(self): super().save()  # possible
+class D(lib.Made):
+    def f(self): super().save()  # bad
+class E(namedtuple('E', 'x')):
+    def f(self): super()._replace()
+";
+    check_marks("lib.User.save", library, source);
+    let source = "import lib\nclass D(lib.Made):\n    def f(self): super().limit  # possible\n";
+    check_marks("lib.User.limit", library, source);
+}
+
+#[test]
+fn an_attribute_that_one_base_assigns_may_come_from_the_next() {
+    let source = r"import threading
+class P:
+    def __init__(self): self.name = 'x'
+class Q(P, threading.Thread):
+    def f(self): return self.name  # bad
+class R:
+    count: int
+    def f(self): self.count = 1
+    def g(self): self.count += 1
+";
+    check_marks("threading.Thread.name", "", source);
+    let source = "class R:\n    count: int\n    def f(self): self.count = 1\n    \
+                  def g(self): self.count += 1  # bad\n";
+    check_marks("a.R.count", "", source);
+}

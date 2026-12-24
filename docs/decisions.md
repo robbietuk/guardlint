@@ -368,3 +368,14 @@ the standard library and what is copied inside a crate, such as typeshed. The sc
 texts word for word, and stops when a crate has none. The file is committed, so that installing
 from a checkout includes it and a new licence shows up in review.
 **To change:** easy.
+
+## 38. Tests are grouped by the part of guardlint they are about
+
+**Why:** all the tests of the command were in one file of 3,783 lines, in the order they were
+written. Now `crates/guardlint/tests/check/` has a file for each thing a user would name: bans,
+types in quotes, patterns, the built-in rules, Python plugins, exceptions, the record of old
+violations, settings, files and output. A source module is a worse guide, because most of these tests run through
+nearly all of them. The files are modules of one test program, so the build links it once and
+the helpers are shared. Unit tests stay in the file they test until they get in the way of
+reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
+**To change:** easy.
