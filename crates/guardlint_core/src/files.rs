@@ -103,9 +103,11 @@ fn walk(path: &Path) -> ignore::WalkBuilder {
     walk
 }
 
-/// Everything in the project, with each hidden or ignored folder itself but not what is in it.
+/// Everything in the project, with each ignored folder itself but not what is in it.
 pub(crate) fn with_skipped(root: &Path) -> Vec<String> {
     walk(root)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_dir()))

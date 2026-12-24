@@ -188,4 +188,4 @@ Python files at all is a 2, unless the paths given were single files.
 A file that guardlint can't read is a finding, `guardlint/syntax-error`. Files are read in the
 encoding they declare, as in `# coding: latin-1`, apart from a few that are rare, such as `cp437`.
 Code with more than 1,000 brackets or 10,000 operators inside each other can't be read. Python
-can't run that either.
+3.13 can't run that either, and 3.14 gives up at a few times more.

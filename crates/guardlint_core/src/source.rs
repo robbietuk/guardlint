@@ -16,8 +16,8 @@ use ruff_python_parser::lexer::lex;
 
 use crate::TokenKind;
 
-/// How many operators may be inside each other, as each `+` in `a + b + c` is. Python can't
-/// compile that many either. Reading such code takes more stack for each level, and running out
+/// How many operators may be inside each other, as each `+` in `a + b + c` is. Python 3.13
+/// can't compile that many either. Reading such code takes more stack for each level, and running out
 /// can't be caught.
 const MAX_DEPTH: usize = 10_000;
 
@@ -380,6 +380,7 @@ fn too_deep(source: &str) -> Option<usize> {
             TokenKind::Indent => blocks += 1,
             TokenKind::Dedent => blocks = blocks.saturating_sub(1),
             TokenKind::Newline => heights = Heights::default(),
+            TokenKind::Semi if heights.outside.is_empty() => heights = Heights::default(),
             TokenKind::Lpar | TokenKind::Lsqb => heights.open(kind, after_value),
             TokenKind::Lbrace => heights.open(kind, false),
             TokenKind::Rpar => heights.close(TokenKind::Lpar),
@@ -537,6 +538,7 @@ mod tests {
             "(1 + 2, -3), ".repeat(many),
             "f(a)[b].c\n".repeat(many),
             "x = -1; ".repeat(many),
+            "yield 1; ".repeat(many),
             "if a:\n b + c\n".repeat(many),
             "x = [\n".to_string() + &"lambda a, b: a + b,\n".repeat(many),
             "x = (\n".to_string() + &"'a' f'{b!r:>{c}}'\n".repeat(many),

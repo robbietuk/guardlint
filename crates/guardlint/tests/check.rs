@@ -1270,7 +1270,7 @@ allow-in = ["off/**"]
     // `include` leaves files out, but pre-commit can still name them.
     let config = r#"
 include = ["src"]
-exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log"]
+exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log", ".github/scripts/*.py"]
 [rules."attributes/no-dynamic-access"]
 allow-in = ["tests/*_loader.py"]
 "#;
@@ -1280,6 +1280,7 @@ allow-in = ["tests/*_loader.py"]
         ("tests/gen_a.py", ""),
         ("tests/a_loader.py", ""),
         (".gitignore", "node_modules\n*.log\n"),
+        (".github/scripts/a.py", ""),
         ("web/node_modules/a.py", ""),
         ("web/.venv/a.py", ""),
         ("web/a.log", ""),
