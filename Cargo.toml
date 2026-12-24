@@ -71,8 +71,9 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
-# For the packages that CI builds to test them. Link-time optimization makes guardlint a little
-# faster, but it takes up to six minutes. See docs/decisions.md.
+# For the packages that CI builds to test them. Full optimization makes guardlint faster, but it
+# takes minutes. See docs/decisions.md.
 [profile.ci]
 inherits = "release"
 lto = "off"
+opt-level = 1
