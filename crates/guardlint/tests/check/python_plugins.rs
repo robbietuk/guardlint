@@ -420,3 +420,88 @@ fn a_module_that_hides_the_standard_library_is_not_an_error() {
         assert_eq!(run(folder.path(), &["check"]).code, code, "{name}");
     }
 }
+
+#[test]
+fn a_finding_of_a_python_rule_is_in_the_file_it_is_about() {
+    let find_two = "\n    if '2' in file.source: yield 1, 'has a 2'";
+    let rules = PLUGIN.replace("CODE", find_two)
+        + "\nfrom guardlint import rule\n@rule(uses=['json.loads'], help='')\n\
+           def loads(use):\n    'Doc.'\n    return use.arguments[0].text\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['lint']\n",
+        ),
+        ("lint/rules.py", &rules),
+        ("src/a.py", "import json\njson.loads('a')\n"),
+        ("src/b.py", "x = 2\n"),
+        ("src/c.py", "import json\n\njson.loads('c')\n"),
+        ("src/d.py", "y = 2\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "src"]);
+    let lines: Vec<&str> = outcome.out.lines().take(4).collect();
+    assert_eq!(
+        lines,
+        [
+            "src/a.py:2:1: python/loads: 'a'",
+            "src/b.py:1:1: python/noisy: has a 2",
+            "src/c.py:3:1: python/loads: 'c'",
+            "src/d.py:1:1: python/noisy: has a 2",
+        ],
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_python_rule_sees_which_arguments_are_named() {
+    let rule = r#"
+from guardlint import rule
+@rule(uses=["subprocess.run"], help="Do not.")
+def shows(use):
+    "Shows the arguments."
+    yield " ".join(f"{argument.keyword}={argument.text}" for argument in use.arguments)
+"#;
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        ("rules.py", rule),
+        (
+            "a.py",
+            "import subprocess\nsubprocess.run('ls', timeout=5)\n",
+        ),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    assert!(out.contains(": None='ls' timeout=5\n"), "{out}");
+}
+
+#[test]
+fn python_rules_run_in_the_environment_of_the_project() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        (
+            "rules.py",
+            &PLUGIN.replace("CODE", "import sys; yield 1, sys.prefix"),
+        ),
+        ("a.py", "x = 1\n"),
+    ]);
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let made = Command::new(python)
+        .args(["-m", "venv", "--without-pip", ".venv"])
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert!(
+        outcome.out.contains(".venv\n"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}

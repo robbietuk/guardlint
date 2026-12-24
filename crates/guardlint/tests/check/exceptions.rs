@@ -345,3 +345,22 @@ allow-in = ["plugins"]
          comments/no-change-notes\n  attributes/no-dynamic-access is not running in: plugins\n"
     );
 }
+
+#[test]
+fn an_exception_for_a_rule_that_does_not_run_is_not_called_unused() {
+    let folder = project(&[
+        ("guardlint.toml", &BAN.replace("select = []", "")),
+        (
+            "a.py",
+            "x = 1  # guardlint: ignore[local/dynamic] nothing here\n",
+        ),
+    ]);
+    let outcome = run(folder.path(), &["check", "--select", "comments"]);
+    assert_eq!(outcome.out, "0 problems in 1 file\n", "{}", outcome.err);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("guardlint/unused-ignore"),
+        "{}",
+        outcome.out
+    );
+}

@@ -15,6 +15,9 @@ guardlint_core.workspace = true
 guardlint_plugins.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

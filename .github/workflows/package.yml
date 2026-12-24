@@ -1,6 +1,6 @@
 name: Package
 
-# Builds a wheel on each system and installs it. CI and the release workflows both call this,
+# Builds a wheel for each system and installs it. CI and the release workflows both call this,
 # so what gets published is built the way CI checks it.
 on:
   workflow_call:
@@ -17,11 +17,20 @@ env:
 
 jobs:
   wheel:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    # Each wheel is built and run on the kind of machine it is for.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # `libc` is the oldest one that the wheel works with, and only Linux has it.
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, libc: "2_17" }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, libc: "2_17" }
+          - { name: alpine-x86_64, os: ubuntu-latest, libc: musllinux_1_2, target: x86_64-unknown-linux-musl }
+          - { name: alpine-aarch64, os: ubuntu-24.04-arm, libc: musllinux_1_2, target: aarch64-unknown-linux-musl }
+          - { name: macos-aarch64, os: macos-latest }
+          - { name: macos-x86_64, os: macos-15-intel }
+          - { name: windows-x86_64, os: windows-latest }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -42,14 +51,26 @@ jobs:
         with:
           command: build
           args: --release --locked --out dist
-          manylinux: auto
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.libc }}
           sccache: "true"
       - name: Check that the licences are in the package
         run: |
           python3 -m zipfile --list dist/*.whl > contents.txt
           grep -F '.dist-info/licenses/LICENSE' contents.txt
           grep -F '.dist-info/licenses/THIRD-PARTY-LICENSES.txt' contents.txt
+      - name: Install with pip on Alpine
+        if: startsWith(matrix.name, 'alpine')
+        run: |
+          docker run --rm --volume "$PWD:/project:ro" --workdir /project python:3.14-alpine sh -euc '
+            python -m venv /tmp/env
+            /tmp/env/bin/pip install dist/*.whl
+            /tmp/env/bin/guardlint --version
+            /tmp/env/bin/python -m guardlint --version
+            /tmp/env/bin/guardlint test
+            /tmp/env/bin/guardlint check'
       - name: Install with pip
+        if: ${{ !startsWith(matrix.name, 'alpine') }}
         run: |
           python3 -m venv pip-env
           if [ -d pip-env/Scripts ]; then bin=pip-env/Scripts; else bin=pip-env/bin; fi
@@ -57,6 +78,7 @@ jobs:
           "$bin/guardlint" --version
           "$bin/python" -m guardlint --version
       - name: Install with uv, then check this repository
+        if: ${{ !startsWith(matrix.name, 'alpine') }}
         run: |
           uv tool install dist/*.whl
           export PATH="$(uv tool dir --bin):$PATH"
@@ -64,5 +86,5 @@ jobs:
           guardlint check --format github
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-${{ matrix.os }}
+          name: wheel-${{ matrix.name }}
           path: dist
