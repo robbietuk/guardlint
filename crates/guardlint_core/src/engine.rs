@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt, StmtImport,
+    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt,
     StmtImportFrom, TypeParam,
 };
 use crate::config::{Config, Environment, PluginConfig, picked, picks};
@@ -20,6 +20,7 @@ use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
+use crate::imports::ImportFinder;
 use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, Use};
@@ -1696,25 +1697,6 @@ fn covers_module(banned: &str, module: &str) -> bool {
     module
         .strip_prefix(banned)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-}
-
-#[derive(Default)]
-struct ImportFinder<'a> {
-    plain: Vec<&'a StmtImport>,
-    from: Vec<&'a StmtImportFrom>,
-}
-
-impl<'a> Visitor<'a> for ImportFinder<'a> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::Import(import) => self.plain.push(import),
-            Stmt::ImportFrom(import) => self.from.push(import),
-            _ => walk_stmt(self, stmt),
-        }
-    }
-
-    // Imports are statements, so there is nothing to find inside an expression.
-    fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
 fn build_rules(

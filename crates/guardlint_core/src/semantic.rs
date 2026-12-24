@@ -21,7 +21,9 @@ use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
 use tempfile::TempDir;
-use ty_module_resolver::{Db as ModuleDb, FallibleStrategy, SearchPath, SearchPathSettings};
+use ty_module_resolver::{
+    Db as ModuleDb, FallibleStrategy, SearchPath, SearchPathSettings, file_to_module,
+};
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::place::ScopedPlaceId;
 use ty_python_core::platform::PythonPlatform;
@@ -1035,6 +1037,8 @@ pub(crate) trait FileTypeSource {
     /// Whether ty decided that this code never runs, and so gives it no type.
     fn is_unreachable(&self, expr: &Expr) -> bool;
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
+    /// The full names of what a name or attribute refers to, where it is defined.
+    fn full_names(&self, expr: &Expr) -> Vec<String>;
 }
 
 pub(crate) type FileTypes<'a> = &'a dyn FileTypeSource;
@@ -1067,6 +1071,18 @@ impl FileTypeSource for OpenFile<'_> {
             ctx: ExprContext::Load,
         };
         Some(!definitions_for_attribute(&self.model, &question).is_empty())
+    }
+
+    fn full_names(&self, expr: &Expr) -> Vec<String> {
+        let db = self.model.db();
+        definitions(&self.model, expr)
+            .iter()
+            .filter_map(ResolvedDefinition::definition)
+            .filter_map(|definition| {
+                let module = file_to_module(db, definition.program_file(db).resolver_file(db))?;
+                Some(format!("{}.{}", module.name(db), definition.name(db)?))
+            })
+            .collect()
     }
 }
 

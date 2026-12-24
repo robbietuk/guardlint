@@ -7,6 +7,7 @@ use crate::ast::token::Tokens;
 use crate::ast::{Expr, ModModule};
 use crate::finding::Span;
 use crate::ignores;
+use crate::imports::imported_names;
 use crate::pattern::Tree;
 use crate::semantic::FileTypes;
 use crate::{Ranged, TextRange, TextSize};
@@ -97,6 +98,18 @@ impl<'a> FileContext<'a> {
     /// from. `None` when its type is not known.
     pub fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
         self.types.has_attribute(expr, name)
+    }
+
+    /// The full names of what a name or attribute refers to, such as `dataclasses.dataclass` for
+    /// `dc` after `from dataclasses import dataclass as dc`. There can be several, or none. For a
+    /// package that is not installed, they are what the imports say.
+    pub fn full_names(&self, expr: &Expr) -> Vec<String> {
+        let found = self.types.full_names(expr);
+        if found.is_empty() {
+            imported_names(self.module, expr)
+        } else {
+            found
+        }
     }
 
     pub fn line_count(&self) -> usize {

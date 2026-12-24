@@ -109,7 +109,8 @@ violation is in decision 27.
 
 **Why:** moving from Pylint should not change what is allowed. Only checks that Ruff 0.16.9
 does not have were added: `attribute-defined-outside-init`, `too-many-lines` and
-`too-many-instance-attributes`.
+`too-many-instance-attributes`. The last also counts the fields of an attrs class where Pylint
+misses them, as with `@attr.s(auto_attribs=True)`.
 **To change:** easy, with `max` in the rule's settings.
 
 ## 16. The pre-commit hook uses the guardlint the project installed
