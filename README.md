@@ -4,7 +4,8 @@ guardlint is a Python linter for agentic workflows. It checks code as AI agents 
 and tells them what to look at again before a person has to.
 
 You write down what your project has agreed on, and guardlint enforces it. It follows aliases, imports
-and types, so a ban on one class's method finds that method and leaves others with the same name alone.
+and types. So when it knows what an object is, a ban on one class's method leaves methods of other
+classes alone, even with the same name.
 
 > **Status: early.** Settings and lints may still change between versions, and
 > [Known gaps](https://github.com/robbietuk/guardlint#known-gaps) lists what guardlint misses.
@@ -15,7 +16,24 @@ and types, so a ban on one class's method finds that method and leaves others wi
 ## An example
 
 Say your project has agreed never to call `commit()` on a database connection, because `with db:` also
-rolls back when something fails. An agent writes this in `save.py`:
+rolls back when something fails. The project has these two files:
+
+```python
+# storage.py
+import sqlite3
+
+
+def open_db() -> sqlite3.Connection:
+    return sqlite3.connect("app.db")
+```
+
+```python
+# vcs.py
+class Repo:
+    def commit(self) -> None: ...
+```
+
+An agent adds `save.py`:
 
 ```python
 from storage import open_db
@@ -23,7 +41,7 @@ from vcs import Repo
 
 
 def publish(repo: Repo) -> None:
-    db = open_db()  # returns a sqlite3.Connection
+    db = open_db()
     db.execute("DELETE FROM drafts")
     db.commit()
     repo.commit()
@@ -56,7 +74,8 @@ Look at each one. Fix it, or if the rule does not apply there, say why on that l
 ```
 
 Nothing in `save.py` says that `db` is a connection. guardlint knows it from the return type of
-`open_db`, in another file.
+`open_db`, in another file. Where nothing says what an object is, as in code without type hints,
+guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`.
 
 ## Why not just Ruff?
 
@@ -74,7 +93,7 @@ formats code. guardlint is for what your project wants to ban and Ruff can't exp
 | --- | --- |
 | A type checker, such as ty, Pyrefly or mypy | It finds mistakes in types. `db.commit()` is not one, so it passes |
 | [Pylint](https://pylint.readthedocs.io) | It infers types and takes plugins, but it is much slower and each custom rule is a Python class |
-| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands as they happen. guardlint checks the code itself, wherever it came from |
+| [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands, and the changes in a pull request, with packs of rules. guardlint checks whole Python projects, and its bans follow types |
 
 **Speed.** On Pylint's own source, 53,819 lines, guardlint ran four checks in 0.15 seconds. Pylint
 took 4.70 seconds for the same four.
@@ -95,7 +114,7 @@ These look for habits common in agent-written code. Seven are on by default:
 | `structure/max-file-lines` | Files longer than 1,000 lines |
 
 Ruff covers part of the first two: `B009` reports `getattr` with a fixed name, and `S110` reports
-`except` with only `pass`.
+a broad `except`, such as `except Exception`, with only `pass`.
 
 Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
@@ -108,8 +127,8 @@ Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/d
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 
-**Expect findings that need no change.** On three real projects, Claude judged 24 of 53 findings from
-the lints that are on by default to be worth a code change. That leaves out `no-unexplained-ignore`,
+**Expect findings that need no change.** On three real projects, partly written by coding agents, Claude
+judged 24 of 53 findings from the lints that are on by default to be worth a code change. That leaves out `no-unexplained-ignore`,
 which made 93 more.
 
 ## Try it
