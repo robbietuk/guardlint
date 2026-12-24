@@ -170,7 +170,10 @@ impl Rule for Phrases {
             .filter(|t| t.kind() == TokenKind::Comment);
         places.extend(comments.map(Ranged::range));
         for place in places {
-            let text = file.text(place);
+            let mut text = file.text(place);
+            if text.starts_with('#') {
+                text = file.without_exception(text);
+            }
             for (found, words) in self.find(text) {
                 report.report(
                     range_in(place, found),
