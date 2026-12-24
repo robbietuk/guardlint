@@ -2,9 +2,9 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
-## Unreleased
+## 0.1.0 (2026-12-24)
 
-The first version, which will be 0.1.0.
+The first version.
 
 - The `check`, `baseline`, `exceptions`, `rules` and `test` commands.
 - 13 built-in rules. Six are off by default: three because Ruff or Pyrefly has them, and three
