@@ -200,31 +200,129 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
     })
 }
 
-/// The operators around the current place, between one pair of brackets.
-#[derive(Default)]
-struct Level {
-    /// Those on the last operand, such as `-`, `.` and calls. They end at the next operator
-    /// between two operands. The first operand is inside all of those, so code can be twice as
-    /// deep as this finds.
-    operand: usize,
-    /// Those between two operands, such as `+`. They end at the next comparison, `and` or `or`.
-    between: usize,
-    /// Those that go on until the next comma: `lambda` and `else`.
-    loose: usize,
-    /// Lambdas whose parameters are being read. The commas between those end nothing.
-    lambdas: usize,
-    /// Mistakes that the parser goes deep into, such as `yield a, yield b`. Nothing ends them.
-    mistakes: usize,
+/// An operator that waits for what is on its right.
+struct Pending {
+    kind: Kind,
+    /// How tightly it binds, from `BARRIER` up to `await`.
+    binds: u8,
+    /// The height of what is on its left.
+    left: usize,
 }
 
-impl Level {
+#[derive(PartialEq)]
+enum Kind {
+    /// Has two sides, or a right side only.
+    Operator,
+    /// Holds any number of parts side by side, as `or` does.
+    Flat,
+    /// A lambda whose parameters are being read.
+    Lambda,
+}
+
+/// Not even a comma ends these: `yield`, and a lambda until its colon.
+const BARRIER: u8 = 0;
+/// `else`, the body of a lambda, and a star before a value.
+const LOOSEST: u8 = 1;
+
+/// What is known about the code since the last open bracket.
+#[derive(Default)]
+struct Level {
+    /// Where its operators start in `Heights::pending`.
+    start: usize,
+    /// The height of the value that ends here.
+    height: usize,
+    /// The highest of what was finished before, and is beside it.
+    beside: usize,
+    /// Whether the bracket after this value calls or indexes it.
+    calls: bool,
+}
+
+/// Works out how high the syntax tree gets, the way a parser with precedences does, but without
+/// recursion.
+#[derive(Default)]
+struct Heights {
+    /// The operators around the current place, in all open brackets.
+    pending: Vec<Pending>,
+    outside: Vec<Level>,
+    here: Level,
+}
+
+impl Heights {
     fn depth(&self) -> usize {
-        self.operand + self.between + self.loose + self.mistakes
+        let left = self.pending.last().map_or(0, |last| last.left);
+        self.pending.len() + self.here.height.max(left)
     }
 
-    fn end_tight(&mut self) {
-        self.operand = 0;
-        self.between = 0;
+    /// Gives the operators that bind at least this tightly what is on their right.
+    fn finish(&mut self, binds: u8) {
+        while self.pending.len() > self.here.start
+            && let Some(last) = self.pending.pop_if(|last| last.binds >= binds)
+        {
+            let right = self.here.height;
+            self.here.height = match last.kind {
+                Kind::Flat => last.left.max(right + 1),
+                _ => last.left.max(right) + 1,
+            };
+        }
+    }
+
+    fn push(&mut self, kind: Kind, binds: u8, left: usize) {
+        self.pending.push(Pending { kind, binds, left });
+        self.here.height = 0;
+    }
+
+    fn before_value(&mut self, binds: u8) {
+        self.push(Kind::Operator, binds, 0);
+    }
+
+    fn between_values(&mut self, binds: u8) {
+        self.finish(binds);
+        self.push(Kind::Operator, binds, self.here.height);
+    }
+
+    fn side_by_side(&mut self, binds: u8) {
+        self.finish(binds);
+        // When this goes on with the same operator, the height includes it already.
+        self.push(Kind::Flat, binds, self.here.height.max(1));
+    }
+
+    /// Ends a part that has others beside it, as a comma does.
+    fn separate(&mut self) {
+        self.finish(LOOSEST);
+        self.set_aside();
+    }
+
+    fn set_aside(&mut self) {
+        let height = std::mem::take(&mut self.here.height);
+        let beside = match self.pending[self.here.start..].last_mut() {
+            Some(last) => &mut last.left,
+            None => &mut self.here.beside,
+        };
+        *beside = height.max(*beside);
+    }
+
+    fn open(&mut self, calls: bool) {
+        self.here.calls = calls;
+        let inside = Level {
+            start: self.pending.len(),
+            ..Level::default()
+        };
+        self.outside.push(std::mem::replace(&mut self.here, inside));
+    }
+
+    fn close(&mut self) {
+        let Some(outside) = self.outside.pop() else {
+            return;
+        };
+        self.finish(BARRIER);
+        let inside = self.here.height.max(self.here.beside);
+        self.here = outside;
+        self.here.height = if self.here.calls {
+            self.here.height.max(inside) + 1
+        } else {
+            // What came before can be another part of the same f-string.
+            self.here.height.max(inside + 1)
+        };
     }
 }
 
@@ -250,112 +348,99 @@ fn ends_value(kind: TokenKind) -> bool {
         )
 }
 
-/// `is` is left out, because `is not` is right.
-fn compares(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::In
-            | TokenKind::EqEqual
-            | TokenKind::NotEqual
-            | TokenKind::Less
-            | TokenKind::LessEqual
-            | TokenKind::Greater
-            | TokenKind::GreaterEqual
-    )
-}
-
 /// The line where code nests more deeply than the limits, if any does.
 ///
-/// This counts tokens instead of parsing, because parsing is what may fail. What is only long,
+/// This reads tokens instead of parsing, because parsing is what may fail. What is only long,
 /// such as a list or `a or b or c`, is not deep.
 fn too_deep(source: &str) -> Option<usize> {
     if source.len() <= MAX_OPEN {
         return None;
     }
     let mut lexer = lex(source, Mode::Module);
-    let mut outside: Vec<Level> = Vec::new();
-    // The sum of what is in `outside`.
-    let mut around = 0;
-    let mut here = Level::default();
+    let mut heights = Heights::default();
     let mut blocks = 0_usize;
     let mut before = TokenKind::Newline;
     loop {
         let kind = lexer.next_token();
+        let after_value = ends_value(before);
         match kind {
             TokenKind::EndOfFile => return None,
+            TokenKind::FStringStart
+            | TokenKind::FStringMiddle
+            | TokenKind::TStringStart
+            | TokenKind::TStringMiddle
+            | TokenKind::Unknown => {}
+            TokenKind::Comment | TokenKind::NonLogicalNewline => continue,
             TokenKind::Indent => blocks += 1,
             TokenKind::Dedent => blocks = blocks.saturating_sub(1),
-            TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace => {
-                // A call or an index is an operator on what comes before it.
-                here.operand += usize::from(ends_value(before) && kind != TokenKind::Lbrace);
-                around += here.depth();
-                outside.push(std::mem::take(&mut here));
-            }
-            TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace => {
-                if let Some(level) = outside.pop() {
-                    here = level;
-                    around -= here.depth();
+            TokenKind::Newline | TokenKind::Semi => heights = Heights::default(),
+            value if ends_value(value) => {
+                if matches!(value, TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace) {
+                    heights.close();
                 }
             }
-            TokenKind::Newline => {
-                outside.clear();
-                around = 0;
-                here = Level::default();
-            }
-            TokenKind::Semi => here = Level::default(),
-            TokenKind::Comma => {
-                here.end_tight();
-                if here.lambdas == 0 {
-                    here.loose = 0;
-                }
-            }
+            TokenKind::Lpar | TokenKind::Lsqb => heights.open(after_value),
+            TokenKind::Lbrace => heights.open(false),
+            TokenKind::Dot => heights.here.height += 1,
+            TokenKind::Yield => heights.before_value(BARRIER),
+            TokenKind::Lambda => heights.push(Kind::Lambda, BARRIER, 0),
             TokenKind::Colon => {
-                here.end_tight();
-                here.lambdas = here.lambdas.saturating_sub(1);
+                heights.separate();
+                if let Some(last) = heights.pending[heights.here.start..].last_mut()
+                    && last.kind == Kind::Lambda
+                {
+                    last.kind = Kind::Operator;
+                    last.binds = LOOSEST;
+                }
             }
-            TokenKind::Lambda => {
-                here.end_tight();
-                here.loose += 1;
-                here.lambdas += 1;
+            TokenKind::Else | TokenKind::ColonEqual => {
+                heights.finish(LOOSEST + 1);
+                heights.push(Kind::Operator, LOOSEST, heights.here.height);
             }
-            TokenKind::Else => {
-                here.end_tight();
-                here.loose += 1;
+            TokenKind::If => {
+                heights.finish(LOOSEST + 1);
+                heights.set_aside();
             }
-            // These hold any number of parts side by side, or bind less than what is counted.
-            TokenKind::If
-            | TokenKind::And
-            | TokenKind::Or
-            | TokenKind::In
+            TokenKind::Or => heights.side_by_side(2),
+            TokenKind::And => heights.side_by_side(3),
+            // The rest of `not in` and `is not` says enough.
+            TokenKind::Not if after_value || before == TokenKind::Is => {}
+            TokenKind::Not => heights.before_value(4),
+            TokenKind::In
             | TokenKind::Is
-            | TokenKind::Equal
             | TokenKind::EqEqual
             | TokenKind::NotEqual
             | TokenKind::Less
             | TokenKind::LessEqual
             | TokenKind::Greater
-            | TokenKind::GreaterEqual => here.end_tight(),
-            TokenKind::Yield => here.mistakes += 1,
-            TokenKind::Not | TokenKind::Star if compares(before) => here.mistakes += 1,
-            TokenKind::FStringStart
-            | TokenKind::FStringMiddle
-            | TokenKind::TStringStart
-            | TokenKind::TStringMiddle
-            | TokenKind::Comment
-            | TokenKind::NonLogicalNewline
-            | TokenKind::Unknown => {}
-            value if ends_value(value) => {}
-            TokenKind::Dot => here.operand += 1,
-            _ if ends_value(before) => {
-                here.operand = 0;
-                here.between += 1;
+            | TokenKind::GreaterEqual => heights.side_by_side(5),
+            TokenKind::Star | TokenKind::DoubleStar if !after_value => {
+                heights.before_value(LOOSEST);
             }
-            _ => here.operand += 1,
+            TokenKind::Plus | TokenKind::Minus | TokenKind::Tilde if !after_value => {
+                heights.before_value(12);
+            }
+            TokenKind::Vbar => heights.between_values(6),
+            TokenKind::CircumFlex => heights.between_values(7),
+            TokenKind::Amper => heights.between_values(8),
+            TokenKind::LeftShift | TokenKind::RightShift => heights.between_values(9),
+            TokenKind::Plus | TokenKind::Minus => heights.between_values(10),
+            TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::DoubleSlash
+            | TokenKind::Percent
+            | TokenKind::At => heights.between_values(11),
+            // The only one that has the next one on its right side.
+            TokenKind::DoubleStar => {
+                heights.finish(14);
+                heights.push(Kind::Operator, 13, heights.here.height);
+            }
+            TokenKind::Await => heights.before_value(14),
+            // A comma, an equals sign, or a keyword such as `for`.
+            _ => heights.separate(),
         }
-        if !matches!(kind, TokenKind::Comment | TokenKind::NonLogicalNewline) {
-            before = kind;
-        }
-        if around + here.depth() > MAX_DEPTH || outside.len() + blocks > MAX_OPEN {
+        before = kind;
+        if heights.depth() > MAX_DEPTH || heights.outside.len() + blocks > MAX_OPEN {
             let at = usize::from(lexer.current_range().start());
             return Some(source[..at].lines().count().max(1));
         }
@@ -419,6 +504,8 @@ mod tests {
         let many = MAX_DEPTH + 1;
         for deep in [
             "- ".repeat(many),
+            "x = ".to_string() + &"lambda a, b: ".repeat(many) + "1",
+            "x = ".to_string() + &"lambda a=b[c:d]: ".repeat(many) + "1",
             "a or b if c == d else ".repeat(many),
             "[0, ".repeat(MAX_OPEN + 1),
             (0..=MAX_OPEN + 1)
@@ -426,7 +513,10 @@ mod tests {
                 .collect(),
             "f(a)".to_string() + &".b(c)".repeat(many / 2),
             "a + ".repeat(many),
-            "a ** -".repeat(many),
+            "a ** -".repeat(many / 2 + 1),
+            // Each side is within the limit, and the first is inside all of the second.
+            "-".repeat(MAX_DEPTH - 10) + "a" + &" + a".repeat(20),
+            "(".to_string() + &"a + ".repeat(MAX_DEPTH - 10) + "a)" + &".b".repeat(20),
             // The parser goes deep into these before it finds that they are wrong.
             "yield a, ".repeat(many),
             "a < not ".repeat(many),
@@ -448,6 +538,11 @@ mod tests {
             "x = 0".to_string() + &" + (1)".repeat(MAX_DEPTH - 10),
             "x = 0".to_string() + &" + -type(a)[1].b".repeat(MAX_DEPTH - 10),
             "x = 0".to_string() + &" | None".repeat(MAX_DEPTH - 10),
+            "x = 0".to_string() + &" + a**2*b*-f(3)".repeat(MAX_DEPTH - 10),
+            "x = 0".to_string() + &" | a << 8".repeat(MAX_DEPTH - 10),
+            "x = [a for a in b".to_string() + &" if a + b".repeat(many),
+            "x = (\n".to_string() + &"a if b else c,\n".repeat(many),
+            "x = (\n".to_string() + &"lambda a=lambda b, c: 1, *d: 2,\n".repeat(many),
             "x = (\n".to_string() + &"a is not True or\n".repeat(many),
             "a = ".repeat(many) + "1",
             "a < ".repeat(many) + "1",

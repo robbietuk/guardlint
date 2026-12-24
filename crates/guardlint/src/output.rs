@@ -33,11 +33,13 @@ pub(crate) fn print(
             Ok(())
         }
         Format::Github => {
-            let repository = root.ancestors().find(|folder| folder.join(".git").exists());
             for finding in findings {
                 // GitHub shows a finding on its line only if the path starts at the repository.
                 let full = root.join(&finding.path);
-                let path = repository
+                let path = root
+                    .ancestors()
+                    .chain(full.ancestors())
+                    .find(|folder| full.starts_with(folder) && folder.join(".git").exists())
                     .and_then(|repository| full.strip_prefix(repository).ok())
                     .map_or_else(
                         || finding.path.clone(),

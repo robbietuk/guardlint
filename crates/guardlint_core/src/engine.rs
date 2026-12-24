@@ -294,6 +294,8 @@ impl Engine {
             for path in files::with_skipped(root) {
                 for (_, list) in &lists {
                     list.matches(&path);
+                    // What is in it was not listed, and `folder/**` is about that.
+                    list.matches(&format!("{path}/_"));
                 }
             }
         }
