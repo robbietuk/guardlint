@@ -241,6 +241,8 @@ impl Project {
         let model = self.db.model(&empty)?;
         let mut source = String::new();
         let mut statements = 0;
+        // Names without a module. Python finds builtins that way, but a target needs a module.
+        let mut bare: Vec<(&str, usize)> = Vec::new();
         let mut kinds = Vec::with_capacity(names.len());
         for name in names {
             let parts: Vec<&str> = name.split('.').collect();
@@ -255,6 +257,11 @@ impl Project {
                         .is_some()
                 })
                 .unwrap_or(0);
+            if module_parts == 0 && parts.len() == 1 {
+                source += &format!("{name}\n");
+                bare.push((*name, statements));
+                statements += 1;
+            }
             kinds.push(if module_parts == 0 {
                 TargetKind::ImportName
             } else if module_parts == parts.len() {
@@ -267,6 +274,16 @@ impl Project {
         }
         std::fs::write(self.probe.as_std_path(), source)?;
         self.kinds = kinds;
+
+        let probe = self.db.model(&self.probe)?;
+        let module = parsed_module(&self.db, probe.python_file()).load(&self.db);
+        for (name, statement) in bare {
+            if let Some(stmt) = module.syntax().body[statement].as_expr_stmt()
+                && !definitions(&probe, &stmt.value).is_empty()
+            {
+                bail!("`{name}` needs its module. Write `builtins.{name}`.");
+            }
+        }
 
         let resolver = self.resolver()?;
         for (name, (kind, definitions)) in
@@ -369,6 +386,13 @@ impl<'db> Resolver<'db> {
         self.matching(&definitions_for_attribute(&file.model, attribute), targets)
     }
 
+    /// The full name of the module that `from ..a import b` reads from.
+    pub fn module_name(&self, file: &OpenFile<'db>, import: &StmtImportFrom) -> Option<String> {
+        let module = import.module.as_ref().map(|name| name.as_str());
+        let found = file.model.resolve_module(module, import.level)?;
+        Some(found.name(self.db).to_string())
+    }
+
     pub fn import_is(
         &self,
         file: &OpenFile<'db>,
@@ -407,7 +431,10 @@ impl OpenFile<'_> {
 /// Answers questions about types, without naming ty's own types.
 pub(crate) trait FileTypeSource {
     fn type_name(&self, expr: &Expr) -> Option<String>;
+    /// Whether an expression may be something that has no known type.
     fn is_unknown(&self, expr: &Expr) -> bool;
+    /// Whether ty decided that this code never runs, and so gives it no type.
+    fn is_unreachable(&self, expr: &Expr) -> bool;
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
 }
 
@@ -425,11 +452,18 @@ impl FileTypeSource for OpenFile<'_> {
 
     fn is_unknown(&self, expr: &Expr) -> bool {
         expr.inferred_type(&self.model)
-            .is_none_or(|found| matches!(found, Type::Dynamic(_)))
+            .is_none_or(|found| may_be_dynamic(self.model.db(), found))
+    }
+
+    fn is_unreachable(&self, expr: &Expr) -> bool {
+        matches!(expr.inferred_type(&self.model), Some(Type::Never))
     }
 
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
-        if self.is_unknown(expr) {
+        if expr
+            .inferred_type(&self.model)
+            .is_none_or(|found| matches!(found, Type::Dynamic(_)))
+        {
             return None;
         }
         // ty looks attributes up from code, so ask about `expr.name` as if it were written.
@@ -441,6 +475,20 @@ impl FileTypeSource for OpenFile<'_> {
             ctx: ExprContext::Load,
         };
         Some(!definitions_for_attribute(&self.model, &question).is_empty())
+    }
+}
+
+/// `if thing:` turns an unknown `thing` into an intersection, and a default of `None` into a
+/// union. Part of each is still unknown.
+fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
+    match found {
+        Type::Dynamic(_) => true,
+        Type::Union(union) => union
+            .elements(db)
+            .iter()
+            .any(|&part| may_be_dynamic(db, part)),
+        Type::Intersection(both) => both.iter_positive(db).any(|part| may_be_dynamic(db, part)),
+        _ => false,
     }
 }
 

@@ -124,3 +124,48 @@ as Ruff does.
 **Why:** a source install needs Rust 1.98 and several minutes. Failing with "no matching
 version" is clearer than a long build that breaks.
 **To change:** easy.
+
+## 18. Rules that Ruff or Pyrefly already has are off by default
+
+**Why:** the owner said "if they're covered by something else, we don't need to cover it." That
+was about a list of ideas, and it is applied here to the rules that exist. All 13 were compared
+with Ruff 0.17.8 and Pyrefly 1.5.3, on their own examples and on httpx, Rich and Flask. Three
+are covered: `no-any`, `no-cast` and `no-defined-outside-init`. The other ten are not, or only
+for some forms: Ruff finds `getattr(x, "name")` but not `getattr(x, name)` or `hasattr`.
+On those packages Pyrefly found 325
+of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
+two on lines with a `type: ignore`.
+They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
+**To change:** easy, in `covered_elsewhere`.
+
+## 19. A run that finds no Python files is an error
+
+**Why:** a wrong `exclude`, or a worktree inside an ignored folder, made guardlint check nothing
+and pass. Single files are different, because pre-commit names files that may all be excluded.
+**To change:** easy.
+
+## 20. Building the fallback with a call does not make it less silent
+
+**Why:** `return {}` after an error was reported and `return dict()` was not, because any call
+counted as handling the error. A call now counts only when it is a statement of its own, such as
+`log.warning(...)`, or when it is given the error. On six packages this added about 49 findings to 218.
+**What this still misses:** `cache.clear(); return None`, since nothing says which calls record.
+**To change:** easy.
+
+## 21. "Now" in a comment counts only when it describes the code
+
+**Why:** `# Now remove the edges` tells the reader what the next step does. On six
+packages this wording made up 61 of the 143 findings of `no-change-notes`, and about one of them
+was a note about an edit. `# Now uses the cache` is still reported.
+**To change:** easy.
+
+## 22. A pattern says what must be there, not everything that is there
+
+**Why:** `run($$$_, shell=True)` missed `run("x", shell=True, check=True)`, and a pattern for
+every class missed classes with bases. A rule that silently misses its target is the worst kind
+of mistake here. So named arguments match in any order, and a function or class pattern accepts
+the decorators, bases, return type and `async` that it does not mention, next to those it does.
+Every way to fill the blanks is tried. Code with too many ways is reported as a possible match,
+because giving up quietly would be a miss. A blank that could never
+match, such as one inside a string, is now an error.
+**To change:** easy now, hard once projects have written patterns.

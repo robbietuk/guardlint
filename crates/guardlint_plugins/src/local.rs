@@ -206,7 +206,15 @@ impl Rule for PatternRule {
                 if shown.len() < text.len() {
                     shown.push_str(" …");
                 }
-                report.report(found.range, format!("`{shown}` has a banned shape"));
+                let message = if found.certain {
+                    format!("`{shown}` has a banned shape")
+                } else {
+                    format!(
+                        "`{shown}` may have a banned shape: it can be compared with the pattern \
+                         in too many ways to try them all"
+                    )
+                };
+                report.report(found.range, message);
             }
         }
     }
@@ -240,8 +248,8 @@ enum Place {
 impl TextConfig {
     fn into_rule(self) -> Result<TextRule> {
         check_id(&self.id)?;
-        // `^` and `$` mean the ends of a line, which is what a rule about text expects.
-        let regex = Regex::new(&format!("(?m){}", self.regex))
+        // `^` and `$` mean the ends of a line, on Windows too, which is what a rule about text expects.
+        let regex = Regex::new(&format!("(?mR){}", self.regex))
             .with_context(|| format!("in the text rule `{}`", self.id))?;
         if regex.is_match("") {
             bail!("the regex of `{}` matches empty text", self.id);

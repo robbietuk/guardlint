@@ -38,7 +38,7 @@ other, and the first line of its docstring is its summary.
 
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
 import anything the project can. `print` is safe and goes to the error output. A rule that
-raises stops the run with exit code 2, because a crashed check must not look like a clean one.
+raises, asks for input or names a line that does not exist stops the run with exit code 2, because a crashed check must not look like a clean one.
 
 Python rules are code from the repository, and `guardlint check` runs them. Treat checking an
 untrusted repository like running its tests.

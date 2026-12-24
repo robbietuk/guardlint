@@ -37,10 +37,17 @@ line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ANN", "SIM", "RUF"]
+select = ["E", "F", "I", "UP", "B", "ANN", "SIM", "RUF", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.cast".msg = "Narrow the type with isinstance or an assert."
 
 [tool.pyrefly]
 project-includes = ["python"]
 search-path = ["python"]
 python-version = "3.10"
 preset = "strict"
+
+[tool.pyrefly.errors]
+explicit-any = true
+implicitly-defined-attribute = true

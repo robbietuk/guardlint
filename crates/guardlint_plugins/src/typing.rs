@@ -1,15 +1,12 @@
 //! Ways to switch the type checker off.
 
-use std::sync::LazyLock;
-
 use anyhow::Result;
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
-    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, Use,
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, Use, directives,
 };
-use regex::Regex;
 
-use crate::describe;
+use crate::{covered_elsewhere, describe};
 
 pub struct Typing;
 
@@ -21,7 +18,7 @@ impl Plugin for Typing {
     fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         Ok(vec![
             Box::new(BannedName {
-                info: describe(
+                info: covered_elsewhere(describe(
                     "no-any",
                     "Bans typing.Any.",
                     "Write the real type. If it is not known here, use `object` and check it with \
@@ -37,12 +34,12 @@ impl Plugin for Typing {
                         "class Any: ...\nx: Any = Any()",
                         "any([1])",
                     ],
-                ),
+                )),
                 message: "`Any` switches off type checking for everything it touches",
                 targets: vec![Target::new("typing.Any")],
             }),
             Box::new(BannedName {
-                info: describe(
+                info: covered_elsewhere(describe(
                     "no-cast",
                     "Bans typing.cast.",
                     "Narrow the type with isinstance or an assert, which are checked when the code \
@@ -52,7 +49,7 @@ impl Plugin for Typing {
                         "import typing\nx = typing.cast('int', y)",
                     ],
                     &["def cast(a, b): ...\ncast(1, 2)", "int(y)"],
-                ),
+                )),
                 message: "`cast` tells the type checker something that nothing verifies",
                 targets: vec![Target::new("typing.cast")],
             }),
@@ -72,6 +69,10 @@ impl Plugin for Typing {
                         "# ruff: noqa: E501",
                         "# mypy: ignore-errors",
                         "# pylint: disable=no-member",
+                        "x = 1  # type: ignore[arg-type]  # noqa: F401",
+                        "x = 1  # noqa: ALL",
+                        "# mypy: disable-error-code=\"misc\"",
+                        "# pyright: reportMissingImports=false",
                     ],
                     &[
                         "x = 1  # type: ignore[arg-type]  # the stub is out of date",
@@ -110,18 +111,6 @@ struct UnexplainedIgnore {
     info: RuleInfo,
 }
 
-/// The comment, its codes, and what is left for a reason.
-static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?x)\#\s*(?<what>
-            (?:type|pyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors)?(?:\[[^\]]*\])?
-            | (?i:(?:ruff:\s*|flake8:\s*)?noqa)(?::\s*[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*)?
-            | pylint:\s*(?:disable|skip-file)(?:-next)?(?:=[a-zA-Z0-9-]+(?:,\s*[a-zA-Z0-9-]+)*)?
-        )(?<rest>.*)",
-    )
-    .expect("the pattern is valid")
-});
-
 impl Rule for UnexplainedIgnore {
     fn info(&self) -> &RuleInfo {
         &self.info
@@ -132,10 +121,11 @@ impl Rule for UnexplainedIgnore {
             if token.kind() != TokenKind::Comment {
                 continue;
             }
-            if let Some(found) = IGNORE.captures(file.text(token.range()))
-                && !found["rest"].chars().any(char::is_alphabetic)
+            let comment = file.text(token.range());
+            if let Some(what) = directives::switched_off(comment)
+                && !directives::gives_reason(comment)
             {
-                report.report(token, format!("`{}` gives no reason", &found["what"]));
+                report.report(token, format!("`{what}` gives no reason"));
             }
         }
     }

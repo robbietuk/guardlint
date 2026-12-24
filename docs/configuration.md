@@ -19,7 +19,34 @@ ignore = ["attributes/no-dict-access"]
 A selector is a rule (`attributes/no-dynamic-access`), a plugin (`attributes`) or `all`.
 Rules you write yourself always run unless they are in `ignore`.
 
-Settings for one rule, whichever plugin it comes from:
+### Rules that are off because something else has them
+
+guardlint runs beside Ruff and a type checker, and does not repeat them. These three stay
+available for projects that use neither, with `extend-select`:
+
+| Off by default | Use instead |
+| --- | --- |
+| `typing/no-any` | Pyrefly's `explicit-any` |
+| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
+| `typing/no-cast` | Ruff's `TID251` |
+
+All three are off in Pyrefly and Ruff too, until you ask for them:
+
+```toml
+[tool.pyrefly.errors]
+explicit-any = true
+implicitly-defined-attribute = true
+
+[tool.ruff.lint]
+extend-select = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.cast".msg = "Narrow the type with isinstance or an assert."
+```
+
+### Settings for one rule
+
+These work for any rule, whichever plugin it comes from:
 
 ```toml
 [rules."attributes/no-dynamic-access"]
@@ -74,6 +101,13 @@ message = "Handle the error, or let it propagate."
 twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
 
+- **Arguments.** Named arguments match in any order, and `$$$X` takes the rest. So
+  `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is.
+- **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
+  return type, `async`. That includes more decorators or bases than the pattern names. Parameters
+  are different: `def $F():` has none, and `def $F($$$_):` has any.
+- **Blanks** stand for something whole, not for part of a name or of the text in a string.
+
 ### Text: a regular expression
 
 ```toml
@@ -99,11 +133,17 @@ A comment on its own line covers the next line of code. An exception with no rul
 reason is an error, and so is one that no longer matches anything. `guardlint exceptions`
 lists them all with their reasons, for review.
 
+Some findings have no code on their line:
+
+- **A comment.** Put the exception above it, or at the end of it.
+- **Text inside a long string or docstring.** Put it above the string, or after its last line.
+- **A whole file.** Put it anywhere before the first code.
+
 ## Starting on code that already has violations
 
 `guardlint baseline` counts today's violations for each file and rule and writes them to
 `guardlint-baseline.json`. Commit it. From then on `check` fails only when a file has more
-than its count. Run `baseline` again as violations are fixed: it refuses to record new ones
+than its count, and says so when violations are gone. Run `baseline` again as violations are fixed: it refuses to record new ones
 unless you pass `--allow-more`.
 
 ## pre-commit
@@ -130,4 +170,5 @@ because a change in one file can change what a name means in another.
 | `guardlint baseline` | Records today's violations |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons |
 
-Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run.
+Exit codes: 0 when clean, 1 when a rule was broken, 2 when guardlint could not run. Finding no
+Python files at all is a 2, unless the paths given were single files.

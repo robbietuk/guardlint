@@ -56,7 +56,8 @@ pub(crate) struct Job {
 /// What a run found.
 #[derive(Debug, Default)]
 pub struct Report {
-    pub files: usize,
+    /// The files that were checked, relative to the project root.
+    pub paths: Vec<String>,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
     findings: Vec<Vec<Finding>>,
@@ -79,6 +80,19 @@ impl Report {
 
     pub fn into_findings(self) -> Vec<Finding> {
         self.findings.into_iter().flatten().collect()
+    }
+
+    /// The files that could be checked.
+    pub fn readable(&self) -> impl Iterator<Item = &str> {
+        self.paths
+            .iter()
+            .zip(&self.findings)
+            .filter(|(_, findings)| {
+                !findings
+                    .iter()
+                    .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
+            })
+            .map(|(path, _)| path.as_str())
     }
 
     pub(crate) fn findings_of(&self, job: usize) -> impl Iterator<Item = &Finding> {
@@ -215,10 +229,23 @@ impl Engine {
             self.config.include.clone()
         };
         let paths = if paths.is_empty() { &default } else { paths };
+        let root = &self.config.root;
         let jobs: Vec<Job> = files::find(&self.config.root, paths, &exclude)?
             .into_iter()
             .map(|path| Job { path, only: None })
             .collect();
+        // A run that looked at nothing must not pass. Files are different: pre-commit names
+        // the ones that changed, and all of them may be excluded.
+        if jobs.is_empty()
+            && paths
+                .iter()
+                .any(|path| files::absolute(root, path).is_dir())
+        {
+            bail!(
+                "there are no Python files to check. Look at `include` and `exclude` in the \
+                 configuration, and at .gitignore."
+            );
+        }
         self.run(&jobs)
     }
 
@@ -247,12 +274,13 @@ impl Engine {
                     })
             })
             .collect();
+        let paths = results.iter().map(|result| result.path.clone()).collect();
         let findings = results
             .into_iter()
             .map(|result| self.checker.settle(result, &known))
             .collect();
         Ok(Report {
-            files: jobs.len(),
+            paths,
             exceptions,
             findings,
         })
@@ -391,6 +419,9 @@ impl Checker {
             }
         }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
+        if !result.ignores.is_empty() {
+            result.long_strings = ignores::long_strings(file.tokens(), |range| file.span(range));
+        }
         Ok(())
     }
 
@@ -443,7 +474,7 @@ impl Checker {
             let entry = &self.rules[rule];
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &span) {
+                if ignore.covers(&entry.id, &span, &result.long_strings) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -504,6 +535,7 @@ struct FileResult {
     found: Vec<(usize, Span, String)>,
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
+    long_strings: Vec<(usize, usize)>,
     problems: Vec<Finding>,
 }
 
@@ -536,8 +568,9 @@ struct Walk<'a, 'db> {
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
     aliases: HashMap<&'a str, Vec<usize>>,
-    /// What each imported name stands for, for packages that are not installed.
-    imports: HashMap<&'a str, String>,
+    /// What each imported name stands for, for code and packages that ty can't resolve. There
+    /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
+    imports: HashMap<&'a str, Vec<String>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
 }
@@ -554,29 +587,30 @@ impl<'a> Walk<'a, '_> {
         for import in finder.plain {
             for alias in &import.names {
                 self.see_module(alias.name.as_str(), alias.range());
-                if !names.by_import.is_empty() {
-                    let full = alias.name.as_str();
-                    let (bound, stands_for) = match &alias.asname {
-                        Some(name) => (name.as_str(), full),
-                        None => {
-                            let first = full.split('.').next().unwrap_or(full);
-                            (first, first)
-                        }
-                    };
-                    self.imports.insert(bound, stands_for.to_string());
-                }
+                let full = alias.name.as_str();
+                let (bound, stands_for) = match &alias.asname {
+                    Some(name) => (name.as_str(), full),
+                    None => {
+                        let first = full.split('.').next().unwrap_or(full);
+                        (first, first)
+                    }
+                };
+                self.see_import(bound, stands_for.to_string());
             }
         }
         for import in finder.from {
-            let module = import.module.as_ref().map(|name| name.as_str());
-            let absolute = module.filter(|_| import.level == 0);
-            if let Some(module) = absolute {
+            let absolute = if import.level == 0 {
+                import.module.as_ref().map(ToString::to_string)
+            } else {
+                self.resolver.module_name(self.open, import)
+            };
+            if let Some(module) = &absolute {
                 self.see_module(module, import.range());
             }
             for alias in &import.names {
                 let symbol = alias.name.as_str();
                 let bound = alias.asname.as_ref().map_or(symbol, |name| name.as_str());
-                if let Some(module) = absolute {
+                if let Some(module) = &absolute {
                     let full = format!("{module}.{symbol}");
                     // `from xml import etree` imports a module too. Skip it when `xml` was
                     // reported already.
@@ -586,9 +620,7 @@ impl<'a> Walk<'a, '_> {
                             self.send(id, alias.range(), Resolution::Definition, None);
                         }
                     }
-                    if !names.by_import.is_empty() {
-                        self.imports.insert(bound, full);
-                    }
+                    self.see_import(bound, full);
                 }
                 if symbol == "*" || names.all_symbols.is_empty() {
                     continue;
@@ -600,6 +632,13 @@ impl<'a> Walk<'a, '_> {
                     self.aliases.entry(bound).or_default().extend(found);
                 }
             }
+        }
+    }
+
+    fn see_import(&mut self, bound: &'a str, stands_for: String) {
+        let all = self.imports.entry(bound).or_default();
+        if !all.contains(&stands_for) {
+            all.push(stands_for);
         }
     }
 
@@ -665,9 +704,22 @@ impl<'a> Walk<'a, '_> {
             Expr::Attribute(attribute) if attribute.ctx.is_load() => {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
                     let found = self.resolver.attribute_is(self.open, attribute, candidates);
-                    if found.is_empty() && self.open.is_unknown(&attribute.value) {
-                        for &id in candidates {
-                            self.send(id, expr.range(), Resolution::Unknown, call);
+                    if found.is_empty() {
+                        let unreachable = self.open.is_unreachable(&attribute.value);
+                        if unreachable || self.open.is_unknown(&attribute.value) {
+                            let imported = if unreachable {
+                                self.imported_names(expr)
+                            } else {
+                                Vec::new()
+                            };
+                            for &id in candidates {
+                                let resolution = if imported.contains(&names.names[id]) {
+                                    Resolution::ImportName
+                                } else {
+                                    Resolution::Unknown
+                                };
+                                self.send(id, expr.range(), resolution, call);
+                            }
                         }
                     }
                     for id in found {
@@ -677,26 +729,33 @@ impl<'a> Walk<'a, '_> {
             }
             _ => return,
         }
-        if !names.by_import.is_empty()
-            && let Some(full) = self.imported_name(expr)
-        {
+        if !names.by_import.is_empty() {
+            let imported = self.imported_names(expr);
             for &id in &names.by_import {
-                if names.names[id] == full {
+                if imported.contains(&names.names[id]) {
                     self.send(id, expr.range(), Resolution::ImportName, call);
                 }
             }
         }
     }
 
-    /// The full name of `rq.get` after `import requests as rq`, going by imports alone.
-    fn imported_name(&self, expr: &Expr) -> Option<String> {
+    /// What `rq.get` can stand for after `import requests as rq`, going by imports alone.
+    fn imported_names(&self, expr: &Expr) -> Vec<String> {
         match expr {
-            Expr::Name(name) => self.imports.get(name.id.as_str()).cloned(),
+            Expr::Name(name) => self
+                .imports
+                .get(name.id.as_str())
+                .cloned()
+                .unwrap_or_default(),
             Expr::Attribute(attribute) => {
-                let base = self.imported_name(&attribute.value)?;
-                Some(format!("{base}.{}", attribute.attr))
+                let mut names = self.imported_names(&attribute.value);
+                for name in &mut names {
+                    name.push('.');
+                    name.push_str(attribute.attr.as_str());
+                }
+                names
             }
-            _ => None,
+            _ => Vec::new(),
         }
     }
 }

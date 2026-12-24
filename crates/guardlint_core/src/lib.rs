@@ -9,6 +9,7 @@
 mod baseline;
 mod config;
 mod context;
+pub mod directives;
 mod engine;
 mod examples;
 mod files;

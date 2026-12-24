@@ -2,12 +2,13 @@
 //!
 //! The file holds a count for each file and rule. Positions would change with every edit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::engine::{Engine, Report};
 use crate::finding::Finding;
 
 const FILE: &str = "guardlint-baseline.json";
@@ -106,7 +107,22 @@ impl Baseline {
 
     /// Takes out recorded violations. When a file has more than were recorded, all of that
     /// rule's findings in the file are kept, since nothing says which one is new.
-    pub fn compare(&self, findings: Vec<Finding>) -> Compared {
+    pub fn compare(&self, engine: &Engine, report: Report) -> Compared {
+        let ran: BTreeSet<&str> = engine.rules().iter().map(|rule| rule.id.as_str()).collect();
+        // A file that is gone has no violations left, whichever paths this run was given.
+        let gone = |path: &&String| !engine.root().join(path).exists();
+        let mut checked: BTreeSet<String> = self.counts.keys().filter(gone).cloned().collect();
+        checked.extend(report.readable().map(ToString::to_string));
+        self.take_out(report.into_findings(), &checked, &ran)
+    }
+
+    /// `checked` holds the files, and `ran` the rules, that `findings` says everything about.
+    fn take_out(
+        &self,
+        findings: Vec<Finding>,
+        checked: &BTreeSet<String>,
+        ran: &BTreeSet<&str>,
+    ) -> Compared {
         let now = Self::of(&findings);
         let mut result = Compared::default();
         for finding in findings {
@@ -117,10 +133,11 @@ impl Baseline {
                 result.new.push(finding);
             }
         }
-        result.can_shrink = now.counts.iter().any(|(path, rules)| {
-            rules
-                .iter()
-                .any(|(rule, &count)| count < self.count(path, rule))
+        result.can_shrink = self.counts.iter().any(|(path, rules)| {
+            checked.contains(path)
+                && rules.iter().any(|(rule, &count)| {
+                    ran.contains(rule.as_str()) && now.count(path, rule) < count
+                })
         });
         result
     }
@@ -152,13 +169,15 @@ mod tests {
     fn hides_recorded_violations_until_there_are_more() {
         let baseline = Baseline::of(&findings(2));
         assert_eq!(baseline.total(), 2);
+        let checked = BTreeSet::from(["a.py".to_string()]);
+        let ran = BTreeSet::from(["x/y"]);
         for (count, new, recorded, can_shrink) in [
-            (0, 0, 0, false),
+            (0, 0, 0, true),
             (1, 0, 1, true),
             (2, 0, 2, false),
             (3, 3, 0, false),
         ] {
-            let compared = baseline.compare(findings(count));
+            let compared = baseline.take_out(findings(count), &checked, &ran);
             assert_eq!(
                 (compared.new.len(), compared.recorded, compared.can_shrink),
                 (new, recorded, can_shrink),

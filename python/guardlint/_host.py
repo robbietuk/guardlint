@@ -124,6 +124,8 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
 
 def span_of(file: File, where: Where) -> Span:
     if isinstance(where, int):
+        if not 1 <= where <= max(1, len(file.source.splitlines())):
+            raise ValueError(f"{file.path} has no line {where}")
         return Span(line=where, column=1, end_line=where, end_column=1)
     lines = file.source.splitlines()
     end_line = where.end_lineno or where.lineno
@@ -152,7 +154,10 @@ def main() -> None:
     # A plugin may print, so keep the real output for answers and send prints to stderr.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    # The same goes for input: a plugin that asks for some must not wait for a request.
     requests = os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8")
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, sys.stdin.fileno())
     for line in requests:
         try:
             request: Request = json.loads(line)
@@ -161,3 +166,7 @@ def main() -> None:
             result = {"error": traceback.format_exc()}
         out.write(json.dumps(result) + "\n")
         out.flush()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # A thread that a plugin started would otherwise keep this process, and guardlint, waiting.
+    os._exit(0)
