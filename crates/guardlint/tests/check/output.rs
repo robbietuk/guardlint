@@ -94,3 +94,18 @@ fn github_paths_start_at_the_repository() {
         outcome.out
     );
 }
+
+#[test]
+fn a_warning_is_an_annotation_on_github() {
+    let config = "[[ban]]\nid = 'web'\nnames = ['nosuchpkg.get']\nmessage = 'No.'\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check", "--format", "github"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(
+        outcome
+            .err
+            .starts_with("::warning title=guardlint::the package `nosuchpkg` is not installed"),
+        "{}",
+        outcome.err
+    );
+}

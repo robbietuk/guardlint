@@ -203,6 +203,20 @@ impl Names {
     }
 }
 
+/// What to do about a package that was not found. `own` has the folders of the project's packages.
+fn advice(own: &BTreeMap<&str, String>, package: &str) -> String {
+    let own = own.get(package).map(|folder| {
+        format!(
+            " The project has a `{package}` of its own. If the rules are about that one, add \
+             \"{folder}\" to `src` instead."
+        )
+    });
+    format!(
+        "Set `python` in the configuration to the project's environment.{}",
+        own.unwrap_or_default()
+    )
+}
+
 impl Engine {
     /// `select` replaces the selection in the configuration, as `--select` does.
     pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
@@ -218,7 +232,7 @@ impl Engine {
         let missing: BTreeSet<&str> = names
             .by_import
             .keys()
-            .filter(|name| !project.hidden.contains(name))
+            .filter(|name| !project.hidden.contains(name) && !project.only_folders.contains(name))
             .filter_map(|name| name.split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
@@ -233,15 +247,32 @@ impl Engine {
                  fully checked"
             )
         });
+        let mut only_folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for name in &project.only_folders {
+            let package = name.split('.').next().unwrap_or(name);
+            let names = only_folders.entry(package).or_default();
+            names.push(format!("`{name}`"));
+        }
+        let not_found = missing.iter().chain(only_folders.keys()).copied().collect();
+        let own = files::folders_of_packages(&config.root, &not_found);
+        let only_folders = only_folders.into_iter().map(|(package, names)| {
+            format!(
+                "there is a folder `{package}`, but nothing in it is called {} ({place}), so rules \
+                 about that only match by import name and miss methods. Check the spelling. {}",
+                names.join(" or "),
+                advice(&own, package)
+            )
+        });
         let notes = missing
             .into_iter()
             .map(|package| {
                 format!(
                     "the package `{package}` is not installed ({place}), so rules about it \
-                     only match by import name and miss methods. Set `python` in the \
-                     configuration to the project's environment."
+                     only match by import name and miss methods. {}",
+                    advice(&own, package)
                 )
             })
+            .chain(only_folders)
             .chain(hidden)
             .collect();
         Ok(Self {

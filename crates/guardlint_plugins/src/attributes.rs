@@ -9,7 +9,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::{covered_elsewhere, describe};
+use crate::{describe, off_by_default};
 
 pub(crate) struct Attributes;
 
@@ -137,7 +137,7 @@ const DICT_NAMES: [&str; 5] = [
 impl DictAccess {
     fn new() -> Self {
         Self {
-            info: describe(
+            info: off_by_default(describe(
                 "no-dict-access",
                 "Bans vars(), __dict__ and calling __setattr__ and its relatives.",
                 "Use the attributes themselves. To list a dataclass's fields, use \
@@ -158,7 +158,7 @@ impl DictAccess {
                     "import dataclasses\ndataclasses.asdict(user)",
                     "def vars(x): ...\nvars(1)",
                 ],
-            ),
+            )),
             targets: vec![Target::new("builtins.vars")],
         }
     }
@@ -210,7 +210,7 @@ const SETUP: [&str; 7] = [
 impl OutsideInit {
     fn new() -> Self {
         Self {
-            info: covered_elsewhere(describe(
+            info: off_by_default(describe(
                 "no-defined-outside-init",
                 "Bans creating an attribute outside __init__.",
                 "Set the attribute in __init__, or declare it with its type in the class body, so \

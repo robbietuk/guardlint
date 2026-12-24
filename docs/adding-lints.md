@@ -127,8 +127,9 @@ whole files.
 | `this bad example was not flagged` | The lint is too narrow, or the snippet does not show the code you mean. Include its imports, as in a real file |
 | `has no bad example` | Add a `bad` snippet. This is a warning, so `guardlint test` still exits with 0 |
 | `does not exist, so a rule about it would never match` | Correct the spelling, and write the full name, such as `os.system` |
+| `there is a folder ..., but nothing in it is called ...` | The same, or correct the spelling |
 | `needs its module` | Write `builtins.getattr`, not `getattr` |
-| `the package ... is not installed` | Install the project's dependencies, or set `python` to its environment. Until then, bans on methods of that package do not work |
+| `the package ... is not installed` | Install the project's dependencies, or set `python` to its environment. If the package is part of the project, add its folder to `src`. Until then, bans on methods of that package do not work |
 | `unknown field` | A setting is misspelt. The message lists the ones that exist |
 
 Exit codes: 0 is clean, 1 means findings or failed examples, 2 means guardlint could not run. Do

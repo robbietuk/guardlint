@@ -26,16 +26,16 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
     ]
 }
 
-/// Turns a rule off by default, because Ruff or Pyrefly already has it. docs/configuration.md
-/// says how to turn theirs on.
-fn covered_elsewhere(info: RuleInfo) -> RuleInfo {
+/// Turns a rule off by default: Ruff or Pyrefly already has it, or its findings seldom lead to a
+/// change. docs/configuration.md says which, and why.
+fn off_by_default(info: RuleInfo) -> RuleInfo {
     RuleInfo {
         default: false,
         ..info
     }
 }
 
-/// Describes a built-in rule. Built-in rules are on by default.
+/// Describes a built-in rule. It is on, unless [`off_by_default`] wraps it.
 fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) -> RuleInfo {
     let owned = |snippets: &[&str]| snippets.iter().map(ToString::to_string).collect();
     RuleInfo {

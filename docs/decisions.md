@@ -48,7 +48,7 @@ applicable." This was read as: report every match, even a doubtful one, and make
 judgement explicit. So:
 
 - a banned method on an object with no known type is reported as possible, not dropped;
-- built-in rules are on by default;
+- built-in rules are on by default, apart from those in decisions 18 and 40;
 - the output asks for each finding to be fixed or given a written reason;
 - a reason is required, stale exceptions are errors, and `guardlint exceptions` lists every
   reason for review.
@@ -76,7 +76,12 @@ flagged when it is an assignment.
 ## 10. A ban that names something that does not exist is an error
 
 **Why:** a typo would otherwise switch the rule off without anyone noticing. A package that is
-not installed is different: that is a warning, and matching falls back to import names.
+not installed is different: that is a warning, and matching falls back to import names. So is a
+folder with the package's name but no such module in it, such as `docker/` with a Dockerfile, or one
+part of a namespace package. A misspelt name in a namespace package is therefore only a warning.
+**Why not an error:** lint jobs often run without the project's dependencies, and functions are
+still found by import name there. Failing would make people drop the ban. The warning is shown where
+it was easy to miss instead: in pre-commit, and as an annotation on GitHub.
 **To change:** easy.
 
 ## 11. The project's `.venv` comes before an activated environment
@@ -137,7 +142,7 @@ On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
 They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
-**To change:** easy, in `covered_elsewhere`.
+**To change:** easy: remove `off_by_default` from the rule.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -392,3 +397,13 @@ The trial release does not install those from TestPyPI.
 took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s.
 **What has no wheel:** Windows on ARM, and Linux older than glibc 2.17 or musl 1.2.
 **To change:** easy. Each system is a line in `package.yml`.
+
+## 40. Rules whose findings seldom lead to a change are off by default
+
+**Why:** the owner chose this for `max-instance-attributes`, `no-dict-access` and `no-unfinished`,
+after a trial on three projects where 4 of their 26 findings were worth a change. Findings that
+are nearly always excepted teach people and agents to except without looking. Two of the rules
+had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
+`no-unfinished` useful on mature libraries, so it is the first to look at again.
+The rules still report every match when they are on. guardlint turns them on for its own code.
+**To change:** easy: remove `off_by_default` from the rule.
