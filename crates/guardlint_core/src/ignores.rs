@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use crate::ast::token::{TokenKind, Tokens};
 use crate::directives;
@@ -77,6 +77,24 @@ pub(crate) fn long_strings(
     found
 }
 
+fn rules_in<'t>(exception: &Captures<'t>) -> impl Iterator<Item = &'t str> {
+    exception
+        .name("rules")
+        .map_or("", |rules| rules.as_str())
+        .split(',')
+        .map(str::trim)
+        .filter(|rule| !rule.is_empty())
+}
+
+/// The comment without an exception for one of the `active` rules, and without its reason.
+pub(crate) fn without_exception<'t>(comment: &'t str, active: &[&str]) -> &'t str {
+    COMMENT
+        .captures(comment)
+        .filter(|found| rules_in(found).any(|rule| active.contains(&rule)))
+        .and_then(|found| found.get(0))
+        .map_or(comment, |exception| &comment[..exception.start()])
+}
+
 pub(crate) fn find(
     source: &str,
     tokens: &Tokens,
@@ -99,14 +117,7 @@ pub(crate) fn find(
         let Some(captures) = COMMENT.captures(&source[token.range()]) else {
             continue;
         };
-        let rules = captures
-            .name("rules")
-            .map_or("", |rules| rules.as_str())
-            .split(',')
-            .map(str::trim)
-            .filter(|rule| !rule.is_empty())
-            .map(ToString::to_string)
-            .collect();
+        let rules = rules_in(&captures).map(ToString::to_string).collect();
         let reason =
             captures["reason"].trim_matches(|c: char| c.is_whitespace() || "-:,".contains(c));
         let span = span_of(token.range());
