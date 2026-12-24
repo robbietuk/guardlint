@@ -434,7 +434,7 @@ impl Checker {
             }
         }
         if !found.is_empty() || !result.deferred.is_empty() {
-            let places = Places::of(&file);
+            let mut places = Places::of(&file);
             for (rule, span, message) in found {
                 let place = if span.is_whole_file() {
                     "the whole file".to_string()
@@ -493,7 +493,7 @@ impl Checker {
                 let result = &mut results[files[decision.item]];
                 // A Python rule that names line 1 may mean that line or the whole file, so the
                 // line is recorded in both cases.
-                let places = result.places.as_ref();
+                let places = result.places.as_mut();
                 let place = places.map_or_else(String::new, |places| places.describe(&span));
                 result.found.push(Found {
                     rule,

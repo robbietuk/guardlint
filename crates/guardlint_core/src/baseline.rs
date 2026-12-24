@@ -107,7 +107,8 @@ impl Baseline {
             if checked.next().is_some() {
                 bail!(
                     "there is no {FILE} yet, so every violation is new. If this project never \
-                     had one, use --allow-more to start it. If it was deleted, restore it."
+                     had one, use --allow-more without rule names to start it. If it was \
+                     deleted, restore it."
                 );
             }
             return Ok(());

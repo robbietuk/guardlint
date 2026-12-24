@@ -191,6 +191,7 @@ because each new one brings new lints, which would fail unrelated pull requests.
 another, and deleting the file let an agent record everything again. Now:
 
 - Each violation is recorded by the code of its statement and the function or class around it.
+  Comments are left out, so that a reason given for one violation does not make its neighbour new.
   Line numbers change with every edit. The code alone is not enough, because
   `except Exception:` looks the same everywhere. The text is stored as it is, so a reviewer
   can read it. Only what comes after 200 characters is replaced by a hash.
@@ -204,10 +205,10 @@ another, and deleting the file let an agent record everything again. Now:
 
 **What this costs:** a recorded violation counts as new once its statement changes, or its
 function, class or file is renamed. It then has to be fixed or given a reason, as with code that
-is touched anyway.
+is touched anyway. Fixing one of several violations in a statement makes the others new.
 **What this misses:** replacing a violation by one with the same code in the same function,
-such as `except Exception: pass` around something else. A recorded class or file that is too big
-can also grow further. And nothing on the agent's own machine can stop it from using
+such as `except Exception: pass` around something else. A recorded class, function or file that is
+too big can also grow further. And nothing on the agent's own machine can stop it from using
 `--allow-more` or editing the record, so the documentation says how to require a person's review
 of that file on GitHub.
 **To change:** easy before the first release, since the file's format changes with it.

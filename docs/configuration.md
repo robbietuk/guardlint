@@ -152,10 +152,12 @@ violations of the other rules are then still refused.
 
 Each violation is recorded by its code and the function or class around it. Its code is the
 lines of the whole statement, of the whole `except` block, or of the condition or other
-expression that opens a block. A comment, or text in a docstring, is recorded by its own line.
+expression that opens a block, without comments. A violation in a comment or a docstring is
+recorded by its own line.
 
 A violation can move within its function. When its code changes, or the function, class or file
-is renamed, it counts as new: fix it, or give a reason on the line.
+is renamed, it counts as new: fix it, or give a reason on the line. Several violations in one
+statement therefore have to be dealt with together.
 
 To keep agents from getting around the record:
 

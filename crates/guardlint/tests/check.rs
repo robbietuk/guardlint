@@ -781,11 +781,57 @@ fn new_violations_can_be_recorded_for_one_rule_only() {
     assert_eq!(outcome.code, 2);
     assert!(outcome.err.contains("`local/dynamik`"), "{}", outcome.err);
 
+    let record = folder.path().join("guardlint-baseline.json");
+    let saved = fs::read_to_string(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    let outcome = allow("local/dynamic");
+    assert!(
+        outcome.err.contains("--allow-more without rule names"),
+        "{}",
+        outcome.err
+    );
+    fs::write(&record, saved).unwrap();
+
     write("getattr(1, 'a')\n");
     assert_eq!(allow("local/dynamic").code, 0);
     write("getattr(1, 'a')\n# TODO: b\n");
     assert_eq!(allow("local,comments").code, 0);
     assert_eq!(run(folder.path(), &["check"]).code, 0);
+}
+
+#[test]
+fn code_around_a_violation_in_a_handler_can_change() {
+    let before = "try:\n    x()\nexcept OSError:\n    getattr(1, 'a')\n    old()\n";
+    assert_recorded(BAN, before, &before.replace("old", "new"), true);
+}
+
+#[test]
+fn a_reason_for_one_violation_leaves_its_neighbour_recorded() {
+    let config = "select = [\"attributes\"]\n";
+    let before = "def f(o):\n    return [\n        o.__dict__,\n        getattr(o, 'b'),\n    ]\n";
+    let reason = "# guardlint: ignore[attributes/no-dict-access] needed here";
+    for excepted in [
+        before.replace("__,", &format!("__,  {reason}")),
+        before.replace("o.__", &format!("{reason}\n        o.__")),
+    ] {
+        assert_recorded(config, before, &excepted, true);
+    }
+}
+
+#[test]
+fn a_comment_is_recorded_by_its_own_line() {
+    let config = "select = [\"comments\"]\n";
+    let before = "x = [\n    1,  # TODO: a\n    two,\n]\n";
+    assert_recorded(config, before, &before.replace("two", "three"), true);
+    assert_recorded(config, before, &before.replace("TODO: a", "TODO: b"), false);
+    // The second line only looks like a comment.
+    let text = "x = run('''\n# hi''', getattr(1, 'a'),\n    old)\n";
+    assert_recorded(BAN, text, &text.replace("old", "new"), false);
+    // A match that starts before the comment is still about the comment.
+    let config = "select = []\n[[text]]\nid = \"t\"\nregex = ' # bad'\nmessage = \"No.\"\n";
+    let before = "x = 1 # bad\nif x:\n    # bad a\n    x = 1\n";
+    assert_recorded(config, before, &before.replace("bad\n", "bad c\n"), false);
+    assert_recorded(config, before, &before.replace("bad a", "bad b"), false);
 }
 
 #[test]

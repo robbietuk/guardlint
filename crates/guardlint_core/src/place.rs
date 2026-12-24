@@ -2,6 +2,7 @@
 
 use ruff_source_file::UniversalNewlines;
 
+use crate::ast::token::TokenKind;
 use crate::ast::visitor::{Visitor, walk_except_handler, walk_stmt};
 use crate::ast::{ExceptHandler, Expr, Pattern, Stmt};
 use crate::context::FileContext;
@@ -10,10 +11,26 @@ use crate::{Ranged, TextRange};
 
 /// The code of one file, kept until its findings are final.
 pub(crate) struct Places {
-    source: Vec<String>,
+    lines: Vec<Line>,
+    /// Outer ones first, as in `pieces`.
     scopes: Vec<Scope>,
-    /// The first and last line of each piece of code that spans several, outer ones first.
-    pieces: Vec<(usize, usize)>,
+    pieces: Vec<Piece>,
+    /// The last piece of code that was put together, since many findings can be in one.
+    latest: Option<((usize, usize), String)>,
+}
+
+struct Line {
+    text: String,
+    /// Where the comment starts, in bytes and as a column.
+    comment: Option<(usize, usize)>,
+}
+
+/// Code that spans several lines and is recorded as a whole.
+struct Piece {
+    first: usize,
+    last: usize,
+    /// Only findings that start on one of the lines up to this one are about the whole.
+    head: usize,
 }
 
 /// A function or class.
@@ -29,12 +46,25 @@ const SHOWN: usize = 200;
 
 impl Places {
     pub(crate) fn of(file: &FileContext) -> Self {
-        let source: Vec<String> = file
+        let mut lines: Vec<Line> = file
             .source()
             .trim_start_matches('\u{feff}')
             .universal_newlines()
-            .map(|line| line.as_str().to_string())
+            .map(|line| Line {
+                text: line.as_str().to_string(),
+                comment: None,
+            })
             .collect();
+        for token in file.tokens() {
+            if token.kind() == TokenKind::Comment {
+                let span = file.span(token.range());
+                if let Some(line) = lines.get_mut(span.line - 1) {
+                    // A comment always ends its line.
+                    let start = line.text.len().saturating_sub(file.text(token).len());
+                    line.comment = Some((start, span.column));
+                }
+            }
+        }
         let mut finder = Finder {
             file,
             around: Vec::new(),
@@ -44,36 +74,33 @@ impl Places {
         finder.visit_body(&file.module().body);
         let mut scopes = finder.scopes;
         for scope in &mut scopes {
-            scope.last += comments_after(&source, scope);
+            scope.last += comments_after(&lines, scope);
         }
         Self {
-            source,
+            lines,
             scopes,
             pieces: finder.pieces,
+            latest: None,
         }
     }
 
-    /// The function or class around a finding, and its lines of code. A rule may point at just the
-    /// `run` of a long call, so these are the lines of the whole statement or handler.
-    pub(crate) fn describe(&self, span: &Span) -> String {
-        let (first, last) = self.lines_of(span);
-        let mut code = self
-            .source
-            .iter()
-            .take(last)
-            .skip(first.saturating_sub(1))
-            .flat_map(|line| line.split_whitespace())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if let Some((end, _)) = code.char_indices().nth(SHOWN) {
-            let hash = fnv1a(code.as_bytes());
-            code.truncate(end);
-            code = format!("{code}... #{hash:016x}");
-        }
-        if code.is_empty() {
-            code.push_str("(blank line)");
-        }
-        // Outer scopes come before the ones inside them.
+    /// The function or class around a finding, and its code. A rule may point at just the `run`
+    /// of a long call, so that is the code of the whole statement or handler.
+    pub(crate) fn describe(&mut self, span: &Span) -> String {
+        let lines = lines_of(span);
+        let code = if self.is_in_comment(span) {
+            self.read(lines, true)
+        } else {
+            let lines = self.widen(lines);
+            match &self.latest {
+                Some((read, code)) if *read == lines => code.clone(),
+                _ => {
+                    let code = self.read(lines, false);
+                    self.latest = Some((lines, code.clone()));
+                    code
+                }
+            }
+        };
         let scope = self
             .scopes
             .iter()
@@ -84,35 +111,72 @@ impl Places {
         }
     }
 
-    fn lines_of(&self, span: &Span) -> (usize, usize) {
-        let first = span.line;
-        // A finding that includes a line break ends before the first character of the next line.
-        let ends_before = span.end_column == 1 && span.end_line > first;
-        let last = span.end_line - usize::from(ends_before);
-        let line = self.source.get(first.saturating_sub(1));
-        // A comment on its own line has nothing to do with the code around it.
-        if line.is_some_and(|line| line.trim_start().starts_with('#')) {
-            return (first, last);
-        }
-        let around = self
-            .pieces
-            .iter()
-            .rfind(|(from, to)| (*from..=*to).contains(&first));
-        around.map_or((first, last), |&(from, to)| (from, last.max(to)))
+    fn is_in_comment(&self, span: &Span) -> bool {
+        let Some(line) = self.lines.get(span.line.saturating_sub(1)) else {
+            return false;
+        };
+        line.comment.is_some_and(|(start, column)| {
+            span.column >= column
+                || (span.end_line == span.line && span.end_column > column)
+                || line.text[..start].trim().is_empty()
+        })
     }
+
+    fn widen(&self, (first, last): (usize, usize)) -> (usize, usize) {
+        self.pieces
+            .iter()
+            .rfind(|piece| (piece.first..=piece.head).contains(&first))
+            .map_or((first, last), |piece| (piece.first, last.max(piece.last)))
+    }
+
+    /// Comments are left out of code, so that a reason added for one finding does not make its
+    /// neighbours new.
+    fn read(&self, (first, last): (usize, usize), with_comments: bool) -> String {
+        let mut code = self
+            .lines
+            .iter()
+            .take(last)
+            .skip(first.saturating_sub(1))
+            .flat_map(|line| {
+                let end = match line.comment {
+                    Some((start, _)) if !with_comments => start,
+                    _ => line.text.len(),
+                };
+                line.text[..end].split_whitespace()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if code.is_empty() {
+            return "(blank line)".to_string();
+        }
+        if let Some((end, _)) = code.char_indices().nth(SHOWN) {
+            let hash = fnv1a(code.as_bytes());
+            code.truncate(end);
+            code = format!("{code}... #{hash:016x}");
+        }
+        code
+    }
+}
+
+fn lines_of(span: &Span) -> (usize, usize) {
+    // A finding that includes a line break ends before the first character of the next line.
+    let ends_before = span.end_column == 1 && span.end_line > span.line;
+    (span.line, span.end_line - usize::from(ends_before))
 }
 
 /// How many lines after the last statement of `scope` still belong to it, because they hold
 /// comments that are indented like its body.
-fn comments_after(source: &[String], scope: &Scope) -> usize {
+fn comments_after(lines: &[Line], scope: &Scope) -> usize {
     let indent = |line: &str| line.len() - line.trim_start().len();
-    let own = source.get(scope.first - 1).map_or(0, |line| indent(line));
-    source
+    let own = lines
+        .get(scope.first - 1)
+        .map_or(0, |line| indent(&line.text));
+    lines
         .iter()
         .skip(scope.last)
         .take_while(|line| {
-            let text = line.trim_start();
-            text.is_empty() || (text.starts_with('#') && indent(line) > own)
+            let text = line.text.trim_start();
+            text.is_empty() || (text.starts_with('#') && indent(&line.text) > own)
         })
         .count()
 }
@@ -128,14 +192,18 @@ struct Finder<'a> {
     file: &'a FileContext<'a>,
     around: Vec<&'a str>,
     scopes: Vec<Scope>,
-    pieces: Vec<(usize, usize)>,
+    pieces: Vec<Piece>,
 }
 
 impl Finder<'_> {
     fn add_piece(&mut self, range: TextRange) {
         let span = self.file.span(range);
         if span.line != span.end_line {
-            self.pieces.push((span.line, span.end_line));
+            self.pieces.push(Piece {
+                first: span.line,
+                last: span.end_line,
+                head: span.end_line,
+            });
         }
     }
 }
@@ -176,7 +244,17 @@ impl<'a> Visitor<'a> for Finder<'a> {
     }
 
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
-        self.add_piece(handler.range());
+        let ExceptHandler::ExceptHandler(inner) = handler;
+        let span = self.file.span(inner.range);
+        let body = inner
+            .body
+            .first()
+            .map_or(span.end_line, |stmt| self.file.span(stmt.range()).line);
+        self.pieces.push(Piece {
+            first: span.line,
+            last: span.end_line,
+            head: span.line.max(body - 1),
+        });
         walk_except_handler(self, handler);
     }
 }
