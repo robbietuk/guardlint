@@ -114,3 +114,21 @@ macOS and Windows. It publishes the version in `Cargo.toml` with `.devN` added, 
 the repository changes. After a failed upload, start a new run instead of repeating the old one:
 TestPyPI does not accept the same file twice. TestPyPI trusts this workflow through a publisher
 set up there, and the `testpypi` environment in the repository settings limits it to `main`.
+
+## When CI fails on main
+
+The *Main is failing* workflow opens an issue labelled `main-failure`, assigned to the owner. If
+the repository has a `CLAUDE_CODE_OAUTH_TOKEN` secret, Claude first investigates, and the issue
+says what it found. If Claude has a fix, a pull request proposes it. Nothing is merged by itself.
+
+- **The secret:** run `claude setup-token` with a Claude subscription, and save the token under that
+  name in Settings › Secrets and variables › Actions. Runs count towards that plan's limits,
+  and cost money only if usage credits are on and the limits are used up.
+  Without the secret, the issue lists only the failed jobs.
+- **Limits:** each investigation stops at about $2 of usage, at API prices, or after 45 minutes.
+  There are at most two in 24 hours, and none while a `main-failure` issue is open. Then a new
+  failure only adds a comment to that issue, so close it once main passes.
+- **The pull request:** GitHub runs CI on it only after someone presses *Approve workflows to run*.
+  For Claude to open it, *Allow GitHub Actions to create and approve pull requests* must be on in
+  Settings › Actions › General. Otherwise the issue links to the branch with the fix. A fix to a
+  workflow is always a diff in the issue, because GitHub doesn't let a workflow change one.
