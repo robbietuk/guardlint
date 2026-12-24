@@ -119,10 +119,18 @@ impl SilentFallback {
                     "try:\n    x = a()\nexcept Exception as error:\n    x = {}\n    ok = False",
                     "while True:\n    try:\n        a()\n    except OSError:\n        break",
                     "def f():\n    try:\n        return a()\n    except KeyError:\n        return dict()",
+                    "def f():\n    try:\n        return a()\n    except OSError:\n        if ready(1):\n            return None\n        return []",
+                    "def f():\n    try:\n        return a()\n    except OSError:\n        for x in range(1):\n            return x",
+                    "def f():\n    try:\n        return a()\n    except OSError:\n        with lock():\n            return None",
+                    "def f():\n    try:\n        yield a()\n    except OSError:\n        yield dict()",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        _ = error\n        return None",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        error\n        return None",
                 ],
                 &[
                     "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
                     "try:\n    x = a()\nexcept Exception as error:\n    x = error",
+                    "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
+                    "async def f():\n    try:\n        x = a()\n    except Exception:\n        if verbose():\n            await log('failed')\n        x = []",
                     "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
                     "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
                     "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
@@ -182,29 +190,27 @@ impl Rule for SilentFallback {
 }
 
 /// Looks for a sign that the error goes somewhere: a raise, a use of the error, or a call that
-/// is not just how the fallback is built.
+/// is a statement of its own. Other calls build the fallback or choose between fallbacks.
 struct Reaction<'a> {
     error: Option<&'a str>,
-    /// Inside what is returned or assigned.
+    /// Inside anything but a statement that only makes a call.
     in_value: bool,
     found: bool,
 }
 
 impl<'a> Visitor<'a> for Reaction<'_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            // This only defines something. Nothing in it runs here.
-            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-            Stmt::Return(_) | Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) => {
-                self.in_value = true;
-                walk_stmt(self, stmt);
-                self.in_value = false;
-            }
-            _ => {
-                self.found |= stmt.is_raise_stmt();
-                walk_stmt(self, stmt);
-            }
+        // This only defines something. Nothing in it runs here.
+        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) || drops_a_name(stmt) {
+            return;
         }
+        self.found |= stmt.is_raise_stmt();
+        let acts = stmt
+            .as_expr_stmt()
+            .is_some_and(|stmt| !stmt.value.is_yield_expr() && !stmt.value.is_yield_from_expr());
+        let outer = std::mem::replace(&mut self.in_value, !acts);
+        walk_stmt(self, stmt);
+        self.in_value = outer;
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
@@ -215,6 +221,18 @@ impl<'a> Visitor<'a> for Reaction<'_> {
             _ => false,
         };
         walk_expr(self, expr);
+    }
+}
+
+/// `error` on a line of its own, or `_ = error`. Both mention a name and do nothing with it.
+fn drops_a_name(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr(stmt) => stmt.value.is_name_expr(),
+        Stmt::Assign(stmt) => {
+            let ignored = |target: &Expr| target.as_name_expr().is_some_and(|name| name.id == "_");
+            stmt.value.is_name_expr() && stmt.targets.iter().all(ignored)
+        }
+        _ => false,
     }
 }
 
