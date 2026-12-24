@@ -594,7 +594,7 @@ struct Walk<'a, 'db> {
     active: &'a [bool],
     reporters: &'a mut [Reporter],
     /// Names imported from another module that turned out to be targets.
-    aliases: HashMap<&'a str, Vec<usize>>,
+    aliases: HashMap<String, Vec<usize>>,
     /// What each imported name stands for, for code and packages that ty can't resolve. There
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
     imports: HashMap<&'a str, Vec<Import>>,
@@ -653,16 +653,75 @@ impl<'a> Walk<'a, '_> {
                         &full,
                     );
                 }
-                if symbol == "*" || names.all_symbols.is_empty() {
+                if names.all_symbols.is_empty() {
+                    continue;
+                }
+                if symbol == "*" {
+                    let opened = self.resolver.open_import(self.open, import);
+                    self.see_star(opened, &mut BTreeSet::new());
                     continue;
                 }
                 let found = self
                     .resolver
                     .import_is(self.open, import, symbol, &names.all_symbols);
-                if !found.is_empty() {
-                    self.aliases.entry(bound).or_default().extend(found);
-                }
+                self.see_alias(bound, found);
             }
+        }
+    }
+
+    /// Adds the targets that a star import may bring under another name, because the module it
+    /// reads from imports them that way. Each use is still resolved, so one too many is harmless.
+    fn see_star(&mut self, opened: Option<(String, OpenFile)>, seen: &mut BTreeSet<String>) {
+        let Some((module, open)) = opened else { return };
+        if !seen.insert(module) {
+            return;
+        }
+        let mut finder = ImportFinder::default();
+        finder.visit_body(&open.module.syntax().body);
+        for import in finder.from {
+            for alias in &import.names {
+                let symbol = alias.name.as_str();
+                if symbol == "*" {
+                    self.see_star(self.resolver.open_import(&open, import), seen);
+                    continue;
+                }
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                let targets = &self.checker.names.all_symbols;
+                let found = self.resolver.import_is(&open, import, symbol, targets);
+                self.see_alias(bound, found);
+            }
+        }
+    }
+
+    fn see_alias(&mut self, bound: &str, targets: Vec<usize>) {
+        if !targets.is_empty() {
+            self.aliases
+                .entry(bound.to_string())
+                .or_default()
+                .extend(targets);
+        }
+    }
+
+    /// Reports `importlib.import_module("subprocess")` and `__import__("subprocess")` like the
+    /// import statement. A name that is not written out can't be known.
+    fn see_import_call(&mut self, call: &ExprCall) {
+        let names = &self.checker.names;
+        if names.modules.is_empty() && names.by_import.is_empty() {
+            return;
+        }
+        let Some(Expr::StringLiteral(module)) = call.arguments.find_argument_value("name", 0)
+        else {
+            return;
+        };
+        let Some(function) = Dotted::read(&call.func) else {
+            return;
+        };
+        let bare = function.root.id.as_str() == "__import__" && function.rest.is_empty();
+        if bare
+            || self.is_imported(&function, "importlib.import_module")
+            || self.is_imported(&function, "builtins.__import__")
+        {
+            self.see_module(module.value.to_str(), call.range());
         }
     }
 
@@ -889,6 +948,9 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             .filter(|call| std::ptr::eq(&raw const *call.func, expr));
         if !self.checker.names.all.is_empty() {
             self.look_up(expr, call);
+            if let Expr::Call(call) = expr {
+                self.see_import_call(call);
+            }
         }
         for &rule in self.expr_rules {
             self.checker.rules[rule]
