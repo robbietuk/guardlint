@@ -2,11 +2,17 @@
 //!
 //! The process starts once, describes its rules, and later gets each rule's items in one
 //! batch. Only code that a rule asked for is sent, which is what keeps this fast.
+//!
+//! Each request has a time limit. The process also ends itself when guardlint is gone: its
+//! input closes then, however guardlint was stopped. See `_host.py`.
 
 use std::io::{BufRead, BufReader, Write};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use guardlint_core::{
@@ -31,6 +37,11 @@ const PACKAGE: [(&str, &str); 2] = [
 const START: &str =
     "import sys; sys.path.insert(0, sys.argv[1]); from guardlint._host import main; main()";
 
+/// Seconds. Long enough for a slow import or a large project.
+const TIME_LIMIT: NonZeroU16 = NonZeroU16::new(60).expect("60 is not 0");
+/// How long an idle process gets to end by itself.
+const ENDING: Duration = Duration::from_secs(1);
+
 pub(crate) struct Python;
 
 #[derive(Deserialize)]
@@ -38,6 +49,8 @@ pub(crate) struct Python;
 struct Section {
     /// Files, or folders of files, relative to the configuration.
     paths: Vec<PathBuf>,
+    /// Seconds for loading one file, or for one rule to check the project.
+    time_limit: Option<NonZeroU16>,
 }
 
 impl Plugin for Python {
@@ -51,17 +64,23 @@ impl Plugin for Python {
         };
         let environment = config.environment();
         let files = plugin_files(&environment.root, &section.paths)?;
-        let mut worker = Worker::start(environment)?;
-        let described: Described = worker.ask(&json!({ "load": files }))?;
-        if described.rules.is_empty() {
+        let limit = section.time_limit.unwrap_or(TIME_LIMIT);
+        let mut worker = Worker::start(environment, limit)?;
+        let mut rules = Vec::new();
+        for file in files {
+            let described: Described = worker
+                .ask(json!({ "load": file }))
+                .with_context(|| format!("could not load {}", file.display()))?;
+            rules.extend(described.rules);
+        }
+        if rules.is_empty() {
             bail!(
                 "`python-plugins` leads to no rules. A rule is a function with `@rule` or \
                  `@file_rule`, in a file whose name does not start with `_`."
             );
         }
         let worker = Arc::new(Mutex::new(worker));
-        Ok(described
-            .rules
+        Ok(rules
             .into_iter()
             .map(|rule| -> Box<dyn Rule> {
                 Box::new(PythonRule {
@@ -136,13 +155,15 @@ struct Answer {
 /// The Python process.
 struct Worker {
     process: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
+    /// Gone once there is nothing left to ask.
+    requests: Option<Sender<Vec<u8>>>,
+    answers: Receiver<std::io::Result<String>>,
+    limit: NonZeroU16,
     _package: TempDir,
 }
 
 impl Worker {
-    fn start(environment: &Environment) -> Result<Self> {
+    fn start(environment: &Environment, limit: NonZeroU16) -> Result<Self> {
         let folder = tempfile::tempdir()?;
         let package = folder.path().join("guardlint");
         std::fs::create_dir(&package)?;
@@ -151,7 +172,8 @@ impl Worker {
         }
         let python = interpreter(environment);
         let mut process = Command::new(&python)
-            .arg("-I")
+            // Unbuffered, so that what a rule printed is seen even if the rule is stopped.
+            .args(["-I", "-u"])
             // A cache next to the rules would clutter the project, and can be out of date.
             .arg("-X")
             .arg(format!(
@@ -169,26 +191,43 @@ impl Worker {
                     python.display()
                 )
             })?;
+        let input = process.stdin.take().context("the input was piped")?;
         let output = process.stdout.take().context("the output was piped")?;
+        let (requests, to_send) = channel();
+        let (received, answers) = channel();
+        // Reading and writing pipes has no time limit of its own, but waiting for a thread does.
+        std::thread::spawn(move || converse(input, output, &to_send, &received));
         Ok(Self {
-            input: process.stdin.take(),
-            output: BufReader::new(output),
             process,
+            requests: Some(requests),
+            answers,
+            limit,
             _package: folder,
         })
     }
 
-    fn ask<T: for<'de> Deserialize<'de>>(&mut self, request: &Value) -> Result<T> {
+    fn ask<T: for<'de> Deserialize<'de>>(&mut self, mut request: Value) -> Result<T> {
         const STOPPED: &str = "the Python process that runs the rules stopped";
-        let input = self.input.as_mut().context(STOPPED)?;
-        let mut line = serde_json::to_vec(request)?;
+        request["limit"] = self.limit.get().into();
+        let mut line = serde_json::to_vec(&request)?;
         line.push(b'\n');
-        input
-            .write_all(&line)
-            .and_then(|()| input.flush())
-            .context(STOPPED)?;
-        let mut answer = String::new();
-        self.output.read_line(&mut answer).context(STOPPED)?;
+        let requests = self.requests.as_ref().context(STOPPED)?;
+        requests.send(line).context(STOPPED)?;
+        let limit = Duration::from_secs(self.limit.get().into());
+        let answer = match self.answers.recv_timeout(limit) {
+            Ok(answer) => answer.context(STOPPED)?,
+            Err(RecvTimeoutError::Disconnected) => bail!(STOPPED),
+            Err(RecvTimeoutError::Timeout) => {
+                // Later rules can't be asked either.
+                self.requests = None;
+                self.process.kill()?;
+                bail!(
+                    "it was stopped at the time limit of {}s. Look for a loop that never ends, \
+                     or raise `time-limit` in `python-plugins`.",
+                    self.limit
+                );
+            }
+        };
         if answer.is_empty() {
             bail!(STOPPED);
         }
@@ -202,10 +241,39 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Closing its input ends the loop. Nothing is left to report if it is already gone.
-        drop(self.input.take());
+        // This closes its input, which ends it. That closes its output, which ends the thread.
+        self.requests = None;
+        let _ = self.answers.recv_timeout(ENDING);
+        // Nothing is left to report if it is already gone.
+        let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+/// Sends each request and reads its answer, until there are no more requests.
+fn converse(
+    mut input: ChildStdin,
+    output: ChildStdout,
+    requests: &Receiver<Vec<u8>>,
+    answers: &Sender<std::io::Result<String>>,
+) {
+    let mut output = BufReader::new(output);
+    let mut read = || {
+        let mut answer = String::new();
+        output.read_line(&mut answer).map(|_| answer)
+    };
+    for request in requests {
+        let answer = input
+            .write_all(&request)
+            .and_then(|()| input.flush())
+            .and_then(|()| read());
+        if answers.send(answer).is_err() {
+            return;
+        }
+    }
+    drop(input);
+    // There is no answer to come, so this returns when the process has ended.
+    let _ = read();
 }
 
 fn interpreter(environment: &Environment) -> PathBuf {
@@ -287,7 +355,7 @@ impl Rule for PythonRule {
         } else {
             "uses"
         };
-        let answer: Answer = worker.ask(&json!({ "run": self.info.name, kind: items }))?;
+        let answer: Answer = worker.ask(json!({ "run": self.info.name, kind: items }))?;
         Ok(answer.found)
     }
 }

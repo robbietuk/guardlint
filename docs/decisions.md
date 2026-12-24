@@ -184,3 +184,15 @@ no `unsafe`, no `unwrap` that hides why it can't fail, no unused reach. Clippy's
 is on, apart from seven lints that are listed with reasons in `Cargo.toml`. Rust is pinned
 because each new one brings new lints, which would fail unrelated pull requests.
 **To change:** easy, in `Cargo.toml` and `rust-toolchain.toml`.
+
+## 25. A rule in Python gets 60 seconds for the whole project
+
+**Why:** a rule with an endless loop stopped guardlint forever and did not say which rule it was.
+A limit for each file would not depend on the size of the project, but Python would have to report
+after each one. The default is long because stopping a rule that works is worse than waiting for
+one that does not. The limit is for each rule, and for loading each file, so the error can name
+what was stuck.
+**When guardlint itself is stopped:** Python notices that its input closed, which works on every
+system however guardlint was stopped. Code that blocks all of Python, such as a slow regular
+expression, runs on until the time limit.
+**To change:** easy.

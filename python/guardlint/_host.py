@@ -1,19 +1,23 @@
 """The process that runs Python rules for the guardlint program.
 
 Requests and answers are one JSON object per line. The program starts this with
-``python -I``, sends ``load`` once and then ``run`` for each rule.
+``python -I``, sends ``load`` for each file and then ``run`` for each rule.
 """
 
 from __future__ import annotations
 
+import faulthandler
 import importlib.util
 import json
 import os
+import queue
+import signal
 import sys
+import threading
 import traceback
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import TypedDict
+from typing import TextIO, TypedDict
 
 from guardlint import Argument, File, Rule, Use, Where, registered
 
@@ -48,7 +52,8 @@ class FileItem(TypedDict):
 
 
 class Request(TypedDict, total=False):
-    load: list[str]
+    limit: int
+    load: str
     run: str
     uses: list[UseItem]
     files: list[FileItem]
@@ -60,18 +65,19 @@ class Found(TypedDict):
     message: str
 
 
-def load(paths: Iterable[str]) -> dict[str, object]:
-    for index, path in enumerate(paths):
-        # Lets a plugin import a module that sits next to it.
-        folder = str(Path(path).parent)
-        if folder not in sys.path:
-            sys.path.append(folder)
-        spec = importlib.util.spec_from_file_location(f"guardlint_plugin_{index}", path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"{path} is not a Python file")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+def load(path: str) -> dict[str, object]:
+    # Lets a plugin import a module that sits next to it.
+    folder = str(Path(path).parent)
+    if folder not in sys.path:
+        sys.path.append(folder)
+    # Any name that no other module has will do.
+    spec = importlib.util.spec_from_file_location(f"guardlint_plugin_{len(sys.modules)}", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"{path} is not a Python file")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    before = len(registered)
+    spec.loader.exec_module(module)
     return {
         "rules": [
             {
@@ -83,7 +89,7 @@ def load(paths: Iterable[str]) -> dict[str, object]:
                 "bad": list(rule.bad),
                 "good": list(rule.good),
             }
-            for rule in registered
+            for rule in registered[before:]
         ]
     }
 
@@ -150,23 +156,41 @@ def answer(request: Request) -> dict[str, object]:
     return {"found": list(run(rule, request))}
 
 
+def read(requests: TextIO, waiting: queue.SimpleQueue[str]) -> None:
+    """Hands on requests, and ends the process as soon as guardlint is done or gone.
+
+    A thread sees that even while a rule is stuck. It also ends any thread of a plugin.
+    """
+    try:
+        for line in requests:
+            waiting.put(line)
+    finally:
+        os._exit(0)
+
+
 def main() -> None:
+    # Ctrl-C reaches this process too. Python would only raise an error, which a rule can catch.
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     # A plugin may print, so keep the real output for answers and send prints to stderr.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     # The same goes for input: a plugin that asks for some must not wait for a request.
     requests = os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8")
-    nothing = os.open(os.devnull, os.O_RDONLY)
+    nothing = os.open(os.devnull, os.O_RDWR)
     os.dup2(nothing, sys.stdin.fileno())
-    for line in requests:
+    waiting: queue.SimpleQueue[str] = queue.SimpleQueue()
+    threading.Thread(target=read, args=(requests, waiting), daemon=True).start()
+    while True:
+        line = waiting.get()
         try:
             request: Request = json.loads(line)
-            result = answer(request)
-        except (Exception, SystemExit):
-            result = {"error": traceback.format_exc()}
-        out.write(json.dumps(result) + "\n")
+            # guardlint stops this process at the limit. If guardlint is gone by then, this does,
+            # even when a rule is stuck in C code, such as `re`, that lets no other thread run.
+            faulthandler.dump_traceback_later(request["limit"] + 2, file=nothing, exit=True)
+            result = json.dumps(answer(request))
+        except BaseException:
+            result = json.dumps({"error": traceback.format_exc()})
+        faulthandler.cancel_dump_traceback_later()
+        out.write(result + "\n")
         out.flush()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    # A thread that a plugin started would otherwise keep this process, and guardlint, waiting.
-    os._exit(0)
