@@ -15,7 +15,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   awaited. `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
   and `check` prints the first 20 for each rule.
 - **JSON output** says in `certain` whether a finding may be something else.
-- **Checking is faster**: about half the time on large projects.
+- **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
+  third less with every rule on and many bans.
 
 ## 0.1.0 (2026-12-24)
 

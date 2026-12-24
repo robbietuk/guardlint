@@ -518,6 +518,6 @@ syntax can't tell, as with a star import, ty is asked as before.
 before the program ends.
 **Result:** 5,282 files took 2.0 s instead of 4.0 s, and the standard library 0.24 s instead of
 0.49 s, on four cores. With all rules on and 25 more names banned, all 163,738 findings were the
-same as before.
+same as before, but that saves only a fifth to a third of the time.
 **To change:** easy: each check is a function that can be left out: `names_that_may_be_bound` and
 `may_lead_to_target` in `guardlint_core`, and `anywhere` in the comments plugin.
