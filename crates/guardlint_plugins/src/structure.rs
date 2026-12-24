@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use guardlint_core::ast::helpers::{map_callable, map_subscript};
-use guardlint_core::ast::{Stmt, StmtClassDef};
+use guardlint_core::ast::{Expr, Stmt, StmtClassDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
     TokenKind,
 };
 use serde::Deserialize;
 
-use crate::attributes::methods;
+use crate::attributes::{methods, statements};
 use crate::comments::standalone_strings;
 use crate::{describe, last_name, off_by_default};
 
@@ -152,6 +152,27 @@ impl MaxInstanceAttributes {
                 "from dataclasses import dataclass\nfrom typing import ClassVar\n@dataclass\nclass A:\n{fields}    shared: ClassVar[int] = 1\n"
             )
         };
+        let other = |from: &str, to: &str| fields(max + 1).replace(from, to);
+        let alias = other("dataclass\nfrom", "dataclass as dc\nfrom").replace("@dataclass", "@dc");
+        let attrs = other("from dataclasses import dataclass", "import attrs")
+            .replace("@dataclass", "@attrs.define");
+        let auto = other("from dataclasses import dataclass", "import attr")
+            .replace("@dataclass", "@attr.s(auto_attribs=True)");
+        let marked = other("from dataclasses import dataclass", "import attr")
+            .replace("@dataclass", "@attr.s")
+            .replace(": int\n", " = attr.ib()\n");
+        let in_branch =
+            class(max + 1)
+                .replace('\n', "\n    ")
+                .replacen("\n    ", "\n    if True:\n    ", 1);
+        // Neither of these is kept as an attribute.
+        let not_kept = fields(max)
+            .replace("import dataclass\n", "import KW_ONLY, InitVar, dataclass\n")
+            .replace(
+                "class A:\n",
+                "class A:\n    given: InitVar[int]\n    _: KW_ONLY\n",
+            );
+        let not_marked = auto.replace("(auto_attribs=True)", "");
         // The keys of a dictionary, which are not attributes.
         let keys = fields(max + 1)
             .replace("@dataclass\n", "")
@@ -161,8 +182,16 @@ impl MaxInstanceAttributes {
             "max-instance-attributes",
             &format!("Bans classes with more than {max} attributes."),
             "Group attributes that change together into their own class, and hold one of those.",
-            &[&class(max + 1), &fields(max + 1)],
-            &[&class(max), &fields(max), &keys],
+            &[
+                &class(max + 1),
+                &fields(max + 1),
+                &alias,
+                &attrs,
+                &auto,
+                &marked,
+                &in_branch,
+            ],
+            &[&class(max), &fields(max), &keys, &not_kept, &not_marked],
         ));
         Self { info, max }
     }
@@ -177,7 +206,7 @@ impl Rule for MaxInstanceAttributes {
         true
     }
 
-    fn on_stmt(&self, _: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+    fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         let Stmt::ClassDef(class) = stmt else {
             return;
         };
@@ -187,8 +216,9 @@ impl Rule for MaxInstanceAttributes {
             .flat_map(|method| &method.sets)
             .map(|(name, _)| *name)
             .collect();
-        if is_dataclass(class) {
-            names.extend(class.body.iter().filter_map(declared));
+        if let Some(fields) = fields_of(file, class) {
+            let body = statements(&class.body);
+            names.extend(body.iter().filter_map(|stmt| declared(file, fields, stmt)));
         }
         if names.len() > self.max {
             report.report(
@@ -204,18 +234,93 @@ impl Rule for MaxInstanceAttributes {
     }
 }
 
-/// Only a dataclass turns the annotations in its body into attributes. Pylint counts the same.
-fn is_dataclass(class: &StmtClassDef) -> bool {
-    class
-        .decorator_list
-        .iter()
-        .any(|decorator| last_name(map_callable(&decorator.expression)) == Some("dataclass"))
+/// What makes a class turn the names in its body into attributes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    /// Those with an annotation, as `@dataclass` and `@attrs.define` do.
+    Annotated,
+    /// Only those set to `attr.ib()`, as `@attr.s` does.
+    Marked,
 }
 
-/// A field declared in the body of a dataclass. `ClassVar` belongs to the class.
-fn declared(stmt: &Stmt) -> Option<&str> {
-    let declaration = stmt.as_ann_assign_stmt()?;
-    let kind = last_name(map_subscript(&declaration.annotation));
-    let name = declaration.target.as_name_expr()?;
-    (kind != Some("ClassVar")).then_some(name.id.as_str())
+fn fields_of(file: &FileContext, class: &StmtClassDef) -> Option<Fields> {
+    class.decorator_list.iter().find_map(|decorator| {
+        let maker = map_callable(&decorator.expression);
+        // Other libraries have a `dataclass` too, and a project may wrap it in one of its own.
+        if last_name(maker) == Some("dataclass") {
+            return Some(Fields::Annotated);
+        }
+        file.full_names(maker).iter().find_map(|name| {
+            let (package, _) = name.split_once('.')?;
+            let (_, function) = name.rsplit_once('.')?;
+            match (package, function) {
+                (_, "dataclass") | ("attr" | "attrs", "define" | "mutable" | "frozen") => {
+                    Some(Fields::Annotated)
+                }
+                ("attr" | "attrs", "s" | "attrs" | "attributes") => {
+                    Some(if sets_auto_attribs(&decorator.expression) {
+                        Fields::Annotated
+                    } else {
+                        Fields::Marked
+                    })
+                }
+                _ => None,
+            }
+        })
+    })
+}
+
+/// Whether this is a call such as `attr.s(auto_attribs=True)`.
+fn sets_auto_attribs(decorator: &Expr) -> bool {
+    decorator.as_call_expr().is_some_and(|call| {
+        call.arguments
+            .find_keyword("auto_attribs")
+            .and_then(|keyword| keyword.value.as_boolean_literal_expr())
+            .is_some_and(|given| given.value)
+    })
+}
+
+/// The attribute that a statement in the body of such a class declares.
+fn declared<'a>(file: &FileContext, fields: Fields, stmt: &'a Stmt) -> Option<&'a str> {
+    let (target, annotation, value) = match stmt {
+        Stmt::AnnAssign(stmt) => (
+            &*stmt.target,
+            Some(&*stmt.annotation),
+            stmt.value.as_deref(),
+        ),
+        Stmt::Assign(stmt) => (stmt.targets.first()?, None, Some(&*stmt.value)),
+        _ => return None,
+    };
+    let name = target.as_name_expr()?.id.as_str();
+    let is_field = if fields == Fields::Annotated
+        && let Some(annotation) = annotation
+    {
+        !is_not_a_field(file, map_subscript(annotation))
+    } else {
+        value
+            .and_then(Expr::as_call_expr)
+            .is_some_and(|call| makes_field(file, &call.func))
+    };
+    is_field.then_some(name)
+}
+
+/// Annotations that mean something else: a name that belongs to the class, an argument of
+/// `__init__` that is not kept, and a mark between fields.
+const NOT_FIELDS: [&str; 3] = ["ClassVar", "InitVar", "KW_ONLY"];
+
+fn is_not_a_field(file: &FileContext, annotation: &Expr) -> bool {
+    last_name(annotation).is_some_and(|name| NOT_FIELDS.contains(&name))
+        || file.full_names(annotation).iter().any(|name| {
+            let last = name.rsplit('.').next();
+            last.is_some_and(|last| NOT_FIELDS.contains(&last))
+        })
+}
+
+/// Whether a function is `attrs.field` or one of its older names.
+fn makes_field(file: &FileContext, function: &Expr) -> bool {
+    file.full_names(function).iter().any(|name| {
+        let mut parts = name.split('.');
+        matches!(parts.next(), Some("attr" | "attrs"))
+            && matches!(parts.next_back(), Some("field" | "ib" | "attrib" | "attr"))
+    })
 }

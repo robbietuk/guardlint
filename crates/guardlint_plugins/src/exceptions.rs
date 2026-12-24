@@ -37,8 +37,10 @@ impl Swallowed {
             info: describe(
                 "no-swallowed-errors",
                 "Bans catching an error and doing nothing.",
-                "Let the error propagate, or handle it. If it is expected, prevent it with a check \
-                 before the call.",
+                "Let the error propagate, or handle it. If it is expected, use a call that does \
+                 not raise it, such as `path.unlink(missing_ok=True)` or `items.pop(key, None)`. \
+                 Checking first whether a file exists is not enough, since that can change before \
+                 the call.",
                 &[
                     "try:\n    a()\nexcept Exception:\n    pass",
                     "try:\n    a()\nexcept ValueError:\n    ...",

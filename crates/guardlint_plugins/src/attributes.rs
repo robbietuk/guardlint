@@ -141,7 +141,9 @@ impl DictAccess {
                 "no-dict-access",
                 "Bans vars(), __dict__ and calling __setattr__ and its relatives.",
                 "Use the attributes themselves. To list a dataclass's fields, use \
-                 dataclasses.fields or dataclasses.asdict.",
+                 dataclasses.fields or dataclasses.asdict. A frozen class refuses `self.x = 1` \
+                 everywhere: to work out a value there, use a property, or a classmethod that \
+                 passes it to the constructor.",
                 &[
                     "vars(user)['name']",
                     "user.__dict__['name']",
@@ -294,10 +296,28 @@ pub(crate) struct Method<'a> {
     calls: Vec<&'a str>,
 }
 
+/// The statements of a class, also those inside an `if` or a `try`.
+pub(crate) fn statements(body: &[Stmt]) -> Vec<&Stmt> {
+    struct Statements<'a>(Vec<&'a Stmt>);
+    impl<'a> Visitor<'a> for Statements<'a> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            self.0.push(stmt);
+            if !stmt.is_function_def_stmt() && !stmt.is_class_def_stmt() {
+                walk_stmt(self, stmt);
+            }
+        }
+
+        // There are no statements in an expression.
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut found = Statements(Vec::new());
+    found.visit_body(body);
+    found.0
+}
+
 pub(crate) fn methods(class: &StmtClassDef) -> Vec<Method<'_>> {
-    class
-        .body
-        .iter()
+    statements(&class.body)
+        .into_iter()
         .filter_map(Stmt::as_function_def_stmt)
         .filter_map(method)
         .collect()
