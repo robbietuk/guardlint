@@ -245,7 +245,7 @@ install it. To build and test it from a clone, see [CONTRIBUTING.md](CONTRIBUTIN
 
 | Libraries | Used for |
 | --- | --- |
-| `ruff_python_parser`, `ruff_python_ast`, `ruff_db`, `ruff_source_file`, `ruff_text_size` | Reading Python code. These are [Ruff](https://github.com/astral-sh/ruff)'s own |
+| `ruff_python_parser`, `ruff_python_ast`, `ruff_notebook`, `ruff_db`, `ruff_source_file`, `ruff_text_size` | Reading Python code. These are [Ruff](https://github.com/astral-sh/ruff)'s own |
 | `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_site_packages`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
 | `salsa` | Remembering results between questions. ty is built on it |
 | `ignore`, `globset`, `regex` | Finding files, following `.gitignore`, and matching paths and text |

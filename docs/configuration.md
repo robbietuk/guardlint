@@ -24,7 +24,8 @@ ignore = ["attributes/no-dict-access"]
 guardlint checks `.py`, `.pyi` and `.pyw` files, and scripts without an extension whose first line
 runs Python. A file that git tracks is checked even when `.gitignore` lists it. A file named on the
 command line, as pre-commit does, is skipped when it is outside `include` or in `exclude`, so that
-the hook and a run on the whole project agree. A folder named there is checked.
+the hook and a run on the whole project agree. A folder outside `include` is checked when it is
+named, but `exclude` always applies.
 
 Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
 one anyway, name it on the command line. When guardlint checks the whole project, it warns about
@@ -224,8 +225,8 @@ statement therefore have to be dealt with together.
 To keep agents from getting around the record:
 
 - In CI, run `guardlint check --exact-baseline`. It also fails when recorded violations are
-  gone, so the record shrinks in the same pull request that fixed them. It says nothing about
-  files that are excluded now, or rules that no longer run.
+  gone, so the record shrinks in the same pull request that fixed them. Violations in
+  files that are excluded now count as gone. Those of rules that no longer run do not.
 - `--allow-more` is for people, and anyone who can edit files can edit the record. On GitHub,
   name yourself in `CODEOWNERS` and require review from code owners. List
   `guardlint-baseline.json` and whatever decides what is checked: `guardlint.toml`,
