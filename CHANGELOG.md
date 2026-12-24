@@ -2,6 +2,10 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- Checking takes about half the time on large projects.
+
 ## 0.1.0 (2026-12-24)
 
 The first version.

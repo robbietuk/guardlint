@@ -42,6 +42,42 @@ fn a_ban_follows_a_name_re_exported_under_another_name() {
 }
 
 #[test]
+fn a_ban_follows_imports_through_several_files() {
+    // guardlint skips the files whose imports can't lead to the banned name, going by their text.
+    let one: [&str; 8] = [
+        "from builtins import getattr as read\n",
+        "from builtins import len, getattr as read; x = 1\n",
+        "from builtins import (\n    len,  # not ) the end\n    getattr as read,\n)\n",
+        "from builtins import \\\n    getattr \\\n    as read\n",
+        "from builtins import(getattr as read)\r\n",
+        "try:\n    from missing import read\nexcept ImportError:\n    from builtins import getattr as read\n",
+        "from .two import *\n",
+        "from .two import read as read\n",
+    ];
+    for source in one {
+        let found = findings(&[
+            ("guardlint.toml", BAN),
+            ("pkg/__init__.py", "from .one import read as look\n"),
+            ("pkg/one.py", source),
+            ("pkg/two.py", "from builtins import getattr as read\n"),
+            ("a.py", "from pkg import look\nlook(1, 'a')\n"),
+        ]);
+        assert_eq!(found, ["2 local/dynamic"], "{source}");
+    }
+}
+
+#[test]
+fn a_ban_ends_where_two_files_import_from_each_other() {
+    let found = findings(&[
+        ("guardlint.toml", BAN),
+        ("one.py", "from two import read\n"),
+        ("two.py", "from one import read\n"),
+        ("a.py", "from one import read\nread(1, 'a')\n"),
+    ]);
+    assert_eq!(found, [""; 0]);
+}
+
+#[test]
 fn a_method_ban_follows_the_type() {
     let config = r#"
 select = []
@@ -344,7 +380,7 @@ open('x')
 
 #[test]
 fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
-    let cases: [(&str, &[usize]); 14] = [
+    let cases: [(&str, &[usize]); 21] = [
         (
             "import functools\ngetattr = functools.partial(getattr, 1)\ngetattr('x')\n",
             &[2],
@@ -387,6 +423,19 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
         ("def getattr(a, b): ...\ngetattr(1, 'x')\n", &[]),
         ("def f(getattr):\n    getattr(1, 'x')\n", &[]),
         ("def f():\n    getattr = len\n    getattr('x')\n", &[]),
+        ("def f(*getattr):\n    getattr(1, 'x')\n", &[]),
+        ("f = lambda getattr: getattr(1, 'x')\n", &[]),
+        ("class getattr: ...\ngetattr(1, 'x')\n", &[]),
+        ("import os as getattr\ngetattr(1, 'x')\n", &[]),
+        ("for getattr in [len]:\n    getattr('x')\n", &[]),
+        (
+            "def f(x):\n    match x:\n        case [*getattr]:\n            getattr(1, 'x')\n",
+            &[],
+        ),
+        (
+            "try: ...\nexcept OSError as getattr:\n    getattr(1, 'x')\n",
+            &[],
+        ),
     ];
     for (source, lines) in cases {
         let found = findings(&[("guardlint.toml", BAN), ("a.py", source)]);
