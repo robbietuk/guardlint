@@ -500,7 +500,26 @@ third of the recorded violations in six packages of the standard library new.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
 
-## 47. When CI fails on main, Claude proposes a fix but can't apply it
+## 47. Rules about newer Python are a group that is off, and follow the project's Python
+
+**Why:** the owner asked for a lint against old-style generics, and for lints like it to be optional.
+They are in the plugin `modern`, so one selector turns them all on. A rule says in `needs_python` which
+Python its replacement needs. On a project that supports an older one it does not run, because following
+it would break the project. That is said in one line for all of them, so that no rule is silently off.
+**Which generics:** `no-old-generics` reports the declaration of a type variable, not its uses. Without
+declarations there is no old style left, and one finding covers one change. Ruff 0.17.8 has `UP046` and
+`UP047` for the uses, but these skip methods, classes that are generic only through a base class such as
+`class Names(Box[T])`, and protocols. In eight packages, such as pydantic and SQLAlchemy, with 977
+declarations, they reported none of 536 generic methods and none of 259 such classes. The fix also leaves
+the declaration behind. `no-old-generics` found every declaration. Pyrefly 1.5.3 has no rule for this.
+**What it leaves to Ruff:** `typing.List` (`UP006`) and `TypeAlias` (`UP040`), which it finds except
+in quotes.
+**What this misses:** `V = TypeVar` followed by `V("T")`, and a type variable imported
+from a package that is not checked. `X = list[int]`, an alias without `TypeAlias`, looks like any other assignment. A `pyproject.toml` further down in a
+monorepo is not read for its version, and neither is Poetry's own `python` setting.
+**To change:** easy.
+
+## 48. When CI fails on main, Claude proposes a fix but can't apply it
 
 **Why:** the owner asked for an agent that looks into it and proposes a solution. The repository is
 public, so what can start the agent and what it can reach matter more than its convenience.

@@ -4,6 +4,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
+  `AnyStr` in projects for Python 3.12 or newer. See
+  [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).
+- **`target-version`** says which Python the project supports, when `requires-python` does not.
 - **`guardlint hook`** tells Claude Code about each file it edits. See
   [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
 - **An exception at the end of a line** still works after a formatter has split that line.
