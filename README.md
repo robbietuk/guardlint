@@ -127,9 +127,9 @@ Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/d
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 
-**Expect findings that need no change.** On three real projects, partly written by coding agents, Claude
-judged 24 of 53 findings from the lints that are on by default to be worth a code change. That leaves out `no-unexplained-ignore`,
-which made 93 more.
+**Expect findings that need no change.** On three real projects, partly written by coding agents,
+Claude judged 24 of 53 findings from the lints that are on by default to be worth a code change. That
+leaves out `no-unexplained-ignore`, which made 93 more.
 
 ## Try it
 
