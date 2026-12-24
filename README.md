@@ -180,7 +180,7 @@ Python 3.12:
 
 | Lint | What it bans |
 | --- | --- |
-| `modern/no-old-generics` | `TypeVar`, `ParamSpec` and `TypeVarTuple`, where `class Box[T]` and `def first[T](...)` do the same |
+| `modern/no-old-generics` | `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr`, where `class Box[T]` and `def first[T](...)` do the same |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
 Claude judged 24 of 53 findings from the lints that are on by default to be worth a code change. That

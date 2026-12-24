@@ -83,7 +83,7 @@ everywhere. One is there so far:
 
 | Off by default | It asks for | Python |
 | --- | --- | --- |
-| `modern/no-old-generics` | `class Box[T]` and `def first[T](...)` instead of `TypeVar`, `ParamSpec` and `TypeVarTuple` | 3.12 |
+| `modern/no-old-generics` | `class Box[T]` and `def first[T](...)` instead of `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr` | 3.12 |
 
 ```toml
 extend-select = ["modern"]     # or one of them, such as "modern/no-old-generics"
@@ -92,9 +92,11 @@ target-version = "py312"       # not needed when pyproject.toml has requires-pyt
 
 These rules only run when the oldest Python that the project supports has the newer way. That is
 `target-version`, or else the lower bound of `requires-python` in the `pyproject.toml` beside the
-settings. guardlint says which rules it leaves out because of that. When neither is there, they all run.
+settings. guardlint says which rules it leaves out because of that. When neither is there, they all run. When
+`requires-python` has no lower bound that can be read, they run with a warning.
 
-`no-old-generics` reports where a type variable is made, and each use of `AnyStr`. Ruff reports other
+`no-old-generics` reports where a type variable is made, and each use of `AnyStr`. A type variable with a
+`default` is reported from Python 3.13 on, because a type parameter can't have one before. Ruff reports other
 parts of the old style, and can fix them. Use both:
 
 ```toml

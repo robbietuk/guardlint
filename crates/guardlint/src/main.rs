@@ -255,9 +255,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if shared.select.is_empty() {
                 shared.select.push("all".to_string());
             }
-            let mut config = shared.settings(&here, &[])?;
             // The examples are not the project's code, so its Python does not matter.
-            config.target_version = None;
+            let config = shared.settings(&here, &[])?.for_any_python();
             let report = shared.engine_for(config, Format::Text)?.test_examples()?;
             for rule in &report.untested {
                 writeln!(

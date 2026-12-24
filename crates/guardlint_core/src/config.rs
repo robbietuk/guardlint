@@ -25,6 +25,9 @@ pub struct Config {
     /// `requires-python`. `None` when nothing says.
     #[serde(deserialize_with = "target_version")]
     pub target_version: Option<PythonVersion>,
+    /// What `requires-python` holds, when it does not say which Python is the oldest.
+    #[serde(skip)]
+    pub(crate) unclear_python: Option<String>,
     /// Replaces the default set of built-in rules.
     pub select: Option<Vec<String>>,
     /// Adds to the default set.
@@ -212,10 +215,25 @@ impl Config {
         config.sections = sections;
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
-        config.target_version = config
-            .target_version
-            .or_else(|| required_python(&config.root));
+        if config.target_version.is_none()
+            && let Some(required) = required_python(&config.root)
+        {
+            config.target_version = oldest_allowed(&required);
+            if config.target_version.is_none() {
+                config.unclear_python = Some(required);
+            }
+        }
         Ok(config)
+    }
+
+    /// The same settings, but with every rule running whatever Python it needs.
+    #[must_use]
+    pub fn for_any_python(self) -> Self {
+        Self {
+            target_version: None,
+            unclear_python: None,
+            ..self
+        }
     }
 
     /// Folders that imports start from, as absolute paths that exist.
@@ -317,7 +335,7 @@ fn target_version<'de, D: Deserializer<'de>>(
 ) -> Result<Option<PythonVersion>, D::Error> {
     let text = String::deserialize(deserializer)?;
     text.strip_prefix("py3")
-        .and_then(|minor| minor.parse().ok())
+        .and_then(number)
         .map(|minor| Some(PythonVersion { major: 3, minor }))
         .ok_or_else(|| {
             serde::de::Error::custom(format!(
@@ -326,11 +344,18 @@ fn target_version<'de, D: Deserializer<'de>>(
         })
 }
 
-/// The oldest Python that `requires-python` in the project's `pyproject.toml` allows. A file that
+/// A number written with digits alone, since `parse` takes `+12` too.
+fn number(text: &str) -> Option<u8> {
+    let digits = text.chars().all(|letter| letter.is_ascii_digit());
+    digits.then(|| text.parse().ok()).flatten()
+}
+
+/// What `requires-python` in the project's `pyproject.toml` holds. A file that
 /// can't be read says nothing here: what to do about that is decided where settings are looked for.
-fn required_python(root: &Path) -> Option<PythonVersion> {
+fn required_python(root: &Path) -> Option<String> {
     let table = read_toml(&root.join("pyproject.toml")).ok()?;
-    oldest_allowed(table.get("project")?.get("requires-python")?.as_str()?)
+    let required = table.get("project")?.get("requires-python")?.as_str()?;
+    Some(required.to_string())
 }
 
 /// The oldest Python that a version specifier such as `>=3.10,<4` allows.
@@ -344,10 +369,11 @@ fn oldest_allowed(specifier: &str) -> Option<PythonVersion> {
                 .iter()
                 .find_map(|operator| clause.strip_prefix(operator))?;
             let mut parts = version.trim().split('.');
-            let major = parts.next()?.parse().ok()?;
+            let major = number(parts.next()?)?;
             let minor = parts.next().map_or(Some(0), |minor| match minor {
                 "*" => Some(0),
-                minor => minor.parse().ok(),
+                // `12rc1` is a version before 3.12, but has what 3.12 brings.
+                minor => number(minor.split(|c: char| !c.is_ascii_digit()).next()?),
             })?;
             Some(PythonVersion { major, minor })
         })
@@ -448,6 +474,8 @@ mod tests {
             ("~=3.12", Some((3, 12))),
             ("==3.13.*", Some((3, 13))),
             (">=3", Some((3, 0))),
+            (">=3.11rc1", Some((3, 11))),
+            (">=3.12.0rc1", Some((3, 12))),
             ("==3.*", Some((3, 0))),
             ("<3.14", None),
             ("", None),

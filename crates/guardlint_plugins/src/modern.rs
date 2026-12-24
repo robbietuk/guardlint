@@ -24,12 +24,15 @@ impl Plugin for Modern {
                 PythonVersion::PY312,
                 off_by_default(describe(
                     "no-old-generics",
-                    "Bans TypeVar, ParamSpec and TypeVarTuple, which type parameters replace.",
+                    "Bans TypeVar, ParamSpec, TypeVarTuple and AnyStr, which type parameters replace.",
                     "Write the type parameter where it is used: `class Box[T]:`, \
                      `def first[T](items: list[T]) -> T:` or `type Pair[T] = tuple[T, T]`. A bound \
-                     is `[T: Shape]`, constraints are `[T: (str, bytes)]`, a ParamSpec is `[**P]` \
-                     and a TypeVarTuple is `[*Ts]`. Leave out the variance, which type checkers \
-                     work out. Change everything that uses the old one, then delete it.",
+                     is `[T: Shape]`, `AnyStr` is `[T: (str, bytes)]`, a default is `[T = int]`, a \
+                     ParamSpec is `[**P]` and a TypeVarTuple is `[*Ts]`. Leave out the variance, \
+                     which type checkers work out: a class with a public attribute that can be set \
+                     is invariant, so make that `Final` if the class was covariant. An alias made \
+                     with `type` can't be a base class or go in `isinstance`. Change everything \
+                     that uses the old one, then delete it.",
                     &[
                         "from typing import TypeVar\nT = TypeVar('T')",
                         "import typing as t\nT_co = t.TypeVar('T_co', bound=int, covariant=True)",

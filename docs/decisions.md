@@ -461,8 +461,9 @@ declarations there is no old style left, and one finding covers one change. Ruff
 `class Names(Box[T])`, and protocols. In eight packages, such as pydantic and SQLAlchemy, with 977
 declarations, they reported none of 536 generic methods and none of 259 such classes. The fix also leaves
 the declaration behind. `no-old-generics` found every declaration. Pyrefly 1.5.3 has no rule for this.
-**What it leaves to Ruff:** `typing.List` (`UP006`) and `TypeAlias` (`UP040`), which it finds completely.
-**What this misses:** a type variable imported from a package that is not checked. `X = list[int]`, an
+**What it leaves to Ruff:** `typing.List` (`UP006`) and `TypeAlias` (`UP040`), which it finds except
+in quotes.
+**What this misses:** `V = TypeVar` followed by `V("T")`, and a type variable imported from a package that is not checked. `X = list[int]`, an
 alias without `TypeAlias`, looks like any other assignment. A `pyproject.toml` further down in a
 monorepo is not read for its version, and neither is Poetry's own `python` setting.
 **To change:** easy.

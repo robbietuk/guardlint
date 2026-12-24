@@ -224,7 +224,8 @@ impl Engine {
         let entries = build_rules(&config, &environment, plugins)?;
         let (rules, mut unselected) = choose(&config, select, entries)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
-        let too_new_note = note_too_new(&too_new, config.target_version);
+        let python_note = note_too_new(&too_new, config.target_version)
+            .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
         unselected.extend(too_new);
 
         let mut names = Names::wanted(&rules);
@@ -277,7 +278,7 @@ impl Engine {
             })
             .chain(only_folders)
             .chain(hidden)
-            .chain(too_new_note)
+            .chain(python_note)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -1833,6 +1834,18 @@ fn note_too_new(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<St
          needs a newer one: {}. The version comes from `target-version`, or else from \
          `requires-python`.",
         names.join(", ")
+    ))
+}
+
+/// Says that rules run although they may ask for something that the project can't use.
+fn note_unclear(rules: &[RuleEntry], required: Option<&str>) -> Option<String> {
+    let required = required?;
+    rules
+        .iter()
+        .find(|entry| entry.info().needs_python.is_some())?;
+    Some(format!(
+        "`requires-python` is \"{required}\", which does not say which Python is the oldest, so rules \
+         that need a newer one run anyway. Set `target-version`."
     ))
 }
 

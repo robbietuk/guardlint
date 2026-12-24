@@ -506,8 +506,33 @@ fn rules_for_a_newer_python_say_that_they_do_not_run() {
 }
 
 #[test]
+fn a_required_python_that_is_unclear_is_mentioned_when_it_matters() {
+    let pyproject = "[project]\nrequires-python = \"^3.11\"\n";
+    let with = |settings: &str| {
+        let folder = project(&[
+            ("guardlint.toml", settings),
+            ("pyproject.toml", pyproject),
+            ("a.py", OLD_GENERICS),
+        ]);
+        (
+            run(folder.path(), &["check"]),
+            run(folder.path(), &["test"]).err,
+        )
+    };
+    let (checked, tested) = with("extend-select = [\"modern\"]\n");
+    assert_eq!(checked.code, 1);
+    assert!(
+        checked.err.contains("`requires-python` is \"^3.11\""),
+        "{}",
+        checked.err
+    );
+    assert_eq!(tested, "");
+    assert_eq!(with("").0.err, "");
+}
+
+#[test]
 fn a_target_version_is_written_as_in_ruff() {
-    for wrong in ["3.12", "py3", "py27", "py3.12"] {
+    for wrong in ["3.12", "py3", "py27", "py3.12", "py3+12"] {
         let config = format!("target-version = \"{wrong}\"\n");
         let folder = project(&[("guardlint.toml", &config), ("a.py", "x = 1\n")]);
         let outcome = run(folder.path(), &["check"]);
