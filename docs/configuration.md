@@ -75,11 +75,13 @@ count = "code"                                 # default: "all", as in Pylint
 
 - **Errors** are compared by spelling, so write them as the code does: `KeyError` does not
   allow `errors.KeyError`. An `except` with several errors needs all of them allowed.
-- **Wording** is matched in any case, and across the lines of a docstring. Only a match inside
+  guardlint can't know every error, so a misspelt name is not refused. It just allows nothing.
+- **Wording** is matched as whole words, in any case, and across the lines of a docstring but not
+  of separate `#` comments. Only a match inside
   the phrase is left out: here "legacy" anywhere else is still reported. A phrase that holds
   nothing the rule reports is an error.
-- **`count = "code"`** leaves out blank lines, comments, and docstrings or other strings that stand
-  alone.
+- **`count = "code"`** leaves out blank lines, comments, and docstrings or other plain strings that
+  stand alone. Every line of a string that is used counts, blank or not.
 
 ## Your own rules
 
