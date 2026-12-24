@@ -17,3 +17,5 @@ The first version, which will be 0.1.0.
 - Packages for Linux and macOS on both x86-64 and ARM, Alpine on both, and Windows on x86-64.
 - Bans, patterns and text rules in configuration, and rules written in Python.
 - A time limit for rules written in Python, `time-limit`, of 60 seconds unless it is set.
+- Rules written in Python parse each file once for all of them, and can share code with
+  `from ._helpers import …`.

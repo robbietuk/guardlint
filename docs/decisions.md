@@ -406,3 +406,15 @@ had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluatio
 `no-unfinished` useful on mature libraries, so it is the first to look at again.
 The rules still report every match when they are on. guardlint turns them on for its own code.
 **To change:** easy: remove `off_by_default` from the rule.
+
+## 41. Rules in Python share each file, and get the project in parts
+
+**Why:** each rule used to get its own copy of every file and parse it again, so ten rules took
+10.6 s on Django. Now a file is parsed once for all of them. That takes 5 s, mostly for the
+rules' own work. The syntax trees of a large project would not all fit in memory, so the rules
+check 8 MB of source at a time.
+**What it costs:** the rule that uses `file.tree` first pays for the parsing within its time limit,
+and a rule that changes the tree changes it for the others.
+**Also:** each folder of rules is a package of its own, so two folders can both have a
+`_helpers.py`.
+**To change:** easy, but rules may come to rely on relative imports.
