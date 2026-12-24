@@ -499,3 +499,18 @@ third of the recorded violations in six packages of the standard library new.
 **What this misses:** swapping a violation for another one that differs only in those characters.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
+
+## 48. A rule in Python names the classes it looks for, and a file rule can have uses
+
+**Why:** a rule could only compare the text of a type, which missed unions and subclasses and matched
+other classes with the same name. Handing over the full names of all parents was the alternative. It
+fails without a word when a rule names a class by where it is imported from, such as
+`sqlalchemy.orm.Session`, instead of where it is defined. Names in `classes` are resolved like those
+of a ban, so either works, a misspelt one is an error, and only rules that ask cost time.
+
+A file rule with `uses` is called for every file, also without a use. "Every view needs this
+decorator" is about files that lack it, and skipping them would hide what the rule is for. A tree is
+only made when a rule asks for it.
+**What this misses:** classes inside containers, the bound of a type variable, and what a type that is
+not known may be. A rule can't see that a class inherits from another one indirectly.
+**To change:** hard once people have written plugins.

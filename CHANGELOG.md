@@ -14,6 +14,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   that name on objects with no known type, and an awaited call is not reported when the banned one can't be
   awaited. `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
   and `check` prints the first 20 for each rule.
+- **Rules in Python can compare classes.** Name them in `classes`, and `argument.classes` has those that
+  an argument may be an instance of, also for a subclass or `Patient | None`. Comparing
+  `argument.type` with a name missed those.
+- **Rules in Python can look at the code around a use.** `@file_rule` takes `uses` too, and has
+  `file.uses`, `file.node(use)` and `file.parents(use)`. See
+  [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
 - **JSON output** says in `certain` whether a finding may be something else.
 
 ## 0.1.0 (2026-12-24)

@@ -671,3 +671,216 @@ fn an_error_in_a_python_rule_names_the_rule_the_file_and_the_line() {
         }
     }
 }
+
+/// What rules in `rules.py` find in `app.py`, next to a package with a few classes.
+fn found_by(rules: &str, app: &str) -> Outcome {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        ("rules.py", rules),
+        (
+            "clinic/models.py",
+            "import enum\nclass Patient:\n    def show(self): print(self)\nclass Inpatient(Patient): ...\n\
+             class Color(enum.Enum):\n    RED = 1\n",
+        ),
+        (
+            "clinic/__init__.py",
+            "from .models import Color as Color, Inpatient as Inpatient, Patient as Patient\n",
+        ),
+        ("other.py", "class Patient: ...\n"),
+        (
+            "store.py",
+            "def save() -> bool: return True\ndef login_required(view): return view\n",
+        ),
+        ("app.py", app),
+    ]);
+    run(folder.path(), &["check", "app.py", "clinic/models.py"])
+}
+
+/// The messages in `app.py`, with their lines and columns.
+fn messages(outcome: &Outcome) -> Vec<&str> {
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    let lines = outcome.out.lines();
+    lines
+        .filter_map(|line| line.strip_prefix("app.py:"))
+        .collect()
+}
+
+#[test]
+fn a_python_rule_can_ask_which_classes_an_argument_may_be() {
+    let rules = r#"
+from guardlint import rule
+@rule(uses=["builtins.print"], classes=["clinic.Patient", "clinic.Color", "builtins.float"], help="")
+def shows(use):
+    "Shows classes."
+    for argument in use.arguments:
+        yield f"{argument.text} {' '.join(argument.classes)}"
+"#;
+    let app = "from typing import NewType
+from clinic import Color, Inpatient, Patient
+from other import Patient as Other
+New = NewType('New', Patient)
+def f(one: Patient, found: Patient | None, stays: Inpatient, new: New, x: float, unknown):
+    print(one)
+    print(found)
+    print(stays)
+    print(new)
+    print(0.1)
+    print(x)
+    print(Color.RED)
+    if isinstance(unknown, Patient):
+        print(unknown)
+def g(other: Other, many: list[Patient], unknown):
+    print(other)
+    print(many)
+    print(unknown)
+    print(Patient)
+";
+    let outcome = found_by(rules, app);
+    let shown: Vec<&str> = messages(&outcome)
+        .into_iter()
+        .filter_map(|line| line.split_once("python/shows: "))
+        .map(|(_, message)| message)
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "one clinic.Patient",
+            "found clinic.Patient",
+            "stays clinic.Patient",
+            "new clinic.Patient",
+            "0.1 builtins.float",
+            "x builtins.float",
+            "Color.RED clinic.Color",
+            "unknown clinic.Patient",
+            "other ",
+            "many ",
+            "unknown ",
+            "Patient ",
+        ]
+    );
+    assert!(
+        outcome.out.contains("shows: self clinic.Patient"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_class_that_a_python_rule_names_must_exist() {
+    for (class, expected) in [
+        ("['clinic.Patent']", "`clinic.Patent` does not exist"),
+        ("['store.save']", "`store.save` is not a class"),
+        ("['clinic.models']", "`clinic.models` is not a class"),
+        ("'clinic.Patient'", "write a list of names"),
+    ] {
+        let rules = format!(
+            "from guardlint import rule\n@rule(uses=['builtins.print'], classes={class}, help='')\n\
+             def shows(use):\n    'Doc.'\n"
+        );
+        let outcome = found_by(&rules, "print(1)\n");
+        assert_eq!(outcome.code, 2, "{class}: {}", outcome.out);
+        assert!(outcome.err.contains(expected), "{class}: {}", outcome.err);
+    }
+}
+
+#[test]
+fn a_python_rule_sees_the_code_around_a_use() {
+    let rules = r#"
+import ast
+from guardlint import file_rule
+@file_rule(uses=["store.save"], help="")
+def around(file):
+    "Looks around."
+    ignored = {node.value for node in ast.walk(file.tree) if isinstance(node, ast.Expr)}
+    for use in file.uses:
+        if file.node(use) in ignored:
+            yield use, "ignored"
+        for parent in file.parents(use):
+            if isinstance(parent, ast.For):
+                yield file.node(use), "in a loop"
+            if isinstance(parent, ast.AsyncFunctionDef):
+                yield use, "in async"
+"#;
+    let app = "from store import save as s
+async def f():
+    'é日'; s()
+    for _ in range(9):
+        ok = (s)()
+    return s()
+def g(): return s
+";
+    let outcome = found_by(rules, app);
+    let mut found = messages(&outcome);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "3:11: python/around: ignored",
+            "3:11: python/around: in async",
+            "5:14: python/around: in a loop",
+            "5:15: python/around: in async",
+            "6:12: python/around: in async",
+        ]
+    );
+}
+
+#[test]
+fn a_python_rule_can_be_about_a_use_that_is_missing() {
+    let rules = r#"
+import ast
+from guardlint import file_rule
+@file_rule(uses=["store.login_required"], help="")
+def needs_login(file):
+    "Asks for a login."
+    fine = {next(file.parents(use)) for use in file.uses}
+    for node in ast.walk(file.tree):
+        if isinstance(node, ast.FunctionDef) and node not in fine:
+            yield node, node.name
+"#;
+    let marked = "from store import login_required as lr\n@lr\ndef a(): ...\n";
+    assert!(messages(&found_by(rules, marked)).is_empty());
+    let outcome = found_by(rules, "def a(): ...\n");
+    assert_eq!(messages(&outcome), ["1:1: python/needs-login: a"]);
+}
+
+#[test]
+fn a_python_rule_that_reports_an_uncertain_use_gives_a_possible_finding() {
+    let rules = r#"
+from guardlint import file_rule
+@file_rule(uses=["clinic.models.Patient.show"], unknown=UNKNOWN, help="")
+def shown(file):
+    "Finds it."
+    for use in file.uses:
+        yield use, "shown"
+"#;
+    let app = "from clinic import Patient\ndef f(x, y: Patient):\n    x.show()\n    y.show()\n";
+    for (unknown, expected) in [("True", 1), ("False", 0)] {
+        let folder = project(&[
+            (
+                "guardlint.toml",
+                "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+            ),
+            ("rules.py", &rules.replace("UNKNOWN", unknown)),
+            ("clinic/__init__.py", ""),
+            (
+                "clinic/models.py",
+                "class Patient:\n    def show(self): ...\n",
+            ),
+            (
+                "app.py",
+                &app.replace("clinic import", "clinic.models import"),
+            ),
+        ]);
+        let out = run(folder.path(), &["check", "app.py", "--format", "json"]).out;
+        let certain = out.replace(' ', "");
+        assert_eq!(
+            certain.matches("\"certain\":false").count(),
+            expected,
+            "{out}"
+        );
+        assert_eq!(certain.matches("\"certain\":true").count(), 1, "{out}");
+    }
+}

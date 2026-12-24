@@ -758,7 +758,7 @@ impl<'db> Resolver<'db> {
         let mut found = AttributeUse::default();
         if let Some(pivot) = class_of(model, pivot) {
             // `super(Parent, self)` goes by the classes of `self`.
-            let object = file.class_around(attribute).unwrap_or(pivot);
+            let object = file.class_around(&attribute.value).unwrap_or(pivot);
             found = self.search(&self.after(pivot, object), attribute, targets, false);
         }
         // `object`, and classes made by a call, are not among those.
@@ -879,6 +879,30 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
+    /// Whether a target is a class that a `class` statement defines.
+    pub(crate) fn is_class(&self, target: usize) -> bool {
+        self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition)
+            .any(|definition| definition.kind(self.db).as_class().is_some())
+    }
+
+    /// Whether a value may be an instance of a target or of a class that inherits from it.
+    pub(crate) fn may_be(&self, file: &OpenFile<'db>, expr: &Expr, target: usize) -> bool {
+        let mut classes = Vec::new();
+        if let Some(held) = file.known_type(expr) {
+            file.add_classes(expr, held, &mut classes);
+        }
+        classes.into_iter().any(|class| {
+            self.ancestors(class).iter().any(|ancestor| match ancestor {
+                Ancestor::Known(class) => {
+                    self.targets[target].contains(&ResolvedDefinition::Definition(*class))
+                }
+                Ancestor::Unknown => false,
+            })
+        })
+    }
+
     fn matching(&self, found: &[ResolvedDefinition<'db>], targets: &[usize]) -> Vec<usize> {
         targets
             .iter()
@@ -987,17 +1011,65 @@ impl<'db> OpenFile<'db> {
                     TypeVarKind::TypingSelf { .. }
                 ) =>
             {
-                self.class_around(attribute)
+                self.class_around(&attribute.value)
             }
             _ => None,
         }
     }
 
+    /// Adds the classes that a value of the type `held` may be an instance of.
+    fn add_classes(&self, expr: &Expr, held: Type<'db>, classes: &mut Vec<Definition<'db>>) {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        match held {
+            Type::Union(union) => {
+                for &part in union.elements(db) {
+                    self.add_classes(expr, part, classes);
+                }
+            }
+            Type::Intersection(both) => {
+                for part in both.iter_positive(db) {
+                    self.add_classes(expr, part, classes);
+                }
+            }
+            Type::TypeAlias(alias) => self.add_classes(expr, alias.value_type(db), classes),
+            Type::NewTypeInstance(new) => {
+                self.add_classes(expr, new.concrete_base_type(db), classes);
+            }
+            Type::TypeVar(variable)
+                if matches!(
+                    variable.typevar(db).kind(db),
+                    TypeVarKind::TypingSelf { .. }
+                ) =>
+            {
+                classes.extend(self.class_around(expr));
+            }
+            // The value is a class itself, not an instance of it.
+            Type::ClassLiteral(_)
+            | Type::GenericAlias(_)
+            | Type::SubclassOf(_)
+            | Type::RecursiveVar(_) => {}
+            _ => {
+                let class = match held.definition(db, &environment) {
+                    Some(TypeDefinition::EnumMember(member)) => {
+                        let index = semantic_index(db, member.program_file(db));
+                        let scope = index.scope(member.file_scope(db));
+                        let class = scope.node().as_class();
+                        class.map(|class| index.expect_single_definition(db, class))
+                    }
+                    Some(found) => found.definition(),
+                    None => None,
+                };
+                classes.extend(class.filter(|class| class.kind(db).as_class().is_some()));
+            }
+        }
+    }
+
     /// The class whose method holds this code.
-    fn class_around(&self, attribute: &ExprAttribute) -> Option<Definition<'db>> {
+    fn class_around(&self, inside: &Expr) -> Option<Definition<'db>> {
         let db = self.model.db();
         let index = semantic_index(db, self.model.program_file());
-        let start = index.try_expression_scope_id(&*attribute.value)?;
+        let start = index.try_expression_scope_id(inside)?;
         index
             .ancestor_scopes(start)
             .find_map(|(_, scope)| scope.node().as_class())
