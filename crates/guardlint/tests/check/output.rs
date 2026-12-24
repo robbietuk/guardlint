@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use super::{BAN, project, run};
+use super::{BAN, bans, project, run};
 
 #[test]
 fn json_has_everything_a_tool_needs() {
@@ -14,6 +14,7 @@ fn json_has_everything_a_tool_needs() {
         serde_json::json!([{
             "path": "a.py", "line": 1, "column": 5, "end_line": 1, "end_column": 12,
             "rule": "local/dynamic", "message": "`builtins.getattr` is banned",
+            "certain": true,
             "help": "Use the attribute."
         }])
     );
@@ -108,4 +109,38 @@ fn a_warning_is_an_annotation_on_github() {
         "{}",
         outcome.err
     );
+}
+
+#[test]
+fn a_long_list_of_possible_findings_is_cut_as_text_but_not_as_json() {
+    let source = format!(
+        "import sqlite3\ndef f(db):\n{}sqlite3.connect('a').commit()\n",
+        "    db.commit()\n".repeat(30)
+    );
+    let folder = project(&[
+        ("guardlint.toml", &bans(&["sqlite3.Connection.commit"])),
+        ("a.py", &source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1);
+    assert_eq!(outcome.out.matches("this may be").count(), 20);
+    assert!(
+        outcome
+            .out
+            .contains("a.py:33:1: local/ban0: `sqlite3.Connection.commit` is banned")
+    );
+    assert!(
+        outcome.out.contains("local/ban0: 10 more"),
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.out.ends_with("31 problems in 1 file\n"));
+
+    let outcome = run(folder.path(), &["check", "--format", "json"]);
+    let found: serde_json::Value = serde_json::from_str(&outcome.out).unwrap();
+    let certain = |wanted: bool| {
+        let all = found.as_array().unwrap().iter();
+        all.filter(|finding| finding["certain"] == wanted).count()
+    };
+    assert_eq!((certain(true), certain(false)), (1, 30));
 }

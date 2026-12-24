@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::picks;
 use crate::engine::{Engine, Report};
 use crate::finding::Finding;
+use crate::place::key;
 
 const FILE: &str = "guardlint-baseline.json";
 
@@ -23,6 +24,9 @@ type Violations = BTreeMap<String, BTreeMap<String, BTreeMap<String, usize>>>;
 pub struct Baseline {
     violations: Violations,
 }
+
+/// How many violations there are, by file, rule and [`key`] of the place.
+type Counts<'a> = BTreeMap<(&'a str, &'a str, String), usize>;
 
 /// What is left after recorded violations are taken out.
 #[derive(Debug, Default)]
@@ -114,10 +118,13 @@ impl Baseline {
             }
             return Ok(());
         };
+        let (old, now) = (old.counts(), self.counts());
         let new: Vec<String> = checked
-            .filter_map(|(path, rule, place, count)| {
+            .filter_map(|(path, rule, place, _)| {
                 let line = format!("  {path}: {rule}: {place}");
-                match old.count(path, rule, place) {
+                let place = (path, rule, key(place));
+                let count = now.get(&place).copied().unwrap_or(0);
+                match old.get(&place).copied().unwrap_or(0) {
                     0 => Some(line),
                     before if count > before => {
                         Some(format!("{line} ({before} recorded, {count} now)"))
@@ -137,13 +144,12 @@ impl Baseline {
         Ok(())
     }
 
-    fn count(&self, path: &str, rule: &str, place: &str) -> usize {
-        self.violations
-            .get(path)
-            .and_then(|rules| rules.get(rule))
-            .and_then(|places| places.get(place))
-            .copied()
-            .unwrap_or(0)
+    fn counts(&self) -> Counts<'_> {
+        let mut counts = Counts::new();
+        for (path, rule, place, count) in self.each() {
+            *counts.entry((path, rule, key(place))).or_default() += count;
+        }
+        counts
     }
 
     /// Takes out recorded violations. When a place has more than were recorded, all of them are
@@ -173,20 +179,26 @@ impl Baseline {
         ran: &BTreeSet<&str>,
     ) -> Compared {
         let now = Self::of(&findings);
+        let (now, before) = (now.counts(), self.counts());
         let mut result = Compared::default();
         for finding in findings {
-            let (path, rule, place) = (&finding.path, &finding.rule, &finding.place);
-            let recorded = self.count(path, rule, place);
-            if recorded > 0 && now.count(path, rule, place) <= recorded {
+            let place = (
+                finding.path.as_str(),
+                finding.rule.as_str(),
+                key(&finding.place),
+            );
+            // Problems with guardlint's own comments are never counted, so they are always new.
+            let recorded = before.get(&place).copied().unwrap_or(0);
+            if recorded > 0 && now.get(&place).copied().unwrap_or(0) <= recorded {
                 result.recorded += 1;
             } else {
                 result.new.push(finding);
             }
         }
-        result.gone = self
-            .each()
-            .filter(|(path, rule, _, _)| checked.contains(*path) && ran.contains(rule))
-            .map(|(path, rule, place, count)| count.saturating_sub(now.count(path, rule, place)))
+        result.gone = before
+            .iter()
+            .filter(|((path, rule, _), _)| checked.contains(*path) && ran.contains(rule))
+            .map(|(place, count)| count.saturating_sub(now.get(place).copied().unwrap_or(0)))
             .sum();
         result
     }
@@ -209,6 +221,7 @@ mod tests {
                 },
                 rule: "x/y".into(),
                 message: String::new(),
+                certain: true,
                 help: String::new(),
                 place: "f: g()".into(),
             })

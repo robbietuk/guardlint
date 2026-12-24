@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Error, Result, bail};
 use guardlint_core::{
     Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Resolution, Rule,
-    RuleInfo, Span, Target, TextRange, TextSize, Use,
+    RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -104,7 +104,11 @@ impl Plugin for Python {
                         .into_iter()
                         .map(|name| Target {
                             name,
-                            report_unknown: rule.unknown,
+                            unknown: if rule.unknown {
+                                UnknownObject::Likely
+                            } else {
+                                UnknownObject::Ignore
+                            },
                         })
                         .collect(),
                     info: RuleInfo {
@@ -483,9 +487,14 @@ impl Rule for PythonRule {
         }
         if !self.targets.is_empty() {
             let uses: Vec<&Value> = deferred.iter().map(|item| &item.payload).collect();
-            let answer: Answer = shared
+            let mut answer: Answer = shared
                 .worker
                 .ask(json!({ "run": self.info.name, "uses": uses }))?;
+            for found in &mut answer.found {
+                // The core refuses an item that does not exist.
+                let asked = uses.get(found.item);
+                found.certain = asked.is_none_or(|asked| asked["certain"] != json!(false));
+            }
             return Ok(answer.found);
         }
         let items: BTreeMap<&str, usize> = deferred
@@ -505,6 +514,7 @@ impl Rule for PythonRule {
                     item,
                     span: found.span,
                     message: found.message,
+                    certain: true,
                 })
             })
             .collect()

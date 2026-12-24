@@ -1,5 +1,6 @@
 //! The `guardlint` command.
 
+mod hook;
 mod output;
 
 use std::io::{ErrorKind, Write};
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use guardlint_core::{Baseline, Compared, Config, Engine, RuleEntry, STACK_SIZE};
+use guardlint_core::{Baseline, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE};
 use output::{Format, warn};
 
 /// The one that comes with musl makes threads wait for each other, which takes four times as long.
@@ -52,6 +53,11 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Check the file that a coding agent has just edited, as a hook of Claude Code.
+    ///
+    /// Reads what the agent did from standard input. Findings go to standard error with exit code 2,
+    /// which is what makes Claude Code show them to the agent.
+    Hook,
     /// List every inline exception with its reason, so that they can be reviewed.
     Exceptions {
         paths: Vec<PathBuf>,
@@ -153,13 +159,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let report = engine.check(&paths)?;
             warn(format, &report.notes);
             let files = report.paths.len();
-            let compared = match Baseline::load(engine.root())? {
-                Some(baseline) => baseline.compare(&engine, report),
-                None => Compared {
-                    new: report.into_findings(),
-                    ..Compared::default()
-                },
-            };
+            let compared = compare(&engine, report)?;
             if compared.gone > 0 {
                 let level = if exact_baseline { "error" } else { "note" };
                 let verb = if compared.gone == 1 { "is" } else { "are" };
@@ -193,6 +193,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "recorded {count} in {}", path.display())?;
             true
         }
+        Command::Hook => return Ok(hook::run(&here)),
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, Format::Text)?;
@@ -274,6 +275,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(BROKEN)
+    })
+}
+
+/// Takes out the violations that were recorded.
+fn compare(engine: &Engine, report: Report) -> Result<Compared> {
+    Ok(match Baseline::load(engine.root())? {
+        Some(baseline) => baseline.compare(engine, report),
+        None => Compared {
+            new: report.into_findings(),
+            ..Compared::default()
+        },
     })
 }
 

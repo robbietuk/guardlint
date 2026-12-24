@@ -136,16 +136,35 @@ impl<'a> FileContext<'a> {
     }
 }
 
+pub(crate) struct Reported {
+    pub range: TextRange,
+    pub message: String,
+    pub certain: bool,
+}
+
 /// Collects what one rule finds in one file.
 #[derive(Default)]
 pub struct Reporter {
-    pub(crate) findings: Vec<(TextRange, String)>,
+    pub(crate) findings: Vec<Reported>,
     pub(crate) deferred: Vec<(TextRange, serde_json::Value)>,
 }
 
 impl Reporter {
     pub fn report(&mut self, at: impl Ranged, message: impl Into<String>) {
-        self.findings.push((at.range(), message.into()));
+        self.add(at, message, true);
+    }
+
+    /// Reports what may be something else, so that someone can judge it.
+    pub fn report_possible(&mut self, at: impl Ranged, message: impl Into<String>) {
+        self.add(at, message, false);
+    }
+
+    fn add(&mut self, at: impl Ranged, message: impl Into<String>, certain: bool) {
+        self.findings.push(Reported {
+            range: at.range(),
+            message: message.into(),
+            certain,
+        });
     }
 
     /// Sets something aside for [`crate::Rule::finish`].
