@@ -309,10 +309,14 @@ A lint should be complete, so a miss is a bug. These are known:
   after `grab = getattr` in the class
   ([#18](https://github.com/robbietuk/guardlint/issues/18)).
 - A banned module that is imported through a re-export.
-- Code that a pattern describes, when it is written with an alias. Patterns compare spelling.
+- Methods of a package that is not installed in your project's environment. guardlint warns, but
+  reports none of their calls, not even as possible.
 
 A ban on one class's method depends on knowing the type of the object. Where nothing says
-what it is, guardlint reports the call as possible rather than drop it, unless the ban opts out.
+what it is, guardlint reports the call as possible rather than drop it, unless the ban opts out or
+the class's package is not installed.
+
+Patterns compare spelling, so they miss aliases by design. Use a ban where that matters.
 
 Next are [more ideas for lints](https://github.com/robbietuk/guardlint/issues/13).
 
