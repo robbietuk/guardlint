@@ -88,7 +88,8 @@ guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`
 **Find what you ban**
 
 - [Ban a function, class or method](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#bans-a-function-class-method-or-module),
-  also under another name, through a re-export or on a subclass. Or ban a module wherever it is imported.
+  also under another name, through a re-export or on a subclass.
+- Ban a module where it is imported directly, though not through a re-export.
 - [Match a shape of code](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#patterns-a-shape-of-code), such as `subprocess.run`
   with `shell=True`. This compares spelling, so an alias is missed.
 - [Match text](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#text-a-regular-expression) in comments, strings or whole files
