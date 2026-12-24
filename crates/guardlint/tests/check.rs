@@ -1102,6 +1102,9 @@ fn settings_that_a_run_passes_over_are_named() {
     let outcome = run(folder.path(), &["check", "inner/a.py"]);
     assert_eq!(outcome.code, 1);
     assert!(outcome.err.contains("not used"), "{}", outcome.err);
+    // A path that does not exist is not one without settings.
+    let outcome = run(folder.path(), &["check", "inner/a.py", "typo.py"]);
+    assert!(outcome.err.contains("no such file"), "{}", outcome.err);
     // The settings of the current folder are the ones passed over here.
     let outcome = run(&folder.path().join("inner"), &["check", ".."]);
     assert_eq!(outcome.code, 1);
@@ -1267,7 +1270,7 @@ allow-in = ["off/**"]
     // `include` leaves files out, but pre-commit can still name them.
     let config = r#"
 include = ["src"]
-exclude = ["tests/gen_*.py"]
+exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "*/*.log"]
 [rules."attributes/no-dynamic-access"]
 allow-in = ["tests/*_loader.py"]
 "#;
@@ -1276,6 +1279,10 @@ allow-in = ["tests/*_loader.py"]
         ("src/a.py", ""),
         ("tests/gen_a.py", ""),
         ("tests/a_loader.py", ""),
+        (".gitignore", "node_modules\n*.log\n"),
+        ("web/node_modules/a.py", ""),
+        ("web/.venv/a.py", ""),
+        ("web/a.log", ""),
     ]);
     assert_eq!(run(folder.path(), &["check"]).err, "");
 }

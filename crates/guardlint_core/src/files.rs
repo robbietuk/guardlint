@@ -39,8 +39,7 @@ impl PathMatcher {
         !found.is_empty()
     }
 
-    /// The patterns that matched nothing so far. One that names something that exists is left out:
-    /// it is spelled right, and may be hidden or ignored by git as well.
+    /// The patterns that matched nothing so far, without those that name something that exists.
     pub(crate) fn unused(&self, root: &Path) -> impl Iterator<Item = &str> {
         self.patterns
             .iter()
@@ -72,14 +71,9 @@ pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Res
             }
             continue;
         }
-        // Inside a repository, only its own ignore files count, as for git. A worktree or a clone
-        // often sits in a folder that the repository around it ignores.
-        let in_repository = path.ancestors().any(|folder| folder.join(".git").exists());
         let filter_root = root.to_path_buf();
         let filter_exclude = exclude.clone();
-        let walk = ignore::WalkBuilder::new(&path)
-            .require_git(in_repository)
-            .ignore(false)
+        let walk = walk(&path)
             .filter_entry(move |entry| {
                 !filter_exclude.matches(&display_path(&filter_root, entry.path()))
             })
@@ -98,6 +92,28 @@ pub(crate) fn find(root: &Path, paths: &[PathBuf], exclude: &PathMatcher) -> Res
     found.sort();
     found.dedup();
     Ok(found)
+}
+
+fn walk(path: &Path) -> ignore::WalkBuilder {
+    // Inside a repository, only its own ignore files count, as for git. A worktree or a clone
+    // often sits in a folder that the repository around it ignores.
+    let in_repository = path.ancestors().any(|folder| folder.join(".git").exists());
+    let mut walk = ignore::WalkBuilder::new(path);
+    walk.require_git(in_repository).ignore(false);
+    walk
+}
+
+/// Everything in the project, with each hidden or ignored folder itself but not what is in it.
+pub(crate) fn with_skipped(root: &Path) -> Vec<String> {
+    walk(root)
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_dir()))
+        .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| display_path(root, &entry.path()))
+        .collect()
 }
 
 pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {

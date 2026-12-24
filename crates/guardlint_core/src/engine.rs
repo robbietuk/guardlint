@@ -274,35 +274,40 @@ impl Engine {
         let mut report = self.run(&jobs)?;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if whole {
-            // `include` leaves out files that can still be named, and patterns may be about those.
-            if !self.config.include.is_empty()
-                && let Ok(found) = files::find(root, &[PathBuf::from(".")], &exclude)
-            {
-                for path in found {
-                    let path = files::display_path(root, &path);
-                    for rule in &self.checker.rules {
-                        rule.allow_in.matches(&path);
-                    }
-                }
-            }
-            let unused = |list: &str, patterns: &PathMatcher| -> Vec<String> {
-                patterns
-                    .unused(root)
-                    .map(|pattern| {
-                        format!(
-                            "{list} has `{pattern}`, which matched nothing among the files and \
-                             folders that guardlint looks at. Check the spelling."
-                        )
-                    })
-                    .collect()
-            };
-            report.notes = unused("`exclude`", &exclude);
-            for rule in &self.checker.rules {
-                let list = format!("`allow-in` for `{}`", rule.id);
-                report.notes.extend(unused(&list, &rule.allow_in));
-            }
+            report.notes = self.unused_patterns(&exclude);
         }
         Ok(report)
+    }
+
+    /// Says which patterns match nothing in the project, now that its files were looked at.
+    fn unused_patterns(&self, exclude: &PathMatcher) -> Vec<String> {
+        let root = &self.config.root;
+        let mut lists = vec![("`exclude`".to_string(), exclude)];
+        for rule in &self.checker.rules {
+            lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
+        }
+        if lists
+            .iter()
+            .any(|(_, list)| list.unused(root).next().is_some())
+        {
+            // A pattern can be about something that was not looked at, for several reasons.
+            for path in files::with_skipped(root) {
+                for (_, list) in &lists {
+                    list.matches(&path);
+                }
+            }
+        }
+        lists
+            .iter()
+            .flat_map(|(name, list)| {
+                list.unused(root).map(move |pattern| {
+                    format!(
+                        "{name} has `{pattern}`, which matches nothing in the project. Check the \
+                         spelling."
+                    )
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {

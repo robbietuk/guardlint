@@ -203,12 +203,65 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
 /// The operators around the current place, between one pair of brackets.
 #[derive(Default)]
 struct Level {
-    /// Those that end at the next comparison, `and` or `or`, such as `+`, `.` and calls.
-    tight: usize,
+    /// Those on the last operand, such as `-`, `.` and calls. They end at the next operator
+    /// between two operands. The first operand is inside all of those, so code can be twice as
+    /// deep as this finds.
+    operand: usize,
+    /// Those between two operands, such as `+`. They end at the next comparison, `and` or `or`.
+    between: usize,
     /// Those that go on until the next comma: `lambda` and `else`.
     loose: usize,
     /// Lambdas whose parameters are being read. The commas between those end nothing.
     lambdas: usize,
+    /// Mistakes that the parser goes deep into, such as `yield a, yield b`. Nothing ends them.
+    mistakes: usize,
+}
+
+impl Level {
+    fn depth(&self) -> usize {
+        self.operand + self.between + self.loose + self.mistakes
+    }
+
+    fn end_tight(&mut self) {
+        self.operand = 0;
+        self.between = 0;
+    }
+}
+
+/// Whether a value can end with this, so that an operator after it is about that value.
+fn ends_value(kind: TokenKind) -> bool {
+    kind.is_soft_keyword()
+        || matches!(
+            kind,
+            TokenKind::Identifier
+                | TokenKind::Int
+                | TokenKind::Float
+                | TokenKind::Complex
+                | TokenKind::String
+                | TokenKind::FStringEnd
+                | TokenKind::TStringEnd
+                | TokenKind::None
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::Ellipsis
+                | TokenKind::Rpar
+                | TokenKind::Rsqb
+                | TokenKind::Rbrace
+        )
+}
+
+/// `is` is left out, because `is not` is right.
+fn compares(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::In
+            | TokenKind::EqEqual
+            | TokenKind::NotEqual
+            | TokenKind::Less
+            | TokenKind::LessEqual
+            | TokenKind::Greater
+            | TokenKind::GreaterEqual
+    )
 }
 
 /// The line where code nests more deeply than the limits, if any does.
@@ -225,7 +278,7 @@ fn too_deep(source: &str) -> Option<usize> {
     let mut around = 0;
     let mut here = Level::default();
     let mut blocks = 0_usize;
-    let mut after_value = false;
+    let mut before = TokenKind::Newline;
     loop {
         let kind = lexer.next_token();
         match kind {
@@ -234,14 +287,14 @@ fn too_deep(source: &str) -> Option<usize> {
             TokenKind::Dedent => blocks = blocks.saturating_sub(1),
             TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace => {
                 // A call or an index is an operator on what comes before it.
-                here.tight += usize::from(after_value && kind != TokenKind::Lbrace);
-                around += here.tight + here.loose;
+                here.operand += usize::from(ends_value(before) && kind != TokenKind::Lbrace);
+                around += here.depth();
                 outside.push(std::mem::take(&mut here));
             }
             TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace => {
                 if let Some(level) = outside.pop() {
                     here = level;
-                    around -= here.tight + here.loose;
+                    around -= here.depth();
                 }
             }
             TokenKind::Newline => {
@@ -251,22 +304,22 @@ fn too_deep(source: &str) -> Option<usize> {
             }
             TokenKind::Semi => here = Level::default(),
             TokenKind::Comma => {
-                here.tight = 0;
+                here.end_tight();
                 if here.lambdas == 0 {
                     here.loose = 0;
                 }
             }
             TokenKind::Colon => {
-                here.tight = 0;
+                here.end_tight();
                 here.lambdas = here.lambdas.saturating_sub(1);
             }
             TokenKind::Lambda => {
-                here.tight = 0;
+                here.end_tight();
                 here.loose += 1;
                 here.lambdas += 1;
             }
             TokenKind::Else => {
-                here.tight = 0;
+                here.end_tight();
                 here.loose += 1;
             }
             // These hold any number of parts side by side, or bind less than what is counted.
@@ -281,36 +334,28 @@ fn too_deep(source: &str) -> Option<usize> {
             | TokenKind::Less
             | TokenKind::LessEqual
             | TokenKind::Greater
-            | TokenKind::GreaterEqual => here.tight = 0,
-            TokenKind::Identifier
-            | TokenKind::Int
-            | TokenKind::Float
-            | TokenKind::Complex
-            | TokenKind::String
-            | TokenKind::FStringStart
+            | TokenKind::GreaterEqual => here.end_tight(),
+            TokenKind::Yield => here.mistakes += 1,
+            TokenKind::Not | TokenKind::Star if compares(before) => here.mistakes += 1,
+            TokenKind::FStringStart
             | TokenKind::FStringMiddle
-            | TokenKind::FStringEnd
             | TokenKind::TStringStart
             | TokenKind::TStringMiddle
-            | TokenKind::TStringEnd
             | TokenKind::Comment
             | TokenKind::NonLogicalNewline
             | TokenKind::Unknown => {}
-            _ => here.tight += 1,
+            value if ends_value(value) => {}
+            TokenKind::Dot => here.operand += 1,
+            _ if ends_value(before) => {
+                here.operand = 0;
+                here.between += 1;
+            }
+            _ => here.operand += 1,
         }
         if !matches!(kind, TokenKind::Comment | TokenKind::NonLogicalNewline) {
-            after_value = matches!(
-                kind,
-                TokenKind::Identifier
-                    | TokenKind::String
-                    | TokenKind::FStringEnd
-                    | TokenKind::TStringEnd
-                    | TokenKind::Rpar
-                    | TokenKind::Rsqb
-                    | TokenKind::Rbrace
-            );
+            before = kind;
         }
-        if around + here.tight + here.loose > MAX_DEPTH || outside.len() + blocks > MAX_OPEN {
+        if around + here.depth() > MAX_DEPTH || outside.len() + blocks > MAX_OPEN {
             let at = usize::from(lexer.current_range().start());
             return Some(source[..at].lines().count().max(1));
         }
@@ -380,6 +425,12 @@ mod tests {
                 .map(|depth| " ".repeat(depth) + "if a:\n")
                 .collect(),
             "f(a)".to_string() + &".b(c)".repeat(many / 2),
+            "a + ".repeat(many),
+            "a ** -".repeat(many),
+            // The parser goes deep into these before it finds that they are wrong.
+            "yield a, ".repeat(many),
+            "a < not ".repeat(many),
+            "a not in *".repeat(many),
             format!("x = [{}", "lambda a, b=1: ".repeat(many)),
             format!("(\n{}", ".b".repeat(many)),
         ] {
@@ -394,7 +445,10 @@ mod tests {
             "x = (\n".to_string() + &"'a' f'{b!r:>{c}}'\n".repeat(many),
             "x = (\n".to_string() + &"a.b == -1 or\n".repeat(many),
             "x = (\n".to_string() + &"a.b not in c and\n".repeat(many),
-            "x = 0".to_string() + &" + (1)".repeat(MAX_DEPTH - 1),
+            "x = 0".to_string() + &" + (1)".repeat(MAX_DEPTH - 10),
+            "x = 0".to_string() + &" + -type(a)[1].b".repeat(MAX_DEPTH - 10),
+            "x = 0".to_string() + &" | None".repeat(MAX_DEPTH - 10),
+            "x = (\n".to_string() + &"a is not True or\n".repeat(many),
             "a = ".repeat(many) + "1",
             "a < ".repeat(many) + "1",
         ] {
