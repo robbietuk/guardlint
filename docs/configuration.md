@@ -104,6 +104,8 @@ count = "code"                                 # default: "all", as in Pylint
 
 ## Your own rules
 
+[Adding a lint](adding-lints.md) goes through this step by step.
+
 Each has an `id`, a `message` that says what to do instead, and `bad` and `good` snippets.
 `guardlint test` fails if a bad snippet is not flagged or a good one is. The full name of a
 rule is `local/` and its id.
@@ -233,14 +235,7 @@ To keep agents from getting around the record:
 
 ## pre-commit
 
-Add guardlint to the project's development dependencies, then:
-
-```yaml
-- repo: https://github.com/robbietuk/guardlint
-  rev: main   # use a tag once there is a release
-  hooks:
-  - id: guardlint
-```
+The [README](../README.md#add-it-to-pre-commit) has the steps.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
 because a change in one file can change what a name means in another.
