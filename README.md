@@ -119,6 +119,90 @@ guardlint rules        # list the lints, and which ones run
 guardlint exceptions   # list the exceptions, with their reasons
 ```
 
+## Add it to pre-commit
+
+There is a pre-commit hook. Because guardlint is not on PyPI yet, it is installed from GitHub.
+That needs Rust from [rustup](https://rustup.rs) on each machine, and the first install takes
+five minutes or more.
+
+**With uv:**
+
+1. Add both tools to your project's development dependencies:
+
+   ```sh
+   uv add --dev pre-commit "guardlint @ git+https://github.com/robbietuk/guardlint"
+   ```
+
+2. Add this to `.pre-commit-config.yaml`:
+
+   ```yaml
+   repos:
+   - repo: local
+     hooks:
+     - id: guardlint
+       name: guardlint
+       entry: uv run guardlint check
+       language: system
+       types_or: [python, pyi]
+       require_serial: true
+   ```
+
+3. Turn the hook on, and check everything once:
+
+   ```sh
+   uv run pre-commit install
+   uv run pre-commit run guardlint --all-files
+   ```
+
+From then on, `git commit` checks the changed Python files and stops when there is a finding. To
+upgrade guardlint, run `uv lock --upgrade-package guardlint`.
+
+**Without uv:** run `pip install pre-commit "guardlint @ git+https://github.com/robbietuk/guardlint"`
+in the project's environment, and use the hook that this repository provides:
+
+```yaml
+repos:
+- repo: https://github.com/robbietuk/guardlint
+  rev: main
+  hooks:
+  - id: guardlint
+```
+
+Then run `pre-commit autoupdate --bleeding-edge --freeze`, which replaces `main` with a fixed
+commit, and `pre-commit install`. This hook runs the guardlint on your `PATH`, so activate the
+environment before you commit. Otherwise it fails with "Executable `guardlint` not found".
+
+If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
+that only new ones fail. In CI, run `guardlint check` on the whole project, because a change in one file can
+affect another.
+
+## Add your own lints
+
+Most lints need a few lines in `guardlint.toml`, and no Rust:
+
+```toml
+[[ban]]
+id = "no-os-system"
+names = ["os.system"]
+message = "Use subprocess.run with a list of arguments."
+bad = ["import os as o\no.system('ls')"]
+good = ["class Fan:\n    def system(self) -> None: ...\nFan().system()"]
+```
+
+`guardlint test` checks that every `bad` snippet is reported and no `good` one is. Then
+`guardlint check` runs it on your code.
+
+A lint can also match a shape of code, match text, or be a Python function.
+**[Adding a lint](docs/adding-lints.md)** covers each kind, step by step, with examples to copy.
+It is written for coding agents. To have yours use it, put this in your project's `AGENTS.md` or
+`CLAUDE.md`:
+
+```markdown
+Run `guardlint check` before you finish. For each finding, fix the code, or add
+`# guardlint: ignore[plugin/rule] reason` if the rule does not apply there.
+To add a lint, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
+```
+
 ## Known gaps
 
 A lint should be complete, so a miss is a bug. These are known:
@@ -135,9 +219,47 @@ what it is, guardlint reports the call as possible rather than drop it, unless t
 Next are the [first release on PyPI](https://github.com/robbietuk/guardlint/issues/16) and
 [more ideas for lints](https://github.com/robbietuk/guardlint/issues/13).
 
+## How it is built
+
+guardlint is one program written in Rust, in three parts:
+
+| Part | What it does |
+| --- | --- |
+| [`guardlint_core`](crates/guardlint_core) | The engine: reads files, works out what names refer to, runs the lints, applies exceptions |
+| [`guardlint_plugins`](crates/guardlint_plugins) | The lints that ship with it, and the ones from your settings and Python files |
+| [`guardlint`](crates/guardlint) | The command line and its output |
+
+A run reads the settings, then checks the files in parallel. Ruff's parser reads each file, and
+ty's engine works out what the names refer to. Lints written in Python run in one separate
+process, which uses your project's own Python and is sent only the code it asked for.
+
+[maturin](https://www.maturin.rs) packs the program as a Python package, so `pip` and `uv` can
+install it. To build and test it from a clone, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Dependencies
+
+**To run it:** Python 3.10 or newer, and no other Python packages.
+
+**To build it:** Rust 1.98 or newer, and these libraries. `rustup` picks the right Rust from
+`rust-toolchain.toml`.
+
+| Libraries | Used for |
+| --- | --- |
+| `ruff_python_parser`, `ruff_python_ast`, `ruff_db`, `ruff_source_file`, `ruff_text_size` | Reading Python code. These are [Ruff](https://github.com/astral-sh/ruff)'s own |
+| `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_site_packages`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
+| `salsa` | Remembering results between questions. ty is built on it |
+| `ignore`, `globset`, `regex` | Finding files, following `.gitignore`, and matching paths and text |
+| `serde`, `serde_json`, `toml` | Reading settings, and writing JSON |
+| `clap`, `anyhow`, `tempfile` | Command line, errors and temporary files |
+
+Ruff's and ty's libraries change without notice, so they and `salsa` are pinned to exact versions
+in [`Cargo.toml`](Cargo.toml), and upgraded together. `Cargo.lock` fixes all the others.
+[Decision 2](docs/decisions.md) explains why guardlint is built on them.
+
 ## More
 
 - [Configuration](docs/configuration.md): settings, your own lints, exceptions, commands
+- [Adding a lint](docs/adding-lints.md): steps for each kind, written for agents
 - [Lints in Python](docs/python-plugins.md)
 - [How well it works](docs/evaluation.md): speed, coverage and false alarms
 - [Contributing](CONTRIBUTING.md)
