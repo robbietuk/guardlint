@@ -434,7 +434,7 @@ that the Linux packages are built in are not pinned.
 ## 43. CI builds its packages with less optimization than a release
 
 **Why:** the packages were nearly all of CI's 7 to 17 minutes. Link-time optimization repeats
-work on ty and Ruff in every build, up to five minutes on an Intel Mac, and no cache can help. So
+work on ty and Ruff in every build, up to six minutes on an Intel Mac, and no cache can help. So
 CI builds with the `ci` profile, which leaves it out. Releases and trial releases keep it: checking
 5,282 files took 5.5 s with it and 6.0 s without.
 **What this can miss:** a fault that only link-time optimization causes shows up in a trial or at the

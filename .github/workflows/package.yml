@@ -1,7 +1,7 @@
 name: Package
 
 # Builds a wheel for each system and installs it. CI and the release workflows both call this,
-# so what gets published is built the way CI checks it.
+# so what gets published is built with the steps that CI checks. Only the profile differs.
 on:
   workflow_call:
     inputs:
@@ -55,6 +55,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: github.ref_type != 'tag' && runner.os != 'Linux'
         with:
+          # After changing `profile.ci` in Cargo.toml, add a number here, or the old cache stays.
           key: ${{ env.PROFILE }}
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
