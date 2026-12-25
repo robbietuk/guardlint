@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -57,7 +57,7 @@ pub(crate) fn print(
 }
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
-    let mut help = BTreeMap::new();
+    let mut help = BTreeSet::new();
     let mut possible: BTreeMap<&str, usize> = BTreeMap::new();
     for finding in &compared.new {
         let Finding {
@@ -83,7 +83,7 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
             )?;
         }
         if !finding.help.is_empty() {
-            help.insert(rule, &finding.help);
+            help.insert((rule, &finding.help));
         }
     }
     for (rule, seen) in possible {
@@ -101,7 +101,8 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
             )?;
         }
     }
-    // Printed once per rule, so that many findings do not bury the instruction.
+    // Each is printed once, so that many findings do not bury the instruction. A rule about
+    // exceptions has several.
     if !help.is_empty() {
         let can_except = compared.new.iter().any(|finding| finding.can_except);
         writeln!(out, "\nHow to fix:")?;

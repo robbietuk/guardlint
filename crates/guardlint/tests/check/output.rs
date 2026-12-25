@@ -165,3 +165,12 @@ fn an_agent_is_told_to_fix_the_cause_and_not_to_work_around_the_rule() {
     assert!(out.contains("Correct the syntax."), "{out}");
     assert!(!out.contains("fix the cause"), "{out}");
 }
+
+#[test]
+fn every_problem_with_an_exception_says_how_to_fix_it() {
+    let source = "x = 1  # guardlint: ignore[typing/nope] old\ny = 1  # guardlint: ignore\n";
+    let folder = project(&[("guardlint.toml", ""), ("a.py", source)]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("Correct the name"), "{out}");
+    assert!(out.contains("Fix what the rule found"), "{out}");
+}
