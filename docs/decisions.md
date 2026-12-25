@@ -572,3 +572,25 @@ only made when a rule asks for it.
 **What this misses:** classes inside containers, the bound of a type variable, and what a type that is
 not known may be. A rule can't see that a class inherits from another one indirectly.
 **To change:** hard once people have written plugins.
+
+## 51. The rules in `modern` leave out what Ruff and Pyrefly have, and go by the stubs for what is there
+
+**Why:** the owner chose all fifteen from the list in [#128](https://github.com/robbietuk/guardlint/issues/128),
+which has what Ruff 0.17.8 and Pyrefly 1.5.3 reported on an example of each.
+**Which Python has what:** `no-import-fallback` may only report an import that can't fail, on any version from the
+project's oldest to the newest. It reads that from the stubs of the standard library that ty brings, so there is no
+list of our own to keep up to date. Those stubs no longer say what came after 3.9, so the rule needs 3.10. It does
+need a list of what a Python may lack although the stubs have it: `readline`, what needs `ssl`, and what
+came with a security fix, such as `tarfile.data_filter` in 3.11.4. To check that list, every name in the
+stubs was tried on real versions of Python on Linux.
+**What is left out on purpose:** findings where the newer way would not do the same, as far as guardlint can
+tell: a kept value that is reset or that a base class fills in, `return_exceptions=True`, a `Counter`, and a helper that warns about others. This is stricter than
+[decision 7](#7-rules-are-simple-and-complete-and-judging-them-is-a-separate-step), because the advice
+would be wrong, not only unwanted.
+**Tried on:** 16 popular packages, such as Django, Pydantic and Poetry, as if they needed only the newest
+Python. Most support older versions, so this tested what the rules match, not how useful they are. Two
+misses came up and were fixed: a loop from a method, and a dictionary with `None` as its default.
+**What this misses:** a fallback for a name that ty's stubs don't have, a backport that is not on the
+list, `contextlib.suppress(ImportError)`, a value kept with `hasattr`, `warnings.warn(DeprecationWarning("..."))`, and warnings with
+a category of the project's own.
+**To change:** easy.

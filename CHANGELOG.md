@@ -7,6 +7,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
   `AnyStr` in projects for Python 3.12 or newer. See
   [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).
+- **15 more rules in `modern`**, off by default, for what newer versions of Python have a better way to
+  write: backports such as `pytz`, import fallbacks that never run, hand-made event loops, `{**a, **b}`
+  and more. Each runs only on projects whose Python has the newer way.
 - **`target-version`** says which Python the project supports, when `requires-python` does not.
 - **`guardlint hook`** tells Claude Code about each file it edits. See
   [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
