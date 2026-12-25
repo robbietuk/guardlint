@@ -174,7 +174,8 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
                 except UnreadableError as error:
                     if error.file is not whole:
                         raise  # The rule read something else.
-                    yield unread(index, file, error.reason)
+                if file._unread is not None:
+                    yield unread(index, file, file._unread.reason)
 
 
 def found(item: int, span: Span | None, message: str, *, certain: bool) -> Found:

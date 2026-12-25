@@ -1003,6 +1003,21 @@ fn a_file_that_was_not_checked_is_never_recorded_or_called_clean() {
         assert_eq!(before, after);
     }
 
+    // Also when the rule catches the error.
+    let caught = PLUGIN.replace(
+        "CODE",
+        "try:\n        yield file.tree.body[0], 'found'\n    except SyntaxError:\n        return",
+    );
+    std::fs::write(folder.path().join("rules.py"), caught).unwrap();
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("guardlint/not-checked"),
+        "{}",
+        outcome.out
+    );
+    assert!(!outcome.out.contains("say why on that"), "{}", outcome.out);
+
     let example = "@file_rule(help='h', bad=['x = ' + '(' * 201 + '1' + ')' * 201])\ndef never(file):\n    \
                    'Never finds.'\n    file.tree\n    return []\n";
     let folder = project(&[
@@ -1025,14 +1040,17 @@ fn a_file_that_was_not_checked_is_never_recorded_or_called_clean() {
 #[cfg(unix)]
 #[test]
 fn python_rules_run_in_the_python_that_the_settings_name() {
+    use std::os::unix::fs::PermissionsExt;
     let found = Command::new("python3")
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
         .unwrap();
     let real = String::from_utf8(found.stdout).unwrap();
+    // A link won't do: some Pythons only tell the path of the real one.
+    let python = format!("#!/bin/sh\nSTARTED=env exec '{}' \"$@\"\n", real.trim());
     for (setting, expected) in [
-        ("env", Some("env/bin/python\n")),
-        ("env/bin/python", Some("env/bin/python\n")),
+        ("env", Some("found env\n")),
+        ("env/bin/python", Some("found env\n")),
         ("empty", None),
     ] {
         let settings =
@@ -1041,14 +1059,18 @@ fn python_rules_run_in_the_python_that_the_settings_name() {
             ("guardlint.toml", &settings),
             (
                 "rules.py",
-                &PLUGIN.replace("CODE", "import sys; yield 1, sys.executable"),
+                &PLUGIN.replace(
+                    "CODE",
+                    "import os; yield 1, f\"found {os.environ['STARTED']}\"",
+                ),
             ),
             ("a.py", "x = 1\n"),
             ("env/lib/python3.12/site-packages/x.py", ""),
-            ("env/bin/keep", ""),
+            ("env/bin/python", &python),
             ("empty/lib/python3.12/site-packages/x.py", ""),
         ]);
-        std::os::unix::fs::symlink(real.trim(), folder.path().join("env/bin/python")).unwrap();
+        let program = folder.path().join("env/bin/python");
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let outcome = run(folder.path(), &["check", "a.py"]);
         if let Some(expected) = expected {
             assert!(

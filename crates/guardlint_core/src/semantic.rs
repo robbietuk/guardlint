@@ -48,12 +48,12 @@ use crate::ast::name::Name;
 use crate::ast::token::Tokens;
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
-    Identifier, ModExpression, StmtImportFrom,
+    Identifier, ModExpression, PythonVersion, StmtImportFrom,
 };
 use crate::config::{Config, Environment};
 use crate::imports::{Source, Sources, words_in_imports};
 use crate::source::PythonFiles;
-use crate::{Ranged, TextRange};
+use crate::{Ranged, TextRange, standard_library};
 
 /// ty's mark for a type that is defined by itself. Where it appears depends on which thread got
 /// there first, so a rule that sees it could differ from run to run. A class of the user's own with
@@ -1334,6 +1334,16 @@ impl<'db> OpenFile<'db> {
         expr.inferred_type(&self.model)
             .filter(|found| !matches!(found, Type::Dynamic(_)))
     }
+}
+
+/// Whether every Python from `oldest` on has a module, or a name in it. See [`standard_library`].
+pub(crate) fn always_in_standard_library(
+    module: &str,
+    name: Option<&str>,
+    oldest: PythonVersion,
+) -> bool {
+    let read = |path: &str| ty_vendored::file_system().read_to_string(path).ok();
+    standard_library::always_has(&read, module, name, oldest)
 }
 
 /// Answers questions about types, without naming ty's own types.

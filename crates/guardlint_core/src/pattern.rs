@@ -501,6 +501,15 @@ impl<'t> Search<'t, '_> {
                 self.list(&patterns, &nodes, false, held)
             }
             _ if pattern.detail != node.detail => Vec::new(),
+            // `$$$_` also stands for nothing, but a pattern with `else` is about loops that have one.
+            Kind::Node(NodeKind::StmtFor | NodeKind::StmtWhile)
+                if patterns
+                    .last()
+                    .is_some_and(|part| !part.children.is_empty())
+                    && nodes.last().is_some_and(|part| part.children.is_empty()) =>
+            {
+                Vec::new()
+            }
             Kind::Node(NodeKind::StmtTry) => self.attempt(&patterns, &nodes, held),
             Kind::Node(NodeKind::ExceptHandlerExceptHandler) => {
                 let is_name = |tree: &&Tree| tree.kind == Kind::Node(NodeKind::Identifier);

@@ -98,12 +98,19 @@ class File:
     """Each use of a name in the rule's ``uses``, in no particular order."""
     _whole: File | None = field(default=None, init=False, repr=False, compare=False)
     """The same file as all rules see it. It holds the syntax tree."""
+    _unread: UnreadableError | None = field(default=None, init=False, repr=False, compare=False)
+    """Why there is no tree. A rule may catch that, and then the file must still not look clean."""
 
     @cached_property
     def tree(self) -> ast.Module:
         """The file as Python's own syntax tree. All rules share it, so do not change it."""
         if self._whole is not None:
-            return self._whole.tree
+            try:
+                return self._whole.tree
+            except UnreadableError as error:
+                # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+                object.__setattr__(self, "_unread", error)
+                raise
         # Python's garbage collector would look through every node again and again. Trees have no
         # cycles, so it has nothing to find in them.
         was_on = gc.isenabled()

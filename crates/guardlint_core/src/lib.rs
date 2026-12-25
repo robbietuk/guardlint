@@ -22,6 +22,7 @@ mod replaced;
 mod rule;
 mod semantic;
 mod source;
+mod standard_library;
 
 pub use baseline::{Baseline, Compared};
 pub use config::{Config, Discovered, Environment, PluginConfig, RuleOptions};

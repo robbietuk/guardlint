@@ -420,7 +420,7 @@ impl Engine {
         report.notes = found.notes;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if shows_all {
-            report.notes.extend(self.unused_patterns()?);
+            report.notes.extend(self.unused_patterns(&report.paths)?);
         }
         Ok(report)
     }
@@ -431,7 +431,7 @@ impl Engine {
     }
 
     /// Says which patterns match nothing in the project, now that its files were looked at.
-    fn unused_patterns(&self) -> Result<Vec<String>> {
+    fn unused_patterns(&self, checked: &[String]) -> Result<Vec<String>> {
         let root = &self.config.root;
         let mut notes = Vec::new();
         for rule in &self.checker.rules {
@@ -440,16 +440,14 @@ impl Engine {
             };
             // Only files that were checked count. The rule is off everywhere else, so a folder that is
             // empty or excluded must not look as if the rule had found nothing in it.
-            let unused: Vec<&str> = only_in.unmatched().collect();
-            if unused.len() == only_in.len() {
+            if !checked.iter().any(|path| rule.applies_to(path)) {
                 bail!(
-                    "`only-in` for `{}` matches none of the files that are checked, so the rule would \
-                     never run. Look at: {}",
-                    rule.id,
-                    unused.join(", ")
+                    "`{}` would never run: `only-in` and `allow-in` leave it none of the files that \
+                     are checked. Look at both, and at `include` and `exclude`.",
+                    rule.id
                 );
             }
-            notes.extend(unused.iter().map(|pattern| {
+            notes.extend(only_in.unmatched().map(|pattern| {
                 format!(
                     "`only-in` for `{}` has `{pattern}`, which matches none of the files that are \
                      checked.",

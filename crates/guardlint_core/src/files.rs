@@ -56,10 +56,6 @@ impl PathMatcher {
         !found.is_empty()
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.patterns.len()
-    }
-
     /// The patterns that matched nothing so far.
     pub(crate) fn unmatched(&self) -> impl Iterator<Item = &str> {
         self.patterns

@@ -82,6 +82,12 @@ except E: b()
     assert_eq!(lines_like(any_last, source), ["8"]);
     let any_other = "try:\n    $$$_\nexcept $E:\n    $$$_\nelse:\n    $$$_";
     assert_eq!(lines_like(any_other, source), ["12"]);
+    let loops =
+        "for x in y: a()\nfor x in y: a()\nelse: b()\nwhile x: a()\nwhile x: a()\nelse: b()\n";
+    let any = "for $X in $Y:\n    $$$_\nelse:\n    $$$_";
+    assert_eq!(lines_like(any, loops), ["2"]);
+    let any = "while $X:\n    $$$_\nelse:\n    $$$_";
+    assert_eq!(lines_like(any, loops), ["5"]);
     let named = "try:\n    $$$_\nexcept $E as $N:\n    pass";
     assert_eq!(lines_like(named, source), ["3"]);
     let bare = "try:\n    $$$_\nexcept:\n    pass";

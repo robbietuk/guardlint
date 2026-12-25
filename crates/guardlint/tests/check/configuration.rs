@@ -436,6 +436,7 @@ fn a_rule_limited_to_folders_that_are_not_checked_is_an_error() {
     for (only_in, more, expected) in [
         ("'docs'", "", "would never run"),
         ("'docs', 'domian'", "", "would never run"),
+        ("'domain']\nallow-in = ['domain'", "", "would never run"),
         ("'domain'", "exclude = ['domain']", "would never run"),
         ("'domain'", "include = ['app']", "would never run"),
         ("'.'", "", "can never match"),
