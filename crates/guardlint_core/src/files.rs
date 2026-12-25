@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+
+use crate::git;
 
 /// A set of glob patterns, relative to the project root. A folder also matches what is inside it.
 /// `*` stays within one folder, as in a shell, and `**` does not.
@@ -74,7 +75,10 @@ impl PathMatcher {
 /// The path as it is shown and matched: relative to the root, with forward slashes.
 pub(crate) fn display_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
-    relative.to_string_lossy().replace('\\', "/")
+    // Elsewhere, a backslash can be a part of a name.
+    relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// The Python files to check.
@@ -180,48 +184,45 @@ pub(crate) fn find(
 pub fn is_python(path: &Path) -> bool {
     match path.extension() {
         Some(extension) => ["py", "pyi", "pyw"].iter().any(|known| extension == *known),
-        None => runs_python(path).unwrap_or(false),
+        None => first_bytes(path).is_ok_and(|start| runs_python(&start)),
     }
 }
 
-/// Whether a script starts with a line such as `#!/usr/bin/env python3`.
-fn runs_python(path: &Path) -> std::io::Result<bool> {
+fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut start = Vec::new();
     File::open(path)?.take(200).read_to_end(&mut start)?;
+    Ok(start)
+}
+
+/// Whether a script starts with a line such as `#!/usr/bin/env python3`.
+pub(crate) fn runs_python(text: &[u8]) -> bool {
+    let start = &text[..text.len().min(200)];
     let line = start.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
-    Ok(line.starts_with(b"#!")
+    line.starts_with(b"#!")
         && String::from_utf8_lossy(line)
             .split_whitespace()
             .filter_map(|word| word.trim_start_matches("#!").rsplit('/').next())
             // `uv run --script` runs Python too.
-            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv"))
+            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv")
 }
 
 /// Files that are in the repository although `.gitignore` lists them. Git checks them in, and
 /// pre-commit names them, so they are part of the project.
 fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
-    let output = Command::new("git")
-        // These could start a program that the repository's own git settings name.
-        .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
-        .args(["--cached", "--ignored", "--exclude-standard"])
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .current_dir(folder)
-        // Set inside a git hook, and relative to another folder.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_PREFIX")
-        .stdin(Stdio::null())
-        .output()
-        .context("could not run git")?;
-    if !output.status.success() {
-        let problem = String::from_utf8_lossy(&output.stderr);
-        bail!("{}", problem.lines().next().unwrap_or("it gave no reason"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .split('\0')
+    let output = git::output(
+        git::command(folder)
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--ignored",
+                "--exclude-standard",
+            ])
+            .env("GIT_NO_LAZY_FETCH", "1"),
+    )?;
+    Ok(git::names(&output)
         // Hidden files are skipped, tracked or not.
-        .filter(|name| !name.is_empty() && !name.split('/').any(|part| part.starts_with('.')))
+        .filter(|name| !name.split('/').any(|part| part.starts_with('.')))
         .map(|name| folder.join(name))
         .collect())
 }

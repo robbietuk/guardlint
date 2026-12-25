@@ -4,6 +4,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **`guardlint check --since origin/main`** reports only what is new since that commit. See
+  [the configuration guide](docs/configuration.md#checking-only-what-a-change-adds).
 - **`exceptions/no-swallowed-errors` is off by default**, because Ruff's `S110` and `S112` find nearly all of the same
   with `check-typed-exception = true`. To keep it, add it to `extend-select`.
 - **`attributes/no-dynamic-access`** also reports looking up one attribute through `vars(x)`, `x.__dict__` or

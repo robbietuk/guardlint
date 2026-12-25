@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Error, Result, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use guardlint_core::{
     Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Resolution, Rule,
     RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
@@ -96,7 +96,8 @@ impl Plugin for Python {
             worker,
             files: BTreeMap::new(),
             answers: BTreeMap::new(),
-            failed: None,
+            failed: BTreeMap::new(),
+            stopped_by: None,
         }));
         Ok(rules
             .into_iter()
@@ -180,6 +181,8 @@ struct Answer {
     found: Vec<Decision>,
 }
 
+const STOPPED: &str = "the Python process that runs the rules stopped";
+
 /// The Python process.
 struct Worker {
     process: Child,
@@ -247,7 +250,6 @@ impl Worker {
         limit: Duration,
         mut request: Value,
     ) -> Result<T> {
-        const STOPPED: &str = "the Python process that runs the rules stopped";
         request["limit"] = (limit.as_secs() + 1).into();
         let mut line = serde_json::to_vec(&request)?;
         line.push(b'\n');
@@ -348,8 +350,10 @@ struct Shared {
     files: BTreeMap<String, Waiting>,
     /// What each rule about files found, once they have run.
     answers: BTreeMap<String, Vec<InFile>>,
-    /// The rule that failed, and why. Nothing can be asked after that.
-    failed: Option<(String, Error)>,
+    /// Why each rule about files that failed did so.
+    failed: BTreeMap<String, Error>,
+    /// The rule that stopped the process, and why. Nothing can be asked after that.
+    stopped_by: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -368,6 +372,15 @@ struct InFile {
 }
 
 impl Shared {
+    /// Remembers which rule failed if that stopped the process.
+    fn note_if_over(&mut self, rule: &str, error: &Error) {
+        let is_over =
+            self.worker.requests.is_none() || error.chain().any(|why| why.to_string() == STOPPED);
+        if is_over {
+            self.stopped_by = Some((rule.to_string(), format!("{error:#}")));
+        }
+    }
+
     /// Runs every rule about files on every file that waits.
     fn check_files(&mut self) {
         let mut files = std::mem::take(&mut self.files).into_iter().peekable();
@@ -390,14 +403,19 @@ impl Shared {
                     wanted.entry(rule).or_default().push(asked);
                 }
             }
-            let mut opened = self.worker.ask::<Value>(json!({ "open": sent })).err();
+            let opened = self.worker.ask::<Value>(json!({ "open": sent })).err();
             for (rule, files) in wanted {
+                if self.failed.contains_key(&rule) || self.stopped_by.is_some() {
+                    // What it found is only a part.
+                    self.answers.remove(&rule);
+                    continue;
+                }
                 let limit = left
                     .entry(rule.clone())
                     .or_insert_with(|| self.worker.time_limit());
                 let start = Instant::now();
-                let answer = match opened.take() {
-                    Some(error) => Err(error),
+                let answer = match &opened {
+                    Some(error) => Err(anyhow!("{error:#}")),
                     None => self
                         .worker
                         .ask_within::<Answer>(*limit, json!({ "run": rule, "files": files })),
@@ -415,8 +433,9 @@ impl Shared {
                         self.answers.entry(rule).or_default().extend(found);
                     }
                     Err(error) => {
-                        self.failed = Some((rule, error));
-                        return;
+                        self.note_if_over(&rule, &error);
+                        self.answers.remove(&rule);
+                        self.failed.insert(rule, error);
                     }
                 }
             }
@@ -525,19 +544,24 @@ impl Rule for PythonRule {
         if self.whole_files && !shared.files.is_empty() {
             shared.check_files();
         }
-        if let Some((rule, error)) = shared.failed.take() {
-            if rule == self.info.name {
-                return Err(error);
-            }
-            // The core also asks the rule that failed, and that ends the run with the right name.
-            shared.failed = Some((rule, error));
-            return Ok(Vec::new());
+        if let Some(error) = shared.failed.remove(&self.info.name) {
+            return Err(error);
+        }
+        let has_answer = shared.answers.contains_key(&self.info.name);
+        if let Some((rule, why)) = &shared.stopped_by
+            && !has_answer
+        {
+            bail!("it could not run, because the rule `python/{rule}` failed: {why}");
         }
         if !self.whole_files {
             let uses: Vec<&Value> = deferred.iter().map(|item| &item.payload).collect();
-            let mut answer: Answer = shared
+            let asked = shared
                 .worker
-                .ask(json!({ "run": self.info.name, "uses": uses }))?;
+                .ask(json!({ "run": self.info.name, "uses": uses }));
+            if let Err(error) = &asked {
+                shared.note_if_over(&self.info.name, error);
+            }
+            let mut answer: Answer = asked?;
             for found in &mut answer.found {
                 // The core refuses an item that does not exist.
                 let asked = uses.get(found.item);

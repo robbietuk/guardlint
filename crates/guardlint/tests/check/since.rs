@@ -1,0 +1,1203 @@
+//! `check --since`, which leaves out what was there before a change.
+
+use std::fs;
+use std::path::Path;
+
+use tempfile::TempDir;
+
+use super::{BAN, Outcome, bans, git, project, run};
+
+fn commit(folder: &Path) {
+    git(folder, &["add", "-A"]);
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    let rest = ["commit", "-q", "--allow-empty", "-m", "x"];
+    git(folder, &[&name[..], &rest[..]].concat());
+}
+
+/// A repository with one commit. The first file is the configuration.
+fn repository(files: &[(&str, &str)]) -> TempDir {
+    let folder = project(files);
+    git(folder.path(), &["init", "-q", "-b", "main"]);
+    commit(folder.path());
+    folder
+}
+
+fn write(folder: &Path, path: &str, text: &str) {
+    let path = folder.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn check(folder: &Path) -> Outcome {
+    run(folder, &["check", "--since", "main"])
+}
+
+/// Checks that the findings since the first commit are at these places, given as `path:line`.
+fn assert_new(folder: &Path, expected: &[&str]) {
+    let outcome = check(folder);
+    let found: Vec<String> = outcome
+        .out
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter(|line| line.contains(".py:"))
+        .map(|line| line.split(':').take(2).collect::<Vec<_>>().join(":"))
+        .collect();
+    assert_eq!(found, expected, "{}{}", outcome.out, outcome.err);
+    assert_eq!(outcome.code, i32::from(!expected.is_empty()));
+}
+
+#[test]
+fn only_a_new_finding_is_reported() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let folder = folder.path();
+    let outcome = check(folder);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert_eq!(
+        outcome.out,
+        "0 problems in 1 file, and 1 not new since main\n"
+    );
+    // One moved down a line, and the other is new.
+    write(folder, "a.py", "getattr(1, 'b')\ngetattr(1, 'a')\n");
+    assert_new(folder, &["a.py:1"]);
+    assert!(
+        check(folder)
+            .out
+            .ends_with("1 problem in 1 file, and 1 not new since main\n")
+    );
+    // The same whether or not it is staged or committed.
+    git(folder, &["add", "-A"]);
+    assert_new(folder, &["a.py:1"]);
+    git(folder, &["checkout", "-q", "-b", "change"]);
+    commit(folder);
+    assert_new(folder, &["a.py:1"]);
+    // Without the option, nothing is left out.
+    assert!(
+        run(folder, &["check"])
+            .out
+            .ends_with("2 problems in 1 file\n")
+    );
+}
+
+#[test]
+fn what_is_in_a_new_file_is_new() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    write(folder.path(), "b.py", "getattr(1, 'a')\n");
+    assert_new(folder.path(), &["b.py:1"]);
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &["b.py:1"]);
+}
+
+#[test]
+fn a_renamed_file_keeps_its_findings() {
+    let old = "getattr(1, 'a')\nx = 1\ny = 2\nz = 3\n";
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", old)]);
+    fs::remove_file(folder.path().join("a.py")).unwrap();
+    write(
+        folder.path(),
+        "new/b.py",
+        &format!("{old}getattr(1, 'b')\n"),
+    );
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &["new/b.py:5"]);
+}
+
+#[test]
+fn a_file_that_moves_out_of_an_exception_in_the_settings_is_new_there() {
+    let config =
+        format!("exclude = [\"old\"]\n{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n");
+    let code = |name: &str| format!("getattr(1, '{name}')\n{name} = 1\n");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("old/a.py", &code("a")),
+        ("tests/b.py", &code("b")),
+        ("c.py", ""),
+    ]);
+    git(folder.path(), &["mv", "old/a.py", "a.py"]);
+    git(folder.path(), &["mv", "tests/b.py", "b.py"]);
+    assert_new(folder.path(), &["a.py:1", "b.py:1"]);
+}
+
+#[test]
+fn a_finding_that_a_change_elsewhere_causes_is_new() {
+    let config = bans(&["sqlite3.Connection.commit"]);
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        (
+            "db.py",
+            "class Mine:\n    def commit(self): ...\ndef connect() -> Mine: ...\n",
+        ),
+        ("a.py", "from db import connect\nconnect().commit()\n"),
+    ]);
+    assert_new(folder.path(), &[]);
+    write(
+        folder.path(),
+        "db.py",
+        "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n",
+    );
+    assert_new(folder.path(), &["a.py:2"]);
+}
+
+#[test]
+fn old_code_is_read_with_the_modules_it_had() {
+    let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+    let use_it = "import sqlite3\nfrom PACKAGE.db import connect\nconnect().commit()\n";
+    let define = "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n";
+    // The old package is gone, folder and all.
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("src/old/__init__.py", ""),
+        ("src/old/db.py", define),
+        ("a.py", &use_it.replace("PACKAGE", "old")),
+    ]);
+    fs::remove_dir_all(folder.path().join("src")).unwrap();
+    write(folder.path(), "new/__init__.py", "");
+    write(folder.path(), "new/db.py", define);
+    write(folder.path(), "a.py", &use_it.replace("PACKAGE", "new"));
+    assert!(run(folder.path(), &["check"]).out.starts_with("a.py:3:"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_rule_that_is_new_too_reports_only_new_code() {
+    let folder = repository(&[
+        ("guardlint.toml", "select = []\n"),
+        ("db.py", ""),
+        ("a.py", "import db\ngetattr(1, 'a')\n"),
+    ]);
+    // `db.load` did not exist, which is an error in the current code.
+    let config = bans(&["builtins.getattr", "db.load"]);
+    write(folder.path(), "guardlint.toml", &config);
+    write(folder.path(), "db.py", "def load(): ...\n");
+    assert_new(folder.path(), &[]);
+    write(
+        folder.path(),
+        "a.py",
+        "import db\ngetattr(1, 'a')\ndb.load()\n",
+    );
+    assert_new(folder.path(), &["a.py:3"]);
+}
+
+#[test]
+fn a_finding_comes_back_when_its_exception_goes() {
+    let ignored = "getattr(1, 'a')  # guardlint: ignore[local/dynamic] fine\n";
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", ignored)]);
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    assert_new(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn an_exception_that_was_unused_before_is_not_new() {
+    let unused = |reason: &str| format!("x = 1  # guardlint: ignore[local/dynamic] {reason}\n");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &unused("first reason"))]);
+    assert_new(folder.path(), &[]);
+    write(
+        folder.path(),
+        "a.py",
+        &format!("{}{}", unused("second reason"), unused("first reason")),
+    );
+    assert_new(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_always_reported() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "def (\n")]);
+    assert_new(folder.path(), &["a.py:1"]);
+    // Nothing says what was in it.
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    assert_new(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn recorded_violations_are_left_out_as_well() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    assert_eq!(run(folder.path(), &["baseline", "--allow-more"]).code, 0);
+    write(folder.path(), "b.py", "getattr(1, 'b')\n");
+    assert_new(folder.path(), &["b.py:1"]);
+    assert!(
+        check(folder.path())
+            .out
+            .ends_with("1 problem in 2 files, and 1 recorded earlier\n")
+    );
+}
+
+#[test]
+fn the_comparison_is_with_where_the_change_began() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let folder = folder.path();
+    git(folder, &["checkout", "-q", "-b", "change"]);
+    commit(folder);
+    git(folder, &["checkout", "-q", "main"]);
+    // Fixed on the main branch, but the change did not bring the finding back.
+    write(folder, "a.py", "");
+    commit(folder);
+    git(folder, &["checkout", "-q", "change"]);
+    assert_new(folder, &[]);
+}
+
+#[test]
+fn a_project_can_be_a_folder_in_the_repository() {
+    let folder = repository(&[
+        ("inner/guardlint.toml", BAN),
+        ("inner/a.py", "getattr(1, 'a')\n"),
+        ("a.py", ""),
+    ]);
+    let inner = folder.path().join("inner");
+    write(&inner, "a.py", "getattr(1, 'b')\ngetattr(1, 'a')\n");
+    assert_new(&inner, &["a.py:1"]);
+    let outcome = run(folder.path(), &["check", "inner/a.py", "--since", "main"]);
+    assert!(outcome.out.starts_with("a.py:1:"), "{}", outcome.out);
+    assert!(outcome.out.contains("1 problem in"), "{}", outcome.out);
+}
+
+#[test]
+fn a_python_rule_sees_the_old_code_too() {
+    let config = "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n";
+    let rules = "from guardlint import file_rule\n@file_rule(help='Do not.')\ndef no_x(file):\n    \
+                 'Bans x.'\n    for number, line in enumerate(file.lines, 1):\n        \
+                 if line.startswith('x'):\n            yield number, 'x'\n";
+    let folder = repository(&[
+        ("guardlint.toml", config),
+        ("rules.py", rules),
+        ("a.py", "x = 1\n"),
+    ]);
+    write(folder.path(), "a.py", "x = 2\nx = 1\n");
+    assert_new(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn a_commit_that_cannot_be_compared_with_is_an_error() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let folder = folder.path();
+    let fails = |since: &str, says: &str| {
+        let outcome = run(folder, &["check", &format!("--since={since}")]);
+        assert_eq!(outcome.code, 2, "{since}: {}", outcome.out);
+        assert!(outcome.err.contains(says), "{since}: {}", outcome.err);
+    };
+    fails("origin/main", "fetch");
+    fails("", "fetch");
+    fails("--all", "fetch");
+    git(folder, &["checkout", "-q", "--orphan", "other"]);
+    // Without a difference, it could be the same commit.
+    write(folder, "b.py", "");
+    commit(folder);
+    fails("main", "no commit in common");
+    fs::remove_dir_all(folder.join(".git")).unwrap();
+    fails("main", "git");
+}
+
+#[test]
+fn a_shallow_clone_says_what_to_fetch() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    commit(folder.path());
+    let clone = TempDir::new().unwrap();
+    let from = format!("file://{}", folder.path().display());
+    git(clone.path(), &["clone", "-q", "--depth", "1", &from, "."]);
+    let outcome = run(clone.path(), &["check", "--since", "HEAD~1"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("fetch-depth: 0"), "{}", outcome.err);
+}
+
+#[test]
+fn each_exception_without_a_reason_is_told_apart() {
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "x = 1  # guardlint: ignore[local/dynamic]\n"),
+    ]);
+    let hides = "def f():\n    getattr(1, 'a')  # guardlint: ignore[local/dynamic]\n";
+    write(folder.path(), "a.py", hides);
+    assert_new(folder.path(), &["a.py:2"]);
+}
+
+#[test]
+fn a_file_with_another_extension_can_be_named() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.wsgi", "getattr(1, 'a')\n")]);
+    write(
+        folder.path(),
+        "a.wsgi",
+        "getattr(1, 'a')\ngetattr(1, 'b')\n",
+    );
+    let check = |path: &str| run(folder.path(), &["check", path, "--since", "main"]).out;
+    let out = check("a.wsgi");
+    assert!(out.starts_with("a.wsgi:2:"), "{out}");
+    assert!(out.contains("1 problem in 1 file, and 1 not new"), "{out}");
+    git(folder.path(), &["mv", "a.wsgi", "b.wsgi"]);
+    let out = check("b.wsgi");
+    assert!(out.contains("1 problem in 1 file, and 1 not new"), "{out}");
+    // Now it is checked without being named, which it was not before.
+    git(folder.path(), &["mv", "b.wsgi", "b.py"]);
+    assert_new(folder.path(), &["b.py:1", "b.py:2"]);
+}
+
+#[test]
+fn installed_packages_are_there_in_the_old_version_too() {
+    let config = bans(&["acme.Client.send"]) + "unknown = \"ignore\"\n";
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("a.py", "import acme\nacme.make().send()\n"),
+    ]);
+    // Not in `.gitignore`.
+    write(
+        folder.path(),
+        ".venv/pyvenv.cfg",
+        "home = /usr/bin\nversion = 3.12\n",
+    );
+    let packages = if cfg!(windows) {
+        ".venv/Lib/site-packages"
+    } else {
+        ".venv/lib/python3.12/site-packages"
+    };
+    write(
+        folder.path(),
+        &format!("{packages}/acme/__init__.py"),
+        "class Client:\n    def send(self): ...\ndef make() -> Client: ...\n",
+    );
+    assert!(run(folder.path(), &["check"]).out.starts_with("a.py:2:"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_copy_of_a_renamed_file_is_new() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    git(folder.path(), &["mv", "a.py", "b.py"]);
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    assert_new(folder.path(), &["b.py:1"]);
+}
+
+#[test]
+fn a_new_module_can_have_the_name_of_a_builtin() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let config = bans(&["builtins.getattr", "copyright"]);
+    write(folder.path(), "guardlint.toml", &config);
+    write(folder.path(), "copyright.py", "");
+    write(folder.path(), "b.py", "import copyright\n");
+    assert_new(folder.path(), &["b.py:1"]);
+}
+
+#[test]
+fn a_package_that_a_file_replaced_was_a_package() {
+    let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+    let define = "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n";
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("foo/__init__.py", ""),
+        ("foo/db.py", define),
+        ("b.py", "from foo.db import connect\nconnect().commit()\n"),
+    ]);
+    git(folder.path(), &["mv", "foo", "bar"]);
+    write(folder.path(), "foo", "a script\n");
+    git(folder.path(), &["add", "-A"]);
+    write(
+        folder.path(),
+        "b.py",
+        "from bar.db import connect\nconnect().commit()\n",
+    );
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_python_rule_that_fails_on_old_code_is_a_warning() {
+    let config = "select = []\n[python-plugins]\npaths = [\"rules.py\"]\n";
+    let rules = "from guardlint import file_rule\n@file_rule(help='Do not.')\ndef no_x(file):\n    \
+                 'Bans x.'\n    if 'boom' in file.source:\n        raise ValueError\n    \
+                 yield 1, 'x'\n";
+    let folder = repository(&[
+        ("guardlint.toml", config),
+        ("rules.py", "from guardlint import file_rule\n"),
+        ("a.py", "boom = 1\n"),
+    ]);
+    write(folder.path(), "rules.py", rules);
+    write(folder.path(), "a.py", "x = 1\n");
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.starts_with("a.py:1:"), "{}", outcome.out);
+    assert!(outcome.err.contains("`python/no-x`"), "{}", outcome.err);
+}
+
+const RULES: &str = "[python-plugins]\npaths = [\"rules.py\"]\n";
+
+#[test]
+fn a_python_rule_that_fails_on_old_code_leaves_the_others_alone() {
+    let rule = |name: &str, body: &str| {
+        format!("@file_rule(help='No.')\ndef {name}(file):\n    'Bans x.'\n    {body}\n")
+    };
+    let found = "yield 1, 'x'";
+    let fails = "if 'boom' in file.source: raise ValueError";
+    let rules = format!(
+        "from guardlint import file_rule\n{}{}{}",
+        rule("first", found),
+        rule("second", fails),
+        rule("third", found)
+    );
+    let folder = repository(&[
+        ("guardlint.toml", &format!("select = []\n{RULES}")),
+        ("rules.py", &rules),
+        ("a.py", "x = 1\nboom = 1\n"),
+    ]);
+    write(folder.path(), "a.py", "x = 1\n");
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("`python/second`"), "{}", outcome.err);
+    assert!(!outcome.err.contains("`python/third`"), "{}", outcome.err);
+}
+
+#[test]
+fn a_folder_in_src_can_be_new() {
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("code", "a script\n"),
+    ]);
+    fs::remove_file(folder.path().join("code")).unwrap();
+    write(folder.path(), "code/b.py", "getattr(1, 'b')\n");
+    let config = format!("src = [\"code\"]\n{BAN}");
+    write(folder.path(), "guardlint.toml", &config);
+    assert_new(folder.path(), &["code/b.py:1"]);
+}
+
+#[test]
+fn a_file_that_moves_into_the_project_is_new() {
+    let folder = repository(&[
+        ("inner/guardlint.toml", BAN),
+        ("vendor/a.py", "getattr(1, 'a')\n"),
+    ]);
+    git(folder.path(), &["mv", "vendor/a.py", "inner/a.py"]);
+    assert_new(&folder.path().join("inner"), &["a.py:1"]);
+}
+
+#[test]
+fn a_folder_can_take_the_name_of_a_renamed_file() {
+    let script = "#!/usr/bin/env python3\ngetattr(1, 'a')\n";
+    let folder = repository(&[("guardlint.toml", BAN), ("tool", script)]);
+    fs::remove_file(folder.path().join("tool")).unwrap();
+    write(folder.path(), "tool/main.py", script);
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn an_exception_on_a_long_line_is_told_apart() {
+    let line = format!(
+        "x = '{}'  # guardlint: ignore[local/dynamic]\n",
+        "x".repeat(220)
+    );
+    let code = |first: &str, second: &str| format!("def f():\n    {first}def g():\n    {second}");
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", &code(&line, "return 1\n")),
+    ]);
+    write(folder.path(), "a.py", &code("return 1\n", &line));
+    assert_new(folder.path(), &["a.py:4", "a.py:4"]);
+}
+
+#[test]
+fn a_move_that_the_settings_follow_brings_nothing_new() {
+    let config = |folder: &str| format!("include = [\"{folder}\"]\n{BAN}");
+    let folder = repository(&[
+        ("guardlint.toml", &config("pkg")),
+        ("pkg/a.py", "getattr(1, 'a')\n"),
+        ("other/b.py", "getattr(1, 'b')\nx = 2\n"),
+    ]);
+    fs::create_dir(folder.path().join("src")).unwrap();
+    git(folder.path(), &["mv", "pkg", "src/pkg"]);
+    git(folder.path(), &["mv", "other/b.py", "src/b.py"]);
+    write(folder.path(), "guardlint.toml", &config("src"));
+    // The second one was not checked before.
+    assert_new(folder.path(), &["src/b.py:1"]);
+}
+
+#[test]
+fn files_that_replace_a_submodule_were_there() {
+    let define = "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n";
+    let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+    let folder = project(&[
+        ("guardlint.toml", &config),
+        ("a.py", "from lib.db import connect\nconnect().commit()\n"),
+        ("lib/db.py", define),
+    ]);
+    let lib = folder.path().join("lib");
+    git(&lib, &["init", "-q", "-b", "main"]);
+    commit(&lib);
+    git(folder.path(), &["init", "-q", "-b", "main"]);
+    commit(folder.path());
+    assert_new(folder.path(), &[]);
+    git(folder.path(), &["rm", "-q", "--cached", "lib"]);
+    fs::remove_dir_all(lib.join(".git")).unwrap();
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn settings_that_were_renamed_say_what_was_checked() {
+    let config =
+        format!("exclude = [\"old\"]\n{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n");
+    let folder = repository(&[
+        ("my.toml", &config),
+        ("old/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("tests/b.py", "getattr(1, 'b')\nb = 1\n"),
+    ]);
+    let folder = folder.path();
+    git(folder, &["mv", "my.toml", "my2.toml"]);
+    git(folder, &["mv", "old/a.py", "a.py"]);
+    git(folder, &["mv", "tests/b.py", "b.py"]);
+    let arguments = ["check", "--config", "my2.toml", "--since", "main"];
+    let outcome = run(folder, &arguments);
+    assert!(
+        outcome.out.contains("a.py:1"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+    assert!(
+        outcome.out.contains("b.py:1"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}
+
+#[test]
+fn settings_that_move_into_a_folder_were_about_the_one_above() {
+    let old = format!(
+        "exclude = [\"inner/old\"]\n{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"inner/tests\"]\n"
+    );
+    let folder = repository(&[
+        ("guardlint.toml", &old),
+        ("inner/old/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("inner/tests/b.py", "getattr(1, 'b')\nb = 1\n"),
+        ("inner/more/c.py", "getattr(1, 'c')\nc = 1\n"),
+    ]);
+    let folder = folder.path();
+    fs::remove_file(folder.join("guardlint.toml")).unwrap();
+    write(folder, "inner/guardlint.toml", BAN);
+    git(folder, &["mv", "inner/old/a.py", "inner/a.py"]);
+    git(folder, &["mv", "inner/tests/b.py", "inner/b.py"]);
+    git(folder, &["mv", "inner/more/c.py", "inner/c.py"]);
+    assert_new(&folder.join("inner"), &["a.py:1", "b.py:1"]);
+}
+
+#[test]
+fn a_moved_file_that_only_in_left_out_is_new() {
+    let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nonly-in = [\"src\"]\n");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("tools/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("src/b.py", "getattr(1, 'b')\nb = 1\n"),
+    ]);
+    git(folder.path(), &["mv", "tools/a.py", "src/a.py"]);
+    git(folder.path(), &["mv", "src/b.py", "src/c.py"]);
+    assert_new(folder.path(), &["src/a.py:1"]);
+    // Also when the settings are not the same any more.
+    write(folder.path(), "guardlint.toml", BAN);
+    assert_new(folder.path(), &["src/a.py:1"]);
+}
+
+#[test]
+fn settings_that_git_does_not_track_are_unchanged() {
+    let config = format!("include = [\"src\"]\n{BAN}");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        (".gitignore", "guardlint.toml\n"),
+        ("old/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("src/b.py", ""),
+    ]);
+    git(folder.path(), &["mv", "old/a.py", "src/a.py"]);
+    assert_new(folder.path(), &["src/a.py:1"]);
+}
+
+#[test]
+fn a_limit_on_renames_in_the_settings_of_git_does_not_count() {
+    let code = |name: &str| {
+        format!(
+            "getattr(1, '{name}')\n{}",
+            format!("{name} = 1\n").repeat(9)
+        )
+    };
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("old/a.py", &code("a")),
+        ("old/b.py", &code("b")),
+    ]);
+    let folder = folder.path();
+    git(folder, &["config", "diff.renameLimit", "1"]);
+    git(folder, &["mv", "old", "new"]);
+    // Other names too, since git tries the same name first.
+    for (old, new) in [("a", "c"), ("b", "d")] {
+        git(
+            folder,
+            &["mv", &format!("new/{old}.py"), &format!("new/{new}.py")],
+        );
+        write(
+            folder,
+            &format!("new/{new}.py"),
+            &(code(old) + "more = 1\n"),
+        );
+    }
+    git(folder, &["add", "-A"]);
+    assert_new(folder, &[]);
+}
+
+#[test]
+fn a_changed_submodule_is_a_warning() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", ""),
+        ("lib/db.py", "x = 1\n"),
+    ]);
+    let lib = folder.path().join("lib");
+    git(&lib, &["init", "-q", "-b", "main"]);
+    commit(&lib);
+    git(folder.path(), &["init", "-q", "-b", "main"]);
+    commit(folder.path());
+    assert!(!check(folder.path()).err.contains("lib"));
+    write(&lib, "db.py", "x = 3\n");
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    let outcome = check(folder.path());
+    assert!(outcome.err.contains("submodule lib"), "{}", outcome.err);
+    // A damaged one does not stop the check.
+    let index = fs::read(lib.join(".git/index")).unwrap();
+    fs::write(lib.join(".git/index"), "x").unwrap();
+    let outcome = check(folder.path());
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.err.contains("in submodules"), "{}", outcome.err);
+    fs::write(lib.join(".git/index"), index).unwrap();
+    write(&lib, "db.py", "x = 2\n");
+    commit(&lib);
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    let outcome = check(folder.path());
+    assert!(outcome.err.contains("submodule lib"), "{}", outcome.err);
+    // Once, however many files take its place.
+    git(folder.path(), &["rm", "-q", "--cached", "lib"]);
+    fs::remove_dir_all(lib.join(".git")).unwrap();
+    write(&lib, "more.py", "y = 1\n");
+    git(folder.path(), &["add", "-A"]);
+    let outcome = check(folder.path());
+    assert_eq!(
+        outcome.err.matches("submodule").count(),
+        1,
+        "{}",
+        outcome.err
+    );
+    assert!(
+        outcome.err.contains("submodule lib changed"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn an_exception_for_a_rule_that_failed_on_old_code_can_be_new() {
+    let rules = "from guardlint import file_rule\n@file_rule(help='No.')\ndef no_x(file):\n    \
+                 'Bans x.'\n    if 'boom' in file.source: raise ValueError\n    \
+                 if 'x' in file.lines[0]: yield 1, 'x'\n";
+    let ignore = "  # guardlint: ignore[python/no-x] fine\n";
+    let folder = repository(&[
+        ("guardlint.toml", &format!("select = []\n{RULES}")),
+        ("rules.py", rules),
+        ("a.py", &format!("y = 1{ignore}boom = 1\n")),
+    ]);
+    write(folder.path(), "a.py", &format!("y = 1{ignore}"));
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    // The rule reads the comment too, and finds the x in its own name.
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    write(
+        folder.path(),
+        "rules.py",
+        &rules.replace("'x' in file.lines[0]", "False"),
+    );
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    assert!(outcome.out.contains("unused-ignore"), "{}", outcome.out);
+}
+
+#[test]
+fn a_renamed_source_folder_was_a_source_folder() {
+    let config = |folder: &str| {
+        let ban = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+        format!("src = [\"{folder}\"]\n{ban}")
+    };
+    let folder = repository(&[
+        ("guardlint.toml", &config("lib")),
+        (
+            "lib/pkg/db.py",
+            "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n",
+        ),
+        (
+            "lib/pkg/a.py",
+            "from pkg.db import connect\nconnect().commit()\n",
+        ),
+    ]);
+    git(folder.path(), &["mv", "lib", "code"]);
+    write(folder.path(), "guardlint.toml", &config("code"));
+    assert!(run(folder.path(), &["check"]).out.contains("1 problem"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn old_settings_are_found_from_another_folder_or_file() {
+    let include = |folder: &str| format!("include = [\"{folder}\"]\n");
+    let old = format!("[tool.guardlint]\n{}", include("pkg"));
+    let folder = repository(&[
+        ("pyproject.toml", &old),
+        ("pkg/a.py", "getattr(1, 'a')\n"),
+        ("docs/x.txt", ""),
+    ]);
+    git(folder.path(), &["mv", "pkg", "code"]);
+    write(folder.path(), "pyproject.toml", &old.replace("pkg", "code"));
+    let config = ["check", "--since", "main", "--config", "../pyproject.toml"];
+    let outcome = run(&folder.path().join("docs"), &config);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    fs::remove_file(folder.path().join("pyproject.toml")).unwrap();
+    write(folder.path(), "guardlint.toml", &include("code"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_finding_that_is_now_certain_is_new() {
+    let connect = |returns: &str| format!("import sqlite3\ndef connect(){returns}: ...\n");
+    let folder = repository(&[
+        ("guardlint.toml", &bans(&["sqlite3.Connection.commit"])),
+        ("db.py", &connect("")),
+        ("a.py", "from db import connect\nconnect().commit()\n"),
+    ]);
+    assert!(check(folder.path()).out.contains("1 not new"));
+    write(folder.path(), "db.py", &connect(" -> sqlite3.Connection"));
+    assert_new(folder.path(), &["a.py:2"]);
+    // The other way round, it is only less clear.
+    commit(folder.path());
+    write(folder.path(), "db.py", &connect(""));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn without_settings_everything_was_checked() {
+    let folder = repository(&[("pkg/a.py", "getattr(1, 'a')\n")]);
+    git(folder.path(), &["mv", "pkg", "code"]);
+    write(folder.path(), "guardlint.toml", "include = [\"code\"]\n");
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_merge_that_is_not_committed_yet_brings_nothing_new() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let folder = folder.path();
+    git(folder, &["checkout", "-q", "-b", "change"]);
+    write(folder, "b.py", "getattr(1, 'b')\n");
+    commit(folder);
+    git(folder, &["checkout", "-q", "main"]);
+    write(folder, "a.py", "getattr(1, 'a')\n");
+    commit(folder);
+    git(folder, &["checkout", "-q", "change"]);
+    let merge = ["merge", "-q", "--no-commit", "main"];
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(folder, &[&name[..], &merge[..]].concat());
+    assert_new(folder, &["b.py:1"]);
+}
+
+#[test]
+fn a_merge_of_several_branches_brings_nothing_new_either() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let folder = folder.path();
+    for name in ["change", "other", "main"] {
+        if name == "main" {
+            git(folder, &["checkout", "-q", "main"]);
+        } else {
+            git(folder, &["checkout", "-q", "-b", name, "main"]);
+        }
+        write(
+            folder,
+            &format!("{name}.py"),
+            &format!("getattr(1, '{name}')\n"),
+        );
+        commit(folder);
+    }
+    git(folder, &["checkout", "-q", "change"]);
+    let merge = ["merge", "-q", "--no-commit", "other", "main"];
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(folder, &[&name[..], &merge[..]].concat());
+    assert_new(folder, &["change.py:1", "other.py:1"]);
+}
+
+#[test]
+fn a_file_that_git_was_told_not_to_look_at_is_compared() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+        git(folder.path(), &["update-index", flag, "a.py"]);
+        assert_new(folder.path(), &[]);
+        write(folder.path(), "a.py", "getattr(1, 'a')\ngetattr(1, 'b')\n");
+        assert_new(folder.path(), &["a.py:2"]);
+    }
+}
+
+#[test]
+fn a_file_from_outside_the_old_settings_folder_is_new() {
+    let folder = repository(&[
+        ("inner/guardlint.toml", BAN),
+        ("inner/b.py", "getattr(1, 'b')\nb = 1\n"),
+        ("other/a.py", "getattr(1, 'a')\na = 1\n"),
+    ]);
+    git(
+        folder.path(),
+        &["mv", "inner/guardlint.toml", "guardlint.toml"],
+    );
+    git(folder.path(), &["mv", "inner/b.py", "inner/c.py"]);
+    git(folder.path(), &["mv", "other/a.py", "other/b.py"]);
+    assert_new(folder.path(), &["other/b.py:1"]);
+}
+
+#[test]
+fn a_file_that_leaves_an_exception_which_goes_too_is_new() {
+    let allow = "[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n";
+    let folder = repository(&[
+        ("guardlint.toml", &format!("{BAN}{allow}")),
+        ("tests/b.py", "getattr(1, 'a')\n"),
+    ]);
+    git(folder.path(), &["mv", "tests", "lib"]);
+    write(folder.path(), "guardlint.toml", BAN);
+    assert_new(folder.path(), &["lib/b.py:1"]);
+}
+
+#[test]
+fn an_exception_for_the_folder_that_a_file_left_changes_nothing() {
+    let allow = "[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n";
+    let folder = repository(&[("guardlint.toml", BAN), ("tests/b.py", "getattr(1, 'a')\n")]);
+    git(folder.path(), &["mv", "tests", "lib"]);
+    write(folder.path(), "guardlint.toml", &format!("{BAN}{allow}"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_mistake_in_the_old_settings_can_be_corrected() {
+    let config = |path: &str| {
+        format!("exclude = [\"{path}\"]\n{BAN}[rules.\"local/dynamic\"]\nallow-in = [\"{path}\"]\n")
+    };
+    let folder = repository(&[
+        ("guardlint.toml", &config("[tests")),
+        ("a.py", "getattr(1, 'a')\n"),
+    ]);
+    write(folder.path(), "guardlint.toml", &config("[t]ests"));
+    git(folder.path(), &["mv", "a.py", "b.py"]);
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn code_that_is_only_in_the_environment_was_there_too() {
+    let config = bans(&["acme.Client.send"]) + "unknown = \"ignore\"\n";
+    let config = format!("src = [\".\", \".venv/src\"]\n{config}");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("a.py", "import acme\nacme.make().send()\n"),
+    ]);
+    write(folder.path(), ".venv/pyvenv.cfg", "home = /usr/bin\n");
+    write(
+        folder.path(),
+        ".venv/src/acme/__init__.py",
+        "class Client:\n    def send(self): ...\ndef make() -> Client: ...\n",
+    );
+    assert!(run(folder.path(), &["check"]).out.starts_with("a.py:2:"));
+    assert_new(folder.path(), &[]);
+}
+
+#[cfg(unix)]
+mod links {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    const DEFINE: &str = "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n";
+    const USE: &str = "from pkg.db import connect\nconnect().commit()\n";
+
+    /// `pkg` is a link to the folder `lib/pkg`.
+    fn linked(define: &str) -> TempDir {
+        let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+        let folder = project(&[
+            ("guardlint.toml", &config),
+            ("lib/pkg/__init__.py", ""),
+            ("lib/pkg/db.py", define),
+            ("a.py", USE),
+        ]);
+        symlink("lib/pkg", folder.path().join("pkg")).unwrap();
+        git(folder.path(), &["init", "-q", "-b", "main"]);
+        commit(folder.path());
+        folder
+    }
+
+    #[test]
+    fn what_changed_behind_a_link_is_seen() {
+        let folder = linked("def connect(): ...\n");
+        write(folder.path(), "lib/pkg/db.py", DEFINE);
+        assert_new(folder.path(), &["a.py:2"]);
+    }
+
+    #[test]
+    fn a_link_that_is_gone_was_there() {
+        let folder = linked(DEFINE);
+        assert_new(folder.path(), &[]);
+        fs::remove_file(folder.path().join("pkg")).unwrap();
+        write(folder.path(), "a.py", &USE.replace("pkg", "lib.pkg"));
+        assert_new(folder.path(), &[]);
+        // A folder can take its place.
+        write(folder.path(), "pkg/__init__.py", "");
+        write(folder.path(), "pkg/db.py", DEFINE);
+        write(folder.path(), "a.py", USE);
+        assert_new(folder.path(), &[]);
+    }
+
+    #[test]
+    fn a_file_can_be_named_through_a_link() {
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/a.py", "getattr(1, 'a')\n")]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        symlink("lib/a.py", folder.path().join("link.py")).unwrap();
+        commit(folder.path());
+        write(
+            folder.path(),
+            "lib/a.py",
+            "getattr(1, 'a')\ngetattr(1, 'b')\n",
+        );
+        for path in ["link.py", "sub/a.py"] {
+            let outcome = run(folder.path(), &["check", path, "--since", "main"]);
+            assert!(
+                outcome.out.starts_with(&format!("{path}:2:")),
+                "{}",
+                outcome.out
+            );
+            assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+        }
+    }
+
+    #[test]
+    fn a_renamed_file_can_be_named_through_a_link() {
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/a.py", "getattr(1, 'a')\n")]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        git(folder.path(), &["mv", "lib/a.py", "lib/b.py"]);
+        for config in ["", "include = [\"sub\"]\n"] {
+            write(folder.path(), "guardlint.toml", &format!("{config}{BAN}"));
+            let outcome = run(folder.path(), &["check", "sub/b.py", "--since", "main"]);
+            assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_replaces_a_link_is_new() {
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/a.py", "getattr(1, 'a')\n")]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        fs::remove_file(folder.path().join("sub")).unwrap();
+        write(folder.path(), "sub/a.py", "getattr(1, 'a')\n");
+        git(folder.path(), &["add", "-A"]);
+        assert_new(folder.path(), &["sub/a.py:1"]);
+        // It is the same file if the other one is gone.
+        git(folder.path(), &["rm", "-q", "lib/a.py"]);
+        assert_new(folder.path(), &[]);
+    }
+
+    #[test]
+    fn a_file_can_be_named_through_a_renamed_link() {
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/a.py", "getattr(1, 'a')\n")]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        git(folder.path(), &["mv", "sub", "new"]);
+        let outcome = run(folder.path(), &["check", "new/a.py", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_folder_and_a_link_to_it_can_swap_places() {
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/a.py", "getattr(1, 'a')\n")]);
+        let folder = folder.path();
+        symlink("lib", folder.join("sub")).unwrap();
+        commit(folder);
+        fs::remove_file(folder.join("sub")).unwrap();
+        fs::rename(folder.join("lib"), folder.join("sub")).unwrap();
+        symlink("sub", folder.join("lib")).unwrap();
+        git(folder, &["add", "-A"]);
+        assert_new(folder, &[]);
+    }
+
+    #[test]
+    fn a_link_that_leads_elsewhere_after_a_move_says_nothing_about_the_old_file() {
+        let code = "getattr(1, 'a')\n";
+        let folder = repository(&[("guardlint.toml", BAN), ("a/v1/x.py", code)]);
+        let folder = folder.path();
+        symlink("v1", folder.join("a/cur")).unwrap();
+        symlink("v1/x.py", folder.join("a/one.py")).unwrap();
+        commit(folder);
+        write(folder, "b/v1/x.py", code);
+        git(folder, &["mv", "a/cur", "b/cur"]);
+        git(folder, &["mv", "a/one.py", "b/one.py"]);
+        for path in ["b/cur/x.py", "b/one.py"] {
+            let outcome = run(folder, &["check", path, "--since", "main"]);
+            assert_eq!(outcome.code, 1, "{path}: {}{}", outcome.out, outcome.err);
+        }
+    }
+
+    #[test]
+    fn a_script_can_be_named_through_a_renamed_link() {
+        let script = "#!/usr/bin/env python3\ngetattr(1, 'a')\n";
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/tool", script)]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        git(folder.path(), &["mv", "sub", "new"]);
+        let outcome = run(folder.path(), &["check", "new/tool", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_link_that_moves_with_its_folder_leads_to_the_same_file() {
+        let code = "getattr(1, 'a')\n";
+        let folder = repository(&[("guardlint.toml", BAN), ("a/v1/x.py", code)]);
+        let folder = folder.path();
+        symlink("v1", folder.join("a/cur")).unwrap();
+        commit(folder);
+        git(folder, &["mv", "a", "b"]);
+        let paths = ["b/cur/x.py", "b/v1/x.py"];
+        for path in paths {
+            let outcome = run(folder, &["check", path, "--since", "main"]);
+            assert_eq!(outcome.code, 0, "{path}: {}", outcome.out);
+        }
+        // Another file at the old path stands for the old one, whichever way this one is named.
+        write(folder, "a/v1/x.py", code);
+        for path in paths {
+            let outcome = run(folder, &["check", path, "--since", "main"]);
+            assert_eq!(outcome.code, 1, "{path}: {}", outcome.out);
+        }
+    }
+
+    #[test]
+    fn a_link_can_be_renamed_while_the_settings_leave_its_folder() {
+        let folder = repository(&[
+            ("lib/guardlint.toml", BAN),
+            ("lib/a.py", "getattr(1, 'a')\n"),
+        ]);
+        let folder = folder.path();
+        symlink("lib", folder.join("sub")).unwrap();
+        commit(folder);
+        git(folder, &["mv", "lib/guardlint.toml", "guardlint.toml"]);
+        git(folder, &["mv", "sub", "new"]);
+        let outcome = run(folder, &["check", "new/a.py", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_renamed_link_does_not_hide_which_rules_ran_where_it_led() {
+        for (setting, is_new) in [("allow-in", true), ("only-in", false)] {
+            let config = format!("{BAN}\n[rules.\"local/dynamic\"]\n{setting} = [\"a.py\"]\n");
+            let folder = repository(&[
+                ("lib/guardlint.toml", &config),
+                ("lib/a.py", "getattr(1, 'a')\n"),
+            ]);
+            let folder = folder.path();
+            symlink("lib", folder.join("sub")).unwrap();
+            commit(folder);
+            fs::remove_file(folder.join("lib/guardlint.toml")).unwrap();
+            write(folder, "guardlint.toml", BAN);
+            git(folder, &["mv", "sub", "new"]);
+            git(folder, &["add", "-A"]);
+            let outcome = run(folder, &["check", "new/a.py", "--since", "main"]);
+            assert_eq!(
+                outcome.code,
+                i32::from(is_new),
+                "{setting}: {}",
+                outcome.out
+            );
+        }
+    }
+
+    #[test]
+    fn a_renamed_link_can_lead_out_of_the_project() {
+        let folder = repository(&[
+            ("inner/guardlint.toml", BAN),
+            ("shared/x.py", "getattr(1, 'a')\n"),
+        ]);
+        let inner = folder.path().join("inner");
+        symlink("../shared/x.py", inner.join("link.py")).unwrap();
+        commit(folder.path());
+        git(&inner, &["mv", "link.py", "link2.py"]);
+        // The settings are read again only when they changed.
+        write(&inner, "guardlint.toml", &format!("{BAN}# more\n"));
+        let outcome = run(&inner, &["check", "link2.py", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_name_can_have_a_backslash() {
+        let folder = repository(&[("guardlint.toml", BAN), ("a\\b.py", "getattr(1, 'a')\n")]);
+        assert_new(folder.path(), &[]);
+    }
+
+    #[test]
+    fn a_renamed_file_can_be_named_twice() {
+        let rules = "from guardlint import file_rule\n@file_rule(help='No.')\ndef no_x(file):\n    \
+                     'Bans x.'\n    yield 1, 'x'\n";
+        let folder = repository(&[
+            ("guardlint.toml", &format!("select = []\n{RULES}")),
+            ("rules.py", rules),
+            ("lib/a.py", "x = 1\n"),
+        ]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        git(folder.path(), &["mv", "lib/a.py", "lib/b.py"]);
+        let arguments = ["check", "sub/b.py", "lib/b.py", "--since", "main"];
+        let outcome = run(folder.path(), &arguments);
+        assert!(outcome.out.contains("2 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_project_can_be_reached_through_a_link() {
+        let folder = repository(&[
+            ("inner/guardlint.toml", BAN),
+            ("inner/a.py", "getattr(1, 'a')\n"),
+        ]);
+        write(
+            folder.path(),
+            "inner/a.py",
+            "getattr(1, 'a')\ngetattr(1, 'b')\n",
+        );
+        let other = TempDir::new().unwrap();
+        let link = other.path().join("link");
+        symlink(folder.path().join("inner"), &link).unwrap();
+        let path = link.to_str().unwrap();
+        let outcome = run(other.path(), &["check", path, "--since", "main"]);
+        assert!(
+            outcome.out.contains("1 problem in 1 file, and 1 not new"),
+            "{}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+
+    #[test]
+    fn a_folder_beside_the_project_is_seen_through_a_link() {
+        let config = bans(&["sqlite3.Connection.commit"]);
+        let config = config.replacen("select", "src = [\"../shared\", \".\"]\nselect", 1);
+        let folder = repository(&[
+            ("inner/guardlint.toml", &config),
+            ("inner/a.py", "from db import connect\nconnect().commit()\n"),
+            (
+                "shared/db.py",
+                "class Mine:\n    def commit(self): ...\ndef connect() -> Mine: ...\n",
+            ),
+        ]);
+        write(folder.path(), "shared/db.py", DEFINE);
+        let other = TempDir::new().unwrap();
+        symlink(folder.path(), other.path().join("link")).unwrap();
+        let arguments = ["check", "link/inner", "--since", "main"];
+        let outcome = run(other.path(), &arguments);
+        assert!(outcome.out.starts_with("a.py:2:"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_link_with_the_name_of_the_project_is_only_a_link() {
+        let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+        let folder = repository(&[
+            ("inner/guardlint.toml", &config),
+            ("inner/a.py", USE),
+            ("shared/db.py", DEFINE),
+        ]);
+        symlink("../shared", folder.path().join("inner/pkg")).unwrap();
+        commit(folder.path());
+        let other = TempDir::new().unwrap();
+        symlink(folder.path().join("inner"), other.path().join("inner")).unwrap();
+        let outcome = run(other.path(), &["check", "inner", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+}

@@ -56,6 +56,10 @@ other, and the first line of its docstring is its summary.
   `from ._helpers import WORD`. Without the dot, Python takes a `_helpers` of the project's
   environment first, and inside a function it can find the one of another folder with rules.
 
+A rule must decide about each file, or each use, on its own. guardlint does not promise which files a rule sees or
+how often: pre-commit names only some, and `check --since` runs the rules on old code too, in the same
+process. A rule that remembers what it saw in other files would give answers that depend on that.
+
 ## Rules about the code around a use
 
 `file.uses` has the same uses that `@rule` gets one at a time. `file.node(use)` is the node of

@@ -126,6 +126,11 @@ fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()
     if compared.recorded > 0 {
         write!(out, ", and {} recorded earlier", compared.recorded)?;
     }
+    if let Some(older) = &compared.older
+        && older.count > 0
+    {
+        write!(out, ", and {} not new since {}", older.count, older.since)?;
+    }
     writeln!(out)?;
     Ok(())
 }
@@ -237,7 +242,7 @@ mod tests {
         let compared = Compared {
             new: vec![finding(), finding()],
             recorded: 4,
-            gone: 0,
+            ..Compared::default()
         };
         let mut out = Vec::new();
         print(&mut out, Format::Text, &compared, 1, Path::new("")).unwrap();

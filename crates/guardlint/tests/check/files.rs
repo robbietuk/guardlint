@@ -1,22 +1,8 @@
 //! Which files are checked, and how they are read.
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
-use super::{BAN, findings, project, run, run_plugin_on};
-
-/// Runs git without the settings of the person or machine that runs the tests.
-fn git(folder: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(folder)
-        .env("GIT_CONFIG_GLOBAL", folder.join("none"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
+use super::{BAN, findings, git, project, run, run_plugin_on};
 
 #[test]
 fn a_file_that_cannot_be_parsed_is_reported() {

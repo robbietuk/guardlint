@@ -50,6 +50,7 @@ use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
     Identifier, ModExpression, PythonVersion, StmtImportFrom,
 };
+use crate::before::Before;
 use crate::config::{Config, Environment};
 use crate::imports::{Source, Sources, words_in_imports};
 use crate::source::PythonFiles;
@@ -207,7 +208,7 @@ pub(crate) enum TargetKind {
 
 /// An open project, ready to be shared between threads by cloning the database.
 pub(crate) struct Project {
-    /// Never dropped: guardlint opens one project and ends, and the system frees it all at once.
+    /// Never dropped: guardlint opens one project, or two with `--since`, and ends, and the system frees it all at once.
     db: ManuallyDrop<Database>,
     probe: SystemPathBuf,
     /// A file with a function for each target, which calls it and asks for each of [`WAITED_FOR`].
@@ -228,17 +229,36 @@ impl Project {
     ///
     /// The names are written to a small Python file and resolved by ty like any other code,
     /// so `requests.get` leads to the same definition here as it does in the user's files.
+    ///
+    /// With `before`, this is the project as it was then. A name that did not exist yet is no error.
     pub(crate) fn open(
         config: &Config,
         environment: Option<PythonEnvironment>,
         names: &[&str],
+        before: Option<Arc<Before>>,
     ) -> Result<Self> {
+        let is_old = before.is_some();
+        let then = before.as_ref().and_then(|before| before.settings(config));
         let root = utf8(&config.root)?;
-        let system = PythonFiles::new(&root);
+        let system = PythonFiles::new(&root, before);
         let vendored = ty_vendored::file_system().clone();
         let mut roots = Vec::new();
-        for path in config.source_roots()? {
-            roots.push(utf8(&path)?);
+        let was_dir = |path: &Path| {
+            SystemPath::from_std_path(path).is_some_and(|path| system.is_directory(path))
+        };
+        let source_roots =
+            |config: &Config| config.source_roots(|path| path.is_dir() || was_dir(path));
+        // The settings may have named other folders then.
+        let mut folders = then
+            .and_then(|then| source_roots(&then).ok())
+            .unwrap_or_default();
+        folders.extend(source_roots(config)?);
+        for path in folders {
+            let path = utf8(&path)?;
+            // One that is new was not there in an old project, which is no mistake in the settings.
+            if system.is_directory(&path) && !roots.contains(&path) {
+                roots.push(path);
+            }
         }
         let mut search = SearchPathSettings::new(roots);
         let mut version = PythonVersionWithSource::default();
@@ -290,11 +310,11 @@ impl Project {
             only_folders: Vec::new(),
             probe_folder: Arc::new(folder),
         };
-        project.write_probe(names)?;
+        project.write_probe(names, is_old)?;
         Ok(project)
     }
 
-    fn write_probe(&mut self, names: &[&str]) -> Result<()> {
+    fn write_probe(&mut self, names: &[&str], is_old: bool) -> Result<()> {
         // An empty file is enough to ask which part of each name is a module.
         let empty = utf8(&self.probe_folder.path().canonicalize()?)?.join("guardlint_modules.py");
         std::fs::write(empty.as_std_path(), "")?;
@@ -353,7 +373,9 @@ impl Project {
         let probe = self.db.model(&self.probe)?;
         let module = parsed_module(&*self.db, probe.python_file()).load(&*self.db);
         for (name, statement) in bare {
-            if let Some(stmt) = module.syntax().body[statement].as_expr_stmt()
+            // An old project may lack a module of its own that has the name of a builtin.
+            if !is_old
+                && let Some(stmt) = module.syntax().body[statement].as_expr_stmt()
                 && !definitions(&probe, &stmt.value).is_empty()
             {
                 bail!("`{name}` needs its module. Write `builtins.{name}`.");
@@ -373,7 +395,7 @@ impl Project {
                     hidden.push(index);
                     continue;
                 }
-                if self.db.is_only_a_folder(&model, name) {
+                if is_old || self.db.is_only_a_folder(&model, name) {
                     only_folders.push(index);
                     continue;
                 }

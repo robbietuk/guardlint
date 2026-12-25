@@ -13,6 +13,7 @@ mod output;
 mod patterns;
 mod python_plugins;
 mod quoted_types;
+mod since;
 
 use std::fs;
 use std::path::Path;
@@ -50,6 +51,18 @@ fn run(folder: &Path, arguments: &[&str]) -> Outcome {
         out: String::from_utf8(output.stdout).unwrap(),
         err: String::from_utf8(output.stderr).unwrap(),
     }
+}
+
+/// Runs git without the settings of the person or machine that runs the tests.
+fn git(folder: &Path, arguments: &[&str]) {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", folder.join("none"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
 
 /// `line rule` for each finding.
