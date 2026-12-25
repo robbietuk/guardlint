@@ -396,7 +396,7 @@ Windows on x86-64. GitHub has a machine of each kind for public repositories, so
 built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
 The trial release does not install those from TestPyPI.
 **On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
-took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s.
+took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it now (decision 49).
 **What has no wheel:** Windows on ARM, and Linux older than glibc 2.17 or musl 1.2.
 **To change:** easy. Each system is a line in `package.yml`.
 
@@ -536,7 +536,29 @@ settings to get right. One command with the version pinned can also be tried out
 **What is not done:** failed jobs are not run again first. That would hide failures that come and go.
 **To change:** easy: the limits and the model are in `main-failure.yml`.
 
-## 49. A rule in Python names the classes it looks for, and a file rule can have uses
+## 49. guardlint asks ty only where the syntax can't rule a finding out
+
+**Why:** half the time went into working out the scopes of whole files, mostly to learn that
+`getattr` is still the builtin, or that an import does not lead to anything banned. Now guardlint
+first looks at the syntax:
+
+- A name that nothing in the file binds is the builtin, so no scopes are needed.
+- An import can only lead to a banned name if the files on the way import it. Their text tells,
+  and only those that may do so are parsed.
+- A file that has none of the wording of a rule about comments is not searched comment by comment.
+
+Each of these may say "maybe" too often, which costs time, but must never say "no" wrongly. That
+would lose a finding or, for a name that the file binds, report one that is not there. When the
+syntax can't tell, as with a star import, ty is asked as before.
+**Also:** `mimalloc` hands out memory on every system, and the database of ty is not taken apart
+before the program ends.
+**Result:** 5,282 files took 2.0 s instead of 4.0 s, and the standard library 0.24 s instead of
+0.49 s, on four cores. With all rules on and 25 more names banned, all 163,738 findings were the
+same as before, but that saves only a fifth to a third of the time.
+**To change:** easy: each check is a function that can be left out: `names_that_may_be_bound` and
+`may_lead_to_target` in `guardlint_core`, and `anywhere` in the comments plugin.
+
+## 50. A rule in Python names the classes it looks for, and a file rule can have uses
 
 **Why:** a rule could only compare the text of a type, which missed unions and subclasses and matched
 other classes with the same name. Handing over the full names of all parents was the alternative. It

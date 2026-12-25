@@ -20,7 +20,7 @@ use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
-use crate::imports::ImportFinder;
+use crate::imports::{ImportFinder, names_that_may_be_bound, words};
 use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
@@ -618,6 +618,7 @@ impl Checker {
             starred: HashSet::new(),
             imports: Rc::default(),
             reads_from_star: RefCell::default(),
+            bound: OnceCell::new(),
             call: None,
             needs: None,
             in_type: false,
@@ -871,6 +872,8 @@ struct Walk<'a, 'db> {
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
     imports: Rc<HashMap<&'a str, Vec<Import>>>,
     reads_from_star: RefCell<ReadsFromStar<'a>>,
+    /// The names that the file binds, once they are needed.
+    bound: OnceCell<HashSet<&'a str>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
     /// An expression that is awaited or the like, and the method that what it gives needs for that: one of
@@ -963,6 +966,17 @@ impl<'a, 'db> Walk<'a, 'db> {
         for import in Rc::make_mut(&mut self.imports).values_mut().flatten() {
             import.ranges.sort_unstable_by_key(Ranged::start);
         }
+    }
+
+    /// Whether anything in the file may give `name` another meaning than the builtin.
+    fn may_bind(&self, name: &ExprName) -> bool {
+        self.in_string
+            || !self.stars.is_empty()
+            || self.imports.contains_key("*")
+            || self
+                .bound
+                .get_or_init(|| names_that_may_be_bound(self.file.module()))
+                .contains(name.id.as_str())
     }
 
     /// Asks each star import whether it brings `name`, and what that is. The module it reads from
@@ -1138,7 +1152,10 @@ impl<'a, 'db> Walk<'a, 'db> {
                     candidates.dedup();
                 }
                 if !candidates.is_empty() {
-                    for id in self.resolver.name_is(self.open, name, &candidates) {
+                    for id in self
+                        .resolver
+                        .name_is(self.open, name, &candidates, || self.may_bind(name))
+                    {
                         self.send(id, expr.range(), Resolution::Definition, call);
                     }
                 }
@@ -1444,6 +1461,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             starred: HashSet::new(),
             imports: self.imports.clone(),
             reads_from_star: RefCell::default(),
+            bound: OnceCell::new(),
             call: None,
             needs: None,
             in_type: true,
@@ -1792,11 +1810,6 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         }
         self.walk_inside(expr);
     }
-}
-
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|letter: char| letter != '_' && !letter.is_alphanumeric())
-        .filter(|word| !word.is_empty())
 }
 
 fn last_part(name: &str) -> &str {

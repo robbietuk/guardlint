@@ -26,6 +26,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
 - **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
 - **JSON output** says in `certain` whether a finding may be something else.
+- **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
+  third less with every rule on and many bans.
 
 ## 0.1.0 (2026-12-24)
 
