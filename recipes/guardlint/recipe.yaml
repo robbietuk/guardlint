@@ -79,7 +79,7 @@ about:
   license: Apache-2.0
   license_file:
     - LICENSE
-    # The crates in the program, and Rust's standard library.
+    # Has the texts that THIRDPARTY.yml says are not found, and those for Rust's standard library.
     - THIRD-PARTY-LICENSES.txt
     - THIRDPARTY.yml
   documentation: https://github.com/robbietuk/guardlint/blob/v${{ version }}/docs/configuration.md
