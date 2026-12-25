@@ -102,7 +102,8 @@ because of it, which is stricter than in the table above.
 
 The other 93 were from `no-unexplained-ignore`. At least 31 of those comments suppressed nothing, so
 they should be deleted ([issue 78](https://github.com/robbietuk/guardlint/issues/78)). The last three rules
-in the table are now off by default: see [decision 40](decisions.md).
+in the table are now off by default: see [decision 40](decisions.md). So is `no-swallowed-errors`, because Ruff
+finds nearly all of the same: see [decision 18](decisions.md).
 
 ## Known gaps
 

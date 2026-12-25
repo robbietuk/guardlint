@@ -674,3 +674,67 @@ fn a_whole_group_runs_only_what_the_python_of_the_project_has() {
         assert!(notes[0].contains(rule), "{}", outcome.err);
     }
 }
+
+#[test]
+fn looking_an_attribute_up_by_name_is_one_finding() {
+    let source = "vars(user)['name']
+user.__dict__.get('name')
+user.__dict__[name] = 1
+user.__getattribute__('name')
+dict(user.__dict__)
+vars(user).items()
+vars()['name']
+from builtins import vars as v
+v(user)['name']
+print(user.__dict__['a'], user.__dict__)
+";
+    let rules = |select: &str| built_in(select, source);
+    assert_eq!(
+        rules("attributes/no-dynamic-access"),
+        ["1", "2", "3", "4", "9", "10"].map(|line| format!("{line} attributes/no-dynamic-access"))
+    );
+    let both = rules("attributes/no-dynamic-access\", \"attributes/no-dict-access");
+    let dict: Vec<&str> = both
+        .iter()
+        .filter_map(|found| found.strip_suffix(" attributes/no-dict-access"))
+        .collect();
+    assert_eq!(dict, ["5", "6", "7", "10"]);
+}
+
+#[test]
+fn only_a_version_block_in_a_docstring_may_tell_what_changed() {
+    let source = "def f():
+    \"\"\"Sort.
+
+    .. versionchanged:: 2.0
+        It is no longer in place.
+
+        And no longer slow.
+    .. deprecated:: 3.0 no longer needed
+
+    /// version-changed | 2.0
+    It no longer copies.
+    ///
+    It is no longer stable.
+    \"\"\"
+    # .. versionchanged:: 2.0 no longer sorts
+
+
+def g():
+    \"\"\".. versionadded:: 2.0
+        Previously in h.
+
+    This no longer sorts.
+
+    /// version-control
+    It was changed.
+    ///
+    /// version-added
+    Previously slow.
+    \"\"\"
+";
+    assert_eq!(
+        built_in("comments/no-change-notes", source),
+        [13, 15, 22, 25, 28].map(|line| format!("{line} comments/no-change-notes"))
+    );
+}

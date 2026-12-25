@@ -40,7 +40,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-two built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-three built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -56,7 +56,7 @@ are not checked.
 extend-select = ["comments/no-unfinished"]
 ```
 
-**Three repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+**Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
 
 | Off by default | Use instead |
@@ -64,6 +64,7 @@ projects that use neither:
 | `typing/no-any` | Pyrefly's `explicit-any` |
 | `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
 | `typing/no-cast` | Ruff's `TID251` |
+| `exceptions/no-swallowed-errors` | Ruff's `S110` and `S112`, and `TID251` for `contextlib.suppress` |
 
 Those checks are off in Pyrefly and Ruff too, until you ask for them:
 
@@ -73,11 +74,18 @@ explicit-any = true
 implicitly-defined-attribute = true
 
 [tool.ruff.lint]
-extend-select = ["TID251"]
+extend-select = ["TID251", "S110", "S112"]
+
+[tool.ruff.lint.flake8-bandit]
+check-typed-exception = true    # otherwise only a broad `except`, such as `except Exception`
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Narrow the type with isinstance or an assert."
+"contextlib.suppress".msg = "Handle the error, or let it propagate."
 ```
+
+On six packages, Ruff then found 311 of the 319 swallowed errors that guardlint did, and the ban on `suppress` is
+for 7 of the other 8. The last was a handler with only `...` in it.
 
 **The plugin `modern` bans what a newer Python has a better way to write**, for projects that want the
 newer way everywhere:
@@ -153,6 +161,7 @@ These work for any rule, whichever plugin it comes from:
 only-in = ["src"]                                       # the rule applies only here; default: everywhere
 allow-in = ["src/plugins", "tests/**/test_loader.py"]   # the rule does not apply here
 message = "Use the attribute, or add a Protocol."       # replaces the rule's help
+inline-exceptions = false                               # see "Rules that take no exceptions"; default: true
 ```
 
 In `exclude`, `only-in` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
@@ -304,6 +313,23 @@ Some findings have no code on their line:
   after the first, the end of the last one works too.
 - **A whole file.** Put it anywhere before the first code.
 
+### Rules that take no exceptions
+
+An agent can fix a finding or write an exception, and guardlint can't tell a reason from an excuse. For a rule
+that must not be waved through, switch comments off:
+
+```toml
+[rules."local/no-direct-commit"]
+inline-exceptions = false
+allow-in = ["src/storage.py"]
+```
+
+A comment for that rule then changes nothing, and is a finding too. What is allowed is in the settings, by
+file or folder. To let only a person change that, have them approve changes to the settings and to
+`guardlint-baseline.json`, for example with GitHub's
+[`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+Otherwise an agent can edit those too.
+
 ## Starting on code that already has violations
 
 `guardlint baseline --allow-more` writes today's violations to `guardlint-baseline.json`.
@@ -388,6 +414,11 @@ If guardlint is not on the `PATH`, write `uv run guardlint hook`.
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off |
+
+guardlint runs the rules in Python that the settings name, and so code of the project. `check`, `rules`, `test`,
+`exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are
+only left out when `ignore` has `python`, or when `--select` names no rule in Python. `--select` goes before `ignore`,
+and `test` selects every rule unless told otherwise. `baseline` always needs them.
 
 In JSON, `certain` is false for a finding that may be something else, because a type is not known.
 

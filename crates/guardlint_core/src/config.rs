@@ -35,6 +35,9 @@ pub struct Config {
     pub ignore: Vec<String>,
     /// Settings by rule id.
     pub rules: BTreeMap<String, RuleOptions>,
+    /// Leaves out the rules in Python, so that nothing in the project is run.
+    #[serde(skip)]
+    pub no_python_plugins: bool,
     /// Everything else belongs to a plugin, such as `[[ban]]`.
     #[serde(skip)]
     pub sections: BTreeMap<String, toml::Value>,
@@ -54,6 +57,8 @@ pub struct RuleOptions {
     pub only_in: Vec<String>,
     /// Files where the rule does not apply.
     pub allow_in: Vec<String>,
+    /// Whether a comment can make an exception. Yes, unless it says no.
+    pub inline_exceptions: Option<bool>,
     /// Replaces the rule's own help text.
     pub message: Option<String>,
     #[serde(flatten)]
@@ -188,6 +193,26 @@ impl Config {
         (own || base || picked(&self.extend_select, id)) && !picked(&self.ignore, id)
     }
 
+    /// Whether a rule in Python could run, going by the settings and by `--select`. Reading those rules
+    /// means running their files, so that is only done when they are wanted.
+    pub(crate) fn wants_python_plugins(&self, select: &[String]) -> bool {
+        let is_python =
+            |selector: &String| selector == "all" || selector.split('/').next() == Some(PYTHON);
+        if select.is_empty() {
+            !picked(&self.ignore, PYTHON)
+        } else {
+            select.iter().any(is_python)
+        }
+    }
+
+    /// Whether this names a rule in Python, when those were left out. Then nothing can tell whether
+    /// it exists.
+    pub(crate) fn is_left_out(&self, name: &str) -> bool {
+        self.no_python_plugins
+            && self.sections.contains_key("python-plugins")
+            && name.split('/').next() == Some(PYTHON)
+    }
+
     /// Whether the settings stop a rule that would otherwise run.
     pub(crate) fn turns_off(&self, id: &str, default: bool) -> bool {
         !self.runs(id, default) && (default || picked(&self.ignore, id))
@@ -266,6 +291,9 @@ impl Config {
             .collect()
     }
 }
+
+/// The plugin for rules in Python.
+pub(crate) const PYTHON: &str = "python";
 
 /// Whether a selector names this rule: by itself, by its plugin, or as `all`.
 pub(crate) fn picks(selector: &str, id: &str) -> bool {
@@ -425,6 +453,11 @@ pub struct PluginConfig<'a> {
 impl PluginConfig<'_> {
     pub fn environment(&self) -> &Environment {
         self.environment
+    }
+
+    /// Whether nothing in the project may be run.
+    pub fn no_python_plugins(&self) -> bool {
+        self.config.no_python_plugins
     }
 
     /// The oldest Python that the project supports, when that is known.

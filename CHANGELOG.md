@@ -4,6 +4,15 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **`exceptions/no-swallowed-errors` is off by default**, because Ruff's `S110` and `S112` find nearly all of the same
+  with `check-typed-exception = true`. To keep it, add it to `extend-select`.
+- **`attributes/no-dynamic-access`** also reports looking up one attribute through `vars(x)`, `x.__dict__` or
+  `x.__getattribute__`, which was a way around it.
+- **`inline-exceptions = false`** for a rule refuses exceptions in comments, so that only the settings can allow
+  something. See [the configuration guide](docs/configuration.md#rules-that-take-no-exceptions).
+- **`--no-python-plugins`** leaves out a project's rules in Python, for code that you do not trust. They
+  are no longer loaded when `ignore` or `--select` leaves them out.
+- **`comments/no-change-notes`** leaves out blocks such as `.. versionchanged::` in docstrings.
 - **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
   `AnyStr` in projects for Python 3.12 or newer. See
   [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).

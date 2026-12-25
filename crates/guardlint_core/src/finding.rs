@@ -35,4 +35,7 @@ pub struct Finding {
     /// line numbers change with every edit. Empty for problems with the file or its exceptions.
     #[serde(skip)]
     pub place: String,
+    /// Whether a comment can make an exception for it. `help` says so when it can't.
+    #[serde(skip)]
+    pub can_except: bool,
 }

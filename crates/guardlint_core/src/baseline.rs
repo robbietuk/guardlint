@@ -226,6 +226,7 @@ mod tests {
                 certain: true,
                 help: String::new(),
                 place: "f: g()".into(),
+                can_except: true,
             })
             .collect()
     }

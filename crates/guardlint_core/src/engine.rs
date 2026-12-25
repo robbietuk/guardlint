@@ -15,7 +15,7 @@ use crate::ast::{
     Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, PythonVersion, Stmt,
     StmtImportFrom, TypeParam,
 };
-use crate::config::{Config, Environment, PluginConfig, picked, picks};
+use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
 use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
@@ -39,6 +39,8 @@ const INTERNAL_ERROR: &str = "guardlint/internal-error";
 /// With one of these, there may be more to find in the file.
 const UNREADABLE: [&str; 3] = [SYNTAX_ERROR, NOT_CHECKED, INTERNAL_ERROR];
 const BAD_IGNORE: &str = "guardlint/bad-ignore";
+/// What to do about a finding of a rule that takes no exceptions in comments.
+const ASK: &str = "Fix the code, or ask a person to list the file in `allow-in` for the rule.";
 const UNUSED_IGNORE: &str = "guardlint/unused-ignore";
 
 /// A rule with its settings.
@@ -48,6 +50,7 @@ pub struct RuleEntry {
     rule: Box<dyn Rule>,
     only_in: Option<PathMatcher>,
     allow_in: PathMatcher,
+    can_except: bool,
     message: Option<String>,
 }
 
@@ -61,8 +64,15 @@ impl RuleEntry {
         is_inside && !self.allow_in.matches(path)
     }
 
-    fn help(&self) -> &str {
-        self.message.as_deref().unwrap_or(&self.rule.info().help)
+    fn help(&self) -> String {
+        let help = self.message.as_deref().unwrap_or(&self.rule.info().help);
+        if self.can_except {
+            return help.to_string();
+        }
+        format!(
+            "{}\nThis rule takes no exceptions in comments. {ASK}",
+            help.trim_end()
+        )
     }
 }
 
@@ -243,7 +253,13 @@ fn advice(own: &BTreeMap<&str, String>, package: &str) -> String {
 
 impl Engine {
     /// `select` replaces the selection in the configuration, as `--select` does.
-    pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
+    pub fn new(mut config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
+        let left_out = (config.no_python_plugins && config.sections.contains_key("python-plugins"))
+            .then(|| {
+                "the project's rules in Python did not run, because of `--no-python-plugins`"
+                    .to_string()
+            });
+        config.no_python_plugins |= !config.wants_python_plugins(select);
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
         let (rules, mut unselected) = choose(&config, select, entries)?;
@@ -311,6 +327,7 @@ impl Engine {
             .chain(only_folders)
             .chain(hidden)
             .chain(python_note)
+            .chain(left_out)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -340,6 +357,11 @@ impl Engine {
         &self.unselected
     }
 
+    /// Whether the project has rules in Python that were not loaded, so that nothing here lists them.
+    pub fn leaves_out_python(&self) -> bool {
+        self.config.is_left_out(PYTHON)
+    }
+
     /// Things the user should know that are not findings.
     pub fn notes(&self) -> &[String] {
         &self.notes
@@ -357,6 +379,10 @@ impl Engine {
             .filter(|rule| self.config.turns_off(&rule.id, rule.info().default))
             .map(|rule| rule.id.as_str())
             .collect();
+        let mut off = off;
+        if self.leaves_out_python() && picked(&self.config.ignore, PYTHON) {
+            off.push(PYTHON);
+        }
         if !off.is_empty() {
             found.push(format!("not running: {}", off.join(", ")));
         }
@@ -493,6 +519,11 @@ impl Engine {
             .chain(&self.unselected)
             .map(|entry| entry.id.as_str())
             .collect();
+        // An exception that has no effect is a finding, and not one to review.
+        let refused = |rule: &String| {
+            let options = self.config.rules.get(rule);
+            options.is_some_and(|options| options.inline_exceptions == Some(false))
+        };
         let exceptions = results
             .iter()
             .flat_map(|result| {
@@ -500,6 +531,7 @@ impl Engine {
                     .ignores
                     .iter()
                     .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
+                    .filter(|ignore| !ignore.rules.iter().all(refused))
                     .map(|ignore| Exception {
                         path: result.path.clone(),
                         line: ignore.line,
@@ -511,7 +543,7 @@ impl Engine {
         let paths = results.iter().map(|result| result.path.clone()).collect();
         let findings = results
             .into_iter()
-            .map(|result| self.checker.settle(result, &known))
+            .map(|result| self.checker.settle(result, &known, &self.config))
             .collect();
         Ok(Report {
             paths,
@@ -778,7 +810,7 @@ impl Checker {
     }
 
     /// Applies inline exceptions and turns what is left into findings.
-    fn settle(&self, result: FileResult, known: &BTreeSet<&str>) -> Vec<Finding> {
+    fn settle(&self, result: FileResult, known: &BTreeSet<&str>, config: &Config) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
         let mut findings = result.problems;
         for found in result.found {
@@ -786,7 +818,7 @@ impl Checker {
             let lines = ignores::places(&found.span, &result.runs);
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &found.span, &lines) {
+                if entry.can_except && ignore.covers(&entry.id, &found.span, &lines) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -798,15 +830,16 @@ impl Checker {
                     rule: entry.id.clone(),
                     message: found.message,
                     certain: found.certain,
-                    help: entry.help().to_string(),
+                    help: entry.help(),
                     place: found.place,
+                    can_except: entry.can_except,
                 });
             }
         }
-        let active: BTreeSet<&str> = result
+        let active: BTreeMap<&str, &RuleEntry> = result
             .active
             .iter()
-            .map(|&rule| self.rules[rule].id.as_str())
+            .map(|&rule| (self.rules[rule].id.as_str(), &self.rules[rule]))
             .collect();
         for (ignore, used) in result.ignores.iter().zip(used) {
             let mut report = |rule: &str, message: String, help: &str| {
@@ -818,6 +851,7 @@ impl Checker {
                     certain: true,
                     help: help.to_string(),
                     place: String::new(),
+                    can_except: false,
                 });
             };
             let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
@@ -827,9 +861,18 @@ impl Checker {
                 report(BAD_IGNORE, "this exception gives no reason".into(), form);
             }
             for rule in &ignore.rules {
-                if !known.contains(rule.as_str()) {
+                if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
                     report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);
-                } else if active.contains(rule.as_str()) && !used.contains(rule.as_str()) {
+                } else if active
+                    .get(rule.as_str())
+                    .is_some_and(|entry| !entry.can_except)
+                {
+                    report(
+                        BAD_IGNORE,
+                        format!("`{rule}` takes no exceptions in comments"),
+                        &format!("Delete the exception. {ASK}"),
+                    );
+                } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
@@ -882,6 +925,7 @@ impl FileResult {
             certain: true,
             help: String::new(),
             place: String::new(),
+            can_except: false,
         });
     }
 }
@@ -1939,6 +1983,7 @@ fn build_rules(
                     .with_context(|| format!("in [rules.\"{id}\"]"))?,
                 allow_in: PathMatcher::new(&settings.allow_in)
                     .with_context(|| format!("in [rules.\"{id}\"]"))?,
+                can_except: settings.inline_exceptions.unwrap_or(true),
                 message: settings.message,
                 id,
                 rule,
@@ -1946,6 +1991,9 @@ fn build_rules(
         }
     }
     for (id, settings) in &config.rules {
+        if config.is_left_out(id) {
+            continue;
+        }
         if !entries.iter().any(|entry| entry.id == *id) {
             bail!("[rules.\"{id}\"] is about a rule that does not exist");
         }
@@ -1970,7 +2018,8 @@ fn choose(
         .flatten()
         .chain(override_select);
     for selector in selectors {
-        if !entries.iter().any(|entry| picks(selector, &entry.id)) {
+        if !entries.iter().any(|entry| picks(selector, &entry.id)) && !config.is_left_out(selector)
+        {
             bail!("`{selector}` is not a rule or a plugin");
         }
     }

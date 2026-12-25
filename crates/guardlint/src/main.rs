@@ -56,7 +56,11 @@ enum Command {
     ///
     /// Reads what the agent did from standard input. Findings go to standard error with exit code 2,
     /// which is what makes Claude Code show them to the agent.
-    Hook,
+    Hook {
+        /// Leave out the project's rules in Python, so that none of its code is run.
+        #[arg(long)]
+        no_python_plugins: bool,
+    },
     /// List every inline exception with its reason, so that they can be reviewed.
     Exceptions {
         paths: Vec<PathBuf>,
@@ -83,6 +87,10 @@ struct Shared {
     /// Run only these rules or plugins. May be repeated or separated by commas.
     #[arg(long, value_delimiter = ',')]
     select: Vec<String>,
+    /// Leave out the project's rules in Python. guardlint runs their code, so use this for a project
+    /// that you do not trust.
+    #[arg(long)]
+    no_python_plugins: bool,
 }
 
 impl Shared {
@@ -98,7 +106,7 @@ impl Shared {
     }
 
     fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
-        Ok(if let Some(path) = &self.config {
+        let mut config = if let Some(path) = &self.config {
             Config::from_file(&here.join(path))?
         } else {
             let found = Config::discover_for(here, paths)?;
@@ -106,7 +114,9 @@ impl Shared {
                 eprintln!("note: {note}");
             }
             found.config
-        })
+        };
+        config.no_python_plugins = self.no_python_plugins;
+        Ok(config)
     }
 }
 
@@ -182,6 +192,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let shared = Shared {
                 config,
                 select: Vec::new(),
+                // Without their violations, the record would lose the ones it has.
+                no_python_plugins: false,
             };
             let engine = shared.engine(&here, &[], Format::Text)?;
             let old = Baseline::load(engine.root())?;
@@ -199,7 +211,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "recorded {count} in {}", path.display())?;
             true
         }
-        Command::Hook => return Ok(hook::run(&here)),
+        Command::Hook { no_python_plugins } => return Ok(hook::run(&here, no_python_plugins)),
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, Format::Text)?;
@@ -248,6 +260,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let engine = shared.engine(&here, &[], Format::Text)?;
             list(&mut out, "Running", engine.rules())?;
             list(&mut out, "Not running", engine.unselected_rules())?;
+            if engine.leaves_out_python() {
+                writeln!(out, "Left out, and not loaded: the rules in Python")?;
+            }
             true
         }
         Command::Test { mut shared } => {

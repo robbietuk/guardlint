@@ -72,6 +72,9 @@ impl Plugin for Python {
         let Some(section) = config.section::<Section>("python-plugins")? else {
             return Ok(Vec::new());
         };
+        if config.no_python_plugins() {
+            return Ok(Vec::new());
+        }
         let environment = config.environment();
         let files = plugin_files(&environment.root, &section.paths)?;
         let limit = section.time_limit.unwrap_or(TIME_LIMIT);

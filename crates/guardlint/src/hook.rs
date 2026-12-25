@@ -31,8 +31,8 @@ struct ToolInput {
     notebook_path: Option<PathBuf>,
 }
 
-pub(crate) fn run(here: &Path) -> ExitCode {
-    match check(here) {
+pub(crate) fn run(here: &Path, no_python_plugins: bool) -> ExitCode {
+    match check(here, no_python_plugins) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(TELL_AGENT),
         Err(error) => {
@@ -43,7 +43,7 @@ pub(crate) fn run(here: &Path) -> ExitCode {
 }
 
 /// Whether there is nothing to tell.
-fn check(here: &Path) -> Result<bool> {
+fn check(here: &Path, no_python_plugins: bool) -> Result<bool> {
     let Input { tool_input } = serde_json::from_reader(std::io::stdin().lock())
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
@@ -69,6 +69,7 @@ fn check(here: &Path) -> Result<bool> {
     let shared = Shared {
         config: None,
         select: Vec::new(),
+        no_python_plugins,
     };
     let engine = shared.engine(&project, &paths, Format::Text)?;
     // Scratch files elsewhere have not agreed to anything.
