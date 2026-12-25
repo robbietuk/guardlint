@@ -2,51 +2,26 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
-## Unreleased
+## 0.2.0 (2026-12-25)
 
-- **`guardlint check --since origin/main`** reports only what is new since that commit. See
-  [the configuration guide](docs/configuration.md#checking-only-what-a-change-adds).
+### When you upgrade
+
 - **`exceptions/no-swallowed-errors` is off by default**, because Ruff's `S110` and `S112` find nearly all of the same
   with `check-typed-exception = true`. To keep it, add it to `extend-select`.
 - **`attributes/no-dynamic-access`** also reports looking up one attribute through `vars(x)`, `x.__dict__` or
-  `x.__getattribute__`, which was a way around it.
-- **`inline-exceptions = false`** for a rule refuses exceptions in comments, so that only the settings can allow
-  something. See [the configuration guide](docs/configuration.md#rules-that-take-no-exceptions).
-- **`--no-python-plugins`** leaves out a project's rules in Python, for code that you do not trust. They
-  are no longer loaded when `ignore` or `--select` leaves them out.
-- **`comments/no-change-notes`** leaves out blocks such as `.. versionchanged::` in docstrings.
-- **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
-  `AnyStr` in projects for Python 3.12 or newer. See
-  [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).
-- **15 more rules in `modern`**, off by default, for what newer versions of Python have a better way to
-  write: backports such as `pytz`, import fallbacks that never run, hand-made event loops, `{**a, **b}`
-  and more. Each runs only on projects whose Python has the newer way.
-- **`target-version`** says which Python the project supports, when `requires-python` does not.
-- **`guardlint hook`** tells Claude Code about each file it edits. See
-  [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
-- **An exception at the end of a line** still works after a formatter has split that line.
-- **Recorded violations** stay recorded when only the layout of their code changes. **Record them
-  again right after upgrading**, before any other change, with `guardlint baseline --allow-more`: some
-  records from 0.1.0 no longer match, mostly in functions whose first line is split over several.
-- **Fewer findings that are only possible.** A ban on a function of a module no longer reports
-  that name on objects with no known type, and an awaited call is not reported when the banned one can't be
-  awaited. `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
-  and `check` prints the first 20 for each rule.
-- **Rules in Python can compare classes.** Name them in `classes`, and `argument.classes` has those that
-  an argument may be an instance of, also for a subclass or `Patient | None`. Comparing
-  `argument.type` with a name missed those.
-- **Rules in Python can look at the code around a use.** `@file_rule` takes `uses` too, and has
-  `file.uses`, `file.node(use)` and `file.parents(use)`. See
-  [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
-- **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
-- **Bans on operators.** A ban on `builtins.str.__mod__` finds `text % value`, and the same goes for other operators,
-  comparisons, brackets and `with`.
-- **`only-in`** limits a rule to some folders, such as a ban on `infra` in `src/domain`.
-- **Patterns about `try`** also match one with more handlers, an `as` name, `else` or `finally`.
-- **Code for another operating system** has its types checked, so results are the same on every system.
-- **Rules in Python** run in the Python that `python` names, also when it is not a virtual environment, and
-  in an active conda environment. A file which that Python can't read is reported as
-  `guardlint/not-checked`, and no longer hides all other findings.
+  `x.__getattribute__`, which was a way around it. `attributes/no-dict-access` no longer reports the first
+  two, so rename their exceptions.
+- **Other rules that can find more:** patterns about `try` match more forms, and code for another operating
+  system has its types checked. A ban on a method such as `__enter__` or `__mod__` now also finds `with` and `%`.
+  `select = ["all"]` now includes the 16 rules of `modern`.
+- **Delete exceptions that no longer match anything.** They fail the check, and recording violations again does not
+  clear them.
+- **Record old violations again right after upgrading**, before any other change, with
+  `guardlint baseline --allow-more`. Some records from 0.1.0 no longer match, mostly in functions whose
+  first line is split over several. This also records what the changed rules newly find, so read
+  what `guardlint check` reports first.
+- **Rules in Python** no longer get uses of a module's function on objects with no known type, such as
+  `thing.loads()` for `json.loads`. `use.arguments` is now a tuple, so compare it with `()`, not `[]`.
 - **Path patterns that can never match**, such as `.`, `../app` or `/src/app`, are an error.
 - **A link to a missing `guardlint.toml` or `guardlint-baseline.json`** is an error, not a project
   without one.
@@ -56,13 +31,54 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   reason that has no `#` before it. mypy does not read those. It reads everything after `# mypy:` as settings, so the
   reason for one goes on the line above.
 - **Two exceptions in one comment** are an error, because the second never counted.
-- **A path that is no file or folder** is an error, and a folder without Python files gives a warning when
+- **A path that is no file or folder**, such as a pipe, is an error, and a folder without Python files gives a warning when
   others were checked too.
+
+### New and better
+
+- **`guardlint check --since origin/main`** reports only what is new since that commit. See
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#checking-only-what-a-change-adds).
+- **`inline-exceptions = false`** for a rule refuses exceptions in comments, so that only the settings can allow
+  something. See [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-take-no-exceptions).
+- **`--no-python-plugins`** leaves out a project's rules in Python, for code that you do not trust. They
+  are no longer loaded when `ignore` or `--select` leaves them out.
+- **`comments/no-change-notes`** leaves out blocks such as `.. versionchanged::` in docstrings.
+- **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
+  `AnyStr` in projects for Python 3.12 or newer, or that do not say which. See
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default).
+- **15 more rules in `modern`**, off by default, for what newer versions of Python have a better way to
+  write: backports such as `pytz`, import fallbacks that never run, hand-made event loops, `{**a, **b}`
+  and more. Each runs only on projects whose Python has the newer way, or that do not say which Python
+  they support.
+- **`target-version`** says which Python the project supports, when `requires-python` does not.
+- **`guardlint hook`** tells Claude Code about each file it edits. See
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+- **An exception at the end of a line** still works after a formatter has split that line.
+- **Fewer findings that are only possible.** A ban on a function of a module no longer reports
+  that name on objects with no known type, and an awaited call is not reported when the banned one can't be
+  awaited. For a ban in the settings, `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
+  and `check` prints the first 20 for each rule.
+- **Rules in Python can compare classes.** Name them in `classes`, and `argument.classes` has those that
+  an argument may be an instance of, also for a subclass or `Patient | None`. Comparing
+  `argument.type` with a name missed those.
+- **Rules in Python can look at the code around a use.** `@file_rule` takes `uses` too, and has
+  `file.uses`, `file.node(use)` and `file.parents(use)`. See
+  [the guide](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md#rules-about-the-code-around-a-use).
+- **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
+- **Bans on operators.** A ban on `builtins.str.__mod__` finds `text % value`, and the same goes for other operators,
+  comparisons, brackets and `with`.
+- **`only-in`** limits a rule to some folders, such as a ban on `infra` in `src/domain`.
+- **Patterns about `try`** also match one with more handlers, an `as` name, `else` or `finally`.
+- **Code for another operating system** has its types checked, so results are the same on every system.
+- **Rules in Python** run in the Python that `python` names, also when it is not a virtual environment, and
+  in an active conda environment. A file which that Python can't read is reported as
+  `guardlint/not-checked`, and no longer hides all other findings.
 - **Control characters** in the checked code are spelled out in text output, so that nothing can hide a line of it.
 - **`--format github`** also makes annotations of errors that are not findings.
 - **JSON output** says in `certain` whether a finding may be something else.
 - **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
   third less with every rule on and many bans.
+- **Recorded violations** stay recorded when only the layout of their code changes.
 
 ## 0.1.0 (2026-12-24)
 
