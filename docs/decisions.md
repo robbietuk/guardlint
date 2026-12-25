@@ -128,9 +128,7 @@ as Ruff does.
 
 ## 17. Wheels only, no source package yet
 
-**Why:** a source install needs Rust 1.98 and several minutes. Failing with "no matching
-version" is clearer than a long build that breaks.
-**To change:** easy.
+Replaced by decision 56.
 
 ## 18. Rules that Ruff or Pyrefly already has are off by default
 
@@ -395,8 +393,8 @@ reading it: those of `pattern.rs` were a third of the file, so they are in `patt
 
 ## 39. Each wheel is built and run on the kind of machine it is for
 
-**Why:** `pip install` fails where there is no wheel, because there is no source package (decision
-17). There are now wheels for Linux and Alpine on x86-64 and ARM, macOS on Intel and ARM, and
+**Why:** `pip install` failed where there was no wheel, because there was no source package until
+decision 56. There are now wheels for Linux and Alpine on x86-64 and ARM, macOS on Intel and ARM, and
 Windows on x86-64. GitHub has a machine of each kind for public repositories, so every wheel is
 built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
 The trial release does not install those from TestPyPI.
@@ -652,3 +650,18 @@ recording the old version's violations and checking the new version against them
 **What this misses:** weaker settings, what a changed submodule causes elsewhere, and an old finding that is swapped for one with the same
 rule, function and code.
 **To change:** easy.
+
+## 56. PyPI gets a source package too
+
+**Why:** decision 17 left it out, because "no matching version" is clearer than a long build that breaks.
+Now all common systems have a wheel, so only people without one ever build it: on Windows on ARM, or
+on another processor, such as RISC-V. For them it is this or nothing, though none of these systems is
+tested. The owner asked for it on 25 December 2026.
+
+- **CI builds guardlint from it** in every run, with the quick profile, and checks this repository with
+  the result. So a file missing from the package shows before a release.
+- **It is not built from PyPI after a release**, because that takes minutes and the same file was tested.
+
+**What this costs:** without a wheel, pip now builds for minutes. It stops if Rust is too old or there is no C
+compiler. If there is no Rust at all, maturin may download it into the user's cache.
+**To change:** easy, for the next version.

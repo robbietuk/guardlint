@@ -215,6 +215,8 @@ pip install guardlint
 ```
 
 There are packages for Linux, Alpine and macOS on x86-64 and ARM, and for Windows on x86-64.
+Elsewhere, pip builds guardlint from source. That takes several minutes, a C compiler
+and Rust 1.98 or newer.
 
 Then, in your own project:
 
