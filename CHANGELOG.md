@@ -2,6 +2,11 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **A source package** on PyPI lets pip build guardlint where no ready-built package fits, such as on
+  Windows on ARM. That needs a C compiler and Rust 1.98 or newer.
+
 ## 0.2.0 (2026-12-25)
 
 ### When you upgrade
