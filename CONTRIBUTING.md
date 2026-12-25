@@ -99,9 +99,12 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
    changed there afterwards.
 2. After merging, tag that commit on `main` and push the tag:
    `git tag v0.2.1 && git push origin v0.2.1`.
+   Without a computer, publish a [new release](https://github.com/robbietuk/guardlint/releases/new)
+   with that tag on `main`, which creates the tag on its newest commit. GitHub then shows the release
+   before PyPI has it.
 3. The *Release to PyPI* workflow runs everything CI does, builds the packages and then waits.
    Check that the commit is on `main`, then approve it on its page to upload them. It then
-   installs guardlint from PyPI and creates a release on GitHub.
+   installs guardlint from PyPI and puts the changelog in a release on GitHub.
 
 A version on PyPI can't be replaced. The workflow stops before it builds if the tag is not on
 `main`, or if the `pypi` environment has no required reviewer, and before it uploads if the tag,

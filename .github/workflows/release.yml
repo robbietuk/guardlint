@@ -80,10 +80,19 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Create it, with this version's part of the changelog
+      - name: Create it or add to it, with this version's part of the changelog
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           awk -v heading="## ${GITHUB_REF_NAME#v} (" \
             '/^## / { wanted = index($0, heading) == 1; next } wanted' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          # Making the release by hand on GitHub creates the tag too, so there may be one already.
+          if gh release view "$GITHUB_REF_NAME" --json body --jq .body > written.md; then
+            # Running this job again must not add the notes twice.
+            if [[ "$(tr -d '\r' < written.md)" != *"$(cat notes.md)"* ]]; then
+              printf '\n' | cat notes.md - written.md > both.md
+              gh release edit "$GITHUB_REF_NAME" --draft=false --notes-file both.md
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
