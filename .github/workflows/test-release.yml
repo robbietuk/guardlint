@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/project/guardlint/
+      deployment: false # A trial is not a release, so keep it off the repository's front page.
     permissions:
       id-token: write # Proves to TestPyPI which workflow this is, instead of a stored token.
     steps:
