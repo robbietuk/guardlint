@@ -15,8 +15,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             "Bans properties that keep their value in an attribute by hand, which cached_property does.",
             "Put `@functools.cached_property` on the method, let it return the value, and remove the \
              attribute. To work it out again, use `del self.name`. Unlike this code it also keeps \
-             `None`, and it can be assigned to from outside. First check that no subclass or other \
-             module uses the attribute.",
+             `None`, and it can be assigned to from outside. First check that no base class, \
+             subclass or other module uses the attribute.",
             &[
                 "class A:\n    def __init__(self) -> None:\n        self._x = None\n    @property\n    def x(self):\n        '''X.'''\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "class A:\n    _x: int | None = None\n    @property\n    def x(self) -> int:\n        if self._x is not None:\n            return self._x\n        self._x = work()\n        return self._x",
@@ -24,20 +24,23 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             &[
                 "from functools import cached_property\nclass A:\n    @cached_property\n    def x(self): ...",
                 // It is worked out again later.
-                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    def reset(self):\n        self._x = None",
+                "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    def reset(self):\n        self._x = None",
                 // The value may be given.
                 "class A:\n    def __init__(self, x=None):\n        self._x = x\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
-                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    @x.setter\n    def x(self, x): ...",
+                "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    @x.setter\n    def x(self, x): ...",
                 // Something else needs to know whether there is a value.
-                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    def close(self):\n        if self._x is not None:\n            self._x.close()",
-                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            with self._lock:\n                if self._x is None:\n                    self._x = work()\n        return self._x",
-                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            if self.ready:\n                self._x = work()\n        return self._x",
-                "class A:\n    def reset(self):\n        setattr(self, '_x', None)\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    def close(self):\n        if self._x is not None:\n            self._x.close()",
+                "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            with self._lock:\n                if self._x is None:\n                    self._x = work()\n        return self._x",
+                "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            if self.ready:\n                self._x = work()\n        return self._x",
+                "class A:\n    _x = None\n    def reset(self):\n        setattr(self, '_x', None)\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "from dataclasses import dataclass\n@dataclass\nclass A:\n    _x: int | None = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                "import attrs\n@attrs.define(slots=False)\nclass A:\n    _x: int | None = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                // The base class may be given the value.
+                "class A(Base):\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 // There is no `__dict__` to keep it in.
-                "class A:\n    __slots__ = ('_x',)\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
-                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            raise ValueError\n        return self._x",
-                "class A:\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                "class A:\n    __slots__ = ('_x',)\n    def __init__(self):\n        self._x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            raise ValueError\n        return self._x",
+                "class A:\n    _x = None\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
             ],
         ),
         check: manual_cached_properties,
@@ -54,6 +57,7 @@ fn manual_cached_properties(_: &FileContext, stmt: &Stmt, report: &mut Reporter)
     for function in class.body.iter().filter_map(Stmt::as_function_def_stmt) {
         if let Some(attribute) = kept_in(function)
             && !has_setter(class, &function.name)
+            && starts_as_none(class, attribute)
             && !is_used_elsewhere(class, function, attribute)
         {
             report.report(
@@ -153,21 +157,55 @@ fn own_attribute(expr: &Expr) -> Option<&str> {
     is_own.then_some(attribute.attr.as_str())
 }
 
+fn is_start(function: &StmtFunctionDef) -> bool {
+    matches!(function.name.as_str(), "__init__" | "__post_init__")
+}
+
+/// Whether the class itself says that there is no value yet. If not, the attribute comes from
+/// somewhere else, such as a base class that may be given the value.
+fn starts_as_none(class: &StmtClassDef, attribute: &str) -> bool {
+    let sets_none = |stmt: &Stmt| match stmt {
+        Stmt::Assign(assign) => {
+            assign.value.is_none_literal_expr()
+                && assign
+                    .targets
+                    .iter()
+                    .any(|it| last_name(it) == Some(attribute))
+        }
+        Stmt::AnnAssign(assign) => {
+            assign
+                .value
+                .as_ref()
+                .is_some_and(|value| value.is_none_literal_expr())
+                && last_name(&assign.target) == Some(attribute)
+        }
+        _ => false,
+    };
+    class.body.iter().any(|stmt| match stmt {
+        Stmt::FunctionDef(function) => is_start(function) && function.body.iter().any(sets_none),
+        _ => sets_none(stmt),
+    })
+}
+
 /// Whether anything in the class but the property uses the attribute. Then it can't go away, and
 /// `cached_property` may do something else. `None` at the start only says that there is no value yet.
 fn is_used_elsewhere(class: &StmtClassDef, property: &StmtFunctionDef, attribute: &str) -> bool {
-    let is_dataclass = class.decorator_list.iter().any(|decorator| {
+    let takes_fields = class.decorator_list.iter().any(|decorator| {
         let name = decorator.expression.as_call_expr().map(|call| &*call.func);
-        last_name(name.unwrap_or(&decorator.expression)) == Some("dataclass")
+        // `attrs.define` and its variants do the same.
+        matches!(
+            last_name(name.unwrap_or(&decorator.expression)),
+            Some("dataclass" | "define" | "frozen" | "mutable" | "attrs" | "attributes" | "s")
+        )
     });
     class.body.iter().any(|stmt| match stmt {
         Stmt::FunctionDef(function) if function == property => false,
         Stmt::FunctionDef(function) => {
-            let starts = matches!(function.name.as_str(), "__init__" | "__post_init__");
-            function.name.as_str() == attribute || uses(&function.body, attribute, starts)
+            function.name.as_str() == attribute
+                || uses(&function.body, attribute, is_start(function))
         }
-        // In a dataclass, this is a field that can be given.
-        Stmt::AnnAssign(field) if is_dataclass => last_name(&field.target) == Some(attribute),
+        // In a dataclass or with attrs, this is a field that can be given.
+        Stmt::AnnAssign(field) if takes_fields => last_name(&field.target) == Some(attribute),
         _ => uses(std::slice::from_ref(stmt), attribute, true),
     })
 }

@@ -83,7 +83,11 @@ const BACKPORTS: &[Backport] = &[
     ),
     ("backports.tarfile", PythonVersion::PY312, "tarfile"),
     ("backports.zoneinfo", PythonVersion::PY39, "zoneinfo"),
-    ("backports.zstd", PythonVersion::PY314, "compression.zstd"),
+    (
+        "backports.zstd",
+        PythonVersion::PY314,
+        "compression.zstd, tarfile or zipfile",
+    ),
     (
         "cached_property.cached_property",
         PythonVersion::PY38,
@@ -107,7 +111,7 @@ const BACKPORTS: &[Backport] = &[
     (
         "pkg_resources",
         PythonVersion::PY310,
-        "importlib.metadata or importlib.resources",
+        "importlib.metadata, importlib.resources or the package packaging",
     ),
     ("pytz", PythonVersion::PY39, "zoneinfo"),
     (
@@ -116,7 +120,11 @@ const BACKPORTS: &[Backport] = &[
         "enum.StrEnum, where auto() gives the name in lower case",
     ),
     ("taskgroup", PythonVersion::PY311, "asyncio.TaskGroup"),
-    ("toml", PythonVersion::PY311, "tomllib"),
+    (
+        "toml",
+        PythonVersion::PY311,
+        "tomllib to read, and the package tomli-w to write",
+    ),
     ("tomli", PythonVersion::PY311, "tomllib"),
 ];
 

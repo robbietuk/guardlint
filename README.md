@@ -98,7 +98,7 @@ method name, such as `get`, in code with few type hints.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
 - Look for habits common in agent-written code, with 29 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
-- Ask for newer ways to write something, so far for generics, when the project's Python has them.
+- Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
 

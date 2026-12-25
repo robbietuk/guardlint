@@ -558,7 +558,22 @@ same as before, but that saves only a fifth to a third of the time.
 **To change:** easy: each check is a function that can be left out: `names_that_may_be_bound` and
 `may_lead_to_target` in `guardlint_core`, and `anywhere` in the comments plugin.
 
-## 50. The rules in `modern` leave out what Ruff and Pyrefly have, and go by the stubs for what is there
+## 50. A rule in Python names the classes it looks for, and a file rule can have uses
+
+**Why:** a rule could only compare the text of a type, which missed unions and subclasses and matched
+other classes with the same name. Handing over the full names of all parents was the alternative. It
+fails without a word when a rule names a class by where it is imported from, such as
+`sqlalchemy.orm.Session`, instead of where it is defined. Names in `classes` are resolved like those
+of a ban, so either works, a misspelt one is an error, and only rules that ask cost time.
+
+A file rule with `uses` is called for every file, also without a use. "Every view needs this
+decorator" is about files that lack it, and skipping them would hide what the rule is for. A tree is
+only made when a rule asks for it.
+**What this misses:** classes inside containers, the bound of a type variable, and what a type that is
+not known may be. A rule can't see that a class inherits from another one indirectly.
+**To change:** hard once people have written plugins.
+
+## 51. The rules in `modern` leave out what Ruff and Pyrefly have, and go by the stubs for what is there
 
 **Why:** the owner chose all fifteen from the list in [#128](https://github.com/robbietuk/guardlint/issues/128),
 which has what Ruff 0.17.8 and Pyrefly 1.5.3 reported on an example of each.
@@ -569,12 +584,13 @@ need a list of what a Python may lack although the stubs have it: `readline`, wh
 came with a security fix, such as `tarfile.data_filter` in 3.11.4. To check that list, every name in the
 stubs was tried on real versions of Python on Linux.
 **What is left out on purpose:** findings where the newer way would not do the same, as far as guardlint can
-tell: a kept value that is reset, `return_exceptions=True`, a `Counter`, and a helper that warns about others. This is stricter than
+tell: a kept value that is reset or that a base class fills in, `return_exceptions=True`, a `Counter`, and a helper that warns about others. This is stricter than
 [decision 7](#7-rules-are-simple-and-complete-and-judging-them-is-a-separate-step), because the advice
 would be wrong, not only unwanted.
 **Tried on:** 16 popular packages, such as Django, Pydantic and Poetry, as if they needed only the newest
 Python. Most support older versions, so this tested what the rules match, not how useful they are. Two
 misses came up and were fixed: a loop from a method, and a dictionary with `None` as its default.
 **What this misses:** a fallback for a name that ty's stubs don't have, a backport that is not on the
-list, `contextlib.suppress(ImportError)`, a value kept with `hasattr`, and warnings with a category of the project's own.
+list, `contextlib.suppress(ImportError)`, a value kept with `hasattr`, `warnings.warn(DeprecationWarning("..."))`, and warnings with
+a category of the project's own.
 **To change:** easy.

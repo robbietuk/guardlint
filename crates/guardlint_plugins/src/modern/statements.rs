@@ -18,8 +18,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 PythonVersion::PY313,
                 "no-manual-deprecation",
                 "Bans functions that only warn that they are deprecated, which warnings.deprecated replaces.",
-                "Put `@warnings.deprecated(\"Use new() instead.\")` on the function, or on the class if \
-                 this is its `__init__`, and remove the call. Type checkers and editors then point out \
+                "Put `@warnings.deprecated(\"Use new() instead.\")` on the function, under \
+                 `@property` if it has that, or on the class if this is its `__init__`, and remove the call. Type checkers and editors then point out \
                  every use, and it still warns when the code runs. Add `category=` when that is not \
                  DeprecationWarning. On a class it also warns when someone inherits from it, and on a \
                  generator it warns at the call.",
@@ -27,6 +27,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import warnings\ndef old() -> None:\n    \"\"\"Old.\"\"\"\n    warnings.warn('use new', DeprecationWarning, stacklevel=2)\n    new()",
                     "from warnings import warn\ndef old() -> None:\n    warn('use new', category=PendingDeprecationWarning)",
                     "import warnings\nclass Old:\n    def __init__(self) -> None:\n        message = 'use New'\n        warnings.warn(message, DeprecationWarning)",
+                    "import warnings\ndef old() -> None:\n    message: str = f'{__name__}.old does nothing'\n    warnings.warn(message, DeprecationWarning, stacklevel=2)",
                 ],
                 &[
                     "import warnings\n@warnings.deprecated('use new')\ndef old() -> None: ...",
@@ -34,6 +35,9 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import warnings\ndef f(x=None) -> None:\n    if x is None:\n        return\n    warnings.warn('x does nothing', DeprecationWarning)",
                     "import warnings\ndef f() -> None:\n    warnings.warn('slow', RuntimeWarning)",
                     "import warnings\ndef warn_deprecated(message: str) -> None:\n    warnings.warn(message, DeprecationWarning, stacklevel=3)",
+                    // It blames the caller of its caller.
+                    "import warnings\ndef _warn_old_keys() -> None:\n    warnings.warn('keys are deprecated', DeprecationWarning, stacklevel=3)",
+                    "import warnings\ndef f(name: str) -> None:\n    message = 'old'\n    message = f'{message} {name}'\n    warnings.warn(message, DeprecationWarning)",
                     "import warnings\ndef deprecated(f):\n    def wrapper(*args):\n        warnings.warn(f'{f.__name__} is deprecated', DeprecationWarning)\n        return f(*args)\n    return wrapper",
                     "import warnings\nclass Session:\n    def __init_subclass__(cls) -> None:\n        warnings.warn('do not inherit', DeprecationWarning)",
                     "import warnings\ndef __getattr__(name: str) -> object:\n    warnings.warn(name, DeprecationWarning)\n    return 1",
@@ -68,7 +72,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-manual-file-digest",
                 "Bans hashing a file piece by piece, which hashlib.file_digest does.",
                 "Use `with path.open(\"rb\") as file: digest = hashlib.file_digest(file, \"sha256\")`. It \
-                 needs a real file, a socket or a BytesIO. To add to a hash that has other data in it, pass \
+                 needs a real file, a socket or a BytesIO, which it hashes from the start. To add to a hash that has other data in it, pass \
                  `lambda: digest` instead of the name. Keep the loop for anything else.",
                 &[
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)",
@@ -82,6 +86,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "def f(file, bar) -> None:\n    while chunk := file.read(8192):\n        bar.update(len(chunk))",
                     "import hashlib\ndef f(file, stop) -> None:\n    digest = hashlib.sha256()\n    while not stop.is_set():\n        chunk = file.read(4096)\n        if not chunk:\n            break\n        digest.update(chunk)",
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while True:\n        chunk = file.read(3)\n        if chunk == b'END':\n            break\n        digest.update(chunk)",
+                    "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    for chunk in iter(lambda: file.read(3), b'END'):\n        digest.update(chunk)",
                     "import hmac\ndef f(file) -> None:\n    code = hmac.new(b'key', digestmod='sha256')\n    while chunk := file.read(8192):\n        code.update(chunk)",
                 ],
             ),
@@ -135,18 +140,23 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         )
     };
     let mut fixed = HashSet::new();
-    for stmt in without_docstring(&function.body).iter().take_while(plain) {
+    let body = without_docstring(&function.body);
+    for stmt in body.iter().take_while(plain) {
         match stmt {
-            Stmt::Assign(assign) if is_fixed(&assign.value, &fixed) => {
-                let names = assign.targets.iter().filter_map(Expr::as_name_expr);
-                fixed.extend(names.map(|name| name.id.as_str()));
+            Stmt::Assign(assign) => note(&assign.targets, &assign.value, &mut fixed),
+            Stmt::AnnAssign(assign) => {
+                if let Some(value) = &assign.value {
+                    note(std::slice::from_ref(&assign.target), value, &mut fixed);
+                }
             }
             Stmt::Expr(expr) => {
                 if let Expr::Call(call) = &*expr.value
                     && warns_of_deprecation(file, call)
                 {
                     let message = call.arguments.find_argument_value("message", 0);
-                    if message.is_some_and(|message| is_fixed(message, &fixed)) {
+                    if message.is_some_and(|message| is_fixed(message, &fixed))
+                        && !(only_warns(body) && blames_further_up(call))
+                    {
                         report.report(call, deprecated(function));
                     }
                     return;
@@ -155,6 +165,37 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
             _ => {}
         }
     }
+}
+
+/// Remembers which names hold a text that is the same for every call.
+fn note<'a>(targets: &'a [Expr], value: &Expr, fixed: &mut HashSet<&'a str>) {
+    let is_fixed = is_fixed(value, fixed);
+    for name in targets.iter().filter_map(Expr::as_name_expr) {
+        if is_fixed {
+            fixed.insert(name.id.as_str());
+        } else {
+            fixed.remove(name.id.as_str());
+        }
+    }
+}
+
+/// Whether a function that warns does nothing else.
+fn only_warns(body: &[Stmt]) -> bool {
+    let does_more = |stmt: &&Stmt| {
+        !matches!(
+            stmt,
+            Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Import(_) | Stmt::ImportFrom(_)
+        )
+    };
+    body.iter().filter(does_more).count() == 1
+}
+
+/// `stacklevel=3` points at the caller of the caller, so a helper warns about what called it.
+fn blames_further_up(call: &ExprCall) -> bool {
+    let level = call.arguments.find_argument_value("stacklevel", 2);
+    level.and_then(Expr::as_number_literal_expr).is_some_and(
+        |level| matches!(&level.value, Number::Int(value) if value.as_u8().is_some_and(|it| it > 2)),
+    )
 }
 
 /// Whether a message is the same for every call: a decorator can't say anything else. A text that
@@ -169,7 +210,7 @@ fn is_fixed(message: &Expr, fixed: &HashSet<&str>) -> bool {
             if let Expr::Name(name) = expr {
                 let name = name.id.as_str();
                 // A constant of the module, going by its name.
-                let is_constant = !name.contains(char::is_lowercase);
+                let is_constant = name == "__name__" || !name.contains(char::is_lowercase);
                 self.varies |= !is_constant && !self.fixed.contains(name);
             }
             walk_expr(self, expr);
@@ -287,7 +328,9 @@ fn hashed_in_pieces(stmt: &Stmt) -> Option<(&Expr, &ExprCall)> {
         // for chunk in iter(lambda: file.read(4096), b""):
         Stmt::For(repeat) if repeat.orelse.is_empty() => {
             let made = repeat.iter.as_call_expr()?;
-            let (Some("iter"), [source, _]) = (last_name(&made.func), &*made.arguments.args) else {
+            let (Some("iter"), [source, Expr::BytesLiteral(end)]) =
+                (last_name(&made.func), &*made.arguments.args)
+            else {
                 return None;
             };
             let reads = match source {
@@ -301,7 +344,7 @@ fn hashed_in_pieces(stmt: &Stmt) -> Option<(&Expr, &ExprCall)> {
             let [last] = repeat.body.as_slice() else {
                 return None;
             };
-            reads
+            (reads && end.value.is_empty())
                 .then(|| update_with(&repeat.target, last))
                 .flatten()
                 .map(|call| (&*repeat.iter, call))

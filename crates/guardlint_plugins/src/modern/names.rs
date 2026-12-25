@@ -50,7 +50,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "Start each task in `async with asyncio.TaskGroup() as group:` with \
                  `task = group.create_task(work())`, and read `task.result()` after the block. If one \
                  fails, the others are cancelled and the errors arrive together, so catch them with \
-                 `except*`. `gather(..., return_exceptions=True)` has no such counterpart and is not \
+                 `except*`. `create_task` only takes coroutines: await a future inside one. `gather(..., return_exceptions=True)` has no such counterpart and is not \
                  reported.",
                 &[
                     "import asyncio\nasync def f() -> None:\n    await asyncio.gather(a(), b())",
