@@ -1,0 +1,62 @@
+name: Conda recipe
+
+# Tries the recipe in recipes/guardlint with conda-forge's own settings, before it is submitted.
+# Only for the branch with the recipe: conda-forge runs its own builds afterwards.
+on:
+  push:
+    branches: [claude/project-thread-ejes43]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux-64 }
+          - { os: ubuntu-24.04-arm, target: linux-aarch64 }
+          - { os: macos-15-intel, target: osx-64 }
+          - { os: macos-latest, target: osx-arm64 }
+          - { os: windows-latest, target: win-64 }
+          # conda-forge may build these on x86-64, and then can't run the tests.
+          - { os: ubuntu-latest, target: linux-aarch64, cross: true }
+          - { os: macos-15-intel, target: osx-arm64, cross: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+    env:
+      PINNING: https://raw.githubusercontent.com/conda-forge/conda-forge-pinning-feedstock/main/recipe/conda_build_config.yaml
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-name: tools
+          create-args: --channel conda-forge rattler-build
+      - name: Build, and run the recipe's tests
+        run: |
+          mkdir pinning
+          curl -sSfL "$PINNING" -o pinning/conda_build_config.yaml
+          rattler-build build --recipe recipes/guardlint/recipe.yaml --variant-config pinning/conda_build_config.yaml \
+            --target-platform "$TARGET" --output-dir out ${{ matrix.cross && '--test skip' || '' }}
+      - name: Install it with the oldest and the newest Python, and use it
+        if: ${{ !matrix.cross }}
+        run: |
+          channel="$(python3 -c 'import pathlib; print(pathlib.Path("out").resolve().as_uri())' 2>/dev/null \
+            || python -c 'import pathlib; print(pathlib.Path("out").resolve().as_uri())')"
+          for version in 3.11 3.14; do
+            micromamba create --yes --quiet --name "try-$version" --channel "$channel" --channel conda-forge \
+              guardlint "python=$version"
+            micromamba run --name "try-$version" python recipes/try_installed.py
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}${{ matrix.cross && '-cross' || '' }}
+          path: out/${{ matrix.target }}/*.conda
