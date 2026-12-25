@@ -19,7 +19,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-manual-deprecation",
                 "Bans functions that only warn that they are deprecated, which warnings.deprecated replaces.",
                 "Put `@warnings.deprecated(\"Use new() instead.\")` on the function, under \
-                 `@property` if it has that, or on the class if this is its `__init__`, and remove the call. Type checkers and editors then point out \
+                 `@property` or `@classmethod` if it has that, or on the class if this is its `__init__`, and remove the call. Type checkers and editors then point out \
                  every use, and it still warns when the code runs. Add `category=` when that is not \
                  DeprecationWarning. On a class it also warns when someone inherits from it, and on a \
                  generator it warns at the call.",
@@ -72,7 +72,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-manual-file-digest",
                 "Bans hashing a file piece by piece, which hashlib.file_digest does.",
                 "Use `with path.open(\"rb\") as file: digest = hashlib.file_digest(file, \"sha256\")`. It \
-                 needs a real file, a socket or a BytesIO, which it hashes from the start. To add to a hash that has other data in it, pass \
+                 needs a real file, a socket or a BytesIO. It hashes a file from where it is, but a BytesIO from the start. To add to a hash that has other data in it, pass \
                  `lambda: digest` instead of the name. Keep the loop for anything else.",
                 &[
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)",
