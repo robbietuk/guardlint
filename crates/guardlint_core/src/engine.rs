@@ -941,7 +941,7 @@ impl Checker {
                         NOT_CHECKED,
                         span.line,
                         message,
-                        "Set `python` to one that can read the file, or list the file in `allow-in` \
+                        "Set `python` to one that can read the file, or ask a person to list the file in `allow-in` \
                          for the rule.",
                     );
                     continue;
@@ -1019,7 +1019,7 @@ impl Checker {
             let form = "Delete this comment, run guardlint again to see what the rule finds, and fix \
                         that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
             // Then a reason would not help either.
-            let takes_none = ignore.rules.iter().any(|rule| {
+            let takes_none = ignore.rules.iter().all(|rule| {
                 active
                     .get(rule.as_str())
                     .is_some_and(|entry| !entry.can_except)
@@ -1050,13 +1050,15 @@ impl Checker {
                     report(
                         BAD_IGNORE,
                         format!("`{rule}` takes no exceptions in comments"),
-                        &format!("Delete the exception. {ASK}"),
+                        &format!(
+                            "Take the rule out of the exception, or delete it if that is the only one. {ASK}"
+                        ),
                     );
                 } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
-                        "Delete the exception.",
+                        "Take the rule out of the exception, or delete it if that is the only one.",
                     );
                 }
             }

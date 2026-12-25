@@ -186,6 +186,12 @@ fn nobody_is_asked_for_a_reason_that_would_not_be_accepted() {
     let out = run(folder.path(), &["check"]).out;
     assert!(out.contains("takes no exceptions in comments"), "{out}");
     assert!(!out.contains("gives no reason"), "{out}");
+
+    // The other rule does take exceptions.
+    let both = source.replace("[attributes", "[typing/no-unexplained-ignore, attributes");
+    std::fs::write(folder.path().join("a.py"), both).unwrap();
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("gives no reason"), "{out}");
 }
 
 #[test]
