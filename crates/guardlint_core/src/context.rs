@@ -4,12 +4,12 @@ use ruff_source_file::LineIndex;
 use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
-use crate::ast::{Expr, ModModule};
+use crate::ast::{Expr, ModModule, PythonVersion};
 use crate::finding::Span;
 use crate::ignores;
 use crate::imports::{Imported, imported, imported_names};
 use crate::pattern::Tree;
-use crate::semantic::FileTypes;
+use crate::semantic::{self, FileTypes};
 use crate::{Ranged, TextRange, TextSize};
 
 /// Everything a rule can see about one file.
@@ -102,6 +102,12 @@ impl<'a> FileContext<'a> {
         self.types.has_attribute(expr, name)
     }
 
+    /// Whether an expression may be something that has no known type, such as a parameter without a
+    /// type and with `None` as its default.
+    pub fn may_be_unknown(&self, expr: &Expr) -> bool {
+        self.types.is_unknown(expr)
+    }
+
     /// The full names of what a name or attribute refers to, such as `dataclasses.dataclass` for
     /// `dc` after `from dataclasses import dataclass as dc`. There can be several, or none. For a
     /// package that is not installed, they are what the imports say.
@@ -112,6 +118,17 @@ impl<'a> FileContext<'a> {
         } else {
             found
         }
+    }
+
+    /// Whether `import module`, or `from module import name`, works in every Python from `oldest` on,
+    /// on every system, because it is in the standard library. `false` when that is not sure.
+    pub fn always_in_standard_library(
+        &self,
+        module: &str,
+        name: Option<&str>,
+        oldest: PythonVersion,
+    ) -> bool {
+        semantic::always_in_standard_library(module, name, oldest)
     }
 
     pub fn line_count(&self) -> usize {

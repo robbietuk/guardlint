@@ -97,7 +97,7 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
+- Look for habits common in agent-written code, with 29 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
 - Ask for newer ways to write something, so far for generics, when the project's Python has them.
 
 **Deal with what it finds**
@@ -175,12 +175,28 @@ Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/d
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 
-And one is for projects that want the newest way to write something. It is off by default too, and needs
-Python 3.12:
+The plugin `modern` has 16 more, for projects that want the newest way to write something. They are off by
+default too. `extend-select = ["modern"]` turns them all on, and each runs only when the
+oldest Python that the project supports has what it asks for:
 
-| Lint | What it bans |
-| --- | --- |
-| `modern/no-old-generics` | `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr`, where `class Box[T]` and `def first[T](...)` do the same |
+| Lint | What it bans | Use instead |
+| --- | --- | --- |
+| `modern/no-old-generics` | `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr` | `class Box[T]` and `def first[T](...)` |
+| `modern/no-backports` | Packages such as `pytz`, `tomli`, `importlib_metadata` and `exceptiongroup` | The standard library |
+| `modern/no-import-fallback` | `except ImportError` around what every supported Python has, such as `tomllib` | The import alone |
+| `modern/no-manual-event-loop` | `get_event_loop`, `new_event_loop` and `run_until_complete` | `asyncio.run` or `asyncio.Runner` |
+| `modern/no-gather` | `asyncio.gather` and `ensure_future` | `asyncio.TaskGroup` |
+| `modern/no-default-executor` | `loop.run_in_executor(None, ...)` | `asyncio.to_thread` |
+| `modern/no-manual-deprecation` | A function that always warns with `DeprecationWarning` | `@warnings.deprecated` |
+| `modern/no-typeguard` | `TypeGuard` | `TypeIs` |
+| `modern/no-future-annotations` | `from __future__ import annotations` | Nothing |
+| `modern/no-type-checking-imports` | Imports under `if TYPE_CHECKING:` | `lazy from shapes import Circle` |
+| `modern/no-object-sentinel` | `MISSING = object()` | `MISSING = sentinel("MISSING")` |
+| `modern/no-manual-file-digest` | A loop that reads and hashes a file | `hashlib.file_digest` |
+| `modern/no-manual-cached-property` | A property that keeps its value in an attribute | `functools.cached_property` |
+| `modern/no-dict-unpack-merge` | `{**a, **b}` | `a \| b` |
+| `modern/no-os-walk` | `os.walk` | `Path.walk` |
+| `modern/no-os-chdir` | `os.chdir` | `contextlib.chdir` |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
 Claude judged 24 of 53 findings from the lints that are on by default to be worth a code change. That

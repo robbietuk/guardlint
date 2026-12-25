@@ -494,7 +494,10 @@ fn rules_for_a_newer_python_say_that_they_do_not_run() {
     assert_eq!(tested.code, 0, "{}", tested.out);
     assert!(!tested.err.contains(note), "{}", tested.err);
     // With nothing else selected, nothing would be checked.
-    let alone = run(folder.path(), &["check", "--select", "modern"]);
+    let alone = run(
+        folder.path(),
+        &["check", "--select", "modern/no-old-generics"],
+    );
     assert_eq!(alone.code, 2, "{}", alone.out);
     // Nobody who did not ask for these rules has to hear about them.
     let folder = project(&[
@@ -538,5 +541,136 @@ fn a_target_version_is_written_as_in_ruff() {
         let outcome = run(folder.path(), &["check"]);
         assert_eq!(outcome.code, 2, "{}", outcome.out);
         assert!(outcome.err.contains("\"py312\""), "{}", outcome.err);
+    }
+}
+
+/// The findings of one rule of `modern`, in a project for this Python.
+fn modern(rule: &str, python: &str, source: &str) -> Vec<String> {
+    let id = format!("modern/{rule}");
+    let config = format!("select = [\"{id}\"]\ntarget-version = \"{python}\"\n");
+    let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    outcome
+        .out
+        .lines()
+        .filter_map(|line| {
+            let (line, rest) = line.strip_prefix("a.py:")?.split_once(':')?;
+            Some(format!("{line} {}", rest.split_once(&format!("{id}: "))?.1))
+        })
+        .collect()
+}
+
+#[test]
+fn a_backport_is_reported_once_every_supported_python_has_the_original() {
+    let source = "\
+import pytz, tomli
+from backports import zoneinfo, zstd
+from importlib_metadata import version
+";
+    let zones = "1 `pytz` is not needed since Python 3.9: use zoneinfo";
+    let zones_too = "2 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo";
+    let metadata = "3 `importlib_metadata` is not needed since Python 3.10: use importlib.metadata";
+    let toml = "1 `tomli` is not needed since Python 3.11: use tomllib";
+    let zstd = "2 `backports.zstd` is not needed since Python 3.14: use compression.zstd";
+    let on = |python| modern("no-backports", python, source);
+    assert_eq!(on("py39"), [zones, zones_too]);
+    assert_eq!(on("py310"), [zones, zones_too, metadata]);
+    assert_eq!(on("py311"), [zones, toml, zones_too, metadata]);
+    assert_eq!(on("py314"), [zones, toml, zones_too, zstd, metadata]);
+}
+
+#[test]
+fn an_import_fallback_is_reported_once_every_supported_python_has_the_import() {
+    let source = "\
+try:
+    from typing import Self, override
+except ImportError:
+    from typing_extensions import Self, override
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+try:
+    import distutils
+except ImportError:
+    distutils = None
+";
+    let on = |python| modern("no-import-fallback", python, source);
+    assert!(on("py310").is_empty());
+    let toml = |python| {
+        format!(
+            "7 `tomllib` is in the standard library since Python {python} at the latest, so it can \
+             be imported without a fallback"
+        )
+    };
+    assert_eq!(on("py311"), [toml("3.11")]);
+    // `distutils` left in 3.12, so its fallback is needed whatever the oldest version is.
+    assert_eq!(
+        on("py312"),
+        [
+            "2 `typing.Self`, `typing.override` are in the standard library since Python 3.12 at \
+             the latest, so they can be imported without a fallback",
+            &toml("3.12"),
+        ]
+    );
+}
+
+#[test]
+fn an_event_loop_is_reported_once_where_it_is_made_and_run() {
+    let source = "\
+import asyncio
+
+asyncio.new_event_loop().run_until_complete(work())
+loop = asyncio.get_event_loop()
+loop.run_until_complete(work())
+
+def run(loop):
+    loop.run_until_complete(work())
+";
+    let by_hand = "handles the event loop by hand";
+    assert_eq!(
+        modern("no-manual-event-loop", "py311", source),
+        [
+            format!("3 `new_event_loop` {by_hand}"),
+            format!("4 `get_event_loop` {by_hand}"),
+            format!("5 `run_until_complete` {by_hand}"),
+            format!(
+                "8 `run_until_complete` {by_hand}, if this is asyncio's: the object has no known type"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_whole_group_runs_only_what_the_python_of_the_project_has() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"modern\"]\ntarget-version = \"py312\"\n",
+        ),
+        (
+            "a.py",
+            "from __future__ import annotations\nimport os\n_MISSING = object()\nos.walk(\".\")\n",
+        ),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.out.contains("a.py:4:1: modern/no-os-walk"));
+    assert!(
+        outcome.out.contains("1 problem in 1 file"),
+        "{}",
+        outcome.out
+    );
+    // One line names all that do not run.
+    let notes: Vec<&str> = outcome.err.lines().collect();
+    assert_eq!(notes.len(), 1, "{}", outcome.err);
+    for rule in [
+        "no-future-annotations (3.14)",
+        "no-object-sentinel (3.15)",
+        "no-typeguard (3.13)",
+    ] {
+        assert!(notes[0].contains(rule), "{}", outcome.err);
     }
 }
