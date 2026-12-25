@@ -1144,7 +1144,7 @@ fn a_run_can_leave_out_the_code_of_the_project() {
         );
         if arguments[0] == "exceptions" {
             assert!(
-                outcome.out.contains("not running: python"),
+                outcome.out.trim_end().ends_with(", python"),
                 "{}",
                 outcome.out
             );
