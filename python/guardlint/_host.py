@@ -40,12 +40,15 @@ class ArgumentItem(TypedDict):
     text: str
     type: str | None
     keyword: str | None
+    classes: list[str]
 
 
 class UseItem(TypedDict):
     path: str
     line: int
     column: int
+    end_line: int
+    end_column: int
     name: str
     text: str
     certain: bool
@@ -58,18 +61,24 @@ class FileItem(TypedDict):
     source: str
 
 
+class FileRequest(TypedDict):
+    file: int
+    uses: list[UseItem]
+
+
 class Request(TypedDict, total=False):
     limit: int
     load: str
     open: list[FileItem]
     run: str
     uses: list[UseItem]
-    files: list[int]
+    files: list[FileRequest]
 
 
 class Found(TypedDict):
     item: int
     span: Span | None
+    certain: bool
     message: str
 
 
@@ -98,7 +107,9 @@ def load(path: str) -> dict[str, object]:
                 "name": rule.name,
                 "summary": rule.summary,
                 "help": rule.help,
+                "whole_files": rule.check_file is not None,
                 "uses": list(rule.uses),
+                "classes": list(rule.classes),
                 "unknown": rule.unknown,
                 "bad": list(rule.bad),
                 "good": list(rule.good),
@@ -144,13 +155,20 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
         for index, item in enumerate(request.get("uses", [])):
             with naming(f"{item['path']}:{item['line']}"):
                 for message in messages(rule.check_use(read_use(item))):
-                    yield Found(item=index, span=None, message=message)
+                    yield Found(item=index, span=None, certain=item["certain"], message=message)
     if rule.check_file is not None:
-        for index in request.get("files", []):
-            file = opened[index]
+        for asked in request.get("files", []):
+            index = asked["file"]
+            whole = opened[index]
+            uses = tuple(read_use(item) for item in asked["uses"])
+            file = File(path=whole.path, source=whole.source, uses=uses)
+            # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+            object.__setattr__(file, "_whole", whole)
             with naming(file.path):
                 for where, message in rule.check_file(file) or ():
-                    yield Found(item=index, span=span_of(file, where), message=message)
+                    certain = where.certain if isinstance(where, Use) else True
+                    span = span_of(file, where)
+                    yield Found(item=index, span=span, certain=certain, message=message)
 
 
 class RuleError(Exception):
@@ -174,10 +192,17 @@ def read_use(item: UseItem) -> Use:
         text=item["text"],
         certain=item["certain"],
         is_call=item["is_call"],
-        arguments=[
-            Argument(text=argument["text"], type=argument["type"], keyword=argument["keyword"])
+        arguments=tuple(
+            Argument(
+                text=argument["text"],
+                type=argument["type"],
+                keyword=argument["keyword"],
+                classes=tuple(argument["classes"]),
+            )
             for argument in item["arguments"]
-        ],
+        ),
+        end_line=item["end_line"],
+        end_column=item["end_column"],
     )
 
 
@@ -188,6 +213,13 @@ def messages(result: Iterable[str] | str | None) -> Iterable[str]:
 
 
 def span_of(file: File, where: Where) -> Span:
+    if isinstance(where, Use):
+        return Span(
+            line=where.line,
+            column=where.column,
+            end_line=where.end_line,
+            end_column=where.end_column,
+        )
     lines = file.lines
     if isinstance(where, int):
         if not 1 <= where <= max(1, len(lines)):

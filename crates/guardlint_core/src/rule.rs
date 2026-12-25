@@ -123,6 +123,11 @@ pub trait Rule: Send + Sync {
         &[]
     }
 
+    /// Full names of classes that the rule asks [`FileContext::may_be`] about.
+    fn classes(&self) -> &[String] {
+        &[]
+    }
+
     fn on_use(&self, _file: &FileContext, _found: &Use, _report: &mut Reporter) {}
 
     /// Whether [`Rule::on_stmt`] should be called.

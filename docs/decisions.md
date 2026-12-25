@@ -557,3 +557,18 @@ before the program ends.
 same as before, but that saves only a fifth to a third of the time.
 **To change:** easy: each check is a function that can be left out: `names_that_may_be_bound` and
 `may_lead_to_target` in `guardlint_core`, and `anywhere` in the comments plugin.
+
+## 50. A rule in Python names the classes it looks for, and a file rule can have uses
+
+**Why:** a rule could only compare the text of a type, which missed unions and subclasses and matched
+other classes with the same name. Handing over the full names of all parents was the alternative. It
+fails without a word when a rule names a class by where it is imported from, such as
+`sqlalchemy.orm.Session`, instead of where it is defined. Names in `classes` are resolved like those
+of a ban, so either works, a misspelt one is an error, and only rules that ask cost time.
+
+A file rule with `uses` is called for every file, also without a use. "Every view needs this
+decorator" is about files that lack it, and skipping them would hide what the rule is for. A tree is
+only made when a rule asks for it.
+**What this misses:** classes inside containers, the bound of a type variable, and what a type that is
+not known may be. A rule can't see that a class inherits from another one indirectly.
+**To change:** hard once people have written plugins.

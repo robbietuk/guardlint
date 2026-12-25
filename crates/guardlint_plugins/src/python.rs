@@ -99,6 +99,8 @@ impl Plugin for Python {
             .into_iter()
             .map(|rule| -> Box<dyn Rule> {
                 Box::new(PythonRule {
+                    whole_files: rule.whole_files,
+                    classes: rule.classes,
                     targets: rule
                         .uses
                         .into_iter()
@@ -158,6 +160,9 @@ struct Described {
 
 #[derive(Deserialize)]
 struct DescribedRule {
+    /// Whether it checks whole files, instead of one use at a time.
+    whole_files: bool,
+    classes: Vec<String>,
     name: String,
     summary: String,
     help: String,
@@ -331,16 +336,18 @@ struct Shared {
     failed: Option<(String, Error)>,
 }
 
+#[derive(Default)]
 struct Waiting {
     source: String,
-    /// The names of the rules that check it.
-    rules: Vec<String>,
+    /// The names of the rules that check it, each with the uses it asked for.
+    rules: BTreeMap<String, Vec<Value>>,
 }
 
 struct InFile {
     path: String,
     span: Option<Span>,
     message: String,
+    certain: bool,
 }
 
 impl Shared {
@@ -355,18 +362,19 @@ impl Shared {
                 size += file.source.len();
                 batch.push((path, file));
             }
-            let mut wanted: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            let mut wanted: BTreeMap<String, Vec<Value>> = BTreeMap::new();
             let mut sent = Vec::new();
             let mut paths = Vec::new();
             for (index, (path, file)) in batch.into_iter().enumerate() {
                 sent.push(json!({ "path": path, "source": file.source }));
                 paths.push(path);
-                for rule in file.rules {
-                    wanted.entry(rule).or_default().push(index);
+                for (rule, uses) in file.rules {
+                    let asked = json!({ "file": index, "uses": uses });
+                    wanted.entry(rule).or_default().push(asked);
                 }
             }
             let mut opened = self.worker.ask::<Value>(json!({ "open": sent })).err();
-            for (rule, indices) in wanted {
+            for (rule, files) in wanted {
                 let limit = left
                     .entry(rule.clone())
                     .or_insert_with(|| self.worker.time_limit());
@@ -375,7 +383,7 @@ impl Shared {
                     Some(error) => Err(error),
                     None => self
                         .worker
-                        .ask_within::<Answer>(*limit, json!({ "run": rule, "files": indices })),
+                        .ask_within::<Answer>(*limit, json!({ "run": rule, "files": files })),
                 };
                 *limit = limit.saturating_sub(start.elapsed());
                 match answer {
@@ -384,6 +392,7 @@ impl Shared {
                             path: paths[found.item].clone(),
                             span: found.span,
                             message: found.message,
+                            certain: found.certain,
                         });
                         self.answers.entry(rule).or_default().extend(found);
                     }
@@ -398,6 +407,8 @@ impl Shared {
 }
 
 struct PythonRule {
+    whole_files: bool,
+    classes: Vec<String>,
     info: RuleInfo,
     targets: Vec<Target>,
     shared: Arc<Mutex<Shared>>,
@@ -419,6 +430,10 @@ impl Rule for PythonRule {
         &self.targets
     }
 
+    fn classes(&self) -> &[String] {
+        &self.classes
+    }
+
     fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
         let arguments: Vec<Value> = found
             .call
@@ -436,37 +451,51 @@ impl Rule for PythonRule {
                 json!({
                     "text": text,
                     "type": file.type_name(value),
+                    "classes": self
+                        .classes
+                        .iter()
+                        .filter(|class| file.may_be(value, class))
+                        .collect::<Vec<_>>(),
                     "keyword": keyword,
                 })
             })
             .collect();
         let span = file.span(found.range);
-        report.defer(
-            found.range,
-            json!({
-                "path": file.path(),
-                "line": span.line,
-                "column": span.column,
-                "name": found.target.name,
-                "text": file.text(found.range),
-                "certain": found.resolution != Resolution::Unknown,
-                "is_call": found.call.is_some(),
-                "arguments": arguments,
-            }),
-        );
-    }
-
-    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        if self.targets.is_empty() {
+        let item = json!({
+            "path": file.path(),
+            "line": span.line,
+            "column": span.column,
+            "end_line": span.end_line,
+            "end_column": span.end_column,
+            "name": found.target.name,
+            "text": file.text(found.range),
+            "certain": found.resolution != Resolution::Unknown,
+            "is_call": found.call.is_some(),
+            "arguments": arguments,
+        });
+        if self.whole_files {
             self.shared()
                 .files
                 .entry(file.path().to_string())
-                .or_insert_with(|| Waiting {
-                    source: file.text(file.text_range()).to_string(),
-                    rules: Vec::new(),
-                })
+                .or_default()
                 .rules
-                .push(self.info.name.clone());
+                .entry(self.info.name.clone())
+                .or_default()
+                .push(item);
+        } else {
+            report.defer(found.range, item);
+        }
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if self.whole_files {
+            let mut shared = self.shared();
+            let waiting = shared.files.entry(file.path().to_string()).or_default();
+            if waiting.source.is_empty() {
+                waiting.source = file.text(file.text_range()).to_string();
+            }
+            // Also without a use: a rule may be about what is missing.
+            waiting.rules.entry(self.info.name.clone()).or_default();
             // This makes the core ask for the result.
             report.defer(TextRange::empty(TextSize::default()), Value::Null);
         }
@@ -475,7 +504,7 @@ impl Rule for PythonRule {
     fn finish(&self, deferred: &[Deferred]) -> Result<Vec<Decision>> {
         let mut shared = self.shared();
         // The first of the rules about files runs them all.
-        if self.targets.is_empty() && !shared.files.is_empty() {
+        if self.whole_files && !shared.files.is_empty() {
             shared.check_files();
         }
         if let Some((rule, error)) = shared.failed.take() {
@@ -486,7 +515,7 @@ impl Rule for PythonRule {
             shared.failed = Some((rule, error));
             return Ok(Vec::new());
         }
-        if !self.targets.is_empty() {
+        if !self.whole_files {
             let uses: Vec<&Value> = deferred.iter().map(|item| &item.payload).collect();
             let mut answer: Answer = shared
                 .worker
@@ -515,7 +544,7 @@ impl Rule for PythonRule {
                     item,
                     span: found.span,
                     message: found.message,
-                    certain: true,
+                    certain: found.certain,
                 })
             })
             .collect()

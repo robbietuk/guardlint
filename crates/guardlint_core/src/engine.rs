@@ -16,7 +16,7 @@ use crate::ast::{
     StmtImportFrom, TypeParam,
 };
 use crate::config::{Config, Environment, PluginConfig, picked, picks};
-use crate::context::{FileContext, Reporter};
+use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
@@ -162,6 +162,8 @@ struct Names {
     submodules: HashMap<String, Vec<usize>>,
     /// Names in packages that are not installed.
     by_import: BTreeMap<String, usize>,
+    /// The classes that rules compare types with.
+    classes: BTreeMap<String, usize>,
 }
 
 impl Names {
@@ -170,19 +172,24 @@ impl Names {
         let mut names = Self::default();
         for (rule, entry) in rules.iter().enumerate() {
             for (index, target) in entry.rule.targets().iter().enumerate() {
-                let id = names
-                    .all
-                    .iter()
-                    .position(|name| *name == target.name)
-                    .unwrap_or_else(|| {
-                        names.all.push(target.name.clone());
-                        names.wanted_by.push(Vec::new());
-                        names.all.len() - 1
-                    });
+                let id = names.add(&target.name);
                 names.wanted_by[id].push((rule, index));
+            }
+            for class in entry.rule.classes() {
+                let id = names.add(class);
+                names.classes.insert(class.clone(), id);
             }
         }
         names
+    }
+
+    fn add(&mut self, wanted: &str) -> usize {
+        if let Some(id) = self.all.iter().position(|name| name == wanted) {
+            return id;
+        }
+        self.all.push(wanted.to_string());
+        self.wanted_by.push(Vec::new());
+        self.all.len() - 1
     }
 
     fn group_by_kind(&mut self, kinds: &[TargetKind]) {
@@ -192,6 +199,9 @@ impl Names {
                 .push(matches!(kind, TargetKind::Symbol { in_class: true, .. }));
             let last = name.rsplit('.').next().unwrap_or(name).to_string();
             match kind {
+                // No rule wants to hear about its uses. It is only compared with types.
+                TargetKind::Symbol { .. } | TargetKind::Module if self.wanted_by[id].is_empty() => {
+                }
                 TargetKind::Symbol { .. } => {
                     self.symbols.entry(last).or_default().push(id);
                     self.all_symbols.push(id);
@@ -237,6 +247,14 @@ impl Engine {
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
         let project = Project::open(&config, python, &borrowed)?;
         names.group_by_kind(&project.kinds);
+        if !names.classes.is_empty() {
+            let resolver = project.resolver()?;
+            for (name, &id) in &names.classes {
+                if project.kinds[id] != TargetKind::ImportName && !resolver.is_class(id) {
+                    bail!("`{name}` is not a class, so no value would be an instance of it.");
+                }
+            }
+        }
 
         let missing: BTreeSet<&str> = names
             .by_import
@@ -555,13 +573,17 @@ impl Checker {
             .active
             .iter()
             .map(|&rule| self.rules[rule].id.as_str());
+        let may_be = |expr: &Expr, class: &str| self.may_be(resolver, &open, expr, class);
         let file = FileContext::new(
             &result.path,
             source,
             parsed.syntax(),
             open.tokens(),
             open.lines.clone(),
-            &open,
+            Types {
+                of_file: &open,
+                may_be: &may_be,
+            },
             active_ids.collect(),
         );
         if let Some(error) = parsed.errors().first() {
@@ -641,6 +663,18 @@ impl Checker {
             result.runs = ignores::runs(source, file.tokens(), |range| file.span(range));
         }
         Ok(())
+    }
+
+    /// See [`FileContext::may_be`].
+    fn may_be<'db>(
+        &self,
+        resolver: &Resolver<'db>,
+        open: &OpenFile<'db>,
+        expr: &Expr,
+        class: &str,
+    ) -> bool {
+        let class = self.names.classes.get(class);
+        class.is_some_and(|&class| resolver.may_be(open, expr, class))
     }
 
     fn active_where(&self, active: &[usize], wanted: impl Fn(&dyn Rule) -> bool) -> Vec<usize> {
@@ -1202,13 +1236,18 @@ impl<'a, 'db> Walk<'a, 'db> {
         if self.unread.is_none()
             && let Some((inside, open)) = self.open.enter_type(string)
         {
+            let may_be =
+                |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
             let file = FileContext::new(
                 self.file.path(),
                 self.file.source(),
                 self.file.module(),
                 self.file.tokens(),
                 open.lines.clone(),
-                &open,
+                Types {
+                    of_file: &open,
+                    may_be: &may_be,
+                },
                 self.file.active(),
             );
             self.inside(&open, &file, None).visit_expr(inside.expr());
