@@ -286,7 +286,7 @@ impl Names<'_> {
                             let from = import.module.as_ref().map_or("", |name| name.as_str());
                             self.star_imports.push((import.level, from.to_string()));
                         } else if let Some(name) = &alias.asname
-                            && (*name == alias.name || self.renames)
+                            && (name.as_str() == alias.name.as_str() || self.renames)
                         {
                             // In a stub, only `import a as a` makes `a` part of the module.
                             self.define(name);
