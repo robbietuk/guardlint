@@ -6,6 +6,9 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 /// git, to be run in `folder`.
+///
+/// This does not make git safe to run in a repository that is not trusted. To compare files, git may
+/// still start the filters that its settings name, and fetch what a partial clone lacks, as `git diff` does.
 pub(crate) fn command(folder: &Path) -> Command {
     let mut git = Command::new("git");
     // This could start a program that the repository's own git settings name.

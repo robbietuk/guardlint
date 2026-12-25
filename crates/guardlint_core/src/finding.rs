@@ -36,4 +36,7 @@ pub struct Finding {
     /// exception too. Empty for a file that could not be checked.
     #[serde(skip)]
     pub place: String,
+    /// Whether a comment can make an exception for it. `help` says so when it can't.
+    #[serde(skip)]
+    pub can_except: bool,
 }

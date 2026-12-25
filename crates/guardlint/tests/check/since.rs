@@ -527,6 +527,71 @@ fn files_that_replace_a_submodule_were_there() {
 }
 
 #[test]
+fn settings_that_were_renamed_say_what_was_checked() {
+    let config =
+        format!("exclude = [\"old\"]\n{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n");
+    let folder = repository(&[
+        ("my.toml", &config),
+        ("old/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("tests/b.py", "getattr(1, 'b')\nb = 1\n"),
+    ]);
+    let folder = folder.path();
+    git(folder, &["mv", "my.toml", "my2.toml"]);
+    git(folder, &["mv", "old/a.py", "a.py"]);
+    git(folder, &["mv", "tests/b.py", "b.py"]);
+    let arguments = ["check", "--config", "my2.toml", "--since", "main"];
+    let outcome = run(folder, &arguments);
+    assert!(
+        outcome.out.contains("a.py:1"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+    assert!(
+        outcome.out.contains("b.py:1"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}
+
+#[test]
+fn settings_that_move_into_a_folder_were_about_the_one_above() {
+    let old = format!(
+        "exclude = [\"inner/old\"]\n{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"inner/tests\"]\n"
+    );
+    let folder = repository(&[
+        ("guardlint.toml", &old),
+        ("inner/old/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("inner/tests/b.py", "getattr(1, 'b')\nb = 1\n"),
+        ("inner/more/c.py", "getattr(1, 'c')\nc = 1\n"),
+    ]);
+    let folder = folder.path();
+    fs::remove_file(folder.join("guardlint.toml")).unwrap();
+    write(folder, "inner/guardlint.toml", BAN);
+    git(folder, &["mv", "inner/old/a.py", "inner/a.py"]);
+    git(folder, &["mv", "inner/tests/b.py", "inner/b.py"]);
+    git(folder, &["mv", "inner/more/c.py", "inner/c.py"]);
+    assert_new(&folder.join("inner"), &["a.py:1", "b.py:1"]);
+}
+
+#[test]
+fn a_moved_file_that_only_in_left_out_is_new() {
+    let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nonly-in = [\"src\"]\n");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("tools/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("src/b.py", "getattr(1, 'b')\nb = 1\n"),
+    ]);
+    git(folder.path(), &["mv", "tools/a.py", "src/a.py"]);
+    git(folder.path(), &["mv", "src/b.py", "src/c.py"]);
+    assert_new(folder.path(), &["src/a.py:1"]);
+    // Also when the settings are not the same any more.
+    write(folder.path(), "guardlint.toml", BAN);
+    assert_new(folder.path(), &["src/a.py:1"]);
+}
+
+#[test]
 fn a_changed_submodule_is_a_warning() {
     let folder = project(&[
         ("guardlint.toml", BAN),
@@ -544,6 +609,23 @@ fn a_changed_submodule_is_a_warning() {
     write(folder.path(), "a.py", "getattr(1, 'a')\n");
     let outcome = check(folder.path());
     assert!(outcome.err.contains("submodule lib"), "{}", outcome.err);
+    // Once, however many files take its place.
+    git(folder.path(), &["rm", "-q", "--cached", "lib"]);
+    fs::remove_dir_all(lib.join(".git")).unwrap();
+    write(&lib, "more.py", "y = 1\n");
+    git(folder.path(), &["add", "-A"]);
+    let outcome = check(folder.path());
+    assert_eq!(
+        outcome.err.matches("submodule").count(),
+        1,
+        "{}",
+        outcome.err
+    );
+    assert!(
+        outcome.err.contains("submodule lib changed"),
+        "{}",
+        outcome.err
+    );
 }
 
 #[test]

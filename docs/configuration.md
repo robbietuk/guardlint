@@ -30,7 +30,8 @@ named, but `exclude` always applies.
 
 Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
 one anyway, name it on the command line. When guardlint checks the whole project, it warns about
-patterns in `exclude` and `allow-in` that match nothing.
+patterns in `exclude`, `only-in` and `allow-in` that match nothing. A rule that `only-in` leaves
+without any checked file is an error, because it would never run.
 
 A selector is a rule (`attributes/no-dynamic-access`), a plugin (`attributes`) or `all`.
 Rules you write yourself always run unless they are in `ignore`. When no rule is left to run,
@@ -39,7 +40,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-three built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -55,7 +56,7 @@ are not checked.
 extend-select = ["comments/no-unfinished"]
 ```
 
-**Three repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+**Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
 
 | Off by default | Use instead |
@@ -63,6 +64,7 @@ projects that use neither:
 | `typing/no-any` | Pyrefly's `explicit-any` |
 | `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
 | `typing/no-cast` | Ruff's `TID251` |
+| `exceptions/no-swallowed-errors` | Ruff's `S110` and `S112`, and `TID251` for `contextlib.suppress` |
 
 Those checks are off in Pyrefly and Ruff too, until you ask for them:
 
@@ -72,21 +74,43 @@ explicit-any = true
 implicitly-defined-attribute = true
 
 [tool.ruff.lint]
-extend-select = ["TID251"]
+extend-select = ["TID251", "S110", "S112"]
+
+[tool.ruff.lint.flake8-bandit]
+check-typed-exception = true    # otherwise only a broad `except`, such as `except Exception`
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Narrow the type with isinstance or an assert."
+"contextlib.suppress".msg = "Handle the error, or let it propagate."
 ```
 
-**The plugin `modern` holds rules about newer ways to write something**, for projects that want them
-everywhere. One is there so far:
+On six packages, Ruff then found 311 of the 319 swallowed errors that guardlint did, and the ban on `suppress` is
+for 7 of the other 8. The last was a handler with only `...` in it.
 
-| Off by default | It asks for | Python |
-| --- | --- | --- |
-| `modern/no-old-generics` | `class Box[T]` and `def first[T](...)` instead of `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr` | 3.12 |
+**The plugin `modern` bans what a newer Python has a better way to write**, for projects that want the
+newer way everywhere:
+
+| Off by default | It bans | Use instead | Python |
+| --- | --- | --- | --- |
+| `modern/no-old-generics` | `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr` | `class Box[T]` and `def first[T](...)` | 3.12 |
+| `modern/no-backports` | Packages such as `pytz`, `tomli`, `importlib_metadata` and `exceptiongroup` | The standard library | each its own |
+| `modern/no-import-fallback` | `except ImportError` around what every supported Python has, such as `tomllib` | The import alone | 3.10, and what the import needs |
+| `modern/no-manual-event-loop` | `get_event_loop`, `new_event_loop` and `run_until_complete` | `asyncio.run` or `asyncio.Runner` | 3.11 |
+| `modern/no-gather` | `asyncio.gather` and `ensure_future` | `asyncio.TaskGroup` | 3.11 |
+| `modern/no-default-executor` | `loop.run_in_executor(None, ...)` | `asyncio.to_thread` | 3.9 |
+| `modern/no-manual-deprecation` | A function that always warns with `DeprecationWarning` | `@warnings.deprecated` | 3.13 |
+| `modern/no-typeguard` | `TypeGuard` | `TypeIs` | 3.13 |
+| `modern/no-future-annotations` | `from __future__ import annotations` | Nothing | 3.14 |
+| `modern/no-type-checking-imports` | Imports under `if TYPE_CHECKING:` | `lazy from shapes import Circle` | 3.15 |
+| `modern/no-object-sentinel` | `MISSING = object()` | `MISSING = sentinel("MISSING")` | 3.15 |
+| `modern/no-manual-file-digest` | A loop that reads and hashes a file | `hashlib.file_digest` | 3.11 |
+| `modern/no-manual-cached-property` | A property that keeps its value in an attribute | `functools.cached_property` | 3.8 |
+| `modern/no-dict-unpack-merge` | `{**a, **b}` | `a \| b` | 3.9 |
+| `modern/no-os-walk` | `os.walk` | `Path.walk` | 3.12 |
+| `modern/no-os-chdir` | `os.chdir` | `contextlib.chdir` | 3.11 |
 
 ```toml
-extend-select = ["modern"]     # or one of them, such as "modern/no-old-generics"
+extend-select = ["modern"]     # or some of them, such as "modern/no-backports"
 target-version = "py312"       # not needed when pyproject.toml has requires-python
 ```
 
@@ -94,6 +118,22 @@ These rules only run when the oldest Python that the project supports has the ne
 `target-version`, or else the lower bound of `requires-python` in the `pyproject.toml` beside the
 settings. guardlint says which rules it leaves out because of that. When neither is there, they all run. When
 `requires-python` has no lower bound that can be read, they run with a warning.
+
+Some of these need more than a glance:
+
+- **`no-backports`** and **`no-import-fallback`** go by each import. In a project for Python 3.10,
+  `pytz` is reported and `tomli` is not. A fallback is reported only when the import can't fail:
+  not for modules that some systems lack, such as `readline` and `ssl`, or that a later Python dropped.
+- **`no-manual-cached-property`** leaves out an attribute that anything else in the class uses, a
+  property with a setter or a lock, and classes with `__slots__`. It does not see code outside the class.
+- **`no-manual-deprecation`** leaves out a message that is not the same for every call.
+- **`no-gather`** leaves out `return_exceptions=True`, which `TaskGroup` can't do.
+- **`no-dict-unpack-merge`** leaves out what is known not to have `|`, such as a `Mapping`, and where `|`
+  does something else, as for a `Counter`.
+- **`no-manual-event-loop`, `no-default-executor`, `no-manual-file-digest`** and **`no-dict-unpack-merge`**
+  report an object with no known type as possible.
+- **`no-future-annotations`** and **`no-type-checking-imports`** ban what Ruff's `FA` and `TC` rules ask for
+  on older versions. Give Ruff the same `target-version`, so that the two agree.
 
 `no-old-generics` reports where a type variable is made, and each use of `AnyStr`. A type variable with a
 `default` is reported from Python 3.13 on, because a type parameter can't have one before. Ruff reports other
@@ -118,11 +158,13 @@ These work for any rule, whichever plugin it comes from:
 
 ```toml
 [rules."attributes/no-dynamic-access"]
+only-in = ["src"]                                       # the rule applies only here; default: everywhere
 allow-in = ["src/plugins", "tests/**/test_loader.py"]   # the rule does not apply here
 message = "Use the attribute, or add a Protocol."       # replaces the rule's help
+inline-exceptions = false                               # see "Rules that take no exceptions"; default: true
 ```
 
-In `exclude` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
+In `exclude`, `only-in` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
 `pkg/deep/b.py`, but `pkg/**/*.py` does. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
 
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
@@ -217,6 +259,10 @@ message = "Handle the error, or let it propagate."
 twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
 
+A pattern says what must be there. More decorators, bases, handlers of a `try`, an
+`as` name, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
+`if $X: $$$_` does not match an `if` with an `else`.
+
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the
   named parts of a class in a `case`.
@@ -266,6 +312,23 @@ Some findings have no code on their line:
 - **A line that ends with a backslash.** Put it above the first of the joined lines. For the lines
   after the first, the end of the last one works too.
 - **A whole file.** Put it anywhere before the first code.
+
+### Rules that take no exceptions
+
+An agent can fix a finding or write an exception, and guardlint can't tell a reason from an excuse. For a rule
+that must not be waved through, switch comments off:
+
+```toml
+[rules."local/no-direct-commit"]
+inline-exceptions = false
+allow-in = ["src/storage.py"]
+```
+
+A comment for that rule then changes nothing, and is a finding too. What is allowed is in the settings, by
+file or folder. To let only a person change that, have them approve changes to the settings and to
+`guardlint-baseline.json`, for example with GitHub's
+[`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+Otherwise an agent can edit those too.
 
 ## Starting on code that already has violations
 
@@ -388,6 +451,11 @@ If guardlint is not on the `PATH`, write `uv run guardlint hook`.
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off |
+
+guardlint runs the rules in Python that the settings name, and so code of the project. `check`, `rules`, `test`,
+`exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are
+only left out when `ignore` has `python`, or when `--select` names no rule in Python. `--select` goes before `ignore`,
+and `test` selects every rule unless told otherwise. `baseline` always needs them.
 
 In JSON, `certain` is false for a finding that may be something else, because a type is not known.
 

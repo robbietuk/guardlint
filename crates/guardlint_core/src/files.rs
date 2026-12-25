@@ -25,7 +25,15 @@ impl PathMatcher {
         let mut set = GlobSetBuilder::new();
         let mut seen = Vec::new();
         for pattern in patterns {
+            let given = pattern;
             let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+            let never_matches = |part: &str| ["", ".", ".."].contains(&part);
+            if pattern.split('/').any(never_matches) || Path::new(pattern).is_absolute() {
+                bail!(
+                    "the path pattern `{given}` can never match. Write it relative to the \
+                     configuration, without `.` or `..`, such as `src/app`."
+                );
+            }
             for glob in [pattern.to_string(), format!("{pattern}/**")] {
                 let glob = GlobBuilder::new(&glob)
                     .literal_separator(true)
@@ -49,14 +57,18 @@ impl PathMatcher {
         !found.is_empty()
     }
 
-    /// The patterns that matched nothing so far, without those that name something that exists.
-    pub(crate) fn unused(&self, root: &Path) -> impl Iterator<Item = &str> {
+    /// The patterns that matched nothing so far.
+    pub(crate) fn unmatched(&self) -> impl Iterator<Item = &str> {
         self.patterns
             .iter()
-            .filter(move |(pattern, used)| {
-                !used.load(Ordering::Relaxed) && !root.join(pattern).exists()
-            })
+            .filter(|(_, used)| !used.load(Ordering::Relaxed))
             .map(|(pattern, _)| pattern.as_str())
+    }
+
+    /// The patterns that matched nothing so far, without those that name something that exists.
+    pub(crate) fn unused(&self, root: &Path) -> impl Iterator<Item = &str> {
+        self.unmatched()
+            .filter(move |pattern| !root.join(pattern).exists())
     }
 }
 

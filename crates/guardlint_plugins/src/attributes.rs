@@ -37,10 +37,11 @@ impl DynamicAccess {
         Self {
             info: describe(
                 "no-dynamic-access",
-                "Bans getattr, setattr, hasattr, delattr and their stand-ins.",
+                "Bans getattr, setattr, hasattr, delattr, and the same through vars() or __dict__.",
                 "Use the attribute directly. If the type is not certain, make it certain: add the \
                  attribute to the class, use a Protocol, or check with isinstance. If the name is \
-                 a variable, keep the values in a dictionary and look the name up there.",
+                 a variable, keep the values in a dictionary of your own and look the name up there, not in \
+                 `__dict__` or `vars()`, which hide it just as well.",
                 &[
                     "getattr(user, 'name')",
                     "getattr(user, 'name', None)",
@@ -54,6 +55,12 @@ impl DynamicAccess {
                     "from operator import attrgetter\nsorted(users, key=attrgetter('name'))",
                     "import operator as op\nop.methodcaller('save')(user)",
                     "import inspect\ninspect.getattr_static(user, 'name')",
+                    "vars(user)['name']",
+                    "vars(user).get(name, '')",
+                    "user.__dict__['name'] = 'x'",
+                    "del user.__dict__[name]",
+                    "user.__dict__.pop('name')",
+                    "user.__getattribute__('name')",
                 ],
                 &[
                     "user.name",
@@ -61,6 +68,11 @@ impl DynamicAccess {
                     "def getattr(a, b): ...\ngetattr(1, 2)",
                     "x = 'getattr(user, name)'  # getattr(user, name)",
                     "class A:\n    def __getattr__(self, name): ...",
+                    "dict(user.__dict__)",
+                    "vars(user).items()",
+                    "vars()['name']",
+                    "def vars(x): ...\nvars(user)['name']",
+                    "class A:\n    def __getattribute__(self, name):\n        return super().__getattribute__(name)",
                 ],
             ),
             targets: [
@@ -93,12 +105,119 @@ impl Rule for DynamicAccess {
             .call
             .is_some_and(|call| looks_up_a_variable(name, &call.arguments))
         {
-            "uses an attribute whose name is not a plain string"
+            VARIABLE
         } else {
-            "hides which attribute is used from the type checker"
+            HIDDEN
         };
         report.report(found.range, format!("`{name}` {problem}"));
     }
+
+    fn wants_exprs(&self) -> bool {
+        true
+    }
+
+    fn on_expr(&self, file: &FileContext, expr: &Expr, report: &mut Reporter) {
+        if let Some(lookup) = lookup(file, expr) {
+            let problem = if lookup.key.is_string_literal_expr() {
+                HIDDEN
+            } else {
+                VARIABLE
+            };
+            report.report(lookup.range, format!("`{}` {problem}", lookup.through));
+        }
+    }
+}
+
+const HIDDEN: &str = "hides which attribute is used from the type checker";
+const VARIABLE: &str = "uses an attribute whose name is not a plain string";
+
+/// One attribute that is looked up by its name, without a function that is made for that.
+struct Lookup<'a> {
+    /// `vars`, `__dict__` or `__getattribute__`.
+    through: &'static str,
+    /// Where that is.
+    range: TextRange,
+    key: &'a Expr,
+}
+
+/// Reads `vars(x)["name"]`, `x.__dict__.get("name")` and `x.__getattribute__("name")`.
+fn lookup<'a>(file: &FileContext, expr: &'a Expr) -> Option<Lookup<'a>> {
+    let (values, key) = match expr {
+        Expr::Subscript(subscript) => (&*subscript.value, &*subscript.slice),
+        Expr::Call(call) => {
+            let method = call.func.as_attribute_expr()?;
+            let key = call.arguments.args.first()?;
+            match method.attr.as_str() {
+                "get" | "pop" | "setdefault" => (&*method.value, key),
+                // A class that has its own passes on the name it was given.
+                "__getattribute__" if call.arguments.len() == 1 && key.is_string_literal_expr() => {
+                    return Some(Lookup {
+                        through: "__getattribute__",
+                        range: call.func.range(),
+                        key,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let (through, range) = match values {
+        Expr::Attribute(attribute) if attribute.attr.as_str() == "__dict__" => {
+            ("__dict__", attribute.range())
+        }
+        // Without an argument, it has the variables of the function. Asking what a name stands for
+        // takes a while, so look for the word first.
+        Expr::Call(call)
+            if !call.arguments.is_empty()
+                && file.mentions("vars")
+                && file
+                    .full_names(&call.func)
+                    .iter()
+                    .any(|name| name == "builtins.vars") =>
+        {
+            ("vars", call.func.range())
+        }
+        _ => return None,
+    };
+    Some(Lookup {
+        through,
+        range,
+        key,
+    })
+}
+
+/// Whether [`DynamicAccess`] reports this place too, so that nobody gets two findings for it.
+fn is_reported(file: &FileContext, range: TextRange) -> bool {
+    struct Around<'f, 'c> {
+        file: &'f FileContext<'c>,
+        range: TextRange,
+        found: bool,
+    }
+    impl<'a> Visitor<'a> for Around<'_, '_> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if stmt.range().contains_range(self.range) {
+                walk_stmt(self, stmt);
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if expr.range().contains_range(self.range) {
+                self.found |=
+                    lookup(self.file, expr).is_some_and(|found| found.range == self.range);
+                walk_expr(self, expr);
+            }
+        }
+    }
+    let mut around = Around {
+        file,
+        range,
+        found: false,
+    };
+    if file.is_checked_by("attributes/no-dynamic-access") {
+        around.visit_body(&file.module().body);
+    }
+    around.found
 }
 
 /// Whether a call to one of the targets of [`DynamicAccess`] names an attribute with anything but
@@ -120,7 +239,7 @@ fn looks_up_a_variable(function: &str, arguments: &Arguments) -> bool {
     }) || keywords.any(|keyword| !keyword.value.is_string_literal_expr())
 }
 
-/// The ways around [`DynamicAccess`].
+/// The other ways around [`DynamicAccess`], which mostly copy or list all attributes.
 struct DictAccess {
     info: RuleInfo,
     targets: Vec<Target>,
@@ -173,17 +292,20 @@ impl Rule for DictAccess {
         &self.targets
     }
 
-    fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
-        report.report(found.range, "`vars` reaches attributes by name");
+    fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
+        if !is_reported(file, found.range) {
+            report.report(found.range, "`vars` reaches attributes by name");
+        }
     }
 
     fn wants_exprs(&self) -> bool {
         true
     }
 
-    fn on_expr(&self, _: &FileContext, expr: &Expr, report: &mut Reporter) {
+    fn on_expr(&self, file: &FileContext, expr: &Expr, report: &mut Reporter) {
         if let Expr::Attribute(attribute) = expr
             && DICT_NAMES.contains(&attribute.attr.as_str())
+            && !is_reported(file, expr.range())
         {
             let name = &attribute.attr;
             report.report(expr, format!("`{name}` reaches attributes by name"));

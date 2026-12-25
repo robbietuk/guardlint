@@ -717,3 +717,490 @@ fn a_rule_about_uses_that_never_ends_is_blamed_too() {
     let blames = "because the rule `python/aaa` failed";
     assert!(outcome.err.contains(blames), "{}", outcome.err);
 }
+
+/// What rules in `rules.py` find in `app.py`, next to a package with a few classes.
+fn found_by(rules: &str, app: &str) -> Outcome {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        ("rules.py", rules),
+        (
+            "clinic/models.py",
+            "import enum\nclass Patient:\n    def show(self): print(self)\nclass Inpatient(Patient): ...\n\
+             class Color(enum.Enum):\n    RED = 1\n",
+        ),
+        (
+            "clinic/__init__.py",
+            "from .models import Color as Color, Inpatient as Inpatient, Patient as Patient\n",
+        ),
+        ("other.py", "class Patient: ...\n"),
+        (
+            "store.py",
+            "def save() -> bool: return True\ndef login_required(view): return view\n",
+        ),
+        ("app.py", app),
+    ]);
+    run(folder.path(), &["check", "app.py", "clinic/models.py"])
+}
+
+/// The messages in `app.py`, with their lines and columns.
+fn messages(outcome: &Outcome) -> Vec<&str> {
+    assert_ne!(outcome.code, 2, "{}", outcome.err);
+    let lines = outcome.out.lines();
+    lines
+        .filter_map(|line| line.strip_prefix("app.py:"))
+        .collect()
+}
+
+#[test]
+fn a_python_rule_can_ask_which_classes_an_argument_may_be() {
+    let rules = r#"
+from guardlint import rule
+@rule(uses=["builtins.print"], classes=["clinic.Patient", "clinic.Color", "builtins.float"], help="")
+def shows(use):
+    "Shows classes."
+    for argument in use.arguments:
+        yield f"{argument.text} {' '.join(argument.classes)}"
+"#;
+    let app = "from typing import NewType
+from clinic import Color, Inpatient, Patient
+from other import Patient as Other
+New = NewType('New', Patient)
+def f(one: Patient, found: Patient | None, stays: Inpatient, new: New, x: float, unknown):
+    print(one)
+    print(found)
+    print(stays)
+    print(new)
+    print(0.1)
+    print(x)
+    print(Color.RED)
+    if isinstance(unknown, Patient):
+        print(unknown)
+def g(other: Other, many: list[Patient], unknown):
+    print(other)
+    print(many)
+    print(unknown)
+    print(Patient)
+class Visit(Patient):
+    def show(self):
+        class Row(int):
+            def write(row): print(self); print(row)
+            def show(row): print(self); print(row)
+";
+    let outcome = found_by(rules, app);
+    let shown: Vec<&str> = messages(&outcome)
+        .into_iter()
+        .filter_map(|line| line.split_once("python/shows: "))
+        .map(|(_, message)| message)
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "one clinic.Patient",
+            "found clinic.Patient",
+            "stays clinic.Patient",
+            "new clinic.Patient",
+            "0.1 builtins.float",
+            "x builtins.float",
+            "Color.RED clinic.Color",
+            "unknown clinic.Patient",
+            "other ",
+            "many ",
+            "unknown ",
+            "Patient ",
+            "self clinic.Patient",
+            "row ",
+            "self clinic.Patient",
+            "row ",
+        ]
+    );
+    assert!(
+        outcome.out.contains("shows: self clinic.Patient"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_class_that_a_python_rule_names_must_exist() {
+    for (class, expected) in [
+        ("['clinic.Patent']", "`clinic.Patent` does not exist"),
+        ("['store.save']", "`store.save` is not a class"),
+        ("['clinic.models']", "`clinic.models` is not a class"),
+        ("'clinic.Patient'", "write a list of names"),
+    ] {
+        let rules = format!(
+            "from guardlint import rule\n@rule(uses=['builtins.print'], classes={class}, help='')\n\
+             def shows(use):\n    'Doc.'\n"
+        );
+        let outcome = found_by(&rules, "print(1)\n");
+        assert_eq!(outcome.code, 2, "{class}: {}", outcome.out);
+        assert!(outcome.err.contains(expected), "{class}: {}", outcome.err);
+    }
+}
+
+#[test]
+fn a_python_rule_sees_the_code_around_a_use() {
+    let rules = r#"
+import ast
+from guardlint import file_rule
+@file_rule(uses=["store.save"], help="")
+def around(file):
+    "Looks around."
+    ignored = {node.value for node in ast.walk(file.tree) if isinstance(node, ast.Expr)}
+    for use in file.uses:
+        if file.node(use) in ignored:
+            yield use, "ignored"
+        for parent in file.parents(use):
+            if isinstance(parent, ast.For):
+                yield file.node(use), "in a loop"
+            if isinstance(parent, ast.AsyncFunctionDef):
+                yield use, "in async"
+"#;
+    let app = "from store import save as s
+async def f():
+    'é日'; s()
+    for _ in range(9):
+        ok = (s)()
+    return s()
+def g(): return s
+";
+    let outcome = found_by(rules, app);
+    let mut found = messages(&outcome);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "3:11: python/around: ignored",
+            "3:11: python/around: in async",
+            "5:14: python/around: in a loop",
+            "5:15: python/around: in async",
+            "6:12: python/around: in async",
+        ]
+    );
+}
+
+#[test]
+fn a_python_rule_can_handle_files_and_uses_like_other_values() {
+    let rules = r#"
+import ast
+from dataclasses import replace
+from functools import lru_cache
+from guardlint import Use, file_rule
+Use(path="", line=1, column=1, name="", text="", certain=True, is_call=False, arguments=())
+@lru_cache
+def count(file):
+    return len(file.uses)
+@file_rule(uses=["builtins.print"], help="")
+def shows(file):
+    "Shows."
+    if not file.uses or file.path != "app.py":
+        return
+    changed = replace(file, source="y = 2").tree.body[0]
+    operator = next(node.op for node in ast.walk(file.tree) if isinstance(node, ast.BinOp))
+    yield 1, f"{count(file)} {type(changed).__name__} {list(file.parents(operator))}"
+"#;
+    let outcome = found_by(rules, "print(1 + 2)\nprint(3 + 4)\n");
+    assert_eq!(
+        messages(&outcome),
+        ["1:1: python/shows: 2 Assign []"],
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_python_rule_can_be_about_a_use_that_is_missing() {
+    let rules = r#"
+import ast
+from guardlint import file_rule
+@file_rule(uses=["store.login_required"], help="")
+def needs_login(file):
+    "Asks for a login."
+    fine = {next(file.parents(use)) for use in file.uses}
+    for node in ast.walk(file.tree):
+        if isinstance(node, ast.FunctionDef) and node not in fine:
+            yield node, node.name
+"#;
+    let marked = "from store import login_required as lr\n@lr\ndef a(): ...\n";
+    assert!(messages(&found_by(rules, marked)).is_empty());
+    let outcome = found_by(rules, "def a(): ...\n");
+    assert_eq!(messages(&outcome), ["1:1: python/needs-login: a"]);
+}
+
+#[test]
+fn a_python_rule_that_reports_an_uncertain_use_gives_a_possible_finding() {
+    let rules = r#"
+from guardlint import file_rule
+@file_rule(uses=["clinic.models.Patient.show"], unknown=UNKNOWN, help="")
+def shown(file):
+    "Finds it."
+    for use in file.uses:
+        yield use, "shown"
+"#;
+    let app = "from clinic import Patient\ndef f(x, y: Patient):\n    x.show()\n    y.show()\n";
+    for (unknown, expected) in [("True", 1), ("False", 0)] {
+        let folder = project(&[
+            (
+                "guardlint.toml",
+                "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+            ),
+            ("rules.py", &rules.replace("UNKNOWN", unknown)),
+            ("clinic/__init__.py", ""),
+            (
+                "clinic/models.py",
+                "class Patient:\n    def show(self): ...\n",
+            ),
+            (
+                "app.py",
+                &app.replace("clinic import", "clinic.models import"),
+            ),
+        ]);
+        let out = run(folder.path(), &["check", "app.py", "--format", "json"]).out;
+        let certain = out.replace(' ', "");
+        assert_eq!(
+            certain.matches("\"certain\":false").count(),
+            expected,
+            "{out}"
+        );
+        assert_eq!(certain.matches("\"certain\":true").count(), 1, "{out}");
+    }
+}
+
+#[test]
+fn a_file_that_this_python_cannot_read_does_not_hide_the_others() {
+    // Python allows 200 brackets inside each other, and Ruff's parser more.
+    let deep = format!("x = 1\ny = {}1{}\n", "(".repeat(201), ")".repeat(201));
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        (
+            "rules.py",
+            &PLUGIN.replace("CODE", "yield file.tree.body[0], 'found'"),
+        ),
+        ("deep.py", &deep),
+        ("fine.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "deep.py", "fine.py"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("deep.py:2:1: guardlint/not-checked: `python/noisy` could not check this file: Python 3."),
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains("fine.py:1:1: python/noisy: found"),
+        "{}",
+        outcome.out
+    );
+
+    for code in [
+        "ast.parse('(')",
+        "ast.parse('(', file.path)",
+        "File('b.py', '(').tree",
+    ] {
+        let outcome = run_plugin(&format!(
+            "import ast; from guardlint import File; {code}; yield 1, ''"
+        ));
+        assert_eq!(outcome.code, 2, "{code}: {}", outcome.out);
+    }
+}
+
+#[test]
+fn a_file_that_was_not_checked_is_never_recorded_or_called_clean() {
+    let rules = PLUGIN.replace("CODE", "yield file.tree.body[0], 'found'");
+    let settings = "select = []\n[python-plugins]\npaths = ['rules.py']\n";
+    let fine = "x = 1  # guardlint: ignore[python/noisy] needed\ndef f(): ...\n";
+    let folder = project(&[
+        ("guardlint.toml", settings),
+        ("rules.py", &rules),
+        ("a.py", "y = 1\n"),
+    ]);
+    let recorded = run(folder.path(), &["baseline", "--allow-more"]);
+    assert_eq!(recorded.code, 0, "{}", recorded.err);
+    let before = std::fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+
+    let nested = format!("{fine}z = {}1{}\n", "(".repeat(201), ")".repeat(201));
+    for broken in [nested.as_str(), &format!("{fine}z = '\0'\n")] {
+        std::fs::write(folder.path().join("a.py"), broken).unwrap();
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+        assert!(
+            outcome.out.contains("guardlint/not-checked"),
+            "{}",
+            outcome.out
+        );
+        assert!(
+            outcome.out.contains("in `allow-in` for the rule"),
+            "{}",
+            outcome.out
+        );
+        assert!(!outcome.out.contains("unused-ignore"), "{}", outcome.out);
+        assert!(!outcome.err.contains("gone"), "{}", outcome.err);
+        let outcome = run(folder.path(), &["baseline", "--allow-more"]);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        let after = std::fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+        assert_eq!(before, after);
+    }
+
+    // Also when the rule catches the error.
+    let caught = PLUGIN.replace(
+        "CODE",
+        "try:\n        yield file.tree.body[0], 'found'\n    except SyntaxError:\n        return",
+    );
+    std::fs::write(folder.path().join("rules.py"), caught).unwrap();
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("guardlint/not-checked"),
+        "{}",
+        outcome.out
+    );
+    assert!(!outcome.out.contains("say why on that"), "{}", outcome.out);
+
+    let example = "@file_rule(help='h', bad=['x = ' + '(' * 201 + '1' + ')' * 201])\ndef never(file):\n    \
+                   'Never finds.'\n    file.tree\n    return []\n";
+    let folder = project(&[
+        ("guardlint.toml", settings),
+        (
+            "rules.py",
+            &format!("from guardlint import file_rule\n{example}"),
+        ),
+        ("a.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["test"]);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("could not check this file"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn python_rules_run_in_the_python_that_the_settings_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let found = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(found.stdout).unwrap();
+    // A link won't do: some Pythons only tell the path of the real one.
+    let python = format!("#!/bin/sh\nSTARTED=env exec '{}' \"$@\"\n", real.trim());
+    for (setting, expected) in [
+        ("env", Some("found env\n")),
+        ("env/bin/python", Some("found env\n")),
+        ("empty", None),
+    ] {
+        let settings =
+            format!("select = []\npython = '{setting}'\n[python-plugins]\npaths = ['rules.py']\n");
+        let folder = project(&[
+            ("guardlint.toml", &settings),
+            (
+                "rules.py",
+                &PLUGIN.replace(
+                    "CODE",
+                    "import os; yield 1, f\"found {os.environ['STARTED']}\"",
+                ),
+            ),
+            ("a.py", "x = 1\n"),
+            ("env/lib/python3.12/site-packages/x.py", ""),
+            ("env/bin/python", &python),
+            ("empty/lib/python3.12/site-packages/x.py", ""),
+        ]);
+        let program = folder.path().join("env/bin/python");
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outcome = run(folder.path(), &["check", "a.py"]);
+        if let Some(expected) = expected {
+            assert!(
+                outcome.out.contains(expected),
+                "{setting}: {}{}",
+                outcome.out,
+                outcome.err
+            );
+        } else {
+            assert_eq!(outcome.code, 2, "{}", outcome.out);
+            assert!(outcome.err.contains("Set `python`"), "{}", outcome.err);
+        }
+    }
+}
+
+#[test]
+fn a_run_can_leave_out_the_code_of_the_project() {
+    let rules = format!(
+        "open('ran', 'w').close()\n{}",
+        PLUGIN.replace("CODE", "yield 1, 'found'")
+    );
+    let settings = "select = ['python', 'comments']\n[python-plugins]\npaths = ['rules.py']\n\
+                    [rules.\"python/noisy\"]\nmessage = 'help'\n";
+    let ignored = format!(
+        "extend-select = ['typing']\nignore = ['python']\n{}",
+        &settings["select = ['python', 'comments']\n".len()..]
+    );
+    let source = "x = 1  # guardlint: ignore[python/noisy] needed\ngetattr(a, 'b')\n";
+    let skip = "--no-python-plugins";
+    for (settings, arguments, runs) in [
+        (settings, vec!["check"], true),
+        (settings, vec!["check", "--select", "python/noisy"], true),
+        (settings, vec!["check", "--select", "all"], true),
+        (settings, vec!["check", "--select", "attributes"], false),
+        (
+            settings,
+            vec!["check", "--select", "attributes", skip],
+            false,
+        ),
+        (settings, vec!["rules", skip], false),
+        (settings, vec!["exceptions", skip], false),
+        (settings, vec!["test", skip], false),
+        (&ignored, vec!["check"], false),
+        (&ignored, vec!["rules"], false),
+        (&ignored, vec!["exceptions"], false),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", settings),
+            ("rules.py", &rules),
+            ("a.py", source),
+        ]);
+        let outcome = run(folder.path(), &arguments);
+        assert_eq!(
+            folder.path().join("ran").exists(),
+            runs,
+            "{arguments:?}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+        assert_ne!(outcome.code, 2, "{arguments:?}: {}", outcome.err);
+        assert!(
+            !outcome.out.contains("guardlint/"),
+            "{arguments:?}: {}",
+            outcome.out
+        );
+        assert_eq!(
+            outcome.err.contains("did not run"),
+            arguments.contains(&skip),
+            "{arguments:?}: {}",
+            outcome.err
+        );
+        if arguments == ["rules"] {
+            assert!(
+                outcome.out.contains("not loaded: the rules in Python"),
+                "{}",
+                outcome.out
+            );
+        }
+        if arguments == ["exceptions"] {
+            assert!(
+                outcome.out.trim_end().ends_with(" python"),
+                "{}",
+                outcome.out
+            );
+        }
+    }
+}

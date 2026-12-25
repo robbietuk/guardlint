@@ -3,7 +3,7 @@
 //! Nothing is checked out. The old version is the files on disk, apart from those that changed
 //! since, so it is read with the same environment and the same files that git ignores.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -184,6 +184,8 @@ impl Before {
         .context("could not compare with the older commit")?;
         let mut old = Vec::new();
         let mut old_links = Vec::new();
+        // Many files can take the place of one.
+        let mut changed_submodules = BTreeSet::new();
         let mut fields = git::names(&changes);
         while let Some(change) = fields.next() {
             // As in `:100644 100644 <old id> <new id> R086`, then the path, or two for a rename.
@@ -200,18 +202,10 @@ impl Before {
                 before.changed.entry(to.clone()).or_insert(None);
                 before.renamed.insert(to, from.clone());
             }
-            if before.submodules.iter().any(|top| from.starts_with(top)) {
+            let submodule = before.submodules.iter().find(|top| from.starts_with(top));
+            if let Some(submodule) = submodule {
                 // Nothing says what was in it, so what is there now stands for that.
-                before.notes.push(format!(
-                    "the submodule {} changed, and its old code was not read, so findings that depend on \
-                     it may be reported as new when they are old, or the other way round",
-                    commit
-                        .places
-                        .shown(&from)
-                        .strip_prefix(&commit.places.root)
-                        .unwrap_or(&from)
-                        .display()
-                ));
+                changed_submodules.insert(submodule.clone());
             } else if mode == LINK {
                 old_links.push(from);
             } else if mode.starts_with(FILE) {
@@ -222,6 +216,17 @@ impl Before {
                 before.changed.entry(from).or_insert(None);
             }
         }
+        before.notes.extend(changed_submodules.iter().map(|submodule| {
+            let shown = commit.places.shown(submodule);
+            format!(
+                "the submodule {} changed, and its old code was not read, so findings that depend on \
+                 it may be reported as new when they are old, or the other way round",
+                shown
+                    .strip_prefix(&commit.places.root)
+                    .unwrap_or(&shown)
+                    .display()
+            )
+        }));
         for (path, text) in contents(top, old)? {
             before.changed.insert(path, Some(text));
         }
@@ -390,11 +395,17 @@ impl Before {
 
     /// The settings as they were, if they have changed and could be read.
     pub(crate) fn settings(&self, config: &Config) -> Option<Config> {
-        let current = config.file.clone();
-        // They can move from one of these files to the other.
-        let others = ["guardlint.toml", "pyproject.toml"].map(|name| config.root.join(name));
+        let renamed = |file: &PathBuf| self.renamed.get(&self.follow(file));
+        let earlier = config.file.as_ref().and_then(renamed);
+        let earlier = earlier.map(|file| self.places.shown(file));
+        // They can move from one of these files to another, also into a folder.
+        let others = config
+            .root
+            .ancestors()
+            .take_while(|folder| self.places.real(folder).starts_with(&self.places.top))
+            .flat_map(|folder| ["guardlint.toml", "pyproject.toml"].map(|name| folder.join(name)));
         let mut had_any = false;
-        for file in current.into_iter().chain(others) {
+        for file in config.file.clone().into_iter().chain(earlier).chain(others) {
             if !self.existed.contains(&self.follow(&file)) {
                 continue;
             }
@@ -445,12 +456,15 @@ impl Before {
             let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
             folders.len() == 0 || folders.any(|folder| path.starts_with(self.follow(&folder)))
         };
-        let shown = |path| files::display_path(&now.root, path);
-        let is_hidden = |path| shown(path).split('/').any(|part| part.starts_with('.'));
+        let is_hidden = |path, config: &Config| {
+            files::display_path(&config.root, path)
+                .split('/')
+                .any(|part| part.starts_with('.') && part != "..")
+        };
         // A file that is outside `include` or hidden is checked when it is named.
-        !excluded.matches(&shown(old))
+        !excluded.matches(&files::display_path(&then.root, old))
             && (is_included(old, then) || !is_included(new, now))
-            && (!is_hidden(old) || is_hidden(new))
+            && (!is_hidden(old, then) || is_hidden(new, now))
     }
 }
 

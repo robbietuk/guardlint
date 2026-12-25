@@ -17,14 +17,15 @@ from guardlint import Use, rule
 
 @rule(
     uses=["logging.Logger.info", "logging.Logger.error"],
+    classes=["clinic.models.Patient"],
     help="Log patient.id, never the patient record.",
-    bad=["import logging\nclass Patient: ...\nlogging.getLogger().info('x', Patient())"],
+    bad=["import logging\nfrom clinic.models import Patient\nlogging.getLogger().info('x', Patient())"],
     good=["import logging\nlogging.getLogger().info('x', 7)"],
 )
 def no_patient_in_logs(use: Use) -> Iterator[str]:
     """Bans passing a patient record to a logger."""
     for argument in use.arguments:
-        if argument.type == "Patient":
+        if argument.classes:
             yield f"`{argument.text}` is a patient record"
 ```
 
@@ -34,12 +35,21 @@ other, and the first line of its docstring is its summary.
 - **`@rule`** calls the function once for each use of a name in `uses`, through any alias.
   Return or yield a message for each problem. See `Use` and `Argument` in
   [the package](../python/guardlint/__init__.py) for what it is given.
-- **`@file_rule`** calls the function with each whole file. Yield a line number, or a node of
-  `file.tree`, with a message. This is slower, because every file is parsed again in Python.
+- **`classes`** names the classes a rule looks for, and `argument.classes` has those that the
+  argument may be an instance of. A subclass counts, and so does a part of a union such as
+  `Patient | None`. Another class with the same name does not, and a name that does not exist is an error.
+  It is empty when the type is not known, for what is inside a container such as `list[Patient]`,
+  for a type variable with a bound, and for an alias that refers to itself without a `type` statement.
+  What a class inherits from a package that is not installed is not seen either. `argument.type` is text for messages. Don't compare it:
+  for `Patient | None` it is not `Patient`, and for `0.1` it is `float*`.
+- **`@file_rule`** calls the function with each whole file. Yield a use, a line number, or
+  a node of `file.tree`, with a message. This is slower, because every file is parsed again in Python.
   That happens once for all these rules: on Django, with 909 files, one rule that looks at every
   node took 1.3 s and ten took 5 s. The rules share `file.tree`, so do not change it.
   `file.lines` has the lines as Python counts them. `file.source.splitlines()` also splits at
   form feeds and a few other characters.
+- **`@file_rule(uses=[...])`** also gives the uses of those names, for a rule about the code around
+  them. See [below](#rules-about-the-code-around-a-use).
 - **`run(*args, **options)`** gives a rule two arguments without a `keyword`, whose `text` is
   `*args` and `**options`, with the stars.
 - **Code that several files need** goes in a file whose name starts with `_`, next to the rules:
@@ -50,6 +60,44 @@ A rule must decide about each file, or each use, on its own. guardlint does not 
 how often: pre-commit names only some, and `check --since` runs the rules on old code too, in the same
 process. A rule that remembers what it saw in other files would give answers that depend on that.
 
+## Rules about the code around a use
+
+`file.uses` has the same uses that `@rule` gets one at a time. `file.node(use)` is the node of
+`file.tree` for a use: the call, or the name if it is not called. For a name inside a string it is the string.
+On Python 3.9, a name in an import gives the statement, and one in an f-string gives the string. `file.parents(use)` goes through the nodes
+around it, from the inside out. This rule finds blocking calls in `async` functions, through any alias:
+
+```python
+import ast
+from collections.abc import Iterator
+
+from guardlint import File, Use, file_rule
+
+
+@file_rule(
+    uses=["time.sleep"],
+    help="Use `await asyncio.sleep(...)`.",
+    bad=["from time import sleep as wait\nasync def f():\n    wait(1)"],
+    good=["import time\ndef f():\n    time.sleep(1)"],
+)
+def no_blocking_in_async(file: File) -> Iterator[tuple[Use, str]]:
+    """Bans blocking calls in `async` functions."""
+    for use in file.uses:
+        for parent in file.parents(use):
+            if isinstance(parent, (ast.FunctionDef, ast.Lambda)):
+                break
+            if isinstance(parent, ast.AsyncFunctionDef):
+                yield use, f"`{use.text}` blocks the event loop"
+                break
+```
+
+Yield the use rather than its node where you can: when the type of an object is not known, the finding is
+then marked as only possible. The function is called for files without a use too, because a
+rule may be about what is missing. Start with `if not file.uses: return` if yours is not, before it
+touches `file.tree`, and those files are never parsed.
+
+## How they run
+
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
 import anything the project can. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
 raises, asks for input or names a line that does not exist stops the run with exit code 2, because
@@ -59,5 +107,10 @@ So does a rule that takes longer than `time-limit` to check all the files, and t
 If guardlint itself is stopped, a rule that is still running is too: at once, or soon after its
 time limit if it is inside C code that blocks Python, such as a slow regular expression.
 
-Python rules are code from the repository, and `guardlint check` runs them. Treat checking an
-untrusted repository like running its tests.
+A file that the project's Python can't read, for example because its syntax is newer, is reported as
+`guardlint/not-checked` for each rule that reads `file.tree`. The other files are still checked. Set `python` to a Python that
+can read it, or list the file in `allow-in` for the rule.
+
+Python rules are code from the repository, and `guardlint check` runs them. So do `rules`,
+`test`, `exceptions`, `baseline` and `hook`. For a repository that you do not trust, use
+[`--no-python-plugins`](configuration.md#commands), which all but `baseline` have.

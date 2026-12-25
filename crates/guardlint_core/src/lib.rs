@@ -24,6 +24,7 @@ mod replaced;
 mod rule;
 mod semantic;
 mod source;
+mod standard_library;
 
 pub use baseline::{Baseline, Compared, Older};
 pub use before::Commit;

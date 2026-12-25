@@ -1095,12 +1095,12 @@ def g():
 }
 
 #[test]
-fn a_class_for_another_platform_keeps_its_bases() {
+fn a_class_that_never_runs_keeps_its_bases() {
     let source = r"import sqlite3, sys
 from sqlite3 import Connection
 class Repo:
     def commit(self): ...
-if sys.platform == 'no-such-platform':
+if sys.version_info < (3, 0):
     class A(sqlite3.Connection):
         def commit(self):
             super().commit()  # bad
@@ -1119,7 +1119,7 @@ if sys.platform == 'no-such-platform':
     let source = r"import sys
 class Browser:
     def __init__(self): self.name = 'x'
-if sys.platform == 'no-such-platform':
+if sys.version_info < (3, 0):
     class Edge(Browser):
         def show(self): return self.name
 ";
@@ -1127,7 +1127,7 @@ if sys.platform == 'no-such-platform':
 }
 
 #[test]
-fn a_class_for_another_platform_finds_its_bases_through_packages() {
+fn a_class_that_never_runs_finds_its_bases_through_packages() {
     let sub = "class Base:\n    def save(self): ...\nclass Plain: ...\n";
     let source = r"import pkg.sub
 import pkg.sub as short
@@ -1135,7 +1135,7 @@ import sys
 from pkg import sub
 from typing import Generic, List, NamedTuple, Protocol, TypeVar
 T = TypeVar('T')
-if sys.platform == 'no-such-platform':
+if sys.version_info < (3, 0):
     class A(sub.Base):
         def f(self): super().save()  # bad
     class B(pkg.sub.Base):
@@ -1317,4 +1317,25 @@ fn one_place_that_may_be_several_banned_methods_is_one_finding() {
         "{}",
         outcome.out
     );
+}
+
+#[test]
+fn a_ban_on_a_method_covers_code_for_every_system() {
+    let source = "import sqlite3
+import sys
+class Repo:
+    def commit(self): ...
+def save(db: sqlite3.Connection, repo: Repo):
+    if sys.platform == 'win32':
+        db.commit()  # bad
+        repo.commit()
+    elif sys.platform == 'darwin':
+        db.commit()  # bad
+    else:
+        db.commit()  # bad
+if sys.platform == 'win32':
+    def on_windows(db: sqlite3.Connection):
+        db.commit()  # bad
+";
+    check_marks("sqlite3.Connection.commit", "", source);
 }

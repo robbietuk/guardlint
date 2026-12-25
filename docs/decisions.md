@@ -143,6 +143,8 @@ On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
 They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
+`no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
+`S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
 **To change:** easy: remove `off_by_default` from the rule.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
@@ -178,6 +180,8 @@ was a note about an edit. `# Now uses the cache` is still reported.
 every class missed classes with bases. A rule that silently misses its target is the worst kind
 of mistake here. So named arguments match in any order, and a function or class pattern accepts
 the decorators, bases, return type and `async` that it does not mention, next to those it does.
+So does a pattern for `try` with other handlers, `as`, `else` and `finally`: in eight packages the
+one in our guide found 63 of 84 handlers that only `pass`.
 Every way to fill the blanks is tried. Code with too many ways is reported as a possible match,
 because giving up quietly would be a miss. A blank that could never
 match, such as one inside a string, is now an error.
@@ -257,7 +261,8 @@ of that file on GitHub.
 **Why:** reviewing ten or so findings of each rule showed which ones are mostly noise (issue 25).
 Decision 7 says to report every match, so leaving some out by default would hide real ones: "no
 longer" mostly describes what happens at run time, but "this setting no longer has any effect" is a
-note about an edit, and no simple test tells them apart. So on six packages (855 files) the
+note about an edit, and no simple test tells them apart. (For blocks such as `.. versionchanged::` in a docstring
+there is one, so those are left out since. They document a change for users.) So on six packages (855 files) the
 default settings still report the same 2,162 places. What changed is what they say, and what a
 project can leave out itself:
 
@@ -408,6 +413,8 @@ are nearly always excepted teach people and agents to except without looking. Tw
 had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
 `no-unfinished` useful on mature libraries, so it is the first to look at again.
 The rules still report every match when they are on. guardlint turns them on for its own code.
+Looking up one name, such as `vars(x)["name"]`, has since moved from `no-dict-access` to `no-dynamic-access`: it
+does the same as `getattr`, so leaving it out was a way around that rule.
 **To change:** easy: remove `off_by_default` from the rule.
 
 ## 41. Rules in Python share each file, and get the project in parts
@@ -558,7 +565,61 @@ same as before, but that saves only a fifth to a third of the time.
 **To change:** easy: each check is a function that can be left out: `names_that_may_be_bound` and
 `may_lead_to_target` in `guardlint_core`, and `anywhere` in the comments plugin.
 
-## 50. `check --since` compares the findings of two versions
+## 50. A rule in Python names the classes it looks for, and a file rule can have uses
+
+**Why:** a rule could only compare the text of a type, which missed unions and subclasses and matched
+other classes with the same name. Handing over the full names of all parents was the alternative. It
+fails without a word when a rule names a class by where it is imported from, such as
+`sqlalchemy.orm.Session`, instead of where it is defined. Names in `classes` are resolved like those
+of a ban, so either works, a misspelt one is an error, and only rules that ask cost time.
+
+A file rule with `uses` is called for every file, also without a use. "Every view needs this
+decorator" is about files that lack it, and skipping them would hide what the rule is for. A tree is
+only made when a rule asks for it.
+**What this misses:** classes inside containers, the bound of a type variable, and what a type that is
+not known may be. A rule can't see that a class inherits from another one indirectly.
+**To change:** hard once people have written plugins.
+
+## 51. The rules in `modern` leave out what Ruff and Pyrefly have, and go by the stubs for what is there
+
+**Why:** the owner chose all fifteen from the list in [#128](https://github.com/robbietuk/guardlint/issues/128),
+which has what Ruff 0.17.8 and Pyrefly 1.5.3 reported on an example of each.
+**Which Python has what:** `no-import-fallback` may only report an import that can't fail, on any version from the
+project's oldest to the newest. It reads that from the stubs of the standard library that ty brings, so there is no
+list of our own to keep up to date. Those stubs no longer say what came after 3.9, so the rule needs 3.10. It does
+need a list of what a Python may lack although the stubs have it: `readline`, what needs `ssl`, and what
+came with a security fix, such as `tarfile.data_filter` in 3.11.4. To check that list, every name in the
+stubs was tried on real versions of Python on Linux.
+**What is left out on purpose:** findings where the newer way would not do the same, as far as guardlint can
+tell: a kept value that is reset or that a base class fills in, `return_exceptions=True`, a `Counter`, and a helper that warns about others. This is stricter than
+[decision 7](#7-rules-are-simple-and-complete-and-judging-them-is-a-separate-step), because the advice
+would be wrong, not only unwanted.
+**Tried on:** 16 popular packages, such as Django, Pydantic and Poetry, as if they needed only the newest
+Python. Most support older versions, so this tested what the rules match, not how useful they are. Two
+misses came up and were fixed: a loop from a method, and a dictionary with `None` as its default.
+**What this misses:** a fallback for a name that ty's stubs don't have, a backport that is not on the
+list, `contextlib.suppress(ImportError)`, a value kept with `hasattr`, `warnings.warn(DeprecationWarning("..."))`, and warnings with
+a category of the project's own.
+
+## 52. Code for every operating system is checked, wherever guardlint runs
+
+**Why:** ty gave code for other systems no type. A ban on a method missed it with `unknown = "ignore"`,
+and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
+**What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
+still has no types, and what it finds is only possible.
+**To change:** easy.
+
+## 53. A rule can refuse exceptions, and rules in Python can be left out
+
+**Why:** an exception passes with any reason of four letters, and an agent can write one. guardlint can't know who
+wrote a comment, but a project can protect its settings. So `inline-exceptions = false` leaves only
+those. It is off by default, because most rules are meant to be judged by whoever is there.
+**Rules in Python** are code of the project, and only reading their names runs it. `--no-python-plugins` leaves
+them out with a warning, so that such a run can't look complete. `baseline` does not have it, because it
+would drop their records. guardlint doesn't ask before it runs them, since pre-commit and CI can't answer.
+**To change:** easy.
+
+## 54. `check --since` compares the findings of two versions
 
 **Why:** filtering by changed line is simpler, but misses what a change causes on a line it did not
 touch, such as a call that now returns a banned type. So the old version is checked too, and compared

@@ -100,15 +100,19 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     }
     // Printed once per rule, so that many findings do not bury the instruction.
     if !help.is_empty() {
+        let can_except = compared.new.iter().any(|finding| finding.can_except);
         writeln!(out, "\nHow to fix:")?;
         for (rule, text) in help {
             writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
         }
-        writeln!(
-            out,
-            "\nLook at each one. Fix it, or if the rule does not apply there, say why on that line:\n  \
-             # guardlint: ignore[plugin/rule] the reason\n"
-        )?;
+        if can_except {
+            writeln!(
+                out,
+                "\nLook at each one. Fix it, or if the rule does not apply there, say why on that \
+                 line:\n  # guardlint: ignore[plugin/rule] the reason"
+            )?;
+        }
+        writeln!(out)?;
     }
     summary(out, compared, files)
 }
@@ -187,6 +191,7 @@ mod tests {
             certain: true,
             help: "Do this.\nThen that.".into(),
             place: String::new(),
+            can_except: true,
         }
     }
 

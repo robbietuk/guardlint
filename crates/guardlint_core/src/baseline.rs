@@ -125,10 +125,12 @@ impl Baseline {
 
     pub fn load(root: &Path) -> Result<Option<Self>> {
         let path = Self::path(root);
-        if !path.is_file() {
+        // A link to nothing is a mistake, not a project without a record.
+        if path.symlink_metadata().is_err() {
             return Ok(None);
         }
-        let text = std::fs::read_to_string(&path)?;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("could not read {}", path.display()))?;
         serde_json::from_str(&text)
             .map(Some)
             .with_context(|| format!("could not read {}", path.display()))
@@ -304,6 +306,7 @@ mod tests {
                 certain: true,
                 help: String::new(),
                 place: "f: g()".into(),
+                can_except: true,
             })
             .collect()
     }

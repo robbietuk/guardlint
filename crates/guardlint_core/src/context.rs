@@ -1,16 +1,27 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 
 use ruff_source_file::LineIndex;
 use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
-use crate::ast::{Expr, ModModule};
+use crate::ast::{Expr, ModModule, PythonVersion};
 use crate::finding::Span;
 use crate::ignores;
 use crate::imports::{Imported, imported, imported_names};
 use crate::pattern::Tree;
-use crate::semantic::FileTypes;
+use crate::semantic::{self, FileTypes};
 use crate::{Ranged, TextRange, TextSize};
+
+/// Whether an expression may be an instance of a class, by the full name of the class.
+pub(crate) type MayBe<'a> = &'a dyn Fn(&Expr, &str) -> bool;
+
+/// What answers a rule's questions about types.
+#[derive(Clone, Copy)]
+pub(crate) struct Types<'a> {
+    pub of_file: FileTypes<'a>,
+    pub may_be: MayBe<'a>,
+}
 
 /// Everything a rule can see about one file.
 pub struct FileContext<'a> {
@@ -19,11 +30,13 @@ pub struct FileContext<'a> {
     module: &'a ModModule,
     tokens: &'a Tokens,
     lines: LineIndex,
-    types: FileTypes<'a>,
+    types: Types<'a>,
     /// The rules that check this file.
     active: Vec<&'a str>,
     tree: OnceCell<Tree>,
     imported: OnceCell<Imported>,
+    /// See [`Self::mentions`].
+    mentioned: RefCell<BTreeMap<&'static str, bool>>,
 }
 
 impl<'a> FileContext<'a> {
@@ -33,7 +46,7 @@ impl<'a> FileContext<'a> {
         module: &'a ModModule,
         tokens: &'a Tokens,
         lines: LineIndex,
-        types: FileTypes<'a>,
+        types: Types<'a>,
         active: Vec<&'a str>,
     ) -> Self {
         Self {
@@ -46,11 +59,25 @@ impl<'a> FileContext<'a> {
             active,
             tree: OnceCell::new(),
             imported: OnceCell::new(),
+            mentioned: RefCell::default(),
         }
     }
 
     pub(crate) fn active(&self) -> Vec<&'a str> {
         self.active.clone()
+    }
+
+    /// Whether a rule, given as `plugin/rule`, runs on this file.
+    pub fn is_checked_by(&self, rule: &str) -> bool {
+        self.active.contains(&rule)
+    }
+
+    /// Whether a word is anywhere in the file. That is quick to ask again, and saves asking more.
+    pub fn mentions(&self, word: &'static str) -> bool {
+        let mut known = self.mentioned.borrow_mut();
+        *known
+            .entry(word)
+            .or_insert_with(|| self.source.contains(word))
     }
 
     /// The path relative to the project root, with forward slashes.
@@ -93,25 +120,49 @@ impl<'a> FileContext<'a> {
 
     /// The type of an expression as ty would print it, or `None` when it is not known.
     pub fn type_name(&self, expr: &Expr) -> Option<String> {
-        self.types.type_name(expr)
+        self.types.of_file.type_name(expr)
+    }
+
+    /// Whether a value may be an instance of a class or of one that inherits from it, going by its
+    /// type. The rule has to name the class in [`crate::Rule::classes`]. False when the type is
+    /// not known.
+    pub fn may_be(&self, expr: &Expr, class: &str) -> bool {
+        (self.types.may_be)(expr, class)
     }
 
     /// Whether a value or class has an attribute, set anywhere in it or in what it inherits
     /// from. `None` when its type is not known.
     pub fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
-        self.types.has_attribute(expr, name)
+        self.types.of_file.has_attribute(expr, name)
+    }
+
+    /// Whether an expression may be something that has no known type, such as a parameter without a
+    /// type and with `None` as its default.
+    pub fn may_be_unknown(&self, expr: &Expr) -> bool {
+        self.types.of_file.is_unknown(expr)
     }
 
     /// The full names of what a name or attribute refers to, such as `dataclasses.dataclass` for
     /// `dc` after `from dataclasses import dataclass as dc`. There can be several, or none. For a
     /// package that is not installed, they are what the imports say.
     pub fn full_names(&self, expr: &Expr) -> Vec<String> {
-        let found = self.types.full_names(expr);
+        let found = self.types.of_file.full_names(expr);
         if found.is_empty() {
             imported_names(self.imported.get_or_init(|| imported(self.module)), expr)
         } else {
             found
         }
+    }
+
+    /// Whether `import module`, or `from module import name`, works in every Python from `oldest` on,
+    /// on every system, because it is in the standard library. `false` when that is not sure.
+    pub fn always_in_standard_library(
+        &self,
+        module: &str,
+        name: Option<&str>,
+        oldest: PythonVersion,
+    ) -> bool {
+        semantic::always_in_standard_library(module, name, oldest)
     }
 
     pub fn line_count(&self) -> usize {

@@ -48,13 +48,13 @@ use crate::ast::name::Name;
 use crate::ast::token::Tokens;
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
-    Identifier, ModExpression, StmtImportFrom,
+    Identifier, ModExpression, PythonVersion, StmtImportFrom,
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
 use crate::imports::{Source, Sources, words_in_imports};
 use crate::source::PythonFiles;
-use crate::{Ranged, TextRange};
+use crate::{Ranged, TextRange, standard_library};
 
 /// ty's mark for a type that is defined by itself. Where it appears depends on which thread got
 /// there first, so a rule that sees it could differ from run to run. A class of the user's own with
@@ -170,8 +170,19 @@ pub(crate) fn find_environment(
         root: config.root.clone(),
         prefix: found
             .as_ref()
-            .filter(|found| found.is_virtual())
+            // Any that the project names is its own. Otherwise, one that belongs to the system is
+            // only there by chance.
+            .filter(|found| {
+                config.python.is_some()
+                    || found.is_virtual()
+                    || *found.origin() == SysPrefixPathOrigin::CondaPrefixVar
+            })
             .map(|found| found.sys_prefix().as_std_path().to_path_buf()),
+        program: config
+            .python
+            .as_ref()
+            .map(|python| crate::files::absolute(&config.root, python))
+            .filter(|python| python.is_file()),
     };
     Ok((environment, found))
 }
@@ -280,7 +291,9 @@ impl Project {
             analysis: Arc::new(AnalysisSettings::default()),
             settings: Arc::new(ProgramSettings {
                 python_version: version,
-                python_platform: PythonPlatform::default(),
+                // The code for each system is checked on all of them, so that a result does not depend on
+                // where guardlint runs.
+                python_platform: PythonPlatform::All,
                 python_environment: Ok(environment),
                 search_paths,
             }),
@@ -874,7 +887,7 @@ impl<'db> Resolver<'db> {
         let mut found = AttributeUse::default();
         if let Some(pivot) = class_of(model, pivot) {
             // `super(Parent, self)` goes by the classes of `self`.
-            let object = file.class_around(attribute).unwrap_or(pivot);
+            let object = file.class_around(&attribute.value).unwrap_or(pivot);
             found = self.search(&self.after(pivot, object), attribute, targets, false);
         }
         // `object`, and classes made by a call, are not among those.
@@ -1003,6 +1016,30 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
+    /// Whether a target is a class that a `class` statement defines.
+    pub(crate) fn is_class(&self, target: usize) -> bool {
+        self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition)
+            .any(|definition| definition.kind(self.db).as_class().is_some())
+    }
+
+    /// Whether a value may be an instance of a target or of a class that inherits from it.
+    pub(crate) fn may_be(&self, file: &OpenFile<'db>, expr: &Expr, target: usize) -> bool {
+        let mut classes = Vec::new();
+        if let Some(held) = file.known_type(expr) {
+            file.add_classes(expr, held, &mut classes);
+        }
+        classes.into_iter().any(|class| {
+            self.ancestors(class).iter().any(|ancestor| match ancestor {
+                Ancestor::Known(class) => {
+                    self.targets[target].contains(&ResolvedDefinition::Definition(*class))
+                }
+                Ancestor::Unknown => false,
+            })
+        })
+    }
+
     fn matching(&self, found: &[ResolvedDefinition<'db>], targets: &[usize]) -> Vec<usize> {
         targets
             .iter()
@@ -1111,21 +1148,107 @@ impl<'db> OpenFile<'db> {
                     TypeVarKind::TypingSelf { .. }
                 ) =>
             {
-                self.class_around(attribute)
+                self.class_of_self(&attribute.value, object)
             }
             _ => None,
         }
     }
 
+    /// Adds the classes that a value of the type `held` may be an instance of.
+    fn add_classes(&self, expr: &Expr, held: Type<'db>, classes: &mut Vec<Definition<'db>>) {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        match held {
+            Type::Union(union) => {
+                for &part in union.elements(db) {
+                    self.add_classes(expr, part, classes);
+                }
+            }
+            Type::Intersection(both) => {
+                for part in both.iter_positive(db) {
+                    self.add_classes(expr, part, classes);
+                }
+            }
+            Type::TypeAlias(alias) => self.add_classes(expr, alias.value_type(db), classes),
+            Type::NewTypeInstance(new) => {
+                self.add_classes(expr, new.concrete_base_type(db), classes);
+            }
+            Type::TypeVar(variable)
+                if matches!(
+                    variable.typevar(db).kind(db),
+                    TypeVarKind::TypingSelf { .. }
+                ) =>
+            {
+                classes.extend(self.class_of_self(expr, held));
+            }
+            // The value is a class itself, not an instance of it.
+            Type::ClassLiteral(_)
+            | Type::GenericAlias(_)
+            | Type::SubclassOf(_)
+            | Type::RecursiveVar(_) => {}
+            _ => {
+                let class = match held.definition(db, &environment) {
+                    Some(TypeDefinition::EnumMember(member)) => {
+                        let index = semantic_index(db, member.program_file(db));
+                        let scope = index.scope(member.file_scope(db));
+                        let class = scope.node().as_class();
+                        class.map(|class| index.expect_single_definition(db, class))
+                    }
+                    Some(found) => found.definition(),
+                    None => None,
+                };
+                classes.extend(class.filter(|class| class.kind(db).as_class().is_some()));
+            }
+        }
+    }
+
     /// The class whose method holds this code.
-    fn class_around(&self, attribute: &ExprAttribute) -> Option<Definition<'db>> {
+    fn class_around(&self, inside: &Expr) -> Option<Definition<'db>> {
         let db = self.model.db();
         let index = semantic_index(db, self.model.program_file());
-        let start = index.try_expression_scope_id(&*attribute.value)?;
         index
-            .ancestor_scopes(start)
+            .ancestor_scopes(index.try_expression_scope_id(inside)?)
             .find_map(|(_, scope)| scope.node().as_class())
             .map(|class| index.expect_single_definition(db, class))
+    }
+
+    /// The class that `held`, the type of a `self`, stands for in the code around `inside`.
+    fn class_of_self(&self, inside: &Expr, held: Type<'db>) -> Option<Definition<'db>> {
+        let db = self.model.db();
+        let index = semantic_index(db, self.model.program_file());
+        let module = &self.module;
+        // ty shows which method it belongs to, as in `Self@save`. A class in a method can use the
+        // `self` of that method, so the nearest class is not always the right one.
+        let shown = held
+            .display(db, &self.model.program_environment())
+            .to_string();
+        let method = shown.rsplit('@').next();
+        let name = first_name(inside);
+        let mut found = None;
+        let mut function = None;
+        for (id, scope) in index.ancestor_scopes(index.try_expression_scope_id(inside)?) {
+            if let Some(node) = scope.node().as_function() {
+                function = Some((id, node.node(module).name.as_str()));
+            } else if let Some(class) = scope.node().as_class()
+                && let Some((id, called)) = function.take()
+                && Some(called) == method
+            {
+                let table = index.place_table(id);
+                // Both methods can have the same name, such as `__init__`.
+                let binds = name.is_none_or(|name| {
+                    let symbol = table.symbol_id(name.id.as_str());
+                    symbol.is_some_and(|symbol| table.symbol(symbol).is_bound())
+                });
+                if binds {
+                    return Some(index.expect_single_definition(db, class));
+                }
+                found = found.or(Some(class));
+            }
+        }
+        if let Some(class) = found {
+            return Some(index.expect_single_definition(db, class));
+        }
+        self.class_around(inside)
     }
 
     /// What `name` may refer to, going by where the file binds it.
@@ -1235,6 +1358,16 @@ impl<'db> OpenFile<'db> {
     }
 }
 
+/// Whether every Python from `oldest` on has a module, or a name in it. See [`standard_library`].
+pub(crate) fn always_in_standard_library(
+    module: &str,
+    name: Option<&str>,
+    oldest: PythonVersion,
+) -> bool {
+    let read = |path: &str| ty_vendored::file_system().read_to_string(path).ok();
+    standard_library::always_has(&read, module, name, oldest)
+}
+
 /// Answers questions about types, without naming ty's own types.
 pub(crate) trait FileTypeSource {
     fn type_name(&self, expr: &Expr) -> Option<String>;
@@ -1289,6 +1422,17 @@ impl FileTypeSource for OpenFile<'_> {
                 Some(format!("{}.{}", module.name(db), definition.name(db)?))
             })
             .collect()
+    }
+}
+
+/// The name that an expression starts with, such as `self` for `self.parts[0]`.
+fn first_name(expr: &Expr) -> Option<&ExprName> {
+    match expr {
+        Expr::Name(name) => Some(name),
+        Expr::Attribute(attribute) => first_name(&attribute.value),
+        Expr::Subscript(subscript) => first_name(&subscript.value),
+        Expr::Call(call) => first_name(&call.func),
+        _ => None,
     }
 }
 

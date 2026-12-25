@@ -16,8 +16,8 @@ use crate::ast::{
     StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
-use crate::config::{Config, Environment, PluginConfig, picked, picks};
-use crate::context::{FileContext, Reporter};
+use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
+use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
@@ -35,8 +35,13 @@ use crate::{Ranged, TextRange, TextSize};
 const LONG_STRING: usize = 2000;
 
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
+const NOT_CHECKED: &str = "guardlint/not-checked";
 const INTERNAL_ERROR: &str = "guardlint/internal-error";
+/// With one of these, there may be more to find in the file.
+const UNREADABLE: [&str; 3] = [SYNTAX_ERROR, NOT_CHECKED, INTERNAL_ERROR];
 const BAD_IGNORE: &str = "guardlint/bad-ignore";
+/// What to do about a finding of a rule that takes no exceptions in comments.
+const ASK: &str = "Fix the code, or ask a person to list the file in `allow-in` for the rule.";
 const UNUSED_IGNORE: &str = "guardlint/unused-ignore";
 
 /// A rule with its settings.
@@ -44,7 +49,9 @@ pub struct RuleEntry {
     /// `plugin/rule`.
     pub id: String,
     rule: Box<dyn Rule>,
+    only_in: Option<PathMatcher>,
     allow_in: PathMatcher,
+    can_except: bool,
     message: Option<String>,
 }
 
@@ -53,8 +60,20 @@ impl RuleEntry {
         self.rule.info()
     }
 
-    fn help(&self) -> &str {
-        self.message.as_deref().unwrap_or(&self.rule.info().help)
+    fn applies_to(&self, path: &str) -> bool {
+        let is_inside = self.only_in.as_ref().is_none_or(|only| only.matches(path));
+        is_inside && !self.allow_in.matches(path)
+    }
+
+    fn help(&self) -> String {
+        let help = self.message.as_deref().unwrap_or(&self.rule.info().help);
+        if self.can_except {
+            return help.to_string();
+        }
+        format!(
+            "{}\nThis rule takes no exceptions in comments. {ASK}",
+            help.trim_end()
+        )
     }
 }
 
@@ -98,12 +117,12 @@ impl Report {
         self.findings.into_iter().flatten().collect()
     }
 
-    /// The files that could be checked.
+    /// The files that every rule could check.
     pub fn readable(&self) -> impl Iterator<Item = &str> {
         self.paths_where(true)
     }
 
-    /// The files that could not be checked.
+    /// The files that at least one rule could not check.
     pub fn unreadable(&self) -> impl Iterator<Item = &str> {
         self.paths_where(false)
     }
@@ -123,7 +142,7 @@ impl Report {
 
 /// Whether this says that a file could not be checked.
 pub(crate) fn could_not_check(finding: &Finding) -> bool {
-    [SYNTAX_ERROR, INTERNAL_ERROR].contains(&finding.rule.as_str())
+    UNREADABLE.contains(&finding.rule.as_str())
 }
 
 /// The rules, the project they run on, and everything resolved once at the start.
@@ -163,6 +182,8 @@ struct Names {
     submodules: HashMap<String, Vec<usize>>,
     /// Names in packages that are not installed.
     by_import: BTreeMap<String, usize>,
+    /// The classes that rules compare types with.
+    classes: BTreeMap<String, usize>,
 }
 
 impl Names {
@@ -171,19 +192,24 @@ impl Names {
         let mut names = Self::default();
         for (rule, entry) in rules.iter().enumerate() {
             for (index, target) in entry.rule.targets().iter().enumerate() {
-                let id = names
-                    .all
-                    .iter()
-                    .position(|name| *name == target.name)
-                    .unwrap_or_else(|| {
-                        names.all.push(target.name.clone());
-                        names.wanted_by.push(Vec::new());
-                        names.all.len() - 1
-                    });
+                let id = names.add(&target.name);
                 names.wanted_by[id].push((rule, index));
+            }
+            for class in entry.rule.classes() {
+                let id = names.add(class);
+                names.classes.insert(class.clone(), id);
             }
         }
         names
+    }
+
+    fn add(&mut self, wanted: &str) -> usize {
+        if let Some(id) = self.all.iter().position(|name| name == wanted) {
+            return id;
+        }
+        self.all.push(wanted.to_string());
+        self.wanted_by.push(Vec::new());
+        self.all.len() - 1
     }
 
     fn group_by_kind(&mut self, kinds: &[TargetKind]) {
@@ -193,6 +219,9 @@ impl Names {
                 .push(matches!(kind, TargetKind::Symbol { in_class: true, .. }));
             let last = name.rsplit('.').next().unwrap_or(name).to_string();
             match kind {
+                // No rule wants to hear about its uses. It is only compared with types.
+                TargetKind::Symbol { .. } | TargetKind::Module if self.wanted_by[id].is_empty() => {
+                }
                 TargetKind::Symbol { .. } => {
                     self.symbols.entry(last).or_default().push(id);
                     self.all_symbols.push(id);
@@ -225,7 +254,13 @@ fn advice(own: &BTreeMap<&str, String>, package: &str) -> String {
 
 impl Engine {
     /// `select` replaces the selection in the configuration, as `--select` does.
-    pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
+    pub fn new(mut config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
+        let left_out = (config.no_python_plugins && config.sections.contains_key("python-plugins"))
+            .then(|| {
+                "the project's rules in Python did not run, because of `--no-python-plugins`"
+                    .to_string()
+            });
+        config.no_python_plugins |= !config.wants_python_plugins(select);
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
         let (rules, mut unselected) = choose(&config, select, entries)?;
@@ -238,6 +273,14 @@ impl Engine {
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
         let project = Project::open(&config, python, &borrowed, None)?;
         names.group_by_kind(&project.kinds);
+        if !names.classes.is_empty() {
+            let resolver = project.resolver()?;
+            for (name, &id) in &names.classes {
+                if project.kinds[id] != TargetKind::ImportName && !resolver.is_class(id) {
+                    bail!("`{name}` is not a class, so no value would be an instance of it.");
+                }
+            }
+        }
 
         let missing: BTreeSet<&str> = names
             .by_import
@@ -285,6 +328,7 @@ impl Engine {
             .chain(only_folders)
             .chain(hidden)
             .chain(python_note)
+            .chain(left_out)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -314,6 +358,11 @@ impl Engine {
         &self.unselected
     }
 
+    /// Whether the project has rules in Python that were not loaded, so that nothing here lists them.
+    pub fn leaves_out_python(&self) -> bool {
+        self.config.is_left_out(PYTHON)
+    }
+
     /// Things the user should know that are not findings.
     pub fn notes(&self) -> &[String] {
         &self.notes
@@ -331,13 +380,22 @@ impl Engine {
             .filter(|rule| self.config.turns_off(&rule.id, rule.info().default))
             .map(|rule| rule.id.as_str())
             .collect();
+        let mut off = off;
+        if self.leaves_out_python() && picked(&self.config.ignore, PYTHON) {
+            off.push(PYTHON);
+        }
         if !off.is_empty() {
             found.push(format!("not running: {}", off.join(", ")));
         }
         for rule in self.checker.rules.iter() {
-            if let Some(options) = self.config.rules.get(&rule.id)
-                && !options.allow_in.is_empty()
-            {
+            let Some(options) = self.config.rules.get(&rule.id) else {
+                continue;
+            };
+            if !options.only_in.is_empty() {
+                let paths = options.only_in.join(", ");
+                found.push(format!("{} is only running in: {paths}", rule.id));
+            }
+            if !options.allow_in.is_empty() {
                 let paths = options.allow_in.join(", ");
                 found.push(format!("{} is not running in: {paths}", rule.id));
             }
@@ -389,7 +447,7 @@ impl Engine {
         report.notes = found.notes;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if shows_all {
-            report.notes.extend(self.unused_patterns());
+            report.notes.extend(self.unused_patterns(&report.paths)?);
         }
         Ok(report)
     }
@@ -400,8 +458,30 @@ impl Engine {
     }
 
     /// Says which patterns match nothing in the project, now that its files were looked at.
-    fn unused_patterns(&self) -> Vec<String> {
+    fn unused_patterns(&self, checked: &[String]) -> Result<Vec<String>> {
         let root = &self.config.root;
+        let mut notes = Vec::new();
+        for rule in self.checker.rules.iter() {
+            let Some(only_in) = &rule.only_in else {
+                continue;
+            };
+            // Only files that were checked count. The rule is off everywhere else, so a folder that is
+            // empty or excluded must not look as if the rule had found nothing in it.
+            if !checked.iter().any(|path| rule.applies_to(path)) {
+                bail!(
+                    "`{}` would never run: `only-in` and `allow-in` leave it none of the files that \
+                     are checked. Look at both, and at `include` and `exclude`.",
+                    rule.id
+                );
+            }
+            notes.extend(only_in.unmatched().map(|pattern| {
+                format!(
+                    "`only-in` for `{}` has `{pattern}`, which matches none of the files that are \
+                     checked.",
+                    rule.id
+                )
+            }));
+        }
         let mut lists = vec![("`exclude`".to_string(), &self.exclude)];
         for rule in self.checker.rules.iter() {
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
@@ -419,17 +499,15 @@ impl Engine {
                 }
             }
         }
-        lists
-            .iter()
-            .flat_map(|(name, list)| {
-                list.unused(root).map(move |pattern| {
-                    format!(
-                        "{name} has `{pattern}`, which matches nothing in the project. Check the \
-                         spelling."
-                    )
-                })
+        notes.extend(lists.iter().flat_map(|(name, list)| {
+            list.unused(root).map(move |pattern| {
+                format!(
+                    "{name} has `{pattern}`, which matches nothing in the project. Check the \
+                     spelling."
+                )
             })
-            .collect()
+        }));
+        Ok(notes)
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -452,6 +530,11 @@ impl Engine {
             .chain(&self.unselected)
             .map(|entry| entry.id.as_str())
             .collect();
+        // An exception that has no effect is a finding, and not one to review.
+        let refused = |rule: &String| {
+            let options = self.config.rules.get(rule);
+            options.is_some_and(|options| options.inline_exceptions == Some(false))
+        };
         let exceptions = results
             .iter()
             .flat_map(|result| {
@@ -459,6 +542,7 @@ impl Engine {
                     .ignores
                     .iter()
                     .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
+                    .filter(|ignore| !ignore.rules.iter().all(refused))
                     .map(|ignore| Exception {
                         path: result.path.clone(),
                         line: ignore.line,
@@ -470,7 +554,7 @@ impl Engine {
         let paths = results.iter().map(|result| result.path.clone()).collect();
         let findings = results
             .into_iter()
-            .map(|result| checker.settle(result, &known))
+            .map(|result| checker.settle(result, &known, &self.config))
             .collect();
         Ok(Report {
             paths,
@@ -523,14 +607,20 @@ impl Engine {
         Ok(done.into_iter().map(|(_, result)| result).collect())
     }
 
-    /// The rules that `allow-in` in older settings let run on a file.
+    /// The rules that `only-in` and `allow-in` in older settings let run on a file.
     fn rules_that_ran(&self, then: &Config, path: &Path) -> Vec<usize> {
-        let path = files::display_path(&self.config.root, path);
+        let path = files::display_path(&then.root, path);
+        // `None` for a pattern with a mistake in it, which did nothing.
+        let matches = |patterns: &[String]| {
+            let matcher = PathMatcher::new(patterns).ok()?;
+            Some(matcher.matches(&path))
+        };
         let ran = |entry: &RuleEntry| {
-            let options = then.rules.get(&entry.id);
-            // A pattern with a mistake in it allowed nothing.
-            let allowed = options.and_then(|options| PathMatcher::new(&options.allow_in).ok());
-            !allowed.is_some_and(|allowed| allowed.matches(&path))
+            then.rules.get(&entry.id).is_none_or(|options| {
+                let is_inside =
+                    options.only_in.is_empty() || matches(&options.only_in) != Some(false);
+                is_inside && matches(&options.allow_in) != Some(true)
+            })
         };
         let rules = self.checker.rules.iter().enumerate();
         rules
@@ -617,7 +707,7 @@ impl Checker {
             active: (0..self.rules.len())
                 .filter(|rule| match &job.only {
                     Some(only) => only.contains(rule),
-                    None => !self.rules[*rule].allow_in.matches(&path),
+                    None => self.rules[*rule].applies_to(&path),
                 })
                 .collect(),
             path,
@@ -652,13 +742,17 @@ impl Checker {
             .active
             .iter()
             .map(|&rule| self.rules[rule].id.as_str());
+        let may_be = |expr: &Expr, class: &str| self.may_be(resolver, &open, expr, class);
         let file = FileContext::new(
             &result.path,
             source,
             parsed.syntax(),
             open.tokens(),
             open.lines.clone(),
-            &open,
+            Types {
+                of_file: &open,
+                may_be: &may_be,
+            },
             active_ids.collect(),
         );
         if let Some(error) = parsed.errors().first() {
@@ -740,6 +834,18 @@ impl Checker {
         Ok(())
     }
 
+    /// See [`FileContext::may_be`].
+    fn may_be<'db>(
+        &self,
+        resolver: &Resolver<'db>,
+        open: &OpenFile<'db>,
+        expr: &Expr,
+        class: &str,
+    ) -> bool {
+        let class = self.names.classes.get(class);
+        class.is_some_and(|&class| resolver.may_be(open, expr, class))
+    }
+
     fn active_where(&self, active: &[usize], wanted: impl Fn(&dyn Rule) -> bool) -> Vec<usize> {
         active
             .iter()
@@ -786,6 +892,22 @@ impl Checker {
                     .with_context(|| format!("the rule `{}` reported an unknown item", entry.id))?;
                 let span = decision.span.unwrap_or(item.span);
                 let result = &mut results[files[decision.item]];
+                if decision.not_checked {
+                    // Its exceptions may be needed, and nothing can tell.
+                    result.active.retain(|&active| active != rule);
+                    let message = format!(
+                        "`{}` could not check this file: {}",
+                        entry.id, decision.message
+                    );
+                    result.problem(NOT_CHECKED, span.line, message);
+                    if let Some(problem) = result.problems.last_mut() {
+                        problem.help =
+                            "Set `python` to one that can read the file, or list the file \
+                                        in `allow-in` for the rule."
+                                .to_string();
+                    }
+                    continue;
+                }
                 // A Python rule that names line 1 may mean that line or the whole file, so the
                 // line is recorded in both cases.
                 let places = result.places.as_mut();
@@ -803,7 +925,12 @@ impl Checker {
     }
 
     /// Applies inline exceptions and turns what is left into findings.
-    fn settle(&self, mut result: FileResult, known: &BTreeSet<&str>) -> Vec<Finding> {
+    fn settle(
+        &self,
+        mut result: FileResult,
+        known: &BTreeSet<&str>,
+        config: &Config,
+    ) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
         let mut findings = result.problems;
         for found in result.found {
@@ -811,7 +938,7 @@ impl Checker {
             let lines = ignores::places(&found.span, &result.runs);
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if ignore.covers(&entry.id, &found.span, &lines) {
+                if entry.can_except && ignore.covers(&entry.id, &found.span, &lines) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -823,15 +950,16 @@ impl Checker {
                     rule: entry.id.clone(),
                     message: found.message,
                     certain: found.certain,
-                    help: entry.help().to_string(),
+                    help: entry.help(),
                     place: found.place,
+                    can_except: entry.can_except,
                 });
             }
         }
-        let active: BTreeSet<&str> = result
+        let active: BTreeMap<&str, &RuleEntry> = result
             .active
             .iter()
-            .map(|&rule| self.rules[rule].id.as_str())
+            .map(|&rule| (self.rules[rule].id.as_str(), &self.rules[rule]))
             .collect();
         for (ignore, used) in result.ignores.iter().zip(used) {
             let code = match &mut result.places {
@@ -847,6 +975,7 @@ impl Checker {
                     certain: true,
                     help: help.to_string(),
                     place: code.clone(),
+                    can_except: false,
                 });
             };
             let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
@@ -856,9 +985,18 @@ impl Checker {
                 report(BAD_IGNORE, "this exception gives no reason".into(), form);
             }
             for rule in &ignore.rules {
-                if !known.contains(rule.as_str()) {
+                if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
                     report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);
-                } else if active.contains(rule.as_str()) && !used.contains(rule.as_str()) {
+                } else if active
+                    .get(rule.as_str())
+                    .is_some_and(|entry| !entry.can_except)
+                {
+                    report(
+                        BAD_IGNORE,
+                        format!("`{rule}` takes no exceptions in comments"),
+                        &format!("Delete the exception. {ASK}"),
+                    );
+                } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
@@ -911,6 +1049,7 @@ impl FileResult {
             certain: true,
             help: String::new(),
             place: String::new(),
+            can_except: false,
         });
     }
 }
@@ -1315,13 +1454,18 @@ impl<'a, 'db> Walk<'a, 'db> {
         if self.unread.is_none()
             && let Some((inside, open)) = self.open.enter_type(string)
         {
+            let may_be =
+                |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
             let file = FileContext::new(
                 self.file.path(),
                 self.file.source(),
                 self.file.module(),
                 self.file.tokens(),
                 open.lines.clone(),
-                &open,
+                Types {
+                    of_file: &open,
+                    may_be: &may_be,
+                },
                 self.file.active(),
             );
             self.inside(&open, &file, None).visit_expr(inside.expr());
@@ -1955,9 +2099,15 @@ fn build_rules(
                 bail!("two rules are called `{id}`");
             }
             let settings = config.rules.get(&id).cloned().unwrap_or_default();
+            let only_in =
+                (!settings.only_in.is_empty()).then(|| PathMatcher::new(&settings.only_in));
             entries.push(RuleEntry {
+                only_in: only_in
+                    .transpose()
+                    .with_context(|| format!("in [rules.\"{id}\"]"))?,
                 allow_in: PathMatcher::new(&settings.allow_in)
                     .with_context(|| format!("in [rules.\"{id}\"]"))?,
+                can_except: settings.inline_exceptions.unwrap_or(true),
                 message: settings.message,
                 id,
                 rule,
@@ -1965,6 +2115,9 @@ fn build_rules(
         }
     }
     for (id, settings) in &config.rules {
+        if config.is_left_out(id) {
+            continue;
+        }
         if !entries.iter().any(|entry| entry.id == *id) {
             bail!("[rules.\"{id}\"] is about a rule that does not exist");
         }
@@ -1989,7 +2142,8 @@ fn choose(
         .flatten()
         .chain(override_select);
     for selector in selectors {
-        if !entries.iter().any(|entry| picks(selector, &entry.id)) {
+        if !entries.iter().any(|entry| picks(selector, &entry.id)) && !config.is_left_out(selector)
+        {
             bail!("`{selector}` is not a rule or a plugin");
         }
     }

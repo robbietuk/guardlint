@@ -97,14 +97,16 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 13 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), seven of them on by default.
-- Ask for newer ways to write something, so far for generics, when the project's Python has them.
+- Look for habits common in agent-written code, with 29 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), six of them on by default.
+- Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
 
 - Say what to do instead, in your own words.
 - Keep an [exception](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#exceptions) on the line, or right above it, with its reason, and
   list them all for review. One without a reason, or that no longer matches anything, fails the check.
+- [Refuse exceptions](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-take-no-exceptions) for the lints
+  that an agent must not wave through.
 - [Record old violations](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#starting-on-code-that-already-has-violations), so that only
   new ones and changed ones fail.
 - [Switch a lint off for some folders](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#settings-for-one-rule), or
@@ -149,41 +151,56 @@ took 4.70 seconds for the same four.
 
 ## Built-in lints
 
-These look for habits common in agent-written code. Seven are on by default:
+These look for habits common in agent-written code. Six are on by default:
 
 | Lint | What it bans |
 | --- | --- |
-| `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr`, `delattr` and their stand-ins |
-| `exceptions/no-swallowed-errors` | Catching an error and doing nothing |
+| `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr` and `delattr`, and looking an attribute up in `vars()` or `__dict__` |
 | `exceptions/no-silent-fallback` | Catching an error and carrying on with a made-up value |
 | `typing/no-unexplained-ignore` | Switching off a check, as with `# type: ignore`, without saying why |
 | `comments/no-compat` | Comments about backwards compatibility and legacy code |
 | `comments/no-change-notes` | Comments that narrate an edit |
 | `structure/max-file-lines` | Files longer than 1,000 lines |
 
-Ruff covers part of the first two: `B009` reports `getattr` with a fixed name, and `S110` reports
-a broad `except`, such as `except Exception`, with only `pass`.
+Ruff covers part of the first: `B009` reports `getattr` with a fixed name.
 
-Six more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Seven more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
-| `attributes/no-dict-access` | `vars()`, `__dict__`, and calling `__setattr__` and its relatives |
+| `exceptions/no-swallowed-errors` | Catching an error and doing nothing. Ruff [finds nearly all of these](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default) with one setting |
+| `attributes/no-dict-access` | Every other use of `vars()` and `__dict__`, and calling `__setattr__` and its relatives |
 | `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
 | `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 
-And one is for projects that want the newest way to write something. It is off by default too, and needs
-Python 3.12:
+The plugin `modern` has 16 more, for projects that want the newest way to write something. They are off by
+default too. `extend-select = ["modern"]` turns them all on, and each runs only when the
+oldest Python that the project supports has what it asks for:
 
-| Lint | What it bans |
-| --- | --- |
-| `modern/no-old-generics` | `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr`, where `class Box[T]` and `def first[T](...)` do the same |
+| Lint | What it bans | Use instead |
+| --- | --- | --- |
+| `modern/no-old-generics` | `TypeVar`, `ParamSpec`, `TypeVarTuple` and `AnyStr` | `class Box[T]` and `def first[T](...)` |
+| `modern/no-backports` | Packages such as `pytz`, `tomli`, `importlib_metadata` and `exceptiongroup` | The standard library |
+| `modern/no-import-fallback` | `except ImportError` around what every supported Python has, such as `tomllib` | The import alone |
+| `modern/no-manual-event-loop` | `get_event_loop`, `new_event_loop` and `run_until_complete` | `asyncio.run` or `asyncio.Runner` |
+| `modern/no-gather` | `asyncio.gather` and `ensure_future` | `asyncio.TaskGroup` |
+| `modern/no-default-executor` | `loop.run_in_executor(None, ...)` | `asyncio.to_thread` |
+| `modern/no-manual-deprecation` | A function that always warns with `DeprecationWarning` | `@warnings.deprecated` |
+| `modern/no-typeguard` | `TypeGuard` | `TypeIs` |
+| `modern/no-future-annotations` | `from __future__ import annotations` | Nothing |
+| `modern/no-type-checking-imports` | Imports under `if TYPE_CHECKING:` | `lazy from shapes import Circle` |
+| `modern/no-object-sentinel` | `MISSING = object()` | `MISSING = sentinel("MISSING")` |
+| `modern/no-manual-file-digest` | A loop that reads and hashes a file | `hashlib.file_digest` |
+| `modern/no-manual-cached-property` | A property that keeps its value in an attribute | `functools.cached_property` |
+| `modern/no-dict-unpack-merge` | `{**a, **b}` | `a \| b` |
+| `modern/no-os-walk` | `os.walk` | `Path.walk` |
+| `modern/no-os-chdir` | `os.chdir` | `contextlib.chdir` |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
-Claude judged 24 of 53 findings from the lints that are on by default to be worth a code change. That
+Claude judged 20 of 49 findings from the lints that are on by default to be worth a code change. That
 leaves out `no-unexplained-ignore`, which made 93 more.
 
 ## Try it
@@ -203,6 +220,9 @@ guardlint check        # report every finding
 guardlint rules        # list the lints, and which ones run
 guardlint exceptions   # list the exceptions, with their reasons
 ```
+
+guardlint runs the lints in Python that a project's settings name. For a project that you do not trust, use
+`--no-python-plugins`.
 
 ## Simple lints, then judgement
 
