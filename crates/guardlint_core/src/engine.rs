@@ -749,7 +749,7 @@ impl Checker {
                 SYNTAX_ERROR,
                 1,
                 format!("could not read: {error:#}"),
-                "Save the file as UTF-8 and make it readable, or list it in `exclude`.",
+                "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`.",
             ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,
@@ -798,7 +798,7 @@ impl Checker {
                 line,
                 message,
                 "Correct the syntax. If the file is not meant to be Python that runs, such as a \
-                 template, list it in `exclude`.",
+                 template, ask a person to list it in `exclude`.",
             );
             return Ok(());
         }
@@ -1016,11 +1016,17 @@ impl Checker {
                     can_except: false,
                 });
             };
-            let form = "Fix what the rule found and delete this comment. Only if the rule does not \
-                        apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
+            let form = "Delete this comment, run guardlint again to see what the rule finds, and fix \
+                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
+            // Then a reason would not help either.
+            let takes_none = ignore.rules.iter().any(|rule| {
+                active
+                    .get(rule.as_str())
+                    .is_some_and(|entry| !entry.can_except)
+            });
             if ignore.rules.is_empty() {
                 report(BAD_IGNORE, "this exception names no rule".into(), form);
-            } else if ignore.reason.is_empty() {
+            } else if ignore.reason.is_empty() && !takes_none {
                 report(BAD_IGNORE, "this exception gives no reason".into(), form);
             }
             if ignore.has_another {

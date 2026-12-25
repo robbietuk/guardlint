@@ -112,7 +112,7 @@ impl SilentFallback {
             "Let the error propagate. For a missing value, use a call that takes a default, such \
              as `d.get(key)` or `next(items, None)`. If the fallback is right, record the error \
              where someone will see it, and say in the function's documentation when it is used. \
-             `contextlib.suppress`, or a helper that catches the error, hides it just as well.",
+             Hiding the error in another way, such as in a helper, is no fix.",
             &[
                 "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError:\n        return",

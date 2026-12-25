@@ -154,7 +154,7 @@ fn an_agent_is_told_to_fix_the_cause_and_not_to_work_around_the_rule() {
     ]);
     let out = run(folder.path(), &["check", "a.py"]).out;
     for expected in [
-        "Stay within the type system.",
+        "Stay within the type system: ",
         "fix the cause. Code that does the same in a way that guardlint misses is not a fix.\n\
          If the rule does not apply there, say why on that line:\n",
     ] {
@@ -172,5 +172,35 @@ fn every_problem_with_an_exception_says_how_to_fix_it() {
     let folder = project(&[("guardlint.toml", ""), ("a.py", source)]);
     let out = run(folder.path(), &["check"]).out;
     assert!(out.contains("Correct the name"), "{out}");
-    assert!(out.contains("Fix what the rule found"), "{out}");
+    assert!(
+        out.contains("run guardlint again to see what the rule finds"),
+        "{out}"
+    );
+}
+
+#[test]
+fn nobody_is_asked_for_a_reason_that_would_not_be_accepted() {
+    let config = "[rules.\"attributes/no-dynamic-access\"]\ninline-exceptions = false\n";
+    let source = "getattr(1, 'a')  # guardlint: ignore[attributes/no-dynamic-access]\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("takes no exceptions in comments"), "{out}");
+    assert!(!out.contains("gives no reason"), "{out}");
+}
+
+#[test]
+fn a_rule_without_advice_still_warns_against_workarounds() {
+    let rule = "from guardlint import file_rule\n@file_rule(help='')\ndef first(file):\n    \
+                'Finds line 1.'\n    yield 1, 'no'\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = ['rules/r.py']\n",
+        ),
+        ("rules/r.py", rule),
+        ("a.py", "x = 1\n"),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    assert!(out.contains("fix the cause"), "{out}");
+    assert!(!out.contains("How to fix"), "{out}");
 }

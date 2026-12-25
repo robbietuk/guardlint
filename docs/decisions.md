@@ -674,8 +674,8 @@ type checker still could not check the names. The owner asked for messages that 
 
 - **The rule still reports the same.** Finding every such workaround would need rules that guess.
   Saying that they are no fix costs nothing.
-- **Every built-in message was read again.** All of them said what to do instead. Outside `modern`, twelve of
-  the thirteen now also name the easy ways around them. The rules in `modern` name one exact replacement each, so they
+- **Every built-in message was read again.** All of them said what to do instead. Outside `modern`, most
+  now also name the easy ways around them, after the better way. The rules in `modern` name one exact replacement each, so they
   stayed as they were.
 - **The text after all findings says it for every rule,** so a project's own bans have it as well. The JSON
   and GitHub formats only have the message of each rule.

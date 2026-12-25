@@ -23,9 +23,9 @@ impl Plugin for Typing {
                     "no-any",
                     "Bans typing.Any.",
                     "Write the real type. If it is not known here, use `object` and check it with \
-                     isinstance, or describe what you need with a Protocol or a TypeVar. An alias \
-                     for Any, a `cast`, a `# type: ignore` or leaving the type out hides just as \
-                     much.",
+                     isinstance, or describe what you need with a Protocol or a type parameter. \
+                     An alias for Any, a `cast`, a `# type: ignore` or leaving the type out hides \
+                     just as much.",
                     &[
                         "from typing import Any\nx: Any = 1",
                         "import typing as t\ndef f(x: dict[str, t.Any]) -> None: ...",
@@ -61,11 +61,13 @@ impl Plugin for Typing {
                 info: describe(
                     "no-unexplained-ignore",
                     "Bans switching off a check without saying why.",
-                    "First delete the comment and run the checker: it may not be needed any more. \
-                     If something is found, fix that. Only if the checker is wrong, name the \
-                     exact code and add the reason: `# type: ignore[arg-type]  # the stub is out \
-                     of date`. The reason for a `# mypy:` setting goes in a comment on the line \
-                     above, and so does an exception from this rule.",
+                    "Fix what the checker found. To see it, delete the comment and run the \
+                     checker that it is for, with the project's settings. If nothing is found, \
+                     leave the comment out. If the code is meant to be like this, such as a \
+                     re-export, or the checker is wrong, name the exact code and add the reason: \
+                     `# type: ignore[arg-type]  # the stub is out of date`. The reason for a `# \
+                     mypy:` setting goes in a comment on the line above, and so does an exception \
+                     from this rule.",
                     &[
                         "x = 1  # type: ignore",
                         "x = 1  # type: ignore[arg-type]",
