@@ -12,8 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use guardlint_core::{Baseline, Commit, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE};
 use output::{Format, warn};
 
-/// The one that comes with musl makes threads wait for each other, which takes four times as long.
-#[cfg(target_env = "musl")]
+/// The ones that come with the systems are slower with many threads, and musl's four times as slow.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -93,7 +92,17 @@ struct Shared {
 impl Shared {
     /// `paths` are what will be checked, when the user named any.
     fn engine(&self, here: &Path, paths: &[PathBuf], format: Format) -> Result<Engine> {
-        let config = if let Some(path) = &self.config {
+        self.engine_for(self.settings(here, paths)?, format)
+    }
+
+    fn engine_for(&self, config: Config, format: Format) -> Result<Engine> {
+        let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
+        warn(format, engine.notes());
+        Ok(engine)
+    }
+
+    fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
+        Ok(if let Some(path) = &self.config {
             Config::from_file(&here.join(path))?
         } else {
             let found = Config::discover_for(here, paths)?;
@@ -101,10 +110,7 @@ impl Shared {
                 eprintln!("note: {note}");
             }
             found.config
-        };
-        let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
-        warn(format, engine.notes());
-        Ok(engine)
+        })
     }
 }
 
@@ -170,16 +176,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut compared = compare(&engine, report)?;
             if let Some(commit) = &since {
                 compared = compared.since(&engine, commit)?;
-                let failed = compared.older.iter().flat_map(|older| &older.notes);
-                let notes: Vec<String> = failed
-                    .map(|why| {
-                        format!(
-                            "on the code at `{}`, {why}\nWhat such a rule finds is reported as new.",
-                            commit.name
-                        )
-                    })
-                    .collect();
-                warn(format, &notes);
+                if let Some(older) = &compared.older {
+                    warn(format, &older.notes);
+                }
             }
             if compared.gone > 0 {
                 let level = if exact_baseline { "error" } else { "note" };
@@ -270,7 +269,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if shared.select.is_empty() {
                 shared.select.push("all".to_string());
             }
-            let report = shared.engine(&here, &[], Format::Text)?.test_examples()?;
+            // The examples are not the project's code, so its Python does not matter.
+            let config = shared.settings(&here, &[])?.for_any_python();
+            let report = shared.engine_for(config, Format::Text)?.test_examples()?;
             for rule in &report.untested {
                 writeln!(
                     out,

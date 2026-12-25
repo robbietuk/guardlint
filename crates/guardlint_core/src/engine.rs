@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Stmt,
+    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, PythonVersion, Stmt,
     StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
@@ -21,7 +21,7 @@ use crate::context::{FileContext, Reporter};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
-use crate::imports::ImportFinder;
+use crate::imports::{ImportFinder, names_that_may_be_bound, words};
 use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
@@ -228,7 +228,11 @@ impl Engine {
     pub fn new(config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
-        let (rules, unselected) = choose(&config, select, entries)?;
+        let (rules, mut unselected) = choose(&config, select, entries)?;
+        let (rules, too_new) = split_by_python(rules, config.target_version);
+        let python_note = note_too_new(&too_new, config.target_version)
+            .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
+        unselected.extend(too_new);
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
@@ -280,6 +284,7 @@ impl Engine {
             })
             .chain(only_folders)
             .chain(hidden)
+            .chain(python_note)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -535,20 +540,24 @@ impl Engine {
             .chain(&self.config.file)
             .map(PathBuf::as_path)
             .collect();
-        let before = Before::read(commit, &wanted)?;
-        let mut jobs = Vec::new();
-        let mut new_paths = Vec::new();
+        let mut before = Before::read(commit, &wanted)?;
+        // Once each, since a file can be named through a link as well.
+        let mut new_paths: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
         for (new, shown) in new.iter().zip(paths) {
             if let Some(old) = before.old_path(new, &self.config, &self.exclude)? {
-                jobs.push(Job {
-                    path: old,
-                    only: None,
-                });
-                new_paths.push(*shown);
+                new_paths.entry(old).or_default().push(*shown);
             }
         }
+        let jobs: Vec<Job> = new_paths
+            .keys()
+            .map(|path| Job {
+                path: path.clone(),
+                only: None,
+            })
+            .collect();
+        let mut notes = std::mem::take(&mut before.notes);
         if jobs.is_empty() {
-            return Ok(Default::default());
+            return Ok((Vec::new(), notes));
         }
         let mut names = Names::wanted(&self.checker.rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
@@ -562,13 +571,21 @@ impl Engine {
         };
         let report = self.run_on(&project, &checker, &jobs, true)?;
         let mut findings = Vec::new();
-        for (found, path) in report.findings.into_iter().zip(new_paths) {
-            findings.extend(found.into_iter().map(|finding| Finding {
-                path: path.to_string(),
-                ..finding
-            }));
+        for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
+            for path in paths {
+                findings.extend(found.iter().map(|finding| Finding {
+                    path: (*path).to_string(),
+                    ..finding.clone()
+                }));
+            }
         }
-        Ok((findings, report.notes))
+        notes.extend(report.notes.into_iter().map(|why| {
+            format!(
+                "on the code at `{}`, {why}\nWhat such a rule finds is reported as new.",
+                commit.name
+            )
+        }));
+        Ok((findings, notes))
     }
 }
 
@@ -655,6 +672,7 @@ impl Checker {
             starred: HashSet::new(),
             imports: Rc::default(),
             reads_from_star: RefCell::default(),
+            bound: OnceCell::new(),
             call: None,
             needs: None,
             in_type: false,
@@ -733,6 +751,10 @@ impl Checker {
             let found = match found {
                 Err(error) if goes_on => {
                     failed.push(format!("{error:#}"));
+                    // Otherwise, every exception for it would look unused.
+                    for result in results.iter_mut() {
+                        result.active.retain(|&active| active != rule);
+                    }
                     continue;
                 }
                 found => found?,
@@ -908,6 +930,8 @@ struct Walk<'a, 'db> {
     /// can be several, as in `try: import ujson as json`, `except ImportError: import json`.
     imports: Rc<HashMap<&'a str, Vec<Import>>>,
     reads_from_star: RefCell<ReadsFromStar<'a>>,
+    /// The names that the file binds, once they are needed.
+    bound: OnceCell<HashSet<&'a str>>,
     /// The call being visited, until its function has been looked at.
     call: Option<&'a ExprCall>,
     /// An expression that is awaited or the like, and the method that what it gives needs for that: one of
@@ -1000,6 +1024,17 @@ impl<'a, 'db> Walk<'a, 'db> {
         for import in Rc::make_mut(&mut self.imports).values_mut().flatten() {
             import.ranges.sort_unstable_by_key(Ranged::start);
         }
+    }
+
+    /// Whether anything in the file may give `name` another meaning than the builtin.
+    fn may_bind(&self, name: &ExprName) -> bool {
+        self.in_string
+            || !self.stars.is_empty()
+            || self.imports.contains_key("*")
+            || self
+                .bound
+                .get_or_init(|| names_that_may_be_bound(self.file.module()))
+                .contains(name.id.as_str())
     }
 
     /// Asks each star import whether it brings `name`, and what that is. The module it reads from
@@ -1175,7 +1210,10 @@ impl<'a, 'db> Walk<'a, 'db> {
                     candidates.dedup();
                 }
                 if !candidates.is_empty() {
-                    for id in self.resolver.name_is(self.open, name, &candidates) {
+                    for id in self
+                        .resolver
+                        .name_is(self.open, name, &candidates, || self.may_bind(name))
+                    {
                         self.send(id, expr.range(), Resolution::Definition, call);
                     }
                 }
@@ -1476,6 +1514,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             starred: HashSet::new(),
             imports: self.imports.clone(),
             reads_from_star: RefCell::default(),
+            bound: OnceCell::new(),
             call: None,
             needs: None,
             in_type: true,
@@ -1826,11 +1865,6 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
     }
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|letter: char| letter != '_' && !letter.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-}
-
 fn last_part(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
@@ -1945,6 +1979,49 @@ fn choose(
             picked(override_select, &entry.id)
         }
     }))
+}
+
+/// Splits off the rules that ask for something the oldest supported Python does not have.
+fn split_by_python(
+    rules: Vec<RuleEntry>,
+    python: Option<PythonVersion>,
+) -> (Vec<RuleEntry>, Vec<RuleEntry>) {
+    rules
+        .into_iter()
+        .partition(|entry| match (python, entry.info().needs_python) {
+            (Some(python), Some(needed)) => python >= needed,
+            _ => true,
+        })
+}
+
+/// One line about all the selected rules that do not run because of the project's Python.
+fn note_too_new(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<String> {
+    let python = python?;
+    let names: Vec<String> = rules
+        .iter()
+        .filter_map(|entry| Some(format!("{} ({})", entry.id, entry.info().needs_python?)))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the project supports Python {python}, so these rules do not run, because what they ask for \
+         needs a newer one: {}. The version comes from `target-version`, or else from \
+         `requires-python`.",
+        names.join(", ")
+    ))
+}
+
+/// Says that rules run although they may ask for something that the project can't use.
+fn note_unclear(rules: &[RuleEntry], required: Option<&str>) -> Option<String> {
+    let required = required?;
+    rules
+        .iter()
+        .find(|entry| entry.info().needs_python.is_some())?;
+    Some(format!(
+        "`requires-python` is \"{required}\", which does not say which Python is the oldest, so rules \
+         that need a newer one run anyway. Set `target-version`."
+    ))
 }
 
 #[cfg(test)]

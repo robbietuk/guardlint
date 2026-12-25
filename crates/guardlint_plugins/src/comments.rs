@@ -97,6 +97,9 @@ impl Plugin for Comments {
 struct Phrases {
     info: RuleInfo,
     regex: Regex,
+    /// Finds all that `regex` does and more, but in a whole file at once. Most files have none of
+    /// the wording, so this saves looking for their comments.
+    anywhere: Regex,
     problem: &'static str,
     /// Wording that the project allows.
     allowed: Vec<Regex>,
@@ -107,6 +110,8 @@ impl Phrases {
         Self {
             info,
             regex: Regex::new(regex).expect("built-in patterns are valid"),
+            anywhere: Regex::new(&regex.replace('^', "").replace(r"\b", ""))
+                .expect("built-in patterns are valid without what they start and end at"),
             problem,
             allowed: Vec::new(),
         }
@@ -163,6 +168,9 @@ impl Rule for Phrases {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if !self.anywhere.is_match(file.source()) {
+            return;
+        }
         let mut places = standalone_strings(file);
         let comments = file
             .tokens()

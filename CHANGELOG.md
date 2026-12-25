@@ -6,6 +6,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **`guardlint check --since origin/main`** reports only what is new since that commit. See
   [the configuration guide](docs/configuration.md#checking-only-what-a-change-adds).
+- **`modern/no-old-generics`**, off by default, reports `TypeVar`, `ParamSpec`, `TypeVarTuple` and
+  `AnyStr` in projects for Python 3.12 or newer. See
+  [the configuration guide](docs/configuration.md#rules-that-are-off-by-default).
+- **`target-version`** says which Python the project supports, when `requires-python` does not.
 - **`guardlint hook`** tells Claude Code about each file it edits. See
   [the configuration guide](docs/configuration.md#telling-an-agent-after-each-edit).
 - **An exception at the end of a line** still works after a formatter has split that line.
@@ -17,6 +21,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   awaited. `unknown = "report"` brings them back. Several names of a ban in one place are one finding,
   and `check` prints the first 20 for each rule.
 - **JSON output** says in `certain` whether a finding may be something else.
+- **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
+  third less with every rule on and many bans.
 
 ## 0.1.0 (2026-12-24)
 

@@ -46,7 +46,7 @@ pub struct Older {
     /// The commit, as the user wrote it.
     pub since: String,
     pub count: usize,
-    /// Rules that failed on the old code, so that all they find looks new.
+    /// What could not be compared.
     pub notes: Vec<String>,
 }
 

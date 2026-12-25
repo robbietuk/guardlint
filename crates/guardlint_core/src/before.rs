@@ -130,6 +130,8 @@ pub(crate) struct Before {
     existed: HashSet<PathBuf>,
     /// The top folder of each other repository inside this one.
     submodules: Vec<PathBuf>,
+    /// What the comparison leaves out.
+    pub notes: Vec<String>,
     /// Files that git does not track, at the path of one that was there.
     replaced: HashSet<PathBuf>,
 }
@@ -157,7 +159,7 @@ impl Before {
             "--find-renames",
             "--no-relative",
             "--no-ext-diff",
-            "--ignore-submodules=all",
+            "--ignore-submodules=dirty",
             &commit.id,
             "--",
         ]))
@@ -181,7 +183,17 @@ impl Before {
                 before.renamed.insert(to, from.clone());
             }
             if before.submodules.iter().any(|top| from.starts_with(top)) {
-                // Nothing says what was in it, so what replaced it stands for that.
+                // Nothing says what was in it, so what is there now stands for that.
+                before.notes.push(format!(
+                    "the submodule {} changed, and only its current code was read, so what that \
+                     change causes in other files is not reported as new",
+                    commit
+                        .places
+                        .shown(&from)
+                        .strip_prefix(&commit.places.root)
+                        .unwrap_or(&from)
+                        .display()
+                ));
             } else if mode == LINK {
                 old_links.push(from);
             } else if mode.starts_with(FILE) {
@@ -342,11 +354,31 @@ impl Before {
     }
 
     /// The settings as they were, if they have changed and could be read.
-    fn settings(&self, config: &Config) -> Option<Config> {
-        let file = config.file.as_ref()?;
-        let text = self.changed.get(&self.follow(file))?.as_ref()?;
-        let table = std::str::from_utf8(text).ok()?.parse().ok()?;
-        Config::from_document(file, table).ok()
+    pub(crate) fn settings(&self, config: &Config) -> Option<Config> {
+        let current = config.file.clone();
+        // They can move from one of these files to the other.
+        let others = ["guardlint.toml", "pyproject.toml"].map(|name| config.root.join(name));
+        for file in current.into_iter().chain(others) {
+            if !self.existed.contains(&self.follow(&file)) {
+                continue;
+            }
+            let text = match self.at(&file) {
+                Old::Text(text) => text.to_vec(),
+                Old::Same(_) if config.file.as_ref() == Some(&file) => return None,
+                Old::Same(path) => std::fs::read(path).unwrap_or_default(),
+                Old::Folder(_) | Old::Absent => continue,
+            };
+            let table = String::from_utf8(text)
+                .ok()
+                .and_then(|text| text.parse().ok());
+            // A `pyproject.toml` without settings for guardlint is not where they were.
+            if let Some(table) = table
+                && let Ok(then) = Config::from_document(&file, table)
+            {
+                return Some(then);
+            }
+        }
+        None
     }
 
     /// Whether a file that is checked at `new` was checked at `old`, going by the settings then.
@@ -380,7 +412,7 @@ const FILE: &str = "100";
 /// large.
 fn may_matter(path: &Path) -> bool {
     path.extension().is_none_or(|kind| {
-        ["py", "pyi", "pyw", "ipynb", "typed"]
+        ["py", "pyi", "pyw", "ipynb", "typed", "toml"]
             .iter()
             .any(|known| kind == *known)
     })

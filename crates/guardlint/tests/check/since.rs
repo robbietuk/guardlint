@@ -523,6 +523,92 @@ fn files_that_replace_a_submodule_were_there() {
     assert_new(folder.path(), &[]);
 }
 
+#[test]
+fn a_changed_submodule_is_a_warning() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", ""),
+        ("lib/db.py", "x = 1\n"),
+    ]);
+    let lib = folder.path().join("lib");
+    git(&lib, &["init", "-q", "-b", "main"]);
+    commit(&lib);
+    git(folder.path(), &["init", "-q", "-b", "main"]);
+    commit(folder.path());
+    assert!(!check(folder.path()).err.contains("lib"));
+    write(&lib, "db.py", "x = 2\n");
+    commit(&lib);
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    let outcome = check(folder.path());
+    assert!(outcome.err.contains("submodule lib"), "{}", outcome.err);
+}
+
+#[test]
+fn an_exception_for_a_rule_that_failed_on_old_code_can_be_new() {
+    let rules = "from guardlint import file_rule\n@file_rule(help='No.')\ndef no_x(file):\n    \
+                 'Bans x.'\n    if 'boom' in file.source: raise ValueError\n    \
+                 if 'x' in file.lines[0]: yield 1, 'x'\n";
+    let ignore = "  # guardlint: ignore[python/no-x] fine\n";
+    let folder = repository(&[
+        ("guardlint.toml", &format!("select = []\n{RULES}")),
+        ("rules.py", rules),
+        ("a.py", &format!("y = 1{ignore}boom = 1\n")),
+    ]);
+    write(folder.path(), "a.py", &format!("y = 1{ignore}"));
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    // The rule reads the comment too, and finds the x in its own name.
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    write(
+        folder.path(),
+        "rules.py",
+        &rules.replace("'x' in file.lines[0]", "False"),
+    );
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    assert!(outcome.out.contains("unused-ignore"), "{}", outcome.out);
+}
+
+#[test]
+fn a_renamed_source_folder_was_a_source_folder() {
+    let config = |folder: &str| {
+        let ban = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+        format!("src = [\"{folder}\"]\n{ban}")
+    };
+    let folder = repository(&[
+        ("guardlint.toml", &config("lib")),
+        (
+            "lib/pkg/db.py",
+            "import sqlite3\ndef connect() -> sqlite3.Connection: ...\n",
+        ),
+        (
+            "lib/pkg/a.py",
+            "from pkg.db import connect\nconnect().commit()\n",
+        ),
+    ]);
+    git(folder.path(), &["mv", "lib", "code"]);
+    write(folder.path(), "guardlint.toml", &config("code"));
+    assert!(run(folder.path(), &["check"]).out.contains("1 problem"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn old_settings_are_found_from_another_folder_or_file() {
+    let include = |folder: &str| format!("include = [\"{folder}\"]\n");
+    let old = format!("[tool.guardlint]\n{}", include("pkg"));
+    let folder = repository(&[
+        ("pyproject.toml", &old),
+        ("pkg/a.py", "getattr(1, 'a')\n"),
+        ("docs/x.txt", ""),
+    ]);
+    git(folder.path(), &["mv", "pkg", "code"]);
+    write(folder.path(), "pyproject.toml", &old.replace("pkg", "code"));
+    let config = ["check", "--since", "main", "--config", "../pyproject.toml"];
+    let outcome = run(&folder.path().join("docs"), &config);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    fs::remove_file(folder.path().join("pyproject.toml")).unwrap();
+    write(folder.path(), "guardlint.toml", &include("code"));
+    assert_new(folder.path(), &[]);
+}
+
 #[cfg(unix)]
 mod links {
     use std::os::unix::fs::symlink;
@@ -601,6 +687,23 @@ mod links {
             let outcome = run(folder.path(), &["check", "sub/b.py", "--since", "main"]);
             assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
         }
+    }
+
+    #[test]
+    fn a_renamed_file_can_be_named_twice() {
+        let rules = "from guardlint import file_rule\n@file_rule(help='No.')\ndef no_x(file):\n    \
+                     'Bans x.'\n    yield 1, 'x'\n";
+        let folder = repository(&[
+            ("guardlint.toml", &format!("select = []\n{RULES}")),
+            ("rules.py", rules),
+            ("lib/a.py", "x = 1\n"),
+        ]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        git(folder.path(), &["mv", "lib/a.py", "lib/b.py"]);
+        let arguments = ["check", "sub/b.py", "lib/b.py", "--since", "main"];
+        let outcome = run(folder.path(), &arguments);
+        assert!(outcome.out.contains("2 not new"), "{}", outcome.out);
     }
 
     #[test]

@@ -396,7 +396,7 @@ Windows on x86-64. GitHub has a machine of each kind for public repositories, so
 built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
 The trial release does not install those from TestPyPI.
 **On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
-took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s.
+took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it now (decision 49).
 **What has no wheel:** Windows on ARM, and Linux older than glibc 2.17 or musl 1.2.
 **To change:** easy. Each system is a line in `package.yml`.
 
@@ -500,7 +500,65 @@ third of the recorded violations in six packages of the standard library new.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
 
-## 47. `check --since` compares the findings of two versions
+## 47. Rules about newer Python are a group that is off, and follow the project's Python
+
+**Why:** the owner asked for a lint against old-style generics, and for lints like it to be optional.
+They are in the plugin `modern`, so one selector turns them all on. A rule says in `needs_python` which
+Python its replacement needs. On a project that supports an older one it does not run, because following
+it would break the project. That is said in one line for all of them, so that no rule is silently off.
+**Which generics:** `no-old-generics` reports the declaration of a type variable, not its uses. Without
+declarations there is no old style left, and one finding covers one change. Ruff 0.17.8 has `UP046` and
+`UP047` for the uses, but these skip methods, classes that are generic only through a base class such as
+`class Names(Box[T])`, and protocols. In eight packages, such as pydantic and SQLAlchemy, with 977
+declarations, they reported none of 536 generic methods and none of 259 such classes. The fix also leaves
+the declaration behind. `no-old-generics` found every declaration. Pyrefly 1.5.3 has no rule for this.
+**What it leaves to Ruff:** `typing.List` (`UP006`) and `TypeAlias` (`UP040`), which it finds except
+in quotes.
+**What this misses:** `V = TypeVar` followed by `V("T")`, and a type variable imported
+from a package that is not checked. `X = list[int]`, an alias without `TypeAlias`, looks like any other assignment. A `pyproject.toml` further down in a
+monorepo is not read for its version, and neither is Poetry's own `python` setting.
+**To change:** easy.
+
+## 48. When CI fails on main, Claude proposes a fix but can't apply it
+
+**Why:** the owner asked for an agent that looks into it and proposes a solution. The repository is
+public, so what can start the agent and what it can reach matter more than its convenience.
+**Who can start it:** only a push to main whose CI failed. Pull requests, forks, issues and comments
+can't, and Claude reads none of them.
+**What it can reach:** Claude runs in a job that can only read the repository, and its commands run
+in a sandbox without the credential. No later step of that job uses a secret, because those
+commands can replace programs that it runs. A second job, which has no Claude credential and never
+runs the fix, opens the issue and the pull request, which a person reads before merging.
+**What it can cost:** see the limits in [CONTRIBUTING.md](../CONTRIBUTING.md). It takes only a
+subscription token, not an API key, so runs count towards a plan's limits instead of an API bill.
+**Why not Claude's own GitHub action:** it would do the same here, with a GitHub App and many more
+settings to get right. One command with the version pinned can also be tried outside GitHub.
+**What is not done:** failed jobs are not run again first. That would hide failures that come and go.
+**To change:** easy: the limits and the model are in `main-failure.yml`.
+
+## 49. guardlint asks ty only where the syntax can't rule a finding out
+
+**Why:** half the time went into working out the scopes of whole files, mostly to learn that
+`getattr` is still the builtin, or that an import does not lead to anything banned. Now guardlint
+first looks at the syntax:
+
+- A name that nothing in the file binds is the builtin, so no scopes are needed.
+- An import can only lead to a banned name if the files on the way import it. Their text tells,
+  and only those that may do so are parsed.
+- A file that has none of the wording of a rule about comments is not searched comment by comment.
+
+Each of these may say "maybe" too often, which costs time, but must never say "no" wrongly. That
+would lose a finding or, for a name that the file binds, report one that is not there. When the
+syntax can't tell, as with a star import, ty is asked as before.
+**Also:** `mimalloc` hands out memory on every system, and the database of ty is not taken apart
+before the program ends.
+**Result:** 5,282 files took 2.0 s instead of 4.0 s, and the standard library 0.24 s instead of
+0.49 s, on four cores. With all rules on and 25 more names banned, all 163,738 findings were the
+same as before, but that saves only a fifth to a third of the time.
+**To change:** easy: each check is a function that can be left out: `names_that_may_be_bound` and
+`may_lead_to_target` in `guardlint_core`, and `anywhere` in the comments plugin.
+
+## 50. `check --since` compares the findings of two versions
 
 **Why:** filtering by changed line is simpler, but misses what a change causes on a line it did not
 touch, such as a call that now returns a banned type. So the old version is checked too, and compared
@@ -519,6 +577,6 @@ as recorded violations are.
 
 **Checked:** for 24 pairs of commits of that project, with every rule on, the result was the same as
 recording the old version's violations and checking the new version against them.
-**What this misses:** weaker settings, and an old finding that is swapped for one with the same
+**What this misses:** weaker settings, what a new commit of a submodule causes elsewhere, and an old finding that is swapped for one with the same
 rule, function and code.
 **To change:** easy.
