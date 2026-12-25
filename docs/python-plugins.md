@@ -107,5 +107,6 @@ A file that the project's Python can't read, for example because its syntax is n
 `guardlint/not-checked` for each rule that reads `file.tree`. The other files are still checked. Set `python` to a Python that
 can read it, or list the file in `allow-in` for the rule.
 
-Python rules are code from the repository, and `guardlint check` runs them. Treat checking an
-untrusted repository like running its tests.
+Python rules are code from the repository, and `guardlint check` runs them. So do `rules`,
+`test`, `exceptions`, `baseline` and `hook`. For a repository that you do not trust, use
+[`--no-python-plugins`](configuration.md#commands), which all but `baseline` have.

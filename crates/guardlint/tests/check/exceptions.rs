@@ -420,3 +420,42 @@ getattr(1, 'd')(
         ]
     );
 }
+
+#[test]
+fn a_rule_can_refuse_exceptions_in_comments() {
+    let config = "[rules.\"attributes/no-dynamic-access\"]\ninline-exceptions = false\nallow-in = ['free.py']\n";
+    let refused = "# guardlint: ignore[attributes/no-dynamic-access] the whole file needs it\n\
+                   getattr(a, 'b')\n\
+                   getattr(a, 'b')  # guardlint: ignore[attributes/no-dynamic-access] needed\n";
+    let both = "getattr(a, 'b')  # type: ignore # guardlint: ignore[attributes/no-dynamic-access, typing/no-unexplained-ignore] stubs\n";
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("a.py", refused),
+        ("b.py", both),
+        ("free.py", "getattr(a, 'b')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    let lines: Vec<&str> = outcome
+        .out
+        .lines()
+        .filter_map(|line| line.strip_prefix("a.py:"))
+        .collect();
+    assert_eq!(lines.len(), 4, "{}", outcome.out);
+    for (line, start) in lines.iter().zip([
+        "1:1: guardlint/bad-ignore: `attributes/no-dynamic-access` takes no exceptions in comments",
+        "2:1: attributes/no-dynamic-access",
+        "3:1: attributes/no-dynamic-access",
+        "3:18: guardlint/bad-ignore",
+    ]) {
+        assert!(line.starts_with(start), "{line}");
+    }
+    assert!(outcome.out.contains("ask a person"), "{}", outcome.out);
+    assert!(!outcome.out.contains("say why on that"), "{}", outcome.out);
+    assert_eq!(run(folder.path(), &["check", "free.py"]).code, 0);
+
+    // Another rule in the same comment is not affected.
+    let outcome = run(folder.path(), &["check", "b.py"]);
+    assert_eq!(outcome.out.matches("b.py:1:").count(), 2, "{}", outcome.out);
+    let listed = run(folder.path(), &["exceptions"]).out;
+    assert!(listed.contains("1 exception in 3 files"), "{listed}");
+}

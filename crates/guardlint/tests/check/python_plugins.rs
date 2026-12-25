@@ -1085,3 +1085,69 @@ fn python_rules_run_in_the_python_that_the_settings_name() {
         }
     }
 }
+
+#[test]
+fn a_run_can_leave_out_the_code_of_the_project() {
+    let rules = format!(
+        "open('ran', 'w').close()\n{}",
+        PLUGIN.replace("CODE", "yield 1, 'found'")
+    );
+    let settings = "select = ['python', 'comments']\n[python-plugins]\npaths = ['rules.py']\n\
+                    [rules.\"python/noisy\"]\nmessage = 'help'\n";
+    let ignored = format!(
+        "extend-select = ['typing']\nignore = ['python']\n{}",
+        &settings["select = ['python', 'comments']\n".len()..]
+    );
+    let source = "x = 1  # guardlint: ignore[python/noisy] needed\ngetattr(a, 'b')\n";
+    let skip = "--no-python-plugins";
+    for (settings, arguments, runs) in [
+        (settings, vec!["check"], true),
+        (settings, vec!["check", "--select", "python/noisy"], true),
+        (settings, vec!["check", "--select", "all"], true),
+        (settings, vec!["check", "--select", "attributes"], false),
+        (
+            settings,
+            vec!["check", "--select", "attributes", skip],
+            false,
+        ),
+        (settings, vec!["rules", skip], false),
+        (settings, vec!["exceptions", skip], false),
+        (settings, vec!["test", skip], false),
+        (&ignored, vec!["check"], false),
+        (&ignored, vec!["rules"], false),
+        (&ignored, vec!["exceptions"], false),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", settings),
+            ("rules.py", &rules),
+            ("a.py", source),
+        ]);
+        let outcome = run(folder.path(), &arguments);
+        assert_eq!(
+            folder.path().join("ran").exists(),
+            runs,
+            "{arguments:?}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+        assert_ne!(outcome.code, 2, "{arguments:?}: {}", outcome.err);
+        assert!(
+            !outcome.out.contains("guardlint/"),
+            "{arguments:?}: {}",
+            outcome.out
+        );
+        assert_eq!(
+            outcome.err.contains("did not run"),
+            arguments.contains(&skip),
+            "{arguments:?}: {}",
+            outcome.err
+        );
+        if arguments[0] == "exceptions" {
+            assert!(
+                outcome.out.contains("not running: python"),
+                "{}",
+                outcome.out
+            );
+        }
+    }
+}

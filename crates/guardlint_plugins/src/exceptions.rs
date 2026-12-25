@@ -8,7 +8,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::{describe, last_name, size};
+use crate::{describe, last_name, off_by_default, size};
 
 pub(crate) struct Exceptions;
 
@@ -34,7 +34,7 @@ struct Swallowed {
 impl Swallowed {
     fn new() -> Self {
         Self {
-            info: describe(
+            info: off_by_default(describe(
                 "no-swallowed-errors",
                 "Bans catching an error and doing nothing.",
                 "Let the error propagate, or handle it. If it is expected, use a call that does \
@@ -54,7 +54,7 @@ impl Swallowed {
                     "try:\n    a()\nfinally:\n    pass",
                     "for x in y:\n    continue",
                 ],
-            ),
+            )),
             targets: vec![Target::new("contextlib.suppress")],
         }
     }

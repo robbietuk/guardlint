@@ -143,6 +143,8 @@ On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
 They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
+`no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
+`S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
 **To change:** easy: remove `off_by_default` from the rule.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
@@ -259,7 +261,8 @@ of that file on GitHub.
 **Why:** reviewing ten or so findings of each rule showed which ones are mostly noise (issue 25).
 Decision 7 says to report every match, so leaving some out by default would hide real ones: "no
 longer" mostly describes what happens at run time, but "this setting no longer has any effect" is a
-note about an edit, and no simple test tells them apart. So on six packages (855 files) the
+note about an edit, and no simple test tells them apart. (For blocks such as `.. versionchanged::` in a docstring
+there is one, so those are left out since. They document a change for users.) So on six packages (855 files) the
 default settings still report the same 2,162 places. What changed is what they say, and what a
 project can leave out itself:
 
@@ -410,6 +413,8 @@ are nearly always excepted teach people and agents to except without looking. Tw
 had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
 `no-unfinished` useful on mature libraries, so it is the first to look at again.
 The rules still report every match when they are on. guardlint turns them on for its own code.
+Looking up one name, such as `vars(x)["name"]`, has since moved from `no-dict-access` to `no-dynamic-access`: it
+does the same as `getattr`, so leaving it out was a way around that rule.
 **To change:** easy: remove `off_by_default` from the rule.
 
 ## 41. Rules in Python share each file, and get the project in parts
@@ -602,4 +607,14 @@ a category of the project's own.
 and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
 **What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
 still has no types, and what it finds is only possible.
+**To change:** easy.
+
+## 53. A rule can refuse exceptions, and rules in Python can be left out
+
+**Why:** an exception passes with any reason of four letters, and an agent can write one. guardlint can't know who
+wrote a comment, but a project can protect its settings. So `inline-exceptions = false` leaves only
+those. It is off by default, because most rules are meant to be judged by whoever is there.
+**Rules in Python** are code of the project, and only reading their names runs it. `--no-python-plugins` leaves
+them out with a warning, so that such a run can't look complete. `baseline` does not have it, because it
+would drop their records. guardlint doesn't ask before it runs them, since pre-commit and CI can't answer.
 **To change:** easy.

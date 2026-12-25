@@ -1,6 +1,7 @@
 //! Comments that announce unfinished or leftover work.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
 use guardlint_core::ast::token::TokenKind;
@@ -60,7 +61,7 @@ impl Plugin for Comments {
                 ],
             )),
         );
-        let change_notes = Phrases::new(
+        let mut change_notes = Phrases::new(
             r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
             "may describe a change, not the code",
             describe(
@@ -74,14 +75,17 @@ impl Plugin for Comments {
                     "# Changed: use a set\nx = 1",
                     "x = 1  # previously 2",
                     "# This is no longer needed\nx = 1",
+                    "# .. versionchanged:: 2.0 no longer sorts\nx = 1",
                 ],
                 &[
+                    "def f():\n    \"\"\"Sort.\n\n    .. versionchanged:: 2.0\n        No longer in place.\n    \"\"\"",
                     "# The cache holds the last ten slices\nx = 1",
                     "# new rows go last\nx = 1",
                     "# Now remove the edges\nx = 1",
                 ],
             ),
         );
+        change_notes.skips_versions = true;
         [compat, unfinished, change_notes]
             .into_iter()
             .map(|mut rule| {
@@ -103,6 +107,8 @@ struct Phrases {
     problem: &'static str,
     /// Wording that the project allows.
     allowed: Vec<Regex>,
+    /// Whether to pass over the parts of a docstring that say in which version something changed.
+    skips_versions: bool,
 }
 
 impl Phrases {
@@ -114,6 +120,7 @@ impl Phrases {
                 .expect("built-in patterns are valid without what they start and end at"),
             problem,
             allowed: Vec::new(),
+            skips_versions: false,
         }
     }
 
@@ -179,10 +186,16 @@ impl Rule for Phrases {
         places.extend(comments.map(Ranged::range));
         for place in places {
             let mut text = file.text(place);
+            let mut versions = Vec::new();
             if text.starts_with('#') {
                 text = file.without_exception(text);
+            } else if self.skips_versions {
+                versions = version_notes(text);
             }
             for (found, words) in self.find(text) {
+                if is_inside(&words, &versions) {
+                    continue;
+                }
                 report.report(
                     range_in(place, found),
                     format!("“{}” {}", &text[words], self.problem),
@@ -190,6 +203,42 @@ impl Rule for Phrases {
             }
         }
     }
+}
+
+/// The parts of a docstring that document a change for its readers: Sphinx's `.. versionchanged::`
+/// and its relatives, with what is indented below, and `/// version-changed` of `MkDocs`, up to `///`.
+fn version_notes(docstring: &str) -> Vec<Range<usize>> {
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^(?:[rRuU]?(?:"{3}|'{3}))?\s*(?:\.\. (?:version(?:changed|added|removed)|deprecated)::|(?<block>/{3,}) *version-)"#,
+        )
+        .expect("the pattern is valid")
+    });
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut found = Vec::new();
+    let mut lines = docstring.split_inclusive('\n').peekable();
+    let mut at = 0;
+    while let Some(line) = lines.next() {
+        let start = at;
+        at += line.len();
+        let Some(opening) = START.captures(line) else {
+            continue;
+        };
+        let closing = opening.name("block").map(|slashes| slashes.as_str());
+        while let Some(next) = lines.peek() {
+            if closing.is_none() && !next.trim().is_empty() && indent(next) <= indent(line) {
+                break;
+            }
+            let is_end = closing == Some(next.trim());
+            at += next.len();
+            lines.next();
+            if is_end {
+                break;
+            }
+        }
+        found.push(start..at);
+    }
+    found
 }
 
 /// Where the words are in what was found, without the `#`, colon and spaces around them.

@@ -63,6 +63,11 @@ impl<'a> FileContext<'a> {
         self.active.clone()
     }
 
+    /// Whether a rule, given as `plugin/rule`, runs on this file.
+    pub fn is_checked_by(&self, rule: &str) -> bool {
+        self.active.contains(&rule)
+    }
+
     /// The path relative to the project root, with forward slashes.
     pub fn path(&self) -> &'a str {
         self.path
