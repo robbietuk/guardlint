@@ -37,6 +37,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `file.uses`, `file.node(use)` and `file.parents(use)`. See
   [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
 - **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
+- **Bans on operators.** A ban on `builtins.str.__mod__` finds `text % value`, and the same goes for other operators,
+  comparisons, brackets and `with`.
 - **`only-in`** limits a rule to some folders, such as a ban on `infra` in `src/domain`.
 - **Patterns about `try`** also match one with more handlers, an `as` name, `else` or `finally`.
 - **Code for another operating system** has its types checked, so results are the same on every system.

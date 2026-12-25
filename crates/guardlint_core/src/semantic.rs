@@ -1351,6 +1351,8 @@ pub(crate) trait FileTypeSource {
     fn type_name(&self, expr: &Expr) -> Option<String>;
     /// Whether an expression may be something that has no known type.
     fn is_unknown(&self, expr: &Expr) -> bool;
+    /// Whether the value is a class, and not an object of one.
+    fn is_class(&self, expr: &Expr) -> bool;
     /// Whether ty decided that this code never runs, and so gives it no type.
     fn is_unreachable(&self, expr: &Expr) -> bool;
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
@@ -1373,6 +1375,13 @@ impl FileTypeSource for OpenFile<'_> {
             .is_none_or(|found| may_be_dynamic(self.model.db(), found))
     }
 
+    fn is_class(&self, expr: &Expr) -> bool {
+        matches!(
+            expr.inferred_type(&self.model),
+            Some(Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_))
+        )
+    }
+
     fn is_unreachable(&self, expr: &Expr) -> bool {
         matches!(expr.inferred_type(&self.model), Some(Type::Never))
     }
@@ -1380,13 +1389,7 @@ impl FileTypeSource for OpenFile<'_> {
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
         self.known_type(expr)?;
         // ty looks attributes up from code, so ask about `expr.name` as if it were written.
-        let question = ExprAttribute {
-            node_index: AtomicNodeIndex::NONE,
-            range: expr.range(),
-            value: Box::new(expr.clone()),
-            attr: Identifier::new(name, expr.range()),
-            ctx: ExprContext::Load,
-        };
+        let question = attribute_of(expr, name);
         Some(!definitions_for_attribute(&self.model, &question).is_empty())
     }
 
@@ -1400,6 +1403,17 @@ impl FileTypeSource for OpenFile<'_> {
                 Some(format!("{}.{}", module.name(db), definition.name(db)?))
             })
             .collect()
+    }
+}
+
+/// `expr.name`, which is not in the code.
+pub(crate) fn attribute_of(expr: &Expr, name: &str) -> ExprAttribute {
+    ExprAttribute {
+        node_index: AtomicNodeIndex::NONE,
+        range: expr.range(),
+        value: Box::new(expr.clone()),
+        attr: Identifier::new(name, expr.range()),
+        ctx: ExprContext::Load,
     }
 }
 

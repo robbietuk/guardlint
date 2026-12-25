@@ -16,6 +16,7 @@ mod files;
 mod finding;
 mod ignores;
 mod imports;
+mod operators;
 mod pattern;
 mod place;
 mod replaced;

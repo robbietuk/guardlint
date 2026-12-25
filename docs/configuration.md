@@ -235,6 +235,11 @@ and deleting it are uses too. Some details:
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
   the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
   default, so list the root as `"."` if imports start there too.
+- **Operators.** A ban on `builtins.str.__mod__` finds `text % value` and `text %= value`. The same goes for
+  other operators, comparisons, `in`, brackets such as `x["a"]`, and `with`. Only the method of the left side counts, or of
+  the right side for `in`: not `__radd__` and the like. In code with few type hints, use
+  `unknown = "ignore"`, because `a % b` may be about numbers. Other methods that Python calls by itself,
+  such as `__len__` for `len(x)`, are only found where they are named, and guardlint warns about that.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
