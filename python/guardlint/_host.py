@@ -10,7 +10,6 @@ large project is in memory at a time.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import faulthandler
 import gc
 import importlib.util
@@ -162,7 +161,9 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
             index = asked["file"]
             whole = opened[index]
             uses = tuple(read_use(item) for item in asked["uses"])
-            file = dataclasses.replace(whole, uses=uses, _whole=whole)
+            file = File(path=whole.path, source=whole.source, uses=uses)
+            # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+            object.__setattr__(file, "_whole", whole)
             with naming(file.path):
                 for where, message in rule.check_file(file) or ():
                     certain = where.certain if isinstance(where, Use) else True
@@ -191,7 +192,7 @@ def read_use(item: UseItem) -> Use:
         text=item["text"],
         certain=item["certain"],
         is_call=item["is_call"],
-        arguments=[
+        arguments=tuple(
             Argument(
                 text=argument["text"],
                 type=argument["type"],
@@ -199,7 +200,7 @@ def read_use(item: UseItem) -> Use:
                 classes=tuple(argument["classes"]),
             )
             for argument in item["arguments"]
-        ],
+        ),
         end_line=item["end_line"],
         end_column=item["end_column"],
     )

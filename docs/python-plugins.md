@@ -59,7 +59,8 @@ other, and the first line of its docstring is its summary.
 ## Rules about the code around a use
 
 `file.uses` has the same uses that `@rule` gets one at a time. `file.node(use)` is the node of
-`file.tree` for a use: the call, or the name if it is not called. `file.parents(use)` goes through the nodes
+`file.tree` for a use: the call, or the name if it is not called. For a name inside a string it is the string.
+On Python 3.9, a name in an import gives the statement, and one in an f-string gives the string. `file.parents(use)` goes through the nodes
 around it, from the inside out. This rule finds blocking calls in `async` functions, through any alias:
 
 ```python

@@ -24,6 +24,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Rules in Python can look at the code around a use.** `@file_rule` takes `uses` too, and has
   `file.uses`, `file.node(use)` and `file.parents(use)`. See
   [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
+- **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
 - **JSON output** says in `certain` whether a finding may be something else.
 
 ## 0.1.0 (2026-12-24)

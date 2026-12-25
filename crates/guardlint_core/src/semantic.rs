@@ -1086,16 +1086,30 @@ impl<'db> OpenFile<'db> {
             .display(db, &self.model.program_environment())
             .to_string();
         let method = shown.rsplit('@').next();
+        let name = first_name(inside);
+        let mut found = None;
         let mut function = None;
-        for (_, scope) in index.ancestor_scopes(index.try_expression_scope_id(inside)?) {
+        for (id, scope) in index.ancestor_scopes(index.try_expression_scope_id(inside)?) {
             if let Some(node) = scope.node().as_function() {
-                function = Some(node.node(module).name.as_str());
-            } else if let Some(class) = scope.node().as_class() {
-                if function.is_some() && function == method {
+                function = Some((id, node.node(module).name.as_str()));
+            } else if let Some(class) = scope.node().as_class()
+                && let Some((id, called)) = function.take()
+                && Some(called) == method
+            {
+                let table = index.place_table(id);
+                // Both methods can have the same name, such as `__init__`.
+                let binds = name.is_none_or(|name| {
+                    let symbol = table.symbol_id(name.id.as_str());
+                    symbol.is_some_and(|symbol| table.symbol(symbol).is_bound())
+                });
+                if binds {
                     return Some(index.expect_single_definition(db, class));
                 }
-                function = None;
+                found = found.or(Some(class));
             }
+        }
+        if let Some(class) = found {
+            return Some(index.expect_single_definition(db, class));
         }
         self.class_around(inside)
     }
@@ -1261,6 +1275,17 @@ impl FileTypeSource for OpenFile<'_> {
                 Some(format!("{}.{}", module.name(db), definition.name(db)?))
             })
             .collect()
+    }
+}
+
+/// The name that an expression starts with, such as `self` for `self.parts[0]`.
+fn first_name(expr: &Expr) -> Option<&ExprName> {
+    match expr {
+        Expr::Name(name) => Some(name),
+        Expr::Attribute(attribute) => first_name(&attribute.value),
+        Expr::Subscript(subscript) => first_name(&subscript.value),
+        Expr::Call(call) => first_name(&call.func),
+        _ => None,
     }
 }
 

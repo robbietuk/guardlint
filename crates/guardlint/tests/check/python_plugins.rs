@@ -741,6 +741,7 @@ class Visit(Patient):
     def show(self):
         class Row(int):
             def write(row): print(self); print(row)
+            def show(row): print(self); print(row)
 ";
     let outcome = found_by(rules, app);
     let shown: Vec<&str> = messages(&outcome)
@@ -763,6 +764,8 @@ class Visit(Patient):
             "many ",
             "unknown ",
             "Patient ",
+            "self clinic.Patient",
+            "row ",
             "self clinic.Patient",
             "row ",
         ]
@@ -830,6 +833,35 @@ def g(): return s
             "5:15: python/around: in async",
             "6:12: python/around: in async",
         ]
+    );
+}
+
+#[test]
+fn a_python_rule_can_handle_files_and_uses_like_other_values() {
+    let rules = r#"
+import ast
+from dataclasses import replace
+from functools import lru_cache
+from guardlint import Use, file_rule
+Use(path="", line=1, column=1, name="", text="", certain=True, is_call=False, arguments=())
+@lru_cache
+def count(file):
+    return len(file.uses)
+@file_rule(uses=["builtins.print"], help="")
+def shows(file):
+    "Shows."
+    if not file.uses or file.path != "app.py":
+        return
+    changed = replace(file, source="y = 2").tree.body[0]
+    operator = next(node.op for node in ast.walk(file.tree) if isinstance(node, ast.BinOp))
+    yield 1, f"{count(file)} {type(changed).__name__} {list(file.parents(operator))}"
+"#;
+    let outcome = found_by(rules, "print(1 + 2)\nprint(3 + 4)\n");
+    assert_eq!(
+        messages(&outcome),
+        ["1:1: python/shows: 2 Assign []"],
+        "{}",
+        outcome.err
     );
 }
 

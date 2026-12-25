@@ -33,7 +33,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Union
 
-HAS_ALIAS_POSITIONS = sys.version_info >= (3, 10)
+HAS_ALL_POSITIONS = sys.version_info >= (3, 10)
+"""Python 3.9 has none for names in an import, and wrong ones in f-strings."""
 
 __all__ = ["Argument", "File", "Rule", "Use", "file_rule", "rule"]
 
@@ -73,8 +74,8 @@ class Use:  # guardlint: ignore[structure/max-instance-attributes] all that a pl
     is_call: bool
     """False when the name is passed around instead of called."""
     arguments: Sequence[Argument]
-    end_line: int
-    end_column: int
+    end_line: int = 0
+    end_column: int = 0
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ class File:
     source: str
     uses: Sequence[Use] = ()
     """Each use of a name in the rule's ``uses``, in no particular order."""
-    _whole: File | None = field(default=None, repr=False)
+    _whole: File | None = field(default=None, init=False, repr=False, compare=False)
     """The same file as all rules see it. It holds the syntax tree."""
 
     @cached_property
@@ -111,13 +112,16 @@ class File:
 
         ``source.splitlines()`` also splits at form feeds and a few other characters.
         """
+        if self._whole is not None:
+            return self._whole.lines
         return tuple(io.StringIO(self.source, newline=None))
 
     def node(self, use: Use) -> ast.AST:
         """The node of :attr:`tree` for a use: the call if it is one, and otherwise the name.
 
         A name inside a string, such as in the annotation ``"Patient"``, has no node of its own.
-        This is then the node of the string.
+        This is then the node of the string. Python 3.9 has no right positions for a name in an
+        import or an f-string either, so there it is the statement or the string.
         """
         place = (
             (use.line, self._offset(use.line, use.column)),
@@ -135,7 +139,11 @@ class File:
         return found
 
     def parents(self, inside: Use | ast.AST) -> Iterator[ast.AST]:
-        """The nodes around a use or a node, from the nearest to the module."""
+        """The nodes around a use or a node, from the nearest to the module.
+
+        There are none for operators and contexts, such as ``ast.Add`` and ``ast.Load``. Python
+        uses the same node for all of them.
+        """
         node = self.node(inside) if isinstance(inside, Use) else inside
         while node in self._parents:
             node = self._parents[node]
@@ -149,17 +157,25 @@ class File:
     def _parents(self) -> dict[ast.AST, ast.AST]:
         if self._whole is not None:
             return self._whole._parents
-        return {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
+        shared = (ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)
+        return {
+            child: node
+            for node in ast.walk(self.tree)
+            for child in ast.iter_child_nodes(node)
+            if not isinstance(child, shared)
+        }
 
     @cached_property
     def _places(self) -> dict[tuple[tuple[int, int], tuple[int, int]], ast.AST]:
         if self._whole is not None:
             return self._whole._places
         found: dict[tuple[tuple[int, int], tuple[int, int]], ast.AST] = {}
-        # Before Python 3.10, a name in an import has no position. The statement around it does.
-        kinds = (ast.expr, ast.stmt, ast.alias) if HAS_ALIAS_POSITIONS else (ast.expr, ast.stmt)
+        kinds = (ast.expr, ast.stmt, ast.alias) if HAS_ALL_POSITIONS else (ast.expr, ast.stmt)
+        misplaced: set[ast.AST] = set()
         for node in ast.walk(self.tree):
-            if isinstance(node, kinds):
+            if isinstance(node, ast.JoinedStr) and not HAS_ALL_POSITIONS:
+                misplaced.update(inside for inside in ast.walk(node) if inside is not node)
+            if isinstance(node, kinds) and node not in misplaced:
                 start = node.lineno, node.col_offset
                 end = node.end_lineno or node.lineno, node.end_col_offset or node.col_offset
                 # The outer node comes first, and a statement can be nothing but the name.
