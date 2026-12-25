@@ -144,3 +144,24 @@ fn a_long_list_of_possible_findings_is_cut_as_text_but_not_as_json() {
     };
     assert_eq!((certain(true), certain(false)), (1, 30));
 }
+
+#[test]
+fn an_agent_is_told_to_fix_the_cause_and_not_to_work_around_the_rule() {
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("broken.py", "def (:\n"),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    for expected in [
+        "Stay within the type system.",
+        "fix the cause. Code that does the same in a way that guardlint misses is not a fix.\n\
+         If the rule does not apply there, say why on that line:\n",
+    ] {
+        assert!(out.contains(expected), "{out}");
+    }
+    // This one is not about a rule.
+    let out = run(folder.path(), &["check", "broken.py"]).out;
+    assert!(out.contains("Correct the syntax."), "{out}");
+    assert!(!out.contains("fix the cause"), "{out}");
+}

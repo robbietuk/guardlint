@@ -38,11 +38,15 @@ impl DynamicAccess {
             info: describe(
                 "no-dynamic-access",
                 "Bans getattr, setattr, hasattr, delattr, and the same through vars() or __dict__.",
-                "Use the attribute directly. If the type is not certain, make it certain: add the \
-                 attribute to the class, use a Protocol, or check with isinstance, which needs \
-                 `@runtime_checkable` on a Protocol. If the name is \
-                 a variable, keep the values in a dictionary of your own and look the name up there, not in \
-                 `__dict__` or `vars()`, which hide it just as well.",
+                "Reaching an attribute by its name is bad practice, because no type checker can \
+                 follow it. Don't look for another way to do the same: `__dict__`, `vars()`, \
+                 `__getattribute__` and other dunder methods, a helper or lambda around the \
+                 lookup, `Any`, `cast` and `# type: ignore` hide the attribute just as well. Stay \
+                 within the type system. Use the attribute directly. If the type is not certain, \
+                 make it certain: add the attribute to the class, use a Protocol, or check with \
+                 isinstance, which needs `@runtime_checkable` on a Protocol. For a package \
+                 without types, write a stub file. If the name is a variable, keep the values in \
+                 a dictionary of your own and look the name up there.",
                 &[
                     "getattr(user, 'name')",
                     "getattr(user, 'name', None)",
@@ -260,10 +264,11 @@ impl DictAccess {
             info: off_by_default(describe(
                 "no-dict-access",
                 "Bans vars(), __dict__ and calling __setattr__ and its relatives.",
-                "Use the attributes themselves. To list a dataclass's fields, use \
-                 dataclasses.fields or dataclasses.asdict. A frozen class refuses `self.x = 1` \
-                 everywhere: to work out a value there, use a property, or a classmethod that \
-                 passes it to the constructor.",
+                "Use the attributes themselves, not getattr or setattr, which hide them just as \
+                 well. To list a dataclass's fields, use dataclasses.fields or \
+                 dataclasses.asdict. A frozen class refuses `self.x = 1` everywhere: to work out \
+                 a value there, use a property, or a classmethod that passes it to the \
+                 constructor.",
                 &[
                     "vars(user)['name']",
                     "user.__dict__['name']",
@@ -337,7 +342,9 @@ impl OutsideInit {
                 "no-defined-outside-init",
                 "Bans creating an attribute outside __init__.",
                 "Set the attribute in __init__, or declare it with its type in the class body, so \
-                 that every object always has it.",
+                 that every object always has it. Don't start it as None only to satisfy this \
+                 rule, since every use then has to check for None. If the value comes later, \
+                 return it from the method, or make the object once the value is there.",
                 &[
                     "class A:\n    def load(self):\n        self.data = 1",
                     "class A:\n    def __init__(self):\n        self.a = 1\n    def load(self):\n        self.a = self.b = 2",

@@ -59,7 +59,9 @@ impl MaxFileLines {
         let info = describe(
             "max-file-lines",
             &format!("Bans files longer than {max} {lines}."),
-            "Split the file by responsibility into modules with names that say what they hold.",
+            "Split the file by responsibility into modules with names that say what they hold, \
+             not into numbered parts. Squeezing the code into fewer lines does not help the \
+             reader.",
             &[&"x = 1\n".repeat(max + 1)],
             &["x = 1", &"x = 1\n".repeat(max)],
         );
@@ -181,7 +183,9 @@ impl MaxInstanceAttributes {
         let info = off_by_default(describe(
             "max-instance-attributes",
             &format!("Bans classes with more than {max} attributes."),
-            "Group attributes that change together into their own class, and hold one of those.",
+            "Group attributes that change together into their own class, and hold one of those. \
+             Don't move them into a dictionary or a tuple, where a type checker can't tell them \
+             apart.",
             &[
                 &class(max + 1),
                 &fields(max + 1),

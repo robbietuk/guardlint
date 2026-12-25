@@ -32,19 +32,38 @@ fn a_rule_can_be_allowed_in_some_paths_and_have_its_own_message() {
 fn mistakes_in_the_configuration_are_errors() {
     for (config, expected) in [
         (
-            "[[ban]]\nid='x'\nnames=['builtins.getatr']\nmessage=''",
+            "[[ban]]\nid='x'\nnames=['builtins.getatr']\nmessage='No.'",
             "does not exist",
         ),
         (
-            "[[ban]]\nid='x'\nnames=['get attr']\nmessage=''",
+            "[[ban]]\nid='x'\nnames=['get attr']\nmessage='No.'",
             "not a dotted Python name",
         ),
         ("[[ban]]\nid='x'\nnames=['json.loads']\nmesage=''", "mesage"),
         (
-            "[[pattern]]\nid='x'\nmatch='def ('\nmessage=''",
+            "[[pattern]]\nid='x'\nmatch='def ('\nmessage='No.'",
             "not valid Python",
         ),
-        ("[[text]]\nid='x'\nregex='('\nmessage=''", "text rule `x`"),
+        (
+            "[[ban]]\nid='x'\nnames=['builtins.getattr']\nmessage=' '",
+            "say what to do instead",
+        ),
+        (
+            "[[pattern]]\nid='x'\nmatch='print()'\nmessage=''",
+            "say what to do instead",
+        ),
+        (
+            "[[text]]\nid='x'\nregex='a'\nmessage=''",
+            "say what to do instead",
+        ),
+        (
+            "[rules.\"typing/no-any\"]\nmessage=''",
+            "say what to do instead",
+        ),
+        (
+            "[[text]]\nid='x'\nregex='('\nmessage='No.'",
+            "text rule `x`",
+        ),
         ("[rules.\"local/none\"]\n", "does not exist"),
         ("ignore = ['typo']", "not a rule or a plugin"),
         ("selct = []", "selct"),

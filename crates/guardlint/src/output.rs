@@ -108,11 +108,23 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
         for (rule, text) in help {
             writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
         }
+        // Problems with a file or an exception are guardlint's own, and have no way around them.
+        if compared
+            .new
+            .iter()
+            .any(|finding| !finding.rule.starts_with("guardlint/"))
+        {
+            writeln!(
+                out,
+                "\nLook at each one and fix the cause. Code that does the same in a way that \
+                 guardlint misses is not a fix."
+            )?;
+        }
         if can_except {
             writeln!(
                 out,
-                "\nLook at each one. Fix it, or if the rule does not apply there, say why on that \
-                 line:\n  # guardlint: ignore[plugin/rule] the reason"
+                "If the rule does not apply there, say why on that line:\n  \
+                 # guardlint: ignore[plugin/rule] the reason"
             )?;
         }
         writeln!(out)?;

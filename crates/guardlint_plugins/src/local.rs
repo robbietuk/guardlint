@@ -45,8 +45,11 @@ fn info(
     help: String,
     bad: Vec<String>,
     good: Vec<String>,
-) -> RuleInfo {
-    RuleInfo {
+) -> Result<RuleInfo> {
+    if help.trim().is_empty() {
+        bail!("the `message` of `{id}` is empty: say what to do instead");
+    }
+    Ok(RuleInfo {
         name: id,
         summary,
         help,
@@ -54,7 +57,7 @@ fn info(
         needs_python: None,
         bad,
         good,
-    }
+    })
 }
 
 fn check_id(id: &str) -> Result<()> {
@@ -108,7 +111,7 @@ impl Ban {
                 .into_iter()
                 .map(|name| Target { name, unknown })
                 .collect(),
-            info: info(self.id, summary, self.message, self.bad, self.good),
+            info: info(self.id, summary, self.message, self.bad, self.good)?,
         })
     }
 }
@@ -189,7 +192,7 @@ impl PatternConfig {
         let summary = format!("Bans code shaped like `{shown}{more}`.");
         Ok(PatternRule {
             patterns,
-            info: info(self.id, summary, self.message, self.bad, self.good),
+            info: info(self.id, summary, self.message, self.bad, self.good)?,
         })
     }
 }
@@ -277,7 +280,7 @@ impl TextConfig {
         Ok(TextRule {
             regex,
             place: self.place,
-            info: info(self.id, summary, self.message, self.bad, self.good),
+            info: info(self.id, summary, self.message, self.bad, self.good)?,
         })
     }
 }

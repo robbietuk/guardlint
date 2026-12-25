@@ -745,11 +745,17 @@ impl Checker {
         }));
         match outcome {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => result.problem(SYNTAX_ERROR, 1, format!("could not read: {error:#}")),
+            Ok(Err(error)) => result.problem(
+                SYNTAX_ERROR,
+                1,
+                format!("could not read: {error:#}"),
+                "Save the file as UTF-8 and make it readable, or list it in `exclude`.",
+            ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,
                 1,
                 "guardlint crashed on this file, so it was not fully checked".to_string(),
+                "This is not caused by the code. Tell a person, and don't rewrite the code to avoid it.",
             ),
         }
         result
@@ -787,7 +793,13 @@ impl Checker {
                 "could not be parsed, so it was not checked: {}",
                 error.error
             );
-            result.problem(SYNTAX_ERROR, line, message);
+            result.problem(
+                SYNTAX_ERROR,
+                line,
+                message,
+                "Correct the syntax. If the file is not meant to be Python that runs, such as a \
+                 template, list it in `exclude`.",
+            );
             return Ok(());
         }
 
@@ -925,13 +937,13 @@ impl Checker {
                         "`{}` could not check this file: {}",
                         entry.id, decision.message
                     );
-                    result.problem(NOT_CHECKED, span.line, message);
-                    if let Some(problem) = result.problems.last_mut() {
-                        problem.help =
-                            "Set `python` to one that can read the file, or list the file \
-                                        in `allow-in` for the rule."
-                                .to_string();
-                    }
+                    result.problem(
+                        NOT_CHECKED,
+                        span.line,
+                        message,
+                        "Set `python` to one that can read the file, or list the file in `allow-in` \
+                         for the rule.",
+                    );
                     continue;
                 }
                 // A Python rule that names line 1 may mean that line or the whole file, so the
@@ -1004,7 +1016,8 @@ impl Checker {
                     can_except: false,
                 });
             };
-            let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
+            let form = "Fix what the rule found and delete this comment. Only if the rule does not \
+                        apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
             if ignore.rules.is_empty() {
                 report(BAD_IGNORE, "this exception names no rule".into(), form);
             } else if ignore.reason.is_empty() {
@@ -1019,7 +1032,11 @@ impl Checker {
             }
             for rule in &ignore.rules {
                 if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
-                    report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);
+                    report(
+                        BAD_IGNORE,
+                        format!("there is no rule `{rule}`"),
+                        "Correct the name, as `guardlint rules` lists it, or delete the exception.",
+                    );
                 } else if active
                     .get(rule.as_str())
                     .is_some_and(|entry| !entry.can_except)
@@ -1068,7 +1085,7 @@ struct FileResult {
 }
 
 impl FileResult {
-    fn problem(&mut self, rule: &str, line: usize, message: String) {
+    fn problem(&mut self, rule: &str, line: usize, message: String, help: &str) {
         self.problems.push(Finding {
             path: self.path.clone(),
             span: Span {
@@ -1080,7 +1097,7 @@ impl FileResult {
             rule: rule.to_string(),
             message,
             certain: true,
-            help: String::new(),
+            help: help.to_string(),
             place: String::new(),
             can_except: false,
         });
@@ -2179,6 +2196,13 @@ fn build_rules(
             let settings = config.rules.get(&id).cloned().unwrap_or_default();
             let only_in =
                 (!settings.only_in.is_empty()).then(|| PathMatcher::new(&settings.only_in));
+            if settings
+                .message
+                .as_ref()
+                .is_some_and(|message| message.trim().is_empty())
+            {
+                bail!("`message` in [rules.\"{id}\"] is empty: say what to do instead");
+            }
             entries.push(RuleEntry {
                 only_in: only_in
                     .transpose()

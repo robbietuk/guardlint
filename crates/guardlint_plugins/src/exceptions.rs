@@ -40,7 +40,8 @@ impl Swallowed {
                 "Let the error propagate, or handle it. If it is expected, use a call that does \
                  not raise it, such as `path.unlink(missing_ok=True)` or `items.pop(key, None)`. \
                  Checking first whether a file exists is not enough, since that can change before \
-                 the call.",
+                 the call. A helper that catches the error for you, or a statement that does \
+                 nothing in place of `pass`, hides it just as well.",
                 &[
                     "try:\n    a()\nexcept Exception:\n    pass",
                     "try:\n    a()\nexcept ValueError:\n    ...",
@@ -109,9 +110,9 @@ impl SilentFallback {
             "no-silent-fallback",
             "Bans catching an error and carrying on with a made-up value.",
             "Let the error propagate. For a missing value, use a call that takes a default, such \
-                 as `d.get(key)` or `next(items, None)`. If the fallback is right, record the \
-                 error where someone will see it, and say in the function's documentation when it \
-                 is used.",
+             as `d.get(key)` or `next(items, None)`. If the fallback is right, record the error \
+             where someone will see it, and say in the function's documentation when it is used. \
+             `contextlib.suppress`, or a helper that catches the error, hides it just as well.",
             &[
                 "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError:\n        return",
