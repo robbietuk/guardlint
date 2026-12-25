@@ -89,13 +89,15 @@ impl Commit {
         };
         let asked = String::from_utf8_lossy(&asked).trim().to_string();
         // During a merge that is not committed yet, the files on disk have both sides in them.
-        let merging = git::command(root)
-            .args(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])
-            .output()
-            .context("could not run git")?;
+        // `git merge-base MERGE_HEAD` would take only the first of several branches.
+        let merging =
+            git::output(git::command(root).args(["rev-parse", "--git-path", "MERGE_HEAD"]))?;
+        let merging = String::from_utf8_lossy(&merging);
+        let merging = std::fs::read_to_string(root.join(merging.trim_end_matches(['\n', '\r'])));
+        let merging = merging.unwrap_or_default();
         let common = git::command(root)
             .args(["merge-base", &asked, "HEAD"])
-            .args(merging.status.success().then_some("MERGE_HEAD"))
+            .args(merging.lines())
             .output()
             .context("could not run git")?;
         let common = String::from_utf8_lossy(&common.stdout).trim().to_string();
@@ -144,8 +146,8 @@ pub(crate) struct Before {
     links: HashMap<PathBuf, PathBuf>,
     /// The old path of each file that was renamed.
     renamed: HashMap<PathBuf, PathBuf>,
-    /// Every file that was there.
-    existed: HashSet<PathBuf>,
+    /// Every file that was there, with git's id for what was in it.
+    existed: HashMap<PathBuf, String>,
     /// The top folder of each other repository inside this one.
     submodules: Vec<PathBuf>,
     /// What the comparison leaves out.
@@ -229,6 +231,24 @@ impl Before {
                     .display()
             )
         }));
+        // git says nothing about a file that it was told not to look at.
+        let flagged = git::output(git::command(top).args(["ls-files", "-v", "-z"]))
+            .context("could not list the files that git tracks")?;
+        for entry in git::names(&flagged) {
+            let Some((flag, name)) = entry.split_once(' ') else {
+                continue;
+            };
+            let path = top.join(name);
+            // One that is not on disk was left out on purpose, from both versions.
+            if (flag == "S" || flag.starts_with(|flag: char| flag.is_ascii_lowercase()))
+                && (wanted.contains(&path) || may_matter(&path))
+                && let Some(id) = before.existed.get(&path)
+                && path.is_file()
+                && !old.iter().any(|(known, _)| *known == path)
+            {
+                old.push((path, id.clone()));
+            }
+        }
         for (path, text) in contents(top, old)? {
             before.changed.insert(path, Some(text));
         }
@@ -257,7 +277,7 @@ impl Before {
                 continue;
             }
             let path = top.join(name);
-            if before.existed.contains(&path) {
+            if before.existed.contains_key(&path) {
                 before.replaced.insert(path.clone());
             }
             before.changed.entry(path).or_insert(None);
@@ -278,11 +298,11 @@ impl Before {
                 .split_once('\t')
                 .with_context(|| format!("could not understand how git lists a file: {entry}"))?;
             let path = top.join(name);
+            let id = about.rsplit(' ').next().unwrap_or_default().to_string();
             if about.starts_with(LINK) {
-                let id = about.rsplit(' ').next().unwrap_or_default();
-                links.push((path, id.to_string()));
+                links.push((path, id));
             } else if about.starts_with(FILE) {
-                self.existed.insert(path);
+                self.existed.insert(path, id);
             } else {
                 self.submodules.push(path);
             }
@@ -362,11 +382,26 @@ impl Before {
         exclude: &PathMatcher,
     ) -> Option<PathBuf> {
         let followed = self.follow(path);
-        if self.existed.contains(&followed) {
-            return Some(path.to_path_buf());
+        let real = self.places.real(path);
+        if self.existed.contains_key(&followed) {
+            // A copy that took the place of a link is new, unless what the link led to is gone.
+            let was_link = |part: &Path| {
+                self.links.contains_key(part) && !self.places.shown(part).is_symlink()
+            };
+            let is_copy = real.ancestors().any(was_link) && self.places.shown(&followed).exists();
+            return (!is_copy).then(|| path.to_path_buf());
         }
-        let renamed = self.renamed.get(&self.places.real(path));
-        let old = renamed.or_else(|| self.renamed.get(&followed))?;
+        // A link to a folder may have been renamed, and the file is named through it.
+        let through_link = || {
+            real.ancestors().skip(1).find_map(|part| {
+                let old = self.renamed.get(part)?;
+                let old = self.follow(&old.join(real.strip_prefix(part).ok()?));
+                self.existed.contains_key(&old).then_some(old)
+            })
+        };
+        let renamed = self.renamed.get(&real);
+        let renamed = renamed.or_else(|| self.renamed.get(&followed)).cloned();
+        let old = &renamed.or_else(through_link)?;
         // Another file that is there now stands for the old one.
         if self.replaced.contains(old) {
             return None;
@@ -409,14 +444,14 @@ impl Before {
         // Not in git, but not new either: git ignores it, or it is outside the repository. Then it is
         // taken to be unchanged, as every such file is.
         let is_untracked = |file: &PathBuf| {
-            !self.existed.contains(&self.follow(file)) && matches!(self.at(file), Old::Same(_))
+            !self.existed.contains_key(&self.follow(file)) && matches!(self.at(file), Old::Same(_))
         };
         if config.file.as_ref().is_some_and(is_untracked) {
             return None;
         }
         let mut had_any = false;
         for file in config.file.clone().into_iter().chain(earlier).chain(others) {
-            if !self.existed.contains(&self.follow(&file)) {
+            if !self.existed.contains_key(&self.follow(&file)) {
                 continue;
             }
             let text = match self.at(&file) {
@@ -464,7 +499,10 @@ impl Before {
             let path = self.follow(path);
             let folders = &config.include;
             let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
-            folders.len() == 0 || folders.any(|folder| path.starts_with(self.follow(&folder)))
+            if folders.len() == 0 {
+                return path.starts_with(self.follow(&config.root));
+            }
+            folders.any(|folder| path.starts_with(self.follow(&folder)))
         };
         let is_hidden = |path, config: &Config| {
             files::display_path(&config.root, path)

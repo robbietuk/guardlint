@@ -378,7 +378,7 @@ In GitHub Actions, for a pull request:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0  # without this, the older commit is missing, and guardlint stops with exit code 2
-- run: guardlint check --since "origin/${{ github.base_ref }}" --format github
+- run: guardlint check --since "origin/$GITHUB_BASE_REF" --format github
 ```
 
 guardlint reads the old version of each file that has findings, and compares the two as it compares with

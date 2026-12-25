@@ -75,7 +75,10 @@ impl PathMatcher {
 /// The path as it is shown and matched: relative to the root, with forward slashes.
 pub(crate) fn display_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
-    relative.to_string_lossy().replace('\\', "/")
+    // Elsewhere, a backslash can be a part of a name.
+    relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// The Python files to check.
