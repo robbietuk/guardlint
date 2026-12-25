@@ -399,6 +399,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - When the folder that holds the settings is itself moved or renamed, every finding is new.
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
+- Settings in a file that git ignores are taken to be unchanged.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.

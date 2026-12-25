@@ -175,9 +175,11 @@ impl Before {
             "-z",
             "--no-abbrev",
             "--find-renames",
+            // No limit. Above one, git finds fewer renames without failing.
+            "-l0",
             "--no-relative",
             "--no-ext-diff",
-            "--ignore-submodules=dirty",
+            "--ignore-submodules=untracked",
             &commit.id,
             "--",
         ]))
@@ -404,6 +406,14 @@ impl Before {
             .ancestors()
             .take_while(|folder| self.places.real(folder).starts_with(&self.places.top))
             .flat_map(|folder| ["guardlint.toml", "pyproject.toml"].map(|name| folder.join(name)));
+        // Not in git, but not new either: git ignores it, or it is outside the repository. Then it is
+        // taken to be unchanged, as every such file is.
+        let is_untracked = |file: &PathBuf| {
+            !self.existed.contains(&self.follow(file)) && matches!(self.at(file), Old::Same(_))
+        };
+        if config.file.as_ref().is_some_and(is_untracked) {
+            return None;
+        }
         let mut had_any = false;
         for file in config.file.clone().into_iter().chain(earlier).chain(others) {
             if !self.existed.contains(&self.follow(&file)) {

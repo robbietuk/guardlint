@@ -592,6 +592,51 @@ fn a_moved_file_that_only_in_left_out_is_new() {
 }
 
 #[test]
+fn settings_that_git_does_not_track_are_unchanged() {
+    let config = format!("include = [\"src\"]\n{BAN}");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        (".gitignore", "guardlint.toml\n"),
+        ("old/a.py", "getattr(1, 'a')\na = 1\n"),
+        ("src/b.py", ""),
+    ]);
+    git(folder.path(), &["mv", "old/a.py", "src/a.py"]);
+    assert_new(folder.path(), &["src/a.py:1"]);
+}
+
+#[test]
+fn a_limit_on_renames_in_the_settings_of_git_does_not_count() {
+    let code = |name: &str| {
+        format!(
+            "getattr(1, '{name}')\n{}",
+            format!("{name} = 1\n").repeat(9)
+        )
+    };
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("old/a.py", &code("a")),
+        ("old/b.py", &code("b")),
+    ]);
+    let folder = folder.path();
+    git(folder, &["config", "diff.renameLimit", "1"]);
+    git(folder, &["mv", "old", "new"]);
+    // Other names too, since git tries the same name first.
+    for (old, new) in [("a", "c"), ("b", "d")] {
+        git(
+            folder,
+            &["mv", &format!("new/{old}.py"), &format!("new/{new}.py")],
+        );
+        write(
+            folder,
+            &format!("new/{new}.py"),
+            &(code(old) + "more = 1\n"),
+        );
+    }
+    git(folder, &["add", "-A"]);
+    assert_new(folder, &[]);
+}
+
+#[test]
 fn a_changed_submodule_is_a_warning() {
     let folder = project(&[
         ("guardlint.toml", BAN),
@@ -604,6 +649,10 @@ fn a_changed_submodule_is_a_warning() {
     git(folder.path(), &["init", "-q", "-b", "main"]);
     commit(folder.path());
     assert!(!check(folder.path()).err.contains("lib"));
+    write(&lib, "db.py", "x = 3\n");
+    write(folder.path(), "a.py", "getattr(1, 'a')\n");
+    let outcome = check(folder.path());
+    assert!(outcome.err.contains("submodule lib"), "{}", outcome.err);
     write(&lib, "db.py", "x = 2\n");
     commit(&lib);
     write(folder.path(), "a.py", "getattr(1, 'a')\n");
