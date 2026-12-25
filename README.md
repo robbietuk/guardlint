@@ -180,7 +180,8 @@ Seven more are [off by default](https://github.com/robbietuk/guardlint/blob/main
 
 The plugin `modern` has 16 more, for projects that want the newest way to write something. They are off by
 default too. `extend-select = ["modern"]` turns them all on, and each runs only when the
-oldest Python that the project supports has what it asks for:
+oldest Python that the project supports has what it asks for. If neither `target-version` nor
+`requires-python` says which Python that is, they all run:
 
 | Lint | What it bans | Use instead |
 | --- | --- | --- |
@@ -301,7 +302,7 @@ hook that this repository provides:
 ```yaml
 repos:
 - repo: https://github.com/robbietuk/guardlint
-  rev: v0.1.0
+  rev: v0.2.0
   hooks:
   - id: guardlint
 ```
@@ -311,8 +312,8 @@ environment before you commit. Otherwise it fails with "Executable `guardlint` n
 
 If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
 that only new ones fail. Or have a pull request report only what it adds, with
-[`guardlint check --since origin/main`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#checking-only-what-a-change-adds). In CI, run `guardlint check` on the whole project, because a change in one file can
-affect another.
+[`guardlint check --since origin/main`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#checking-only-what-a-change-adds). In CI, run
+`guardlint check` on the whole project, because a change in one file can affect another.
 
 ## Add your own lints
 

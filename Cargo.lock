@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "guardlint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "guardlint_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "guardlint_plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "guardlint_core",
