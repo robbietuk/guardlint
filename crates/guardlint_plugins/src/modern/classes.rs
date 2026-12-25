@@ -15,7 +15,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             "Bans properties that keep their value in an attribute by hand, which cached_property does.",
             "Put `@functools.cached_property` on the method, let it return the value, and remove the \
              attribute. To work it out again, use `del self.name`. Unlike this code it also keeps \
-             `None`, and it can be assigned to from outside.",
+             `None`, and it can be assigned to from outside. First check that no subclass or other \
+             module uses the attribute.",
             &[
                 "class A:\n    def __init__(self) -> None:\n        self._x = None\n    @property\n    def x(self):\n        '''X.'''\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "class A:\n    _x: int | None = None\n    @property\n    def x(self) -> int:\n        if self._x is not None:\n            return self._x\n        self._x = work()\n        return self._x",
@@ -27,6 +28,12 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 // The value may be given.
                 "class A:\n    def __init__(self, x=None):\n        self._x = x\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    @x.setter\n    def x(self, x): ...",
+                // Something else needs to know whether there is a value.
+                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    def close(self):\n        if self._x is not None:\n            self._x.close()",
+                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            with self._lock:\n                if self._x is None:\n                    self._x = work()\n        return self._x",
+                "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            if self.ready:\n                self._x = work()\n        return self._x",
+                "class A:\n    def reset(self):\n        setattr(self, '_x', None)\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                "from dataclasses import dataclass\n@dataclass\nclass A:\n    _x: int | None = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 // There is no `__dict__` to keep it in.
                 "class A:\n    __slots__ = ('_x',)\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "class A:\n    @property\n    def x(self):\n        if self._x is None:\n            raise ValueError\n        return self._x",
@@ -47,7 +54,7 @@ fn manual_cached_properties(_: &FileContext, stmt: &Stmt, report: &mut Reporter)
     for function in class.body.iter().filter_map(Stmt::as_function_def_stmt) {
         if let Some(attribute) = kept_in(function)
             && !has_setter(class, &function.name)
-            && !is_set_elsewhere(class, function, attribute)
+            && !is_used_elsewhere(class, function, attribute)
         {
             report.report(
                 &function.name,
@@ -128,7 +135,15 @@ fn kept_in(function: &StmtFunctionDef) -> Option<&str> {
         }
         _ => return None,
     };
-    is_set_in(works_it_out, attribute, false).then_some(attribute)
+    // With a lock or a condition around it, or a way out before it, this is more than a cache.
+    let Some(Stmt::Assign(assign)) = works_it_out.last() else {
+        return None;
+    };
+    let sets = assign
+        .targets
+        .iter()
+        .any(|it| own_attribute(it) == Some(attribute));
+    (sets && !returns(works_it_out)).then_some(attribute)
 }
 
 /// `_x` in `self._x`.
@@ -138,21 +153,27 @@ fn own_attribute(expr: &Expr) -> Option<&str> {
     is_own.then_some(attribute.attr.as_str())
 }
 
-/// Whether anything but the property gives the attribute a value. `None` in `__init__` only says
-/// that there is no value yet.
-fn is_set_elsewhere(class: &StmtClassDef, property: &StmtFunctionDef, attribute: &str) -> bool {
+/// Whether anything in the class but the property uses the attribute. Then it can't go away, and
+/// `cached_property` may do something else. `None` at the start only says that there is no value yet.
+fn is_used_elsewhere(class: &StmtClassDef, property: &StmtFunctionDef, attribute: &str) -> bool {
+    let is_dataclass = class.decorator_list.iter().any(|decorator| {
+        let name = decorator.expression.as_call_expr().map(|call| &*call.func);
+        last_name(name.unwrap_or(&decorator.expression)) == Some("dataclass")
+    });
     class.body.iter().any(|stmt| match stmt {
         Stmt::FunctionDef(function) if function == property => false,
         Stmt::FunctionDef(function) => {
             let starts = matches!(function.name.as_str(), "__init__" | "__post_init__");
-            is_set_in(&function.body, attribute, starts)
+            function.name.as_str() == attribute || uses(&function.body, attribute, starts)
         }
-        Stmt::ClassDef(_) => false,
-        _ => is_set_in(std::slice::from_ref(stmt), attribute, true),
+        // In a dataclass, this is a field that can be given.
+        Stmt::AnnAssign(field) if is_dataclass => last_name(&field.target) == Some(attribute),
+        _ => uses(std::slice::from_ref(stmt), attribute, true),
     })
 }
 
-fn is_set_in(body: &[Stmt], attribute: &str, skip_none: bool) -> bool {
+/// Whether the code reads or sets the attribute, also by its name in a string as `setattr` does.
+fn uses(body: &[Stmt], attribute: &str, skip_none: bool) -> bool {
     struct Finder<'n> {
         attribute: &'n str,
         skip_none: bool,
@@ -174,9 +195,12 @@ fn is_set_in(body: &[Stmt], attribute: &str, skip_none: bool) -> bool {
         }
 
         fn visit_expr(&mut self, expr: &'a Expr) {
-            if let Expr::Attribute(attribute) = expr {
-                self.found |= !attribute.ctx.is_load() && attribute.attr.as_str() == self.attribute;
-            }
+            self.found |= match expr {
+                Expr::Attribute(attribute) => attribute.attr.as_str() == self.attribute,
+                Expr::Name(name) => name.id == self.attribute,
+                Expr::StringLiteral(text) => text.value.to_str() == self.attribute,
+                _ => false,
+            };
             walk_expr(self, expr);
         }
     }
@@ -187,4 +211,19 @@ fn is_set_in(body: &[Stmt], attribute: &str, skip_none: bool) -> bool {
     };
     finder.visit_body(body);
     finder.found
+}
+
+fn returns(body: &[Stmt]) -> bool {
+    struct Finder(bool);
+    impl<'a> Visitor<'a> for Finder {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            self.0 |= stmt.is_return_stmt();
+            if !stmt.is_function_def_stmt() {
+                walk_stmt(self, stmt);
+            }
+        }
+    }
+    let mut finder = Finder(false);
+    finder.visit_body(body);
+    finder.0
 }

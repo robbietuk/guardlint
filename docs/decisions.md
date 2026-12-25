@@ -564,16 +564,17 @@ same as before, but that saves only a fifth to a third of the time.
 which has what Ruff 0.17.8 and Pyrefly 1.5.3 reported on an example of each.
 **Which Python has what:** `no-import-fallback` may only report an import that can't fail, on any version from the
 project's oldest to the newest. It reads that from the stubs of the standard library that ty brings, so there is no
-list of our own to keep up to date. Those stubs no longer say what came after 3.9, so the rule needs 3.10. The one list that
-it does need is of modules that a Python may lack, such as `readline`. What depends on
-`sys.platform` never counts as sure.
+list of our own to keep up to date. Those stubs no longer say what came after 3.9, so the rule needs 3.10. It does
+need a list of what a Python may lack although the stubs have it: `readline`, what needs `ssl`, and what
+came with a security fix, such as `tarfile.data_filter` in 3.11.4. To check that list, every name in the
+stubs was tried on real versions of Python on Linux.
 **What is left out on purpose:** findings where the newer way would not do the same, as far as guardlint can
-tell: a kept value that is reset, `return_exceptions=True`, and a `Mapping` without `|`. This is stricter than
+tell: a kept value that is reset, `return_exceptions=True`, a `Counter`, and a helper that warns about others. This is stricter than
 [decision 7](#7-rules-are-simple-and-complete-and-judging-them-is-a-separate-step), because the advice
 would be wrong, not only unwanted.
 **Tried on:** 16 popular packages, such as Django, Pydantic and Poetry, as if they needed only the newest
 Python. Most support older versions, so this tested what the rules match, not how useful they are. Two
 misses came up and were fixed: a loop from a method, and a dictionary with `None` as its default.
 **What this misses:** a fallback for a name that ty's stubs don't have, a backport that is not on the
-list, `contextlib.suppress(ImportError)`, and warnings with a category of the project's own.
+list, `contextlib.suppress(ImportError)`, a value kept with `hasattr`, and warnings with a category of the project's own.
 **To change:** easy.

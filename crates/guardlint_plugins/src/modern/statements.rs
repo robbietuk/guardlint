@@ -1,7 +1,10 @@
 //! Code that is shaped as older versions of Python needed it.
 
+use std::collections::HashSet;
+
+use guardlint_core::ast::visitor::{Visitor, walk_expr};
 use guardlint_core::ast::{
-    CmpOp, Expr, ExprCall, ExprDict, PythonVersion, Stmt, StmtFunctionDef, UnaryOp,
+    CmpOp, Expr, ExprCall, ExprDict, Number, PythonVersion, Stmt, StmtFunctionDef, UnaryOp,
 };
 use guardlint_core::{FileContext, Reporter, Rule, RuleInfo};
 
@@ -16,8 +19,10 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-manual-deprecation",
                 "Bans functions that only warn that they are deprecated, which warnings.deprecated replaces.",
                 "Put `@warnings.deprecated(\"Use new() instead.\")` on the function, or on the class if \
-                 this is its `__init__`, and remove the call. It warns in the same way when the code \
-                 runs, and type checkers and editors then also point out every use.",
+                 this is its `__init__`, and remove the call. Type checkers and editors then point out \
+                 every use, and it still warns when the code runs. Add `category=` when that is not \
+                 DeprecationWarning. On a class it also warns when someone inherits from it, and on a \
+                 generator it warns at the call.",
                 &[
                     "import warnings\ndef old() -> None:\n    \"\"\"Old.\"\"\"\n    warnings.warn('use new', DeprecationWarning, stacklevel=2)\n    new()",
                     "from warnings import warn\ndef old() -> None:\n    warn('use new', category=PendingDeprecationWarning)",
@@ -28,6 +33,9 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import warnings\ndef f(x=None) -> None:\n    if x is not None:\n        warnings.warn('x does nothing', DeprecationWarning)",
                     "import warnings\ndef f(x=None) -> None:\n    if x is None:\n        return\n    warnings.warn('x does nothing', DeprecationWarning)",
                     "import warnings\ndef f() -> None:\n    warnings.warn('slow', RuntimeWarning)",
+                    "import warnings\ndef warn_deprecated(message: str) -> None:\n    warnings.warn(message, DeprecationWarning, stacklevel=3)",
+                    "import warnings\ndef deprecated(f):\n    def wrapper(*args):\n        warnings.warn(f'{f.__name__} is deprecated', DeprecationWarning)\n        return f(*args)\n    return wrapper",
+                    "import warnings\nclass Session:\n    def __init_subclass__(cls) -> None:\n        warnings.warn('do not inherit', DeprecationWarning)",
                     "import warnings\ndef __getattr__(name: str) -> object:\n    warnings.warn(name, DeprecationWarning)\n    return 1",
                 ],
             ),
@@ -39,7 +47,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-object-sentinel",
                 "Bans X = object() as a marker, which sentinel replaces.",
                 "Write `MISSING = sentinel(\"MISSING\")`. It says its name when printed, stays the same \
-                 when copied or pickled, and is its own type: `def f(x: int | MISSING = MISSING)`.",
+                 when copied, or pickled if it is at the top of a module, and is its own type: `def f(x: int | MISSING = MISSING)`.",
                 &[
                     "_MISSING = object()",
                     "class Settings:\n    UNSET: object = object()",
@@ -60,8 +68,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-manual-file-digest",
                 "Bans hashing a file piece by piece, which hashlib.file_digest does.",
                 "Use `with path.open(\"rb\") as file: digest = hashlib.file_digest(file, \"sha256\")`. It \
-                 needs a real file, a socket or a BytesIO. Keep the loop for anything else, and when the \
-                 pieces are also used for something else.",
+                 needs a real file, a socket or a BytesIO. To add to a hash that has other data in it, pass \
+                 `lambda: digest` instead of the name. Keep the loop for anything else.",
                 &[
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)",
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.new('md5')\n    for chunk in iter(lambda: file.read(4096), b''):\n        digest.update(chunk)",
@@ -72,6 +80,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import hashlib\ndef f(file) -> None:\n    hashlib.file_digest(file, 'sha256')",
                     "import hashlib\ndef f(file, to) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)\n        to.write(chunk)",
                     "def f(file, bar) -> None:\n    while chunk := file.read(8192):\n        bar.update(len(chunk))",
+                    "import hashlib\ndef f(file, stop) -> None:\n    digest = hashlib.sha256()\n    while not stop.is_set():\n        chunk = file.read(4096)\n        if not chunk:\n            break\n        digest.update(chunk)",
+                    "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while True:\n        chunk = file.read(3)\n        if chunk == b'END':\n            break\n        digest.update(chunk)",
                     "import hmac\ndef f(file) -> None:\n    code = hmac.new(b'key', digestmod='sha256')\n    while chunk := file.read(8192):\n        code.update(chunk)",
                 ],
             ),
@@ -83,7 +93,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-dict-unpack-merge",
                 "Bans {**a, **b}, which a | b replaces.",
                 "Write `a | b`. As before, `b` wins where both have a key. Both have to be dictionaries: \
-                 a Mapping of another kind may not have `|`.",
+                 a Mapping of another kind may not have `|`, and `|` on a Counter does something else.",
                 &[
                     "a = {1: 2}\nb = {3: 4}\nc = {**a, **b}",
                     "def f(a: dict[str, int], b: dict[str, int], c: dict[str, int]):\n    return {**a, **b, **c}",
@@ -93,6 +103,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 &[
                     "c = {**a, 'key': 1}",
                     "c = {**a}",
+                    "from collections import Counter\na = Counter('aa')\nb = Counter('a')\nc = {**a, **b}",
+                    "from collections import defaultdict\na = defaultdict(int)\nb = {1: 2}\nc = {**a, **b}",
                     "c = a | b",
                     "from collections.abc import Mapping\ndef f(a: Mapping[str, int], b: Mapping[str, int]):\n    return {**a, **b}",
                     "f(**a, **b)",
@@ -106,8 +118,9 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     let Stmt::FunctionDef(function) = stmt else {
         return;
     };
-    // A module's `__getattr__` warns about the name that was asked for.
-    if function.name.as_str() == "__getattr__" {
+    // A module's `__getattr__` warns about the name that was asked for, and `__init_subclass__` only
+    // about inheriting.
+    if matches!(function.name.as_str(), "__getattr__" | "__init_subclass__") {
         return;
     }
     // Once something may have returned or branched, only some calls warn.
@@ -121,19 +134,58 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
                 | Stmt::ImportFrom(_)
         )
     };
-    let warning = without_docstring(&function.body)
-        .iter()
-        .take_while(plain)
-        .filter_map(|stmt| stmt.as_expr_stmt()?.value.as_call_expr())
-        .find(|call| warns_of_deprecation(file, call));
-    if let Some(call) = warning {
-        report.report(call, deprecated(function));
+    let mut fixed = HashSet::new();
+    for stmt in without_docstring(&function.body).iter().take_while(plain) {
+        match stmt {
+            Stmt::Assign(assign) if is_fixed(&assign.value, &fixed) => {
+                let names = assign.targets.iter().filter_map(Expr::as_name_expr);
+                fixed.extend(names.map(|name| name.id.as_str()));
+            }
+            Stmt::Expr(expr) => {
+                if let Expr::Call(call) = &*expr.value
+                    && warns_of_deprecation(file, call)
+                {
+                    let message = call.arguments.find_argument_value("message", 0);
+                    if message.is_some_and(|message| is_fixed(message, &fixed)) {
+                        report.report(call, deprecated(function));
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
     }
+}
+
+/// Whether a message is the same for every call: a decorator can't say anything else. A text that
+/// comes from a parameter or from the function around it belongs to a helper that warns about others.
+fn is_fixed(message: &Expr, fixed: &HashSet<&str>) -> bool {
+    struct Finder<'n> {
+        fixed: &'n HashSet<&'n str>,
+        varies: bool,
+    }
+    impl<'a> Visitor<'a> for Finder<'_> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(name) = expr {
+                let name = name.id.as_str();
+                // A constant of the module, going by its name.
+                let is_constant = !name.contains(char::is_lowercase);
+                self.varies |= !is_constant && !self.fixed.contains(name);
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut finder = Finder {
+        fixed,
+        varies: false,
+    };
+    finder.visit_expr(message);
+    !finder.varies
 }
 
 fn deprecated(function: &StmtFunctionDef) -> String {
     match function.name.as_str() {
-        "__init__" | "__new__" | "__post_init__" | "__init_subclass__" => {
+        "__init__" | "__new__" | "__post_init__" => {
             "only running the code shows that this class is deprecated".to_string()
         }
         name => format!("only running the code shows that `{name}` is deprecated"),
@@ -180,7 +232,7 @@ fn object_sentinel(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         report.report(
             call,
             format!(
-                "`{}` is marked by a bare `object()`, which has no name and no type of its own",
+                "`{}` is a bare `object()`, which no type can name and whose copy is another object",
                 target.id
             ),
         );
@@ -216,7 +268,8 @@ fn hashed_in_pieces(stmt: &Stmt) -> Option<(&Expr, &ExprCall)> {
                 }
                 // while True: chunk = file.read(4096), and a way out
                 (test, [Stmt::Assign(assign), Stmt::If(leave), last])
-                    if is_read(&assign.value)
+                    if is_always_true(test)
+                        && is_read(&assign.value)
                         && leave.elif_else_clauses.is_empty()
                         && matches!(leave.body.as_slice(), [Stmt::Break(_)]) =>
                 {
@@ -268,20 +321,32 @@ fn is_empty(test: &Expr, chunk: &Expr) -> bool {
     match test {
         Expr::UnaryOp(not) => not.op == UnaryOp::Not && is_same_name(&not.operand, chunk),
         Expr::Compare(compare) => {
-            matches!(&*compare.ops, [CmpOp::Eq]) && mentions(&compare.operands[0], chunk)
+            let ([CmpOp::Eq], [left, right]) = (&*compare.ops, &*compare.operands) else {
+                return false;
+            };
+            match (left, right) {
+                (Expr::Name(_), Expr::BytesLiteral(bytes)) => {
+                    is_same_name(left, chunk) && bytes.value.is_empty()
+                }
+                (Expr::Call(call), Expr::NumberLiteral(number)) => {
+                    last_name(&call.func) == Some("len")
+                        && matches!(&*call.arguments.args, [only] if is_same_name(only, chunk))
+                        && matches!(&number.value, Number::Int(value) if *value == 0)
+                }
+                _ => false,
+            }
         }
         _ => false,
     }
 }
 
-fn mentions(expr: &Expr, name: &Expr) -> bool {
-    match expr {
-        Expr::Call(call) => call
-            .arguments
-            .args
-            .first()
-            .is_some_and(|it| is_same_name(it, name)),
-        _ => is_same_name(expr, name),
+fn is_always_true(test: &Expr) -> bool {
+    match test {
+        Expr::BooleanLiteral(literal) => literal.value,
+        Expr::NumberLiteral(number) => {
+            matches!(&number.value, Number::Int(value) if *value == 1)
+        }
+        _ => false,
     }
 }
 
@@ -327,7 +392,18 @@ impl Rule for DictMerge {
             match file.has_attribute(&item.value, "__or__") {
                 _ if file.may_be_unknown(&item.value) => is_sure = false,
                 Some(false) => return,
-                _ => {}
+                _ => match file.type_name(&item.value) {
+                    Some(kind) if is_plain_dict(&kind) => {}
+                    // There `|` counts, looks in both, or keeps making up values.
+                    Some(kind)
+                        if ["ChainMap[", "Counter[", "defaultdict["]
+                            .iter()
+                            .any(|special| kind.contains(special)) =>
+                    {
+                        return;
+                    }
+                    _ => is_sure = false,
+                },
             }
         }
         let message = "this merges dictionaries by unpacking them";
@@ -336,8 +412,27 @@ impl Rule for DictMerge {
         } else {
             report.report_possible(
                 expr,
-                format!("{message}, if they are all dictionaries: one has no known type"),
+                format!("{message}, if they are all plain dictionaries: the types do not say so"),
             );
         }
     }
+}
+
+/// `dict[str, int | None]`, but not `dict[str, int] | None`.
+fn is_plain_dict(kind: &str) -> bool {
+    let Some(inside) = kind.strip_prefix("dict[") else {
+        return false;
+    };
+    let mut open = 1;
+    for (at, letter) in inside.char_indices() {
+        match letter {
+            '[' => open += 1,
+            ']' => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return at + 1 == inside.len();
+        }
+    }
+    false
 }

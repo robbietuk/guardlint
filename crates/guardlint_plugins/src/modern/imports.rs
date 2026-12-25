@@ -56,7 +56,7 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
 }
 
 /// A package that brings something from a newer Python to older ones, the first Python that has it,
-/// and what to use there.
+/// and what to use there. With a name behind the package, only that name has a counterpart.
 type Backport = (&'static str, PythonVersion, &'static str);
 
 const BACKPORTS: &[Backport] = &[
@@ -67,7 +67,7 @@ const BACKPORTS: &[Backport] = &[
         "asyncio.Runner",
     ),
     (
-        "backports.cached_property",
+        "backports.cached_property.cached_property",
         PythonVersion::PY38,
         "functools.cached_property",
     ),
@@ -76,12 +76,16 @@ const BACKPORTS: &[Backport] = &[
         PythonVersion::PY311,
         "datetime.fromisoformat",
     ),
-    ("backports.strenum", PythonVersion::PY311, "enum.StrEnum"),
+    (
+        "backports.strenum.StrEnum",
+        PythonVersion::PY311,
+        "enum.StrEnum",
+    ),
     ("backports.tarfile", PythonVersion::PY312, "tarfile"),
     ("backports.zoneinfo", PythonVersion::PY39, "zoneinfo"),
     ("backports.zstd", PythonVersion::PY314, "compression.zstd"),
     (
-        "cached_property",
+        "cached_property.cached_property",
         PythonVersion::PY38,
         "functools.cached_property",
     ),
@@ -106,7 +110,11 @@ const BACKPORTS: &[Backport] = &[
         "importlib.metadata or importlib.resources",
     ),
     ("pytz", PythonVersion::PY39, "zoneinfo"),
-    ("strenum", PythonVersion::PY311, "enum.StrEnum"),
+    (
+        "strenum.StrEnum",
+        PythonVersion::PY311,
+        "enum.StrEnum, where auto() gives the name in lower case",
+    ),
     ("taskgroup", PythonVersion::PY311, "asyncio.TaskGroup"),
     ("toml", PythonVersion::PY311, "tomllib"),
     ("tomli", PythonVersion::PY311, "tomllib"),
@@ -142,6 +150,7 @@ impl Backports {
                     "from .toml import load",
                     "import tomli_w",
                     "import tomlkit",
+                    "from cached_property import cached_property_with_ttl",
                     "from backports import something_else",
                 ],
             ),
@@ -206,8 +215,8 @@ fn absolute(import: &StmtImportFrom) -> Option<&str> {
 
 struct Fallbacks {
     info: RuleInfo,
-    /// The oldest Python that the project supports.
-    python: PythonVersion,
+    /// The oldest Python that the project supports, when that is known.
+    python: Option<PythonVersion>,
 }
 
 impl Fallbacks {
@@ -230,6 +239,7 @@ impl Fallbacks {
                     "import tomllib",
                     "try:\n    import yaml\nexcept ImportError:\n    yaml = None",
                     "try:\n    import readline\nexcept ImportError:\n    readline = None",
+                    "try:\n    from tarfile import data_filter\nexcept ImportError:\n    data_filter = None",
                     "try:\n    from os import fork\nexcept ImportError:\n    fork = None",
                     "try:\n    from . import json\nexcept ImportError:\n    json = None",
                     "try:\n    import json\n    load_plugins()\nexcept ImportError:\n    pass",
@@ -238,16 +248,18 @@ impl Fallbacks {
                     "try:\n    from typing import NotThere\nexcept ImportError:\n    NotThere = None",
                 ],
             ),
-            // The project says nothing, and chose the rule: go by the newest.
-            python: python
-                .or_else(|| PythonVersion::iter().last())
-                .unwrap_or_default(),
+            python,
         }
     }
 
     /// The modules that a statement imports, if none of it can fail.
     fn always_there(&self, file: &FileContext, stmt: &Stmt) -> Option<Vec<String>> {
-        let has = |module: &str, name| file.always_in_standard_library(module, name, self.python);
+        // When the project does not say, it chose the rule: go by the newest.
+        let python = self
+            .python
+            .or_else(|| PythonVersion::iter().last())
+            .unwrap_or_default();
+        let has = |module: &str, name| file.always_in_standard_library(module, name, python);
         match stmt {
             Stmt::Import(StmtImport { names, .. }) => names
                 .iter()
@@ -307,13 +319,15 @@ impl Rule for Fallbacks {
             } else {
                 ("are", "they")
             };
+            let since = self.python.map_or_else(String::new, |python| {
+                format!(" since Python {python} at the latest")
+            });
             report.report(
                 first,
                 format!(
-                    "{} {verb} in the standard library since Python {} at the latest, so {they} can \
-                     be imported without a fallback",
-                    names.join(", "),
-                    self.python
+                    "{} {verb} in the standard library{since}, so {they} can be imported without a \
+                     fallback",
+                    names.join(", ")
                 ),
             );
         }

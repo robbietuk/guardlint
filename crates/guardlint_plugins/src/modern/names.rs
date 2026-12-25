@@ -1,6 +1,6 @@
 //! Functions and types of the standard library that have a newer counterpart.
 
-use guardlint_core::ast::{Expr, ExprCall, PythonVersion};
+use guardlint_core::ast::{Expr, ExprCall, Keyword, PythonVersion};
 use guardlint_core::{
     FileContext, Reporter, Resolution, Rule, RuleInfo, Target, UnknownObject, Use,
 };
@@ -27,7 +27,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 ],
                 &[
                     "import asyncio\nasyncio.run(main())",
-                    "import asyncio\nwith asyncio.Runner() as runner:\n    runner.run(main())",
+                    "import asyncio\nwith asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:\n    runner.run(main())",
                     "import asyncio\nasync def f() -> None:\n    loop = asyncio.get_running_loop()",
                     "class Pool:\n    def run_until_complete(self) -> None: ...\nPool().run_until_complete()",
                 ],
@@ -38,7 +38,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 likely("asyncio.AbstractEventLoop.run_until_complete"),
                 likely("asyncio.BaseEventLoop.run_until_complete"),
             ],
-            applies: |call| !call.is_some_and(is_on_a_new_loop),
+            // `asyncio.Runner(loop_factory=asyncio.new_event_loop)` is fine.
+            applies: |call| call.is_some_and(|call| !is_on_a_new_loop(call)),
             message: "handles the event loop by hand",
         }),
         Box::new(OldName {
@@ -59,6 +60,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 &[
                     "import asyncio\nasync def f() -> None:\n    async with asyncio.TaskGroup() as group:\n        group.create_task(a())",
                     "import asyncio\nasync def f() -> None:\n    await asyncio.gather(*jobs, return_exceptions=True)",
+                    "import asyncio\nasync def f(**options) -> None:\n    await asyncio.gather(*jobs, **options)",
                     "def gather() -> None: ...\ngather()",
                 ],
             ),
@@ -67,13 +69,15 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 Target::new("asyncio.ensure_future"),
             ],
             applies: |call| {
-                let keeps_errors = call.and_then(|call| {
-                    let keyword = call.arguments.find_keyword("return_exceptions")?;
-                    Some(!is_literal(&keyword.value, false))
-                });
-                !keeps_errors.unwrap_or_default()
+                // `**options` may hold it too.
+                let may_keep_errors = |keyword: &Keyword| match keyword.arg.as_deref() {
+                    Some("return_exceptions") => !is_literal(&keyword.value, false),
+                    Some(_) => false,
+                    None => true,
+                };
+                !call.is_some_and(|call| call.arguments.keywords.iter().any(may_keep_errors))
             },
-            message: "does not cancel the other tasks when one fails, as `asyncio.TaskGroup` does",
+            message: "starts work that nothing cancels when other work fails, unlike `asyncio.TaskGroup`",
         }),
         Box::new(OldName {
             info: newer(
@@ -134,8 +138,8 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-os-walk",
                 "Bans os.walk, which Path.walk replaces.",
                 "Use `for folder, folders, files in Path(top).walk():`, where `folder` is a Path. \
-                 `topdown` is called `top_down`, and `followlinks` is `follow_symlinks`. Unless that \
-                 is set, `Path.walk` lists links to folders with the files, not with the folders.",
+                 `topdown` is called `top_down`, `onerror` is `on_error`, and `followlinks` is \
+                 `follow_symlinks`. Unless that is set, `Path.walk` lists links to folders with the files, not with the folders.",
                 &[
                     "import os\nfor root, dirs, files in os.walk('.'): ...",
                     "from os import walk\nfound = list(walk('.', topdown=False))",
@@ -184,8 +188,19 @@ fn likely(name: &str) -> Target {
 /// `asyncio.new_event_loop().run_until_complete(...)`: the inner call has a finding already.
 fn is_on_a_new_loop(call: &ExprCall) -> bool {
     let object = call.func.as_attribute_expr().map(|method| &*method.value);
-    let made_by = object.and_then(|object| last_name(&object.as_call_expr()?.func));
-    matches!(made_by, Some("get_event_loop" | "new_event_loop"))
+    let Some(maker) = object.and_then(Expr::as_call_expr) else {
+        return false;
+    };
+    // `uvloop.new_event_loop()` has no finding.
+    let is_asyncio = match &*maker.func {
+        Expr::Attribute(function) => last_name(&function.value) == Some("asyncio"),
+        _ => true,
+    };
+    is_asyncio
+        && matches!(
+            last_name(&maker.func),
+            Some("get_event_loop" | "new_event_loop")
+        )
 }
 
 fn is_literal(expr: &Expr, value: bool) -> bool {

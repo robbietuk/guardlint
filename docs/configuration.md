@@ -115,10 +115,12 @@ Some of these need more than a glance:
 - **`no-backports`** and **`no-import-fallback`** go by each import. In a project for Python 3.10,
   `pytz` is reported and `tomli` is not. A fallback is reported only when the import can't fail:
   not for modules that some systems lack, such as `readline` and `ssl`, or that a later Python dropped.
-- **`no-manual-cached-property`** leaves out a value that anything else in the class sets, a property with a
-  setter, and classes with `__slots__`. It does not see code outside the class that sets it.
+- **`no-manual-cached-property`** leaves out an attribute that anything else in the class uses, a
+  property with a setter or a lock, and classes with `__slots__`. It does not see code outside the class.
+- **`no-manual-deprecation`** leaves out a message that is not the same for every call.
 - **`no-gather`** leaves out `return_exceptions=True`, which `TaskGroup` can't do.
-- **`no-dict-unpack-merge`** leaves out what is known not to have `|`, such as a `Mapping`.
+- **`no-dict-unpack-merge`** leaves out what is known not to have `|`, such as a `Mapping`, and where `|`
+  does something else, as for a `Counter`.
 - **`no-manual-event-loop`, `no-default-executor`, `no-manual-file-digest`** and **`no-dict-unpack-merge`**
   report an object with no known type as possible.
 - **`no-future-annotations`** and **`no-type-checking-imports`** ban what Ruff's `FA` and `TC` rules ask for

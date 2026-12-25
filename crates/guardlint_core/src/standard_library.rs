@@ -4,17 +4,26 @@ use std::path::Path;
 
 use ruff_python_parser::parse_unchecked_source;
 
-use crate::ast::{BoolOp, CmpOp, Expr, ModModule, Number, PySourceType, PythonVersion, Stmt};
+use crate::ast::{
+    BoolOp, CmpOp, Decorator, Expr, ModModule, Number, PySourceType, PythonVersion, Stmt,
+};
 
 /// Modules that a Python may lack whatever its version: they are for one system, need a library
 /// that was not there when Python was built, or are in a package of their own on some systems.
 const MAY_BE_MISSING: &[&str] = &[
+    "asyncio.unix_events",
+    "asyncio.windows_events",
+    "asyncio.windows_utils",
     "bz2",
     "compression",
     "crypt",
     "ctypes",
     "curses",
     "dbm",
+    "encodings.bz2_codec",
+    "encodings.mbcs",
+    "encodings.oem",
+    "encodings.zlib_codec",
     "ensurepip",
     "fcntl",
     "grp",
@@ -28,6 +37,8 @@ const MAY_BE_MISSING: &[&str] = &[
     "ossaudiodev",
     "posix",
     "pty",
+    // Added in the middle of 3.13.
+    "pydoc_data.module_docs",
     "pwd",
     "readline",
     "resource",
@@ -46,6 +57,67 @@ const MAY_BE_MISSING: &[&str] = &[
     "zlib",
 ];
 
+/// Names that may be missing although the stubs have them for every system.
+const NAMES_THAT_MAY_BE_MISSING: &[(&str, &[&str])] = &[
+    // Python has these only without a library that it was built without.
+    ("ftplib", &["FTP_TLS"]),
+    ("hashlib", &["pbkdf2_hmac", "scrypt"]),
+    ("http.client", &["HTTPSConnection"]),
+    ("imaplib", &["IMAP4_SSL"]),
+    ("poplib", &["POP3_SSL"]),
+    ("smtplib", &["SMTP_SSL"]),
+    ("urllib.request", &["HTTPSHandler"]),
+    // These came with a security fix in the middle of a version, as in 3.11.4.
+    ("genericpath", &["ALLOW_MISSING"]),
+    ("ntpath", &["ALLOW_MISSING"]),
+    ("os.path", &["ALLOW_MISSING"]),
+    ("posixpath", &["ALLOW_MISSING"]),
+    (
+        "tarfile",
+        &[
+            "AbsoluteLinkError",
+            "AbsolutePathError",
+            "FilterError",
+            "LinkFallbackError",
+            "LinkOutsideDestinationError",
+            "OutsideDestinationError",
+            "SpecialFileError",
+            "data_filter",
+            "fully_trusted_filter",
+            "tar_filter",
+        ],
+    ),
+    // Only there at times, or in some builds.
+    (
+        "sys",
+        &[
+            "get_int_max_str_digits",
+            "gettotalrefcount",
+            "last_exc",
+            "last_traceback",
+            "last_type",
+            "last_value",
+            "ps1",
+            "ps2",
+            "set_int_max_str_digits",
+            "tracebacklimit",
+        ],
+    ),
+    ("email.errors", &["HeaderWriteError"]),
+    ("email.headerregistry", &["ReferencesHeader"]),
+    ("enum", &["pickle_by_enum_name", "pickle_by_global_name"]),
+    ("importlib.resources", &["Anchor"]),
+    // Only there for type checkers, or for another kind of Python.
+    ("builtins", &["ellipsis"]),
+    ("copy", &["PyStringMap"]),
+    ("typing", &["type_check_only"]),
+];
+
+/// Modules whose constants depend on the system, more than the stubs say.
+const OF_THE_SYSTEM: &[&str] = &[
+    "errno", "locale", "mmap", "os", "select", "signal", "socket",
+];
+
 /// Reads a stub, such as `stdlib/typing.pyi`.
 pub(crate) type ReadStub<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -57,11 +129,24 @@ pub(crate) fn always_has(
     name: Option<&str>,
     oldest: PythonVersion,
 ) -> bool {
-    let first = module.split('.').next().unwrap_or(module);
     // A private name can go at any time, and `typing_extensions` is not in the standard library.
     let is_private = |name: &str| name.starts_with('_');
-    if MAY_BE_MISSING.contains(&first)
-        || first == "typing_extensions"
+    let is_in = |outer: &str| {
+        let rest = module.strip_prefix(outer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let may_be_missing = |name: &str| {
+        let submodule = format!("{module}.{name}");
+        MAY_BE_MISSING.contains(&submodule.as_str())
+            || NAMES_THAT_MAY_BE_MISSING
+                .iter()
+                .any(|(of, names)| *of == module && names.contains(&name))
+            || OF_THE_SYSTEM.contains(&module)
+                && name.starts_with(|letter: char| letter.is_ascii_uppercase())
+    };
+    if MAY_BE_MISSING.iter().any(|missing| is_in(missing))
+        || is_in("typing_extensions")
+        || name.is_some_and(may_be_missing)
         || module.split('.').any(is_private)
         || name.is_some_and(is_private)
     {
@@ -135,6 +220,8 @@ fn has_name(read: ReadStub, module: &str, name: &str, python: PythonVersion, sta
         name,
         defined: false,
         star_imports: Vec::new(),
+        // `collections.abc` gets `Set` from here, which is `AbstractSet` in `typing`.
+        renames: module == "_collections_abc",
     };
     let module_body: &ModModule = parsed.syntax();
     found.read(&module_body.body);
@@ -176,14 +263,20 @@ struct Names<'a> {
     name: &'a str,
     defined: bool,
     star_imports: Vec<(u32, String)>,
+    /// Whether `import a as b` counts too.
+    renames: bool,
 }
 
 impl Names<'_> {
     fn read(&mut self, body: &[Stmt]) {
         for stmt in body {
             match stmt {
-                Stmt::FunctionDef(function) => self.define(&function.name),
-                Stmt::ClassDef(class) => self.define(&class.name),
+                Stmt::FunctionDef(function) if !for_checkers(&function.decorator_list) => {
+                    self.define(&function.name);
+                }
+                Stmt::ClassDef(class) if !for_checkers(&class.decorator_list) => {
+                    self.define(&class.name);
+                }
                 Stmt::Assign(assign) => assign.targets.iter().for_each(|to| self.assign(to)),
                 Stmt::AnnAssign(assign) => self.assign(&assign.target),
                 Stmt::TypeAlias(alias) => self.assign(&alias.name),
@@ -192,7 +285,9 @@ impl Names<'_> {
                         if alias.name.as_str() == "*" {
                             let from = import.module.as_ref().map_or("", |name| name.as_str());
                             self.star_imports.push((import.level, from.to_string()));
-                        } else if let Some(name) = &alias.asname {
+                        } else if let Some(name) = &alias.asname
+                            && (*name == alias.name || self.renames)
+                        {
                             // In a stub, only `import a as a` makes `a` part of the module.
                             self.define(name);
                         }
@@ -270,6 +365,14 @@ impl Names<'_> {
     }
 }
 
+/// `@type_check_only`: this is not there when the code runs.
+fn for_checkers(decorators: &[Decorator]) -> bool {
+    decorators.iter().any(|decorator| {
+        let name = decorator.expression.as_name_expr();
+        name.is_some_and(|name| name.id == "type_check_only")
+    })
+}
+
 fn small_number(expr: &Expr) -> Option<u8> {
     match &expr.as_number_literal_expr()?.value {
         Number::Int(value) => value.as_u8(),
@@ -317,6 +420,7 @@ mod tests {
             ("unittest", Some("mock")),
             ("unittest", Some("TestCase")),
             ("collections.abc", Some("Mapping")),
+            ("collections.abc", Some("Set")),
             ("urllib.parse", Some("quote")),
             ("importlib", Some("metadata")),
             ("typing", Some("Protocol")),
@@ -340,6 +444,16 @@ mod tests {
             ("compression.zstd", None),
             ("os", Some("fork")),
             ("signal", Some("SIGKILL")),
+            ("socket", Some("IPV6_DONTFRAG")),
+            ("asyncio.windows_events", None),
+            ("asyncio", Some("windows_events")),
+            ("http.client", Some("HTTPSConnection")),
+            // Added in the middle of a version, or only for type checkers.
+            ("tarfile", Some("data_filter")),
+            ("typing", Some("AwaitableGenerator")),
+            ("builtins", Some("function")),
+            // The stub imports this for its own use.
+            ("hashlib", Some("AbstractSet")),
             // Gone from newer versions.
             ("distutils", None),
             ("imp", None),
