@@ -2,6 +2,11 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **A pre-commit hook that installs guardlint itself**, from
+  [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit). The hook in this repository still works.
+
 ## 0.2.0 (2026-12-25)
 
 ### When you upgrade

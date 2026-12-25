@@ -1,0 +1,11 @@
+- id: guardlint
+  name: guardlint
+  description: Check Python code against your project's own rules
+  entry: guardlint check
+  language: python
+  types_or: [python, pyi]
+  # guardlint already uses every core.
+  require_serial: true
+  # pre-commit hides what a passing hook prints, also a warning that a ban can't fully work.
+  verbose: true
+  minimum_pre_commit_version: "2.9.2"
