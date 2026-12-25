@@ -48,7 +48,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Path patterns that can never match**, such as `.`, `../app` or `/src/app`, are an error.
 - **A link to a missing `guardlint.toml` or `guardlint-baseline.json`** is an error, not a project
   without one.
-- **`exceptions/no-silent-fallback`** reports a handler that raises only sometimes, as after `if strict:`.
+- **`exceptions/no-silent-fallback`** reports a handler that raises only sometimes, as after `if strict:`, and
+  otherwise goes on with a fallback.
 - **`typing/no-unexplained-ignore`** covers `# nosec` and more settings of mypy, and `# type: ignore[code]` with a
   reason that has no `#` before it. mypy does not read those. It reads everything after `# mypy:` as settings, so the
   reason for one goes on the line above.

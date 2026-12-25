@@ -10,11 +10,13 @@ from pathlib import Path
 def find() -> str:
     name = "guardlint" + (sysconfig.get_config_var("EXE") or "")
     user_scheme = sysconfig.get_preferred_scheme("user")
+    packages = Path(__file__).parent.parent
     folders = [
         sysconfig.get_path("scripts"),
         sysconfig.get_path("scripts", scheme=user_scheme),
-        # `pip install --target` puts programs next to the packages.
-        str(Path(__file__).parent.parent / "bin"),
+        # `pip install --target` puts programs next to the packages. Without that, the folder can be
+        # that of a project, with a program that only starts this again.
+        *(str(info.parent / "bin") for info in packages.glob("guardlint-*.dist-info")),
         # `uv run --with` lays one environment over another, and this can be in the lower one.
         *(
             str(folder / place)

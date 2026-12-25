@@ -8,7 +8,7 @@ use regex::Regex;
 static CHECKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)\#\s*(?<what>
-            (?:type|pyright|basedpyright|pyrefly|ty|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\]]*\])?
+            (?:type|pyright|basedpyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\]]*\])?
             | pyre-(?:ignore-all-errors|ignore|fixme)(?:\s*\[[^\]]*\])?
             | (?:based)?pyright:\s*(?:basic|standard)\b
             | (?:based)?pyright:\s*report\w+\s*=\s*(?:false|none)
@@ -29,9 +29,10 @@ static OTHER: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the pattern is valid")
 });
 
-/// What follows `# type: ignore`. A letter or digit there makes it another word.
+/// What follows `# type: ignore`, or `# mypy: ignore`, which mypy reads the same way. A letter or digit there makes it another word.
 static TYPE_IGNORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#\s*type:\s*ignore(?<rest>[^a-zA-Z0-9].*)?$").expect("the pattern is valid")
+    Regex::new(r"#\s*(?:type|mypy):\s*ignore(?<rest>[^a-zA-Z0-9-].*)?$")
+        .expect("the pattern is valid")
 });
 
 /// What may follow it for mypy to read the comment.
@@ -41,6 +42,11 @@ static READ_BY_MYPY: LazyLock<Regex> =
 /// A comment with settings for mypy, which reads all of it as settings.
 static MYPY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^#\s*mypy:\s*(?<settings>.+)$").expect("the pattern is valid"));
+
+/// `# mypy: ignore` is about a line, and no setting.
+static MYPY_IGNORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^#\s*mypy:\s*ignore(?:[^\w=-]|$)").expect("the pattern is valid")
+});
 
 /// One of those settings, and what is wrongly behind it.
 static MYPY_SETTING: LazyLock<Regex> = LazyLock::new(|| {
@@ -52,7 +58,10 @@ static MYPY_SETTING: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The start of a file says things that are no reason for anything below.
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^#!|coding[:=]|copyright|licen[cs]e|spdx").expect("the pattern is valid")
+    Regex::new(
+        r"(?i)^#(?:!|\W*(?:-\*-|(?:file)?(?:en)?coding[:=]|copyright|\(c\)|licen[cs]ed? |spdx))",
+    )
+    .expect("the pattern is valid")
 });
 
 /// Letters that show as nothing.
@@ -85,14 +94,19 @@ pub struct MypySettings<'a> {
 
 /// What `# mypy: ...` sets, or nothing for another comment.
 pub fn mypy_settings(comment: &str) -> Option<MypySettings<'_>> {
+    if MYPY_IGNORE.is_match(comment) {
+        return None;
+    }
     let settings = MYPY.captures(comment)?.name("settings")?.as_str();
     let mut found = MypySettings {
         loosened: None,
         has_more: false,
     };
     for setting in MYPY_SETTING.captures_iter(settings) {
-        let name = setting["name"].replace('_', "-");
-        let value = setting.name("value").map(|value| value.as_str());
+        let name = setting["name"].replace('_', "-").to_ascii_lowercase();
+        let value = setting
+            .name("value")
+            .map(|value| value.as_str().trim_matches('"'));
         if loosens(&name, value) {
             found.loosened = found
                 .loosened
@@ -107,7 +121,7 @@ fn loosens(name: &str, value: Option<&str>) -> bool {
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
     let value = value.map(str::to_ascii_lowercase);
     match value.as_deref() {
-        Some(value) if name == "disable-error-code" => !value.trim_matches('"').is_empty(),
+        Some(value) if name == "disable-error-code" => !value.is_empty(),
         None | Some("true" | "yes" | "on" | "1") => {
             name == "ignore-errors"
                 || starts(&[

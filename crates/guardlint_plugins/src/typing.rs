@@ -60,7 +60,7 @@ impl Plugin for Typing {
                     "Bans switching off a check without saying why.",
                     "Fix what the checker found. If it is wrong, name the exact code and add the \
                      reason: `# type: ignore[arg-type]  # the stub is out of date`. The reason for a \
-                     `# mypy:` setting goes in a comment on the line above.",
+                     `# mypy:` setting goes in a comment on the line above, and so does an exception from this rule.",
                     &[
                         "x = 1  # type: ignore",
                         "x = 1  # type: ignore[arg-type]",
@@ -70,6 +70,10 @@ impl Plugin for Typing {
                         "x = 1  # pyrefly: ignore",
                         "# ruff: noqa: E501",
                         "# mypy: ignore-errors",
+                        "# mypy: Ignore_Errors = \"True\"",
+                        "# mypy: ignore",
+                        "x = 1  # mypy: ignore[assignment]",
+                        "x = 1  # mypy: ignore[assignment] the stub is out of date",
                         "# pylint: disable=no-member",
                         "x = 1  # type: ignore[arg-type]  # noqa: F401",
                         "x = 1  # noqa: ALL",
@@ -107,6 +111,8 @@ impl Plugin for Typing {
                         "# mypy: ignore-errors=False",
                         "# mypy: disallow-untyped-defs, no-implicit-optional",
                         "# mypy: allow-untyped-globals=no",
+                        "x = 1  # mypy: ignore[assignment]  # the stub is out of date",
+                        "# This module is licensed code that protoc made.\n# mypy: ignore-errors",
                         "# The code is older than its types.\n# mypy: ignore-errors\n# mypy: no-strict-optional",
                         "x = 1  # nosec B602 the command is a constant",
                         "x = 1  # a comment about noqa",
@@ -188,7 +194,7 @@ impl Rule for UnexplainedIgnore {
             } else if directives::is_unread_by_mypy(comment) {
                 report.report(
                     token,
-                    "`type: ignore` needs a `#` before the reason, or mypy does not read it",
+                    "`ignore` needs a `#` before the reason, or mypy does not read it",
                 );
             }
         }

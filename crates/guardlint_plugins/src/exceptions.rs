@@ -129,6 +129,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
+                "try:\n    a()\nexcept OSError:\n    if strict:\n        pass",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -182,7 +183,8 @@ impl Rule for SilentFallback {
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         for handler in handlers(stmt) {
             // Doing nothing at all is the other rule.
-            if only_raises(&handler.body)
+            if does_nothing(&handler.body)
+                || only_raises(&handler.body)
                 || handler
                     .type_
                     .as_deref()
@@ -391,15 +393,33 @@ fn does_nothing(body: &[Stmt]) -> bool {
 
 /// Whether nothing happens here apart from raising, as in `if not missing_ok: raise`. There is no fallback then.
 fn only_raises(body: &[Stmt]) -> bool {
-    body.iter().all(|stmt| match stmt {
-        Stmt::Raise(_) => true,
-        Stmt::If(branches) => {
-            let clauses = &branches.elif_else_clauses;
-            only_raises(&branches.body) && clauses.iter().all(|clause| only_raises(&clause.body))
-        }
-        Stmt::Match(choice) => choice.cases.iter().all(|case| only_raises(&case.body)),
-        _ => does_nothing(std::slice::from_ref(stmt)),
-    })
+    let is_only = |body: &[Stmt]| only_raises(body) || does_nothing(body);
+    let mut raises = false;
+    for stmt in body {
+        raises |= match stmt {
+            Stmt::Raise(_) => true,
+            Stmt::If(branches) => {
+                let others = branches
+                    .elif_else_clauses
+                    .iter()
+                    .map(|clause| &*clause.body);
+                let bodies: Vec<&[Stmt]> = std::iter::once(&*branches.body).chain(others).collect();
+                if !bodies.iter().all(|body| is_only(body)) {
+                    return false;
+                }
+                bodies.iter().any(|body| only_raises(body))
+            }
+            Stmt::Match(choice) => {
+                if !choice.cases.iter().all(|case| is_only(&case.body)) {
+                    return false;
+                }
+                choice.cases.iter().any(|case| only_raises(&case.body))
+            }
+            _ if does_nothing(std::slice::from_ref(stmt)) => false,
+            _ => return false,
+        };
+    }
+    raises
 }
 
 fn caught(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> String {
