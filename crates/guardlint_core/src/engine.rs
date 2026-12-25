@@ -1041,7 +1041,7 @@ impl Checker {
                     report(
                         BAD_IGNORE,
                         format!("there is no rule `{rule}`"),
-                        "Correct the name, as `guardlint rules` lists it, or delete the exception.",
+                        "Correct the name, as `guardlint rules` lists it, or take it out of the exception. Delete the exception if that is the only one.",
                     );
                 } else if active
                     .get(rule.as_str())
