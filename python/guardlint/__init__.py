@@ -78,6 +78,15 @@ class Use:  # guardlint: ignore[structure/max-instance-attributes] all that a pl
     end_column: int = 0
 
 
+class UnreadableError(SyntaxError):
+    """A file is in newer or older Python than the one that runs the rules, or too deeply nested."""
+
+    def __init__(self, file: File, reason: Exception) -> None:
+        super().__init__(str(reason))
+        self.file = file
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class File:
     """One file, for rules that look at the code around a use or at the whole file."""
@@ -101,6 +110,8 @@ class File:
         gc.disable()
         try:
             return ast.parse(self.source, self.path)
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+            raise UnreadableError(self, error) from error
         finally:
             gc.freeze()
             if was_on:

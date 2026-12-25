@@ -98,8 +98,9 @@ guardlint runs the files in a separate process, with the project's own Python, s
 import anything the project can. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
 raises, asks for input or names a line that does not exist stops the run with exit code 2, because
 a crashed check must not look like a clean one. The error names the rule, the file and the line.
-A file with syntax that the project's Python can't read is a finding of each rule that reads `file.tree`,
-and the other files are still checked.
+A file that the project's Python can't read, for example because its syntax is newer, is reported as
+`guardlint/not-checked` for each rule that reads `file.tree`. The other files are still checked. Set `python` to a Python that
+can read it, or list the file in `allow-in` for the rule.
 
 So does a rule that takes longer than `time-limit` to check all the files, and the error names it.
 If guardlint itself is stopped, a rule that is still running is too: at once, or soon after its

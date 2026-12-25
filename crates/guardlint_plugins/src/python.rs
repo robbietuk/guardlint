@@ -361,6 +361,7 @@ struct InFile {
     span: Option<Span>,
     message: String,
     certain: bool,
+    not_checked: bool,
 }
 
 impl Shared {
@@ -406,6 +407,7 @@ impl Shared {
                             span: found.span,
                             message: found.message,
                             certain: found.certain,
+                            not_checked: found.not_checked,
                         });
                         self.answers.entry(rule).or_default().extend(found);
                     }
@@ -558,6 +560,7 @@ impl Rule for PythonRule {
                     span: found.span,
                     message: found.message,
                     certain: found.certain,
+                    not_checked: found.not_checked,
                 })
             })
             .collect()

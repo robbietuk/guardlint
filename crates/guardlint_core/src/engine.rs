@@ -34,7 +34,10 @@ use crate::{Ranged, TextRange, TextSize};
 const LONG_STRING: usize = 2000;
 
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
+const NOT_CHECKED: &str = "guardlint/not-checked";
 const INTERNAL_ERROR: &str = "guardlint/internal-error";
+/// With one of these, there may be more to find in the file.
+const UNREADABLE: [&str; 3] = [SYNTAX_ERROR, NOT_CHECKED, INTERNAL_ERROR];
 const BAD_IGNORE: &str = "guardlint/bad-ignore";
 const UNUSED_IGNORE: &str = "guardlint/unused-ignore";
 
@@ -103,12 +106,12 @@ impl Report {
         self.findings.into_iter().flatten().collect()
     }
 
-    /// The files that could be checked.
+    /// The files that every rule could check.
     pub fn readable(&self) -> impl Iterator<Item = &str> {
         self.paths_where(true)
     }
 
-    /// The files that could not be checked.
+    /// The files that at least one rule could not check.
     pub fn unreadable(&self) -> impl Iterator<Item = &str> {
         self.paths_where(false)
     }
@@ -121,7 +124,7 @@ impl Report {
                 readable
                     != findings
                         .iter()
-                        .any(|found| [SYNTAX_ERROR, INTERNAL_ERROR].contains(&found.rule.as_str()))
+                        .any(|found| UNREADABLE.contains(&found.rule.as_str()))
             })
             .map(|(path, _)| path.as_str())
     }
@@ -430,11 +433,32 @@ impl Engine {
     /// Says which patterns match nothing in the project, now that its files were looked at.
     fn unused_patterns(&self) -> Result<Vec<String>> {
         let root = &self.config.root;
+        let mut notes = Vec::new();
+        for rule in &self.checker.rules {
+            let Some(only_in) = &rule.only_in else {
+                continue;
+            };
+            // Only files that were checked count. The rule is off everywhere else, so a folder that is
+            // empty or excluded must not look as if the rule had found nothing in it.
+            let unused: Vec<&str> = only_in.unmatched().collect();
+            if unused.len() == only_in.len() {
+                bail!(
+                    "`only-in` for `{}` matches none of the files that are checked, so the rule would \
+                     never run. Look at: {}",
+                    rule.id,
+                    unused.join(", ")
+                );
+            }
+            notes.extend(unused.iter().map(|pattern| {
+                format!(
+                    "`only-in` for `{}` has `{pattern}`, which matches none of the files that are \
+                     checked.",
+                    rule.id
+                )
+            }));
+        }
         let mut lists = vec![("`exclude`".to_string(), &self.exclude)];
         for rule in &self.checker.rules {
-            if let Some(only_in) = &rule.only_in {
-                lists.push((format!("`only-in` for `{}`", rule.id), only_in));
-            }
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
         if lists
@@ -450,30 +474,15 @@ impl Engine {
                 }
             }
         }
-        // Such a rule would be off, and look as if it had found nothing.
-        for rule in &self.checker.rules {
-            if let (Some(only_in), Some(options)) = (&rule.only_in, self.config.rules.get(&rule.id))
-                && only_in.unused(root).count() == options.only_in.len()
-            {
-                bail!(
-                    "`only-in` for `{}` matches nothing in the project, so the rule would never run. \
-                     Check the spelling of: {}",
-                    rule.id,
-                    options.only_in.join(", ")
-                );
-            }
-        }
-        Ok(lists
-            .iter()
-            .flat_map(|(name, list)| {
-                list.unused(root).map(move |pattern| {
-                    format!(
-                        "{name} has `{pattern}`, which matches nothing in the project. Check the \
-                         spelling."
-                    )
-                })
+        notes.extend(lists.iter().flat_map(|(name, list)| {
+            list.unused(root).map(move |pattern| {
+                format!(
+                    "{name} has `{pattern}`, which matches nothing in the project. Check the \
+                     spelling."
+                )
             })
-            .collect())
+        }));
+        Ok(notes)
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -738,6 +747,22 @@ impl Checker {
                     .with_context(|| format!("the rule `{}` reported an unknown item", entry.id))?;
                 let span = decision.span.unwrap_or(item.span);
                 let result = &mut results[files[decision.item]];
+                if decision.not_checked {
+                    // Its exceptions may be needed, and nothing can tell.
+                    result.active.retain(|&active| active != rule);
+                    let message = format!(
+                        "`{}` could not check this file: {}",
+                        entry.id, decision.message
+                    );
+                    result.problem(NOT_CHECKED, span.line, message);
+                    if let Some(problem) = result.problems.last_mut() {
+                        problem.help =
+                            "Set `python` to one that can read the file, or list the file \
+                                        in `allow-in` for the rule."
+                                .to_string();
+                    }
+                    continue;
+                }
                 // A Python rule that names line 1 may mean that line or the whole file, so the
                 // line is recorded in both cases.
                 let places = result.places.as_mut();

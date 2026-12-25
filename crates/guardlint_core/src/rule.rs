@@ -108,6 +108,9 @@ pub struct Decision {
     /// See [`crate::Finding::certain`].
     #[serde(default = "yes")]
     pub certain: bool,
+    /// The rule could not check the file, and the message says why.
+    #[serde(default)]
+    pub not_checked: bool,
 }
 
 fn yes() -> bool {

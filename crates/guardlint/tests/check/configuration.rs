@@ -425,8 +425,81 @@ fn a_rule_can_be_limited_to_some_folders() {
     let outcome = run(folder.path(), &["check"]);
     assert_eq!(outcome.code, 1, "{}", outcome.err);
     assert!(
-        outcome.err.contains("`domian`, which matches nothing"),
+        outcome.err.contains("`domian`, which matches none"),
         "{}",
         outcome.err
+    );
+}
+
+#[test]
+fn a_rule_limited_to_folders_that_are_not_checked_is_an_error() {
+    for (only_in, more, expected) in [
+        ("'docs'", "", "would never run"),
+        ("'docs', 'domian'", "", "would never run"),
+        ("'domain'", "exclude = ['domain']", "would never run"),
+        ("'domain'", "include = ['app']", "would never run"),
+        ("'.'", "", "can never match"),
+        ("''", "", "can never match"),
+        ("'app/../domain'", "", "can never match"),
+        ("'app//old'", "", "can never match"),
+        ("'/domain'", "", "can never match"),
+    ] {
+        let config = format!(
+            "{more}\n{}\n[rules.\"local/dynamic\"]\nonly-in = [{only_in}]\n",
+            BAN.trim_start()
+        );
+        let folder = project(&[
+            ("guardlint.toml", &config),
+            ("domain/a.py", "getattr(x, 'a')\n"),
+            ("app/old/a.py", "x = 1\n"),
+            ("docs/a.txt", ""),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(
+            outcome.code, 2,
+            "{only_in} {more}: {}{}",
+            outcome.out, outcome.err
+        );
+        assert!(
+            outcome.err.contains(expected),
+            "{only_in} {more}: {}",
+            outcome.err
+        );
+    }
+}
+
+#[test]
+fn every_kind_of_rule_can_be_limited_to_a_folder() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = ['attributes/no-dynamic-access']\n[python-plugins]\npaths = ['rules.py']\n\
+             [rules.\"attributes/no-dynamic-access\"]\nonly-in = ['a']\n\
+             [rules.\"python/first-line\"]\nonly-in = ['b']\n",
+        ),
+        (
+            "rules.py",
+            "from guardlint import file_rule\n@file_rule(help='h')\ndef first_line(file):\n    \
+             'Finds line 1.'\n    yield 1, 'found'\n",
+        ),
+        ("a/x.py", "getattr(x, 'a')\n"),
+        ("b/x.py", "getattr(x, 'a')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome
+        .out
+        .lines()
+        .filter(|line| line.contains(".py:"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{}{}", outcome.out, outcome.err);
+    assert!(
+        lines[0].starts_with("a/x.py:1:1: attributes/no-dynamic-access"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].starts_with("b/x.py:1:1: python/first-line"),
+        "{}",
+        lines[1]
     );
 }

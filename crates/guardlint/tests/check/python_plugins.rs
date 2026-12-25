@@ -944,7 +944,7 @@ fn a_file_that_this_python_cannot_read_does_not_hide_the_others() {
     assert!(
         outcome
             .out
-            .contains("deep.py:2:1: python/noisy: not checked, because Python 3."),
+            .contains("deep.py:2:1: guardlint/not-checked: `python/noisy` could not check this file: Python 3."),
         "{}",
         outcome.out
     );
@@ -954,8 +954,72 @@ fn a_file_that_this_python_cannot_read_does_not_hide_the_others() {
         outcome.out
     );
 
-    let outcome = run_plugin("import ast; ast.parse('('); yield 1, ''");
-    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    for code in [
+        "ast.parse('(')",
+        "ast.parse('(', file.path)",
+        "File('b.py', '(').tree",
+    ] {
+        let outcome = run_plugin(&format!(
+            "import ast; from guardlint import File; {code}; yield 1, ''"
+        ));
+        assert_eq!(outcome.code, 2, "{code}: {}", outcome.out);
+    }
+}
+
+#[test]
+fn a_file_that_was_not_checked_is_never_recorded_or_called_clean() {
+    let rules = PLUGIN.replace("CODE", "yield file.tree.body[0], 'found'");
+    let settings = "select = []\n[python-plugins]\npaths = ['rules.py']\n";
+    let fine = "x = 1  # guardlint: ignore[python/noisy] needed\ndef f(): ...\n";
+    let folder = project(&[
+        ("guardlint.toml", settings),
+        ("rules.py", &rules),
+        ("a.py", "y = 1\n"),
+    ]);
+    let recorded = run(folder.path(), &["baseline", "--allow-more"]);
+    assert_eq!(recorded.code, 0, "{}", recorded.err);
+    let before = std::fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+
+    let nested = format!("{fine}z = {}1{}\n", "(".repeat(201), ")".repeat(201));
+    for broken in [nested.as_str(), &format!("{fine}z = '\0'\n")] {
+        std::fs::write(folder.path().join("a.py"), broken).unwrap();
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+        assert!(
+            outcome.out.contains("guardlint/not-checked"),
+            "{}",
+            outcome.out
+        );
+        assert!(
+            outcome.out.contains("in `allow-in` for the rule"),
+            "{}",
+            outcome.out
+        );
+        assert!(!outcome.out.contains("unused-ignore"), "{}", outcome.out);
+        assert!(!outcome.err.contains("gone"), "{}", outcome.err);
+        let outcome = run(folder.path(), &["baseline", "--allow-more"]);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        let after = std::fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+        assert_eq!(before, after);
+    }
+
+    let example = "@file_rule(help='h', bad=['x = ' + '(' * 201 + '1' + ')' * 201])\ndef never(file):\n    \
+                   'Never finds.'\n    file.tree\n    return []\n";
+    let folder = project(&[
+        ("guardlint.toml", settings),
+        (
+            "rules.py",
+            &format!("from guardlint import file_rule\n{example}"),
+        ),
+        ("a.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["test"]);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("could not check this file"),
+        "{}",
+        outcome.out
+    );
 }
 
 #[cfg(unix)]

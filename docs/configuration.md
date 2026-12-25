@@ -218,8 +218,8 @@ message = "Handle the error, or let it propagate."
 twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
 
-A pattern says what must be there. More named arguments, decorators, bases, handlers of a `try`, an
-`as` name, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern:
+A pattern says what must be there. More decorators, bases, handlers of a `try`, an
+`as` name, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
 `if $X: $$$_` does not match an `if` with an `else`.
 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So

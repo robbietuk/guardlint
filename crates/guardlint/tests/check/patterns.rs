@@ -77,6 +77,11 @@ except E: b()
     assert_eq!(lines_like(swallowed, source), ["1", "3", "5", "8", "12"]);
     let last = "try:\n    $$$_\nexcept $E:\n    $$$_\nfinally:\n    $X";
     assert_eq!(lines_like(last, source), ["8"]);
+    // `$$$_` may stand for nothing, but the `else` or `finally` itself has to be there.
+    let any_last = "try:\n    $$$_\nexcept $E:\n    $$$_\nfinally:\n    $$$_";
+    assert_eq!(lines_like(any_last, source), ["8"]);
+    let any_other = "try:\n    $$$_\nexcept $E:\n    $$$_\nelse:\n    $$$_";
+    assert_eq!(lines_like(any_other, source), ["12"]);
     let named = "try:\n    $$$_\nexcept $E as $N:\n    pass";
     assert_eq!(lines_like(named, source), ["3"]);
     let bare = "try:\n    $$$_\nexcept:\n    pass";

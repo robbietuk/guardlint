@@ -541,6 +541,10 @@ impl<'t> Search<'t, '_> {
             {
                 continue;
             }
+            // `$$$_` also stands for nothing, but a pattern with `finally` is about code that has one.
+            if !others_allowed && nodes.iter().all(|part| part.children.is_empty()) {
+                return Vec::new();
+            }
             let mut next = BTreeSet::new();
             for held in &ways {
                 next.extend(self.list(patterns, nodes, others_allowed, held));
