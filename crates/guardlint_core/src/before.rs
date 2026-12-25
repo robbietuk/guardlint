@@ -171,21 +171,7 @@ impl Before {
             .flat_map(|path| [commit.places.real(path), before.follow(path)])
             .collect();
 
-        let changes = git::output(git::command(top).args([
-            "diff",
-            "--raw",
-            "-z",
-            "--no-abbrev",
-            "--find-renames",
-            // No limit. Above one, git finds fewer renames without failing.
-            "-l0",
-            "--no-relative",
-            "--no-ext-diff",
-            "--ignore-submodules=untracked",
-            &commit.id,
-            "--",
-        ]))
-        .context("could not compare with the older commit")?;
+        let changes = before.list_changes(&commit.id)?;
         let mut old = Vec::new();
         let mut old_links = Vec::new();
         // Many files can take the place of one.
@@ -234,6 +220,7 @@ impl Before {
         // git says nothing about a file that it was told not to look at.
         let flagged = git::output(git::command(top).args(["ls-files", "-v", "-z"]))
             .context("could not list the files that git tracks")?;
+        let known: HashSet<PathBuf> = old.iter().map(|(path, _)| path.clone()).collect();
         for entry in git::names(&flagged) {
             let Some((flag, name)) = entry.split_once(' ') else {
                 continue;
@@ -244,7 +231,7 @@ impl Before {
                 && (wanted.contains(&path) || may_matter(&path))
                 && let Some(id) = before.existed.get(&path)
                 && path.is_file()
-                && !old.iter().any(|(known, _)| *known == path)
+                && !known.contains(&path)
             {
                 old.push((path, id.clone()));
             }
@@ -284,6 +271,50 @@ impl Before {
         }
         before.list_folders(&old_links);
         Ok(before)
+    }
+
+    /// What git says has changed since, one line for each file.
+    fn list_changes(&mut self, commit: &str) -> Result<Vec<u8>> {
+        let list = |submodules| {
+            let mut git = git::command(&self.places.top);
+            git.args([
+                "diff",
+                "--raw",
+                "-z",
+                "--no-abbrev",
+                "--find-renames",
+                // The time grows with the square of this. It is about ten seconds here.
+                "-l3000",
+                "--no-relative",
+                "--no-ext-diff",
+                submodules,
+                commit,
+                "--",
+            ]);
+            git::output_and_warnings(&mut git)
+        };
+        let (changes, warnings) = match list("--ignore-submodules=untracked") {
+            Ok(answer) => answer,
+            // That looks into each submodule, and one of them may be damaged.
+            Err(error) => {
+                let answer = list("--ignore-submodules=dirty")
+                    .context("could not compare with the older commit")?;
+                self.notes.push(format!(
+                    "edits in submodules that are not committed were not looked for, because git \
+                     could not read one: {error:#}"
+                ));
+                answer
+            }
+        };
+        // The rest of the sentence depends on the language.
+        if warnings.contains("renameLimit") {
+            self.notes.push(
+                "so many files were added and removed that git did not look for all renames, so old \
+                 findings in files that were renamed and edited may be reported as new"
+                    .to_string(),
+            );
+        }
+        Ok(changes)
     }
 
     fn list_files(&mut self, commit: &str) -> Result<()> {
@@ -384,24 +415,37 @@ impl Before {
         let followed = self.follow(path);
         let real = self.places.real(path);
         if self.existed.contains_key(&followed) {
-            // A copy that took the place of a link is new, unless what the link led to is gone.
+            // A copy that took the place of a link is new, unless what the link led to is gone or has
+            // moved here.
             let was_link = |part: &Path| {
                 self.links.contains_key(part) && !self.places.shown(part).is_symlink()
             };
-            let is_copy = real.ancestors().any(was_link) && self.places.shown(&followed).exists();
+            let was_at = self.places.shown(&followed);
+            let is_copy = real.ancestors().any(was_link)
+                && was_at.exists()
+                && was_at.canonicalize().ok() != path.canonicalize().ok();
             return (!is_copy).then(|| path.to_path_buf());
         }
         // A link to a folder may have been renamed, and the file is named through it.
         let through_link = || {
             real.ancestors().skip(1).find_map(|part| {
                 let old = self.renamed.get(part)?;
-                let old = self.follow(&old.join(real.strip_prefix(part).ok()?));
-                self.existed.contains_key(&old).then_some(old)
+                let old = old.join(real.strip_prefix(part).ok()?);
+                self.existed.contains_key(&self.follow(&old)).then_some(old)
             })
         };
         let renamed = self.renamed.get(&real);
         let renamed = renamed.or_else(|| self.renamed.get(&followed)).cloned();
         let old = &renamed.or_else(through_link)?;
+        // git goes by the text of a link, which can lead to another file from another folder.
+        let led_to = self.follow(old);
+        if led_to != *old {
+            let now = path.canonicalize().ok()?;
+            let is_same = self.places.shown(&led_to).canonicalize().ok().as_ref() == Some(&now);
+            if !is_same && self.renamed.get(&now) != Some(&led_to) {
+                return None;
+            }
+        }
         // Another file that is there now stands for the old one.
         if self.replaced.contains(old) {
             return None;
@@ -496,12 +540,12 @@ impl Before {
         now: &Config,
     ) -> bool {
         let is_included = |path: &Path, config: &Config| {
+            if config.include.is_empty() {
+                return path.starts_with(&config.root);
+            }
             let path = self.follow(path);
             let folders = &config.include;
             let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
-            if folders.len() == 0 {
-                return path.starts_with(self.follow(&config.root));
-            }
             folders.any(|folder| path.starts_with(self.follow(&folder)))
         };
         let is_hidden = |path, config: &Config| {

@@ -22,11 +22,13 @@ use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
 use crate::imports::{ImportFinder, names_that_may_be_bound, words};
+use crate::operators::{self, Called};
 use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, find_environment,
+    Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, attribute_of,
+    find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -177,6 +179,8 @@ struct Names {
     in_classes: Vec<bool>,
     /// Every target compared by definition.
     all_symbols: Vec<usize>,
+    /// Whether any of them may be a method that Python calls for an operator.
+    has_operators: bool,
     modules: Vec<usize>,
     /// Modules inside a package by their last part, since `os.path` needs no import of its own.
     submodules: HashMap<String, Vec<usize>>,
@@ -223,6 +227,7 @@ impl Names {
                 TargetKind::Symbol { .. } | TargetKind::Module if self.wanted_by[id].is_empty() => {
                 }
                 TargetKind::Symbol { .. } => {
+                    self.has_operators |= last.starts_with("__") && last.ends_with("__");
                     self.symbols.entry(last).or_default().push(id);
                     self.all_symbols.push(id);
                 }
@@ -316,6 +321,26 @@ impl Engine {
                 advice(&own, package)
             )
         });
+        let unseen: Vec<String> = names
+            .all_symbols
+            .iter()
+            .filter(|&&id| names.in_classes[id])
+            .filter_map(|&id| {
+                let name = &names.all[id];
+                let example = match name.strip_suffix(".__eq__") {
+                    // Most classes have no `__ne__`, and then Python asks `__eq__`.
+                    Some(class) => {
+                        let other = format!("{class}.__ne__");
+                        (!names.all.contains(&other)).then_some("x != 1")?
+                    }
+                    None => operators::unseen(last_part(name))?,
+                };
+                Some(format!(
+                    "guardlint only finds `{name}` where its name is written, and not where Python calls it \
+                     by itself, as for `{example}`"
+                ))
+            })
+            .collect();
         let notes = missing
             .into_iter()
             .map(|package| {
@@ -329,6 +354,7 @@ impl Engine {
             .chain(hidden)
             .chain(python_note)
             .chain(left_out)
+            .chain(unseen)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -984,6 +1010,13 @@ impl Checker {
             } else if ignore.reason.is_empty() {
                 report(BAD_IGNORE, "this exception gives no reason".into(), form);
             }
+            if ignore.has_another {
+                report(
+                    BAD_IGNORE,
+                    "only the first exception in a comment counts".into(),
+                    "Write one exception with all the rules: `# guardlint: ignore[plugin/a, plugin/b] why`.",
+                );
+            }
             for rule in &ignore.rules {
                 if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
                     report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);
@@ -1347,6 +1380,27 @@ impl<'a, 'db> Walk<'a, 'db> {
             && !self.needs.is_some_and(|(range, method)| {
                 call.is_some_and(|call| call.range() == range) && self.resolver.lacks(id, method)
             })
+    }
+
+    /// Looks for targets that an operator calls, such as `str.__mod__` in `text % value`.
+    #[inline(never)]
+    fn look_up_operators(&mut self, at: &'a Expr, called: Vec<Called<'a>>) {
+        // In a type, `int | None` and `list[int]` call nothing that a rule could mean.
+        if self.in_type || self.in_string || self.unread.is_some() {
+            return;
+        }
+        for Called { object, method } in called {
+            let Some(candidates) = self.checker.names.symbols.get(method) else {
+                continue;
+            };
+            // That would be a method of the class of the class.
+            if self.open.is_class(object) {
+                continue;
+            }
+            // ty looks attributes up from code, so ask as if the method were named.
+            let question = attribute_of(object, method);
+            self.look_up_attribute(at, &question, candidates, None);
+        }
     }
 
     fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
@@ -1943,6 +1997,27 @@ impl<'a> Dotted<'a> {
 
 impl<'a> Visitor<'a> for Walk<'a, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if self.checker.names.has_operators {
+            for called in operators::in_stmt(stmt) {
+                self.look_up_operators(called.object, vec![called]);
+            }
+            if let Stmt::AugAssign(assign) = stmt {
+                let in_place = operators::in_place_method(assign.op);
+                let mut methods = vec![in_place];
+                if self.open.has_attribute(&assign.target, in_place) != Some(true) {
+                    methods.push(operators::binary_method(assign.op));
+                }
+                let object = &*assign.target;
+                // `a[b] += c` reads the item before it writes it.
+                if let Expr::Subscript(item) = object {
+                    let object = &*item.value;
+                    let method = "__getitem__";
+                    self.look_up_operators(&assign.target, vec![Called { object, method }]);
+                }
+                let called = methods.into_iter().map(|method| Called { object, method });
+                self.look_up_operators(object, called.collect());
+            }
+        }
         for &rule in self.stmt_rules {
             self.checker.rules[rule]
                 .rule
@@ -2013,6 +2088,9 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
             .filter(|call| std::ptr::eq(&raw const *call.func, expr));
         if !self.checker.names.all.is_empty() {
             self.look_up(expr, call);
+            if self.checker.names.has_operators {
+                self.look_up_operators(expr, operators::in_expr(expr));
+            }
             if let Expr::Call(call) = expr {
                 self.see_import_call(call);
             }

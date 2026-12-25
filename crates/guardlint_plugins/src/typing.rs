@@ -3,7 +3,8 @@
 use anyhow::Result;
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
-    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, Use, directives,
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
+    directives,
 };
 
 use crate::{describe, off_by_default};
@@ -58,7 +59,8 @@ impl Plugin for Typing {
                     "no-unexplained-ignore",
                     "Bans switching off a check without saying why.",
                     "Fix what the checker found. If it is wrong, name the exact code and add the \
-                     reason: `# type: ignore[arg-type]  # the stub is out of date`.",
+                     reason: `# type: ignore[arg-type]  # the stub is out of date`. The reason for a \
+                     `# mypy:` setting goes in a comment on the line above, and so does an exception from this rule.",
                     &[
                         "x = 1  # type: ignore",
                         "x = 1  # type: ignore[arg-type]",
@@ -68,6 +70,10 @@ impl Plugin for Typing {
                         "x = 1  # pyrefly: ignore",
                         "# ruff: noqa: E501",
                         "# mypy: ignore-errors",
+                        "# mypy: Ignore_Errors = \"True\"",
+                        "# mypy: ignore",
+                        "x = 1  # mypy: ignore[assignment]",
+                        "x = 1  # mypy: ignore[assignment] the stub is out of date",
                         "# pylint: disable=no-member",
                         "x = 1  # type: ignore[arg-type]  # noqa: F401",
                         "x = 1  # noqa: ALL",
@@ -81,6 +87,20 @@ impl Plugin for Typing {
                         "# pyright: basic",
                         "# pyre-ignore-all-errors",
                         "x = 1  # type: ignore[arg-type]  # x",
+                        "x = 1  # type: ignore[arg-type] the stub is out of date",
+                        "x = 1  # nosec",
+                        "x = 1  # nosec B602",
+                        "# mypy: allow-untyped-defs",
+                        "# mypy: disallow-untyped-defs=False",
+                        "# mypy: no-strict-optional",
+                        "# mypy: allow-untyped-defs  # the code is older than its types",
+                        "# mypy: warn-unused-ignores, disallow_untyped_defs = False",
+                        "# Copyright 2026 Somebody\n# mypy: ignore-errors",
+                        "# old code\n\n# mypy: ignore-errors",
+                        "x = 1  # old code\n# a\n# mypy: ignore-errors",
+                        "x = 1  # nosec assert_used",
+                        "x = 1  # type: ignore: the stub is out of date",
+                        "x = 1  # noqa: E501  # type: ignore[arg-type] the stub is out of date",
                     ],
                     &[
                         "x = 1  # type: ignore[arg-type]  # the stub is out of date",
@@ -89,6 +109,12 @@ impl Plugin for Typing {
                         "x = 1  # noqa: F401 re-exported",
                         "# pylint: disable = no-member because the module builds it at run time",
                         "# mypy: ignore-errors=False",
+                        "# mypy: disallow-untyped-defs, no-implicit-optional",
+                        "# mypy: allow-untyped-globals=no",
+                        "x = 1  # mypy: ignore[assignment]  # the stub is out of date",
+                        "# This module is licensed code that protoc made.\n# mypy: ignore-errors",
+                        "# The code is older than its types.\n# mypy: ignore-errors\n# mypy: no-strict-optional",
+                        "x = 1  # nosec B602 the command is a constant",
                         "x = 1  # a comment about noqa",
                         "x = '# type: ignore'",
                     ],
@@ -128,15 +154,48 @@ impl Rule for UnexplainedIgnore {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        // Whether the comment in the line above gives a reason. It counts for all settings for mypy below it.
+        let mut is_explained = false;
+        let mut end = None;
         for token in file.tokens() {
             if token.kind() != TokenKind::Comment {
                 continue;
             }
             let comment = file.text(token.range());
-            if let Some(what) = directives::switched_off(comment)
-                && !directives::gives_reason(comment)
-            {
+            let is_next_line = end.is_some_and(|end| {
+                let between = file.text(TextRange::new(end, token.start()));
+                between.trim().is_empty() && between.matches('\n').count() == 1
+            });
+            end = Some(token.end());
+            is_explained &= is_next_line;
+            if let Some(mypy) = directives::mypy_settings(comment) {
+                let Some(what) = mypy.loosened else {
+                    continue;
+                };
+                if mypy.has_more {
+                    report.report(
+                        token,
+                        format!("mypy takes the text after `{what}` for a setting. Put it on the line above"),
+                    );
+                } else if !is_explained {
+                    report.report(
+                        token,
+                        format!("`mypy: {what}` gives no reason on the line above, where mypy does not read it"),
+                    );
+                }
+                continue;
+            }
+            is_explained = directives::is_reason_for_below(comment);
+            let Some(what) = directives::switched_off(comment) else {
+                continue;
+            };
+            if !directives::gives_reason(comment) {
                 report.report(token, format!("`{what}` gives no reason"));
+            } else if directives::is_unread_by_mypy(comment) {
+                report.report(
+                    token,
+                    "`ignore` needs a `#` before the reason, or mypy does not read it",
+                );
             }
         }
     }

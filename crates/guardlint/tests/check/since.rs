@@ -653,6 +653,13 @@ fn a_changed_submodule_is_a_warning() {
     write(folder.path(), "a.py", "getattr(1, 'a')\n");
     let outcome = check(folder.path());
     assert!(outcome.err.contains("submodule lib"), "{}", outcome.err);
+    // A damaged one does not stop the check.
+    let index = fs::read(lib.join(".git/index")).unwrap();
+    fs::write(lib.join(".git/index"), "x").unwrap();
+    let outcome = check(folder.path());
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.err.contains("in submodules"), "{}", outcome.err);
+    fs::write(lib.join(".git/index"), index).unwrap();
     write(&lib, "db.py", "x = 2\n");
     commit(&lib);
     write(folder.path(), "a.py", "getattr(1, 'a')\n");
@@ -990,6 +997,52 @@ mod links {
         commit(folder.path());
         git(folder.path(), &["mv", "sub", "new"]);
         let outcome = run(folder.path(), &["check", "new/a.py", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_folder_and_a_link_to_it_can_swap_places() {
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/a.py", "getattr(1, 'a')\n")]);
+        let folder = folder.path();
+        symlink("lib", folder.join("sub")).unwrap();
+        commit(folder);
+        fs::remove_file(folder.join("sub")).unwrap();
+        fs::rename(folder.join("lib"), folder.join("sub")).unwrap();
+        symlink("sub", folder.join("lib")).unwrap();
+        git(folder, &["add", "-A"]);
+        assert_new(folder, &[]);
+    }
+
+    #[test]
+    fn a_link_that_leads_elsewhere_after_a_move_says_nothing_about_the_old_file() {
+        let code = "getattr(1, 'a')\n";
+        let folder = repository(&[("guardlint.toml", BAN), ("a/v1/x.py", code)]);
+        let folder = folder.path();
+        symlink("v1", folder.join("a/cur")).unwrap();
+        symlink("v1/x.py", folder.join("a/one.py")).unwrap();
+        commit(folder);
+        write(folder, "b/v1/x.py", code);
+        git(folder, &["mv", "a/cur", "b/cur"]);
+        git(folder, &["mv", "a/one.py", "b/one.py"]);
+        for path in ["b/cur/x.py", "b/one.py"] {
+            let outcome = run(folder, &["check", path, "--since", "main"]);
+            assert_eq!(outcome.code, 1, "{path}: {}{}", outcome.out, outcome.err);
+        }
+    }
+
+    #[test]
+    fn a_renamed_link_can_lead_out_of_the_project() {
+        let folder = repository(&[
+            ("inner/guardlint.toml", BAN),
+            ("shared/x.py", "getattr(1, 'a')\n"),
+        ]);
+        let inner = folder.path().join("inner");
+        symlink("../shared/x.py", inner.join("link.py")).unwrap();
+        commit(folder.path());
+        git(&inner, &["mv", "link.py", "link2.py"]);
+        // The settings are read again only when they changed.
+        write(&inner, "guardlint.toml", &format!("{BAN}# more\n"));
+        let outcome = run(&inner, &["check", "link2.py", "--since", "main"]);
         assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
     }
 

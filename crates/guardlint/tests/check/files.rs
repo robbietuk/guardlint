@@ -267,3 +267,59 @@ fn stubs_and_windows_scripts_are_checked() {
     }
     assert!(outcome.out.ends_with("2 problems in 2 files\n"));
 }
+
+#[test]
+fn a_folder_without_python_files_is_not_passed_over_in_silence() {
+    let folder = project(&[
+        ("guardlint.toml", "include = ['src', 'tests']\n"),
+        ("src/readme.txt", ""),
+        ("tests/a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("no Python files to check in `src`"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_neither_a_file_nor_a_folder_is_an_error() {
+    let folder = project(&[("a.py", "")]);
+    let outcome = run(folder.path(), &["check", "/dev/null"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("neither a file nor a folder"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_hidden_file_that_git_tracks_although_it_is_ignored_is_skipped() {
+    let folder = project(&[
+        (".gitignore", "*.py\n"),
+        (".hidden/a.py", "getattr(a, 'b')\n"),
+        ("b.py", "getattr(a, 'b')\n"),
+    ]);
+    for arguments in [
+        vec!["init", "-q"],
+        vec!["add", "-f", ".hidden/a.py", "b.py"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(folder.path())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("1 problem in 1 file"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}

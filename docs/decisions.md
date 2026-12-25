@@ -619,7 +619,18 @@ them out with a warning, so that such a run can't look complete. `baseline` does
 would drop their records. guardlint doesn't ask before it runs them, since pre-commit and CI can't answer.
 **To change:** easy.
 
-## 54. `check --since` compares the findings of two versions
+## 54. The project's own typed rules come first, and Ruff could make guardlint unnecessary
+
+**Why:** the review of 0.1.0 compared guardlint with Semgrep and ast-grep
+([#109](https://github.com/robbietuk/guardlint/issues/109)). guardlint was ahead where a type comes from another
+file and the code has type hints. Without hints, a pattern of a few lines did better. So the README says who
+guardlint is for and when to choose another tool, and work on rules of a project's own goes before more
+built-in ones.
+**What would change the project:** Ruff getting custom rules that can use types. Then guardlint should offer a way
+to move its rules there and stop adding features. Built-in rules that Ruff or a type checker takes over can go.
+**To change:** easy.
+
+## 55. `check --since` compares the findings of two versions
 
 **Why:** filtering by changed line is simpler, but misses what a change causes on a line it did not
 touch, such as a call that now returns a banned type. So the old version is checked too, and compared

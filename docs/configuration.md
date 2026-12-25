@@ -235,6 +235,12 @@ and deleting it are uses too. Some details:
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
   the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
   default, so list the root as `"."` if imports start there too.
+- **Operators.** A ban on `builtins.str.__mod__` finds `text % value` and `text %= value`. The same goes for
+  other operators, comparisons, `in`, brackets such as `x["a"]`, and `with`. Only the method of the left side counts, or of
+  the right side for `in`: not `__radd__` and the like. In code with few type hints, use
+  `unknown = "ignore"`, because `a % b` may be about numbers. Other methods that Python calls by itself,
+  such as `__len__` for `len(x)`, are only found where they are named, and guardlint warns about the usual
+  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`, so ban both.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
@@ -268,7 +274,8 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
   named parts of a class in a `case`.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
-  are different: `def $F():` has none, and `def $F($$$_):` has any.
+  are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
+  write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
 - **Blanks** stand for something whole, not for part of a name or of the text in a string.
 
 ### Text: a regular expression
@@ -396,7 +403,8 @@ guardlint reads the old version of each file that has findings, and compares the
 - A finding that was only possible, because a type was not known, is new once it is certain.
 - When a ban names something that the change moves or renames, as from `old.db.load` to `new.db.load`, uses
   of it under its old name are not recognised, so they are reported as new.
-- When the folder that holds the settings is itself moved or renamed, every finding is new.
+- When the folder that holds the settings is itself moved or renamed, every finding is new. When the
+  settings of several folders become one file, findings in files that are renamed too can be new.
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 - Settings in a file that git ignores are taken to be unchanged.

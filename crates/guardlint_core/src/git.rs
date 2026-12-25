@@ -27,12 +27,16 @@ pub(crate) fn command(folder: &Path) -> Command {
 
 /// What git prints, or the first line of why it failed.
 pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
+    output_and_warnings(command).map(|(output, _)| output)
+}
+
+pub(crate) fn output_and_warnings(command: &mut Command) -> Result<(Vec<u8>, String)> {
     let output = command.output().context("could not run git")?;
+    let problem = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        let problem = String::from_utf8_lossy(&output.stderr);
         bail!("{}", problem.lines().next().unwrap_or("it gave no reason"));
     }
-    Ok(output.stdout)
+    Ok((output.stdout, problem.into_owned()))
 }
 
 /// The names in a list that ends each with a zero.

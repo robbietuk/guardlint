@@ -18,6 +18,7 @@ mod finding;
 mod git;
 mod ignores;
 mod imports;
+mod operators;
 mod pattern;
 mod place;
 mod replaced;

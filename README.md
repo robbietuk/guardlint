@@ -9,6 +9,7 @@
 guardlint is a Python linter for agentic workflows. It checks the code AI agents write,
 and tells them what to look at again before a person has to.
 
+It is for projects with type hints that have a rule of their own, one that keeps being broken.
 You write down what your project has agreed on, and guardlint enforces it. It follows aliases, imports
 and types. So when it knows what an object is, a ban on one class's method leaves methods of other
 classes alone, even with the same name.
@@ -143,6 +144,7 @@ formats code. guardlint is for what your project wants to ban and Ruff can't exp
 | --- | --- |
 | A type checker, such as ty, Pyrefly or mypy | It finds mistakes in types. `db.commit()` is not one, so it passes |
 | [Pylint](https://pylint.readthedocs.io) | It infers types and takes plugins, but it is much slower and each custom rule is a Python class |
+| [Semgrep](https://semgrep.dev) and [ast-grep](https://ast-grep.github.io) | They match the shape of code, in many languages. Semgrep follows some types within a file. Choose one of them if your code has few type hints, or if the shape is enough. Choose guardlint if it depends on what an object is, and that is said in another file |
 | [AgentLint](https://pypi.org/project/agentlint/) | It checks an agent's edits and shell commands, and the changes in a pull request, with packs of rules and your own. guardlint checks whole Python projects, and its bans follow types |
 
 **Speed.** On Pylint's own source, 53,819 lines, guardlint ran four checks in 0.15 seconds. Pylint
@@ -348,7 +350,8 @@ the class's package is not installed.
 
 Patterns compare spelling, so they miss aliases by design. Use a ban where that matters.
 
-Next are [more ideas for lints](https://github.com/robbietuk/guardlint/issues/13).
+[More ideas for lints](https://github.com/robbietuk/guardlint/issues/13) wait until the
+[trial with agents](https://github.com/robbietuk/guardlint/issues/84) shows which are worth it.
 
 ## How it is built
 

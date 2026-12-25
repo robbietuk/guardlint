@@ -145,6 +145,10 @@ impl Write for Output<'_> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let format = match &cli.command {
+        Command::Check { format, .. } => *format,
+        _ => Format::Text,
+    };
     // The first thread reads code too, and its own stack is small on some systems.
     let result = std::thread::Builder::new()
         .name("main".to_string())
@@ -158,7 +162,7 @@ fn main() -> ExitCode {
     match result.context("could not start").flatten() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            output::fail(format, &format!("{error:#}"));
             ExitCode::from(FAILED)
         }
     }
@@ -191,12 +195,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
             if compared.gone > 0 {
-                let level = if exact_baseline { "error" } else { "note" };
                 let verb = if compared.gone == 1 { "is" } else { "are" };
-                eprintln!(
-                    "{level}: {} {verb} gone. Run `guardlint baseline` and commit the record.",
+                let gone = format!(
+                    "{} {verb} gone. Run `guardlint baseline` and commit the record.",
                     output::count(compared.gone, "recorded violation")
                 );
+                if exact_baseline {
+                    output::fail(format, &gone);
+                } else {
+                    eprintln!("note: {gone}");
+                }
             }
             output::print(&mut out, format, &compared, files, engine.root())?;
             compared.new.is_empty() && !(exact_baseline && compared.gone > 0)
@@ -232,11 +240,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let report = engine.check(&paths)?;
             warn(Format::Text, &report.notes);
             for found in &report.exceptions {
-                let rules = found.rules.join(", ");
+                let rules = output::visible(&found.rules.join(", "));
                 writeln!(
                     out,
                     "{}:{}: {rules}: {}",
-                    found.path, found.line, found.reason
+                    output::visible(&found.path),
+                    found.line,
+                    output::visible(&found.reason)
                 )?;
             }
             let count = output::count(report.exceptions.len(), "exception");

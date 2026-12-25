@@ -39,7 +39,8 @@ impl DynamicAccess {
                 "no-dynamic-access",
                 "Bans getattr, setattr, hasattr, delattr, and the same through vars() or __dict__.",
                 "Use the attribute directly. If the type is not certain, make it certain: add the \
-                 attribute to the class, use a Protocol, or check with isinstance. If the name is \
+                 attribute to the class, use a Protocol, or check with isinstance, which needs \
+                 `@runtime_checkable` on a Protocol. If the name is \
                  a variable, keep the values in a dictionary of your own and look the name up there, not in \
                  `__dict__` or `vars()`, which hide it just as well.",
                 &[

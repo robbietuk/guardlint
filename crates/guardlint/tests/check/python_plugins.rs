@@ -1204,3 +1204,25 @@ fn a_run_can_leave_out_the_code_of_the_project() {
         }
     }
 }
+
+#[test]
+fn a_message_that_is_not_text_names_the_file() {
+    let outcome = run_plugin_on("x = 1\n", "yield 1, None");
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("while checking a.py"),
+        "{}",
+        outcome.err
+    );
+    assert!(outcome.err.contains("has to give text"), "{}", outcome.err);
+    let outcome = run_plugin_on("x = 1\n", "yield 1, 'half \\ud800'");
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.contains("half \\ud800"), "{}", outcome.out);
+}
+
+#[test]
+fn what_python_warns_about_in_the_code_is_not_shown() {
+    let outcome = run_plugin_on("x = '\\d'\n", "yield file.tree.body[0], 'found'");
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(!outcome.err.contains("Warning"), "{}", outcome.err);
+}

@@ -99,7 +99,8 @@ touches `file.tree`, and those files are never parsed.
 ## How they run
 
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
-import anything the project can. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
+import every package that is installed there. The project's own modules are only among those if the project is
+installed too, as `uv sync` and `pip install -e .` do. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
 raises, asks for input or names a line that does not exist stops the run with exit code 2, because
 a crashed check must not look like a clean one. The error names the rule, the file and the line.
 
