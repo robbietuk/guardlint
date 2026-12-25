@@ -61,8 +61,8 @@ impl RuleEntry {
 /// One file to check.
 pub(crate) struct Job {
     pub path: PathBuf,
-    /// Run this rule alone, ignoring its path exceptions. Used to test rules.
-    pub only: Option<usize>,
+    /// Run just these rules, whatever `allow-in` says. `None` is every rule that may run there.
+    pub only: Option<Vec<usize>>,
 }
 
 /// What a run found.
@@ -523,6 +523,22 @@ impl Engine {
         Ok(done.into_iter().map(|(_, result)| result).collect())
     }
 
+    /// The rules that `allow-in` in older settings let run on a file.
+    fn rules_that_ran(&self, then: &Config, path: &Path) -> Vec<usize> {
+        let path = files::display_path(&self.config.root, path);
+        let ran = |entry: &RuleEntry| {
+            let options = then.rules.get(&entry.id);
+            // A pattern with a mistake in it allowed nothing.
+            let allowed = options.and_then(|options| PathMatcher::new(&options.allow_in).ok());
+            !allowed.is_some_and(|allowed| allowed.matches(&path))
+        };
+        let rules = self.checker.rules.iter().enumerate();
+        rules
+            .filter(|(_, entry)| ran(entry))
+            .map(|(rule, _)| rule)
+            .collect()
+    }
+
     /// What `paths`, given relative to the project root, had before a change. The findings of a
     /// renamed file are given with its new path. The settings and rules are today's.
     pub(crate) fn check_before(
@@ -545,15 +561,19 @@ impl Engine {
         // Once each, since a file can be named through a link as well.
         let mut new_paths: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
         for (new, shown) in new.iter().zip(paths) {
-            if let Some(old) = before.old_path(new, &self.config, &self.exclude)? {
+            if let Some(old) = before.old_path(new, &self.config, &self.exclude) {
                 new_paths.entry(old).or_default().push(*shown);
             }
         }
         let jobs: Vec<Job> = new_paths
-            .keys()
-            .map(|path| Job {
+            .iter()
+            .map(|(path, now)| Job {
                 path: path.clone(),
-                only: None,
+                // Where a file was before it moved, the settings of that time say what ran.
+                only: then
+                    .as_ref()
+                    .filter(|_| !now.contains(&&*files::display_path(root, path)))
+                    .map(|then| self.rules_that_ran(then, path)),
             })
             .collect();
         let mut notes = std::mem::take(&mut before.notes);
@@ -572,20 +592,9 @@ impl Engine {
         };
         let report = self.run_on(&project, &checker, &jobs, true)?;
         let mut findings = Vec::new();
-        let mut allowed = BTreeMap::new();
-        for (rule, options) in then.iter().flat_map(|then| &then.rules) {
-            allowed.insert(rule.as_str(), PathMatcher::new(&options.allow_in)?);
-        }
         for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
             for path in paths {
-                // In a file that moved, what the old settings allowed there was not found.
-                let was_found = |finding: &&Finding| {
-                    finding.path == *path
-                        || !allowed
-                            .get(finding.rule.as_str())
-                            .is_some_and(|allowed| allowed.matches(&finding.path))
-                };
-                findings.extend(found.iter().filter(was_found).map(|finding| Finding {
+                findings.extend(found.iter().map(|finding| Finding {
                     path: (*path).to_string(),
                     ..finding.clone()
                 }));
@@ -606,9 +615,9 @@ impl Checker {
         let path = files::display_path(&self.root, &job.path);
         let mut result = FileResult {
             active: (0..self.rules.len())
-                .filter(|&rule| match job.only {
-                    Some(only) => rule == only,
-                    None => !self.rules[rule].allow_in.matches(&path),
+                .filter(|rule| match &job.only {
+                    Some(only) => only.contains(rule),
+                    None => !self.rules[*rule].allow_in.matches(&path),
                 })
                 .collect(),
             path,

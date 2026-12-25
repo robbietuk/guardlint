@@ -47,7 +47,9 @@ impl Places {
         let inside = files::absolute(Path::new(&ask("--show-prefix")?), Path::new(""));
         let has_top = !inside.as_os_str().is_empty() && root.ends_with(&inside);
         let shown = root.ancestors().nth(inside.components().count());
-        let (shown, real) = match shown.filter(|_| has_top) {
+        // The names can be the same by chance.
+        let is_top = |shown: &&Path| shown.canonicalize().ok() == top.canonicalize().ok();
+        let (shown, real) = match shown.filter(|_| has_top).filter(is_top) {
             Some(shown) => (shown.to_path_buf(), top.clone()),
             None => (root.to_path_buf(), top.join(&inside).components().collect()),
         };
@@ -232,11 +234,18 @@ impl Before {
             "--exclude-standard",
         ]))
         .context("could not list the files that git does not track")?;
-        for name in git::names(&new) {
+        let new: Vec<String> = git::names(&new).collect();
+        let environments: Vec<&str> = new
+            .iter()
+            .filter_map(|name| name.strip_suffix("pyvenv.cfg"))
+            .filter(|folder| folder.ends_with('/'))
+            .collect();
+        for name in &new {
             // An environment that `.gitignore` does not list is still today's environment.
             let is_installed = name
                 .split('/')
-                .any(|part| ["site-packages", "dist-packages"].contains(&part));
+                .any(|part| ["site-packages", "dist-packages"].contains(&part))
+                || environments.iter().any(|folder| name.starts_with(folder));
             if is_installed {
                 continue;
             }
@@ -344,33 +353,32 @@ impl Before {
         path: &Path,
         config: &Config,
         exclude: &PathMatcher,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Option<PathBuf> {
         let followed = self.follow(path);
         if self.existed.contains(&followed) {
-            return Ok(Some(path.to_path_buf()));
+            return Some(path.to_path_buf());
         }
         let renamed = self.renamed.get(&self.places.real(path));
-        let Some(old) = renamed.or_else(|| self.renamed.get(&followed)) else {
-            return Ok(None);
-        };
+        let old = renamed.or_else(|| self.renamed.get(&followed))?;
         // Another file that is there now stands for the old one.
         if self.replaced.contains(old) {
-            return Ok(None);
+            return None;
         }
         let old = self.places.shown(old);
         if !old.starts_with(&self.places.root) || (files::is_python(path) && !self.was_python(&old))
         {
-            return Ok(None);
+            return None;
         }
         // The settings may have moved along with the file.
         let was_checked = match self.settings(config) {
             Some(then) => {
-                let excluded = PathMatcher::new(&then.exclude)?;
+                // With a mistake in it, nothing was checked. The rest of the change should not suffer.
+                let excluded = PathMatcher::new(&then.exclude).unwrap_or_default();
                 self.was_checked(&old, path, (&then, &excluded), config)
             }
             None => self.was_checked(&old, path, (config, exclude), config),
         };
-        Ok(was_checked.then_some(old))
+        was_checked.then_some(old)
     }
 
     fn was_python(&self, path: &Path) -> bool {

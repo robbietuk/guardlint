@@ -41,7 +41,7 @@ impl Engine {
                 std::fs::write(&path, snippet)?;
                 jobs.push(Job {
                     path,
-                    only: Some(index),
+                    only: Some(vec![index]),
                 });
                 cases.push((entry.id.clone(), snippet, is_bad));
             }

@@ -666,6 +666,47 @@ fn a_file_that_leaves_an_exception_which_goes_too_is_new() {
     assert_new(folder.path(), &["lib/b.py:1"]);
 }
 
+#[test]
+fn an_exception_for_the_folder_that_a_file_left_changes_nothing() {
+    let allow = "[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n";
+    let folder = repository(&[("guardlint.toml", BAN), ("tests/b.py", "getattr(1, 'a')\n")]);
+    git(folder.path(), &["mv", "tests", "lib"]);
+    write(folder.path(), "guardlint.toml", &format!("{BAN}{allow}"));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn a_mistake_in_the_old_settings_can_be_corrected() {
+    let config = |path: &str| {
+        format!("exclude = [\"{path}\"]\n{BAN}[rules.\"local/dynamic\"]\nallow-in = [\"{path}\"]\n")
+    };
+    let folder = repository(&[
+        ("guardlint.toml", &config("[tests")),
+        ("a.py", "getattr(1, 'a')\n"),
+    ]);
+    write(folder.path(), "guardlint.toml", &config("[t]ests"));
+    git(folder.path(), &["mv", "a.py", "b.py"]);
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn code_that_is_only_in_the_environment_was_there_too() {
+    let config = bans(&["acme.Client.send"]) + "unknown = \"ignore\"\n";
+    let config = format!("src = [\".\", \".venv/src\"]\n{config}");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("a.py", "import acme\nacme.make().send()\n"),
+    ]);
+    write(folder.path(), ".venv/pyvenv.cfg", "home = /usr/bin\n");
+    write(
+        folder.path(),
+        ".venv/src/acme/__init__.py",
+        "class Client:\n    def send(self): ...\ndef make() -> Client: ...\n",
+    );
+    assert!(run(folder.path(), &["check"]).out.starts_with("a.py:2:"));
+    assert_new(folder.path(), &[]);
+}
+
 #[cfg(unix)]
 mod links {
     use std::os::unix::fs::symlink;
@@ -805,5 +846,21 @@ mod links {
         let arguments = ["check", "link/inner", "--since", "main"];
         let outcome = run(other.path(), &arguments);
         assert!(outcome.out.starts_with("a.py:2:"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_link_with_the_name_of_the_project_is_only_a_link() {
+        let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
+        let folder = repository(&[
+            ("inner/guardlint.toml", &config),
+            ("inner/a.py", USE),
+            ("shared/db.py", DEFINE),
+        ]);
+        symlink("../shared", folder.path().join("inner/pkg")).unwrap();
+        commit(folder.path());
+        let other = TempDir::new().unwrap();
+        symlink(folder.path().join("inner"), other.path().join("inner")).unwrap();
+        let outcome = run(other.path(), &["check", "inner", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
     }
 }
