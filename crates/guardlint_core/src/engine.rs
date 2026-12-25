@@ -745,11 +745,17 @@ impl Checker {
         }));
         match outcome {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => result.problem(SYNTAX_ERROR, 1, format!("could not read: {error:#}")),
+            Ok(Err(error)) => result.problem(
+                SYNTAX_ERROR,
+                1,
+                format!("could not read: {error:#}"),
+                "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`.",
+            ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,
                 1,
                 "guardlint crashed on this file, so it was not fully checked".to_string(),
+                "This is not caused by the code. Tell a person, and don't rewrite the code to avoid it.",
             ),
         }
         result
@@ -787,7 +793,13 @@ impl Checker {
                 "could not be parsed, so it was not checked: {}",
                 error.error
             );
-            result.problem(SYNTAX_ERROR, line, message);
+            result.problem(
+                SYNTAX_ERROR,
+                line,
+                message,
+                "Correct the syntax. If the file is not meant to be Python that runs, such as a \
+                 template, ask a person to list it in `exclude`.",
+            );
             return Ok(());
         }
 
@@ -925,13 +937,13 @@ impl Checker {
                         "`{}` could not check this file: {}",
                         entry.id, decision.message
                     );
-                    result.problem(NOT_CHECKED, span.line, message);
-                    if let Some(problem) = result.problems.last_mut() {
-                        problem.help =
-                            "Set `python` to one that can read the file, or list the file \
-                                        in `allow-in` for the rule."
-                                .to_string();
-                    }
+                    result.problem(
+                        NOT_CHECKED,
+                        span.line,
+                        message,
+                        "Set `python` to one that can read the file, or ask a person to list the file in `allow-in` \
+                         for the rule.",
+                    );
                     continue;
                 }
                 // A Python rule that names line 1 may mean that line or the whole file, so the
@@ -1004,10 +1016,17 @@ impl Checker {
                     can_except: false,
                 });
             };
-            let form = "Write `# guardlint: ignore[plugin/rule] why this one is fine`.";
+            let form = "Delete this comment, run guardlint again to see what the rule finds, and fix \
+                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
+            // Then a reason would not help either.
+            let takes_none = ignore.rules.iter().all(|rule| {
+                active
+                    .get(rule.as_str())
+                    .is_some_and(|entry| !entry.can_except)
+            });
             if ignore.rules.is_empty() {
                 report(BAD_IGNORE, "this exception names no rule".into(), form);
-            } else if ignore.reason.is_empty() {
+            } else if ignore.reason.is_empty() && !takes_none {
                 report(BAD_IGNORE, "this exception gives no reason".into(), form);
             }
             if ignore.has_another {
@@ -1019,7 +1038,11 @@ impl Checker {
             }
             for rule in &ignore.rules {
                 if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
-                    report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);
+                    report(
+                        BAD_IGNORE,
+                        format!("there is no rule `{rule}`"),
+                        "Correct the name, as `guardlint rules` lists it, or take it out of the exception. Delete the exception if that is the only one.",
+                    );
                 } else if active
                     .get(rule.as_str())
                     .is_some_and(|entry| !entry.can_except)
@@ -1027,13 +1050,15 @@ impl Checker {
                     report(
                         BAD_IGNORE,
                         format!("`{rule}` takes no exceptions in comments"),
-                        &format!("Delete the exception. {ASK}"),
+                        &format!(
+                            "Take the rule out of the exception, or delete it if that is the only one. {ASK}"
+                        ),
                     );
                 } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
-                        "Delete the exception.",
+                        "Take the rule out of the exception, or delete it if that is the only one.",
                     );
                 }
             }
@@ -1068,7 +1093,7 @@ struct FileResult {
 }
 
 impl FileResult {
-    fn problem(&mut self, rule: &str, line: usize, message: String) {
+    fn problem(&mut self, rule: &str, line: usize, message: String, help: &str) {
         self.problems.push(Finding {
             path: self.path.clone(),
             span: Span {
@@ -1080,7 +1105,7 @@ impl FileResult {
             rule: rule.to_string(),
             message,
             certain: true,
-            help: String::new(),
+            help: help.to_string(),
             place: String::new(),
             can_except: false,
         });
@@ -2179,6 +2204,13 @@ fn build_rules(
             let settings = config.rules.get(&id).cloned().unwrap_or_default();
             let only_in =
                 (!settings.only_in.is_empty()).then(|| PathMatcher::new(&settings.only_in));
+            if settings
+                .message
+                .as_ref()
+                .is_some_and(|message| message.trim().is_empty())
+            {
+                bail!("`message` in [rules.\"{id}\"] is empty: say what to do instead");
+            }
             entries.push(RuleEntry {
                 only_in: only_in
                     .transpose()

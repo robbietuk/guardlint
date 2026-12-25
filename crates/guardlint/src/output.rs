@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -57,7 +57,7 @@ pub(crate) fn print(
 }
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
-    let mut help = BTreeMap::new();
+    let mut help = BTreeSet::new();
     let mut possible: BTreeMap<&str, usize> = BTreeMap::new();
     for finding in &compared.new {
         let Finding {
@@ -83,7 +83,7 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
             )?;
         }
         if !finding.help.is_empty() {
-            help.insert(rule, &finding.help);
+            help.insert((rule, &finding.help));
         }
     }
     for (rule, seen) in possible {
@@ -101,20 +101,31 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
             )?;
         }
     }
-    // Printed once per rule, so that many findings do not bury the instruction.
+    // Each is printed once, so that many findings do not bury the instruction. A rule about
+    // exceptions has several.
     if !help.is_empty() {
-        let can_except = compared.new.iter().any(|finding| finding.can_except);
         writeln!(out, "\nHow to fix:")?;
         for (rule, text) in help {
             writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
         }
-        if can_except {
-            writeln!(
-                out,
-                "\nLook at each one. Fix it, or if the rule does not apply there, say why on that \
-                 line:\n  # guardlint: ignore[plugin/rule] the reason"
-            )?;
-        }
+    }
+    // Problems with a file or an exception are guardlint's own, and have no way around them.
+    let is_about_a_rule = |finding: &Finding| !finding.rule.starts_with("guardlint/");
+    if compared.new.iter().any(is_about_a_rule) {
+        writeln!(
+            out,
+            "\nLook at each one and fix the cause. Code that does the same in a way that \
+             guardlint misses is not a fix."
+        )?;
+    }
+    if compared.new.iter().any(|finding| finding.can_except) {
+        writeln!(
+            out,
+            "If the rule does not apply there, say why on that line:\n  \
+             # guardlint: ignore[plugin/rule] the reason"
+        )?;
+    }
+    if !compared.new.is_empty() {
         writeln!(out)?;
     }
     summary(out, compared, files)

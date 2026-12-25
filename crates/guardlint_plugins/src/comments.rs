@@ -28,9 +28,10 @@ impl Plugin for Comments {
             describe(
                 "no-compat",
                 "Bans comments about backwards compatibility and legacy code.",
-                "Change every caller and delete the old path, instead of keeping both. If other \
-                 people depend on it, say who and until when. If “legacy” is only part of a \
-                 name, say that in an exception.",
+                "Change every caller and delete the old path, instead of keeping both. Rewording \
+                 or deleting only the comment leaves the old path there. If other people depend \
+                 on it, say who and until when. If “legacy” is only part of a name, say that in \
+                 an exception.",
                 &[
                     "# kept for backwards compatibility\nx = 1",
                     "x = 1  # legacy name",
@@ -45,9 +46,9 @@ impl Plugin for Comments {
             off_by_default(describe(
                 "no-unfinished",
                 "Bans comments that admit the work is not finished.",
-                "Finish it now, or open an issue and link to it from the exception. If the \
-                 wording means something else, such as a temporary file, say that in \
-                 an exception.",
+                "Finish it now, or open an issue and link to it from the exception. Rewording or \
+                 deleting only the comment hides that the work is not done. If the wording means \
+                 something else, such as a temporary file, say that in an exception.",
                 &[
                     "# TODO: handle errors\nx = 1",
                     "x = 1  # hard-coded for now",

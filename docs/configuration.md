@@ -200,7 +200,7 @@ count = "code"                                 # default: "all", as in Pylint
 
 [Adding a lint](adding-lints.md) goes through this step by step.
 
-Each has an `id`, a `message` that says what to do instead, and `bad` and `good` snippets.
+Each has an `id`, a `message` that says what to do instead and can't be empty, and `bad` and `good` snippets.
 `guardlint test` fails if a bad snippet is not flagged or a good one is. The full name of a
 rule is `local/` and its id.
 

@@ -74,7 +74,8 @@ save.py:8:5: local/no-direct-commit: `sqlite3.Connection.commit` is banned
 How to fix:
   local/no-direct-commit: Use `with db:`, which also rolls back when something fails.
 
-Look at each one. Fix it, or if the rule does not apply there, say why on that line:
+Look at each one and fix the cause. Code that does the same in a way that guardlint misses is not a fix.
+If the rule does not apply there, say why on that line:
   # guardlint: ignore[plugin/rule] the reason
 
 1 problem in 3 files
@@ -215,6 +216,8 @@ pip install guardlint
 ```
 
 There are packages for Linux, Alpine and macOS on x86-64 and ARM, and for Windows on x86-64.
+Elsewhere, pip builds guardlint from source. That takes several minutes, a C compiler
+and Rust 1.98 or newer.
 
 Then, in your own project:
 

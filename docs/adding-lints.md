@@ -9,7 +9,8 @@ project's environment.
 ## Steps
 
 1. **Say what is banned and what to do instead**, in one sentence each. If you can't say what
-   to do instead, ask before you add the lint.
+   to do instead, ask before you add the lint. This becomes the `message`, which an agent acts on: name
+   the better way first, and then any workaround that would be just as bad.
 2. **Check that nothing has it already.** Run `guardlint rules`, and look in Ruff's and the type
    checker's rules. If one of those covers it, turn that on instead.
 3. **Pick the simplest kind that works**, from the table below.

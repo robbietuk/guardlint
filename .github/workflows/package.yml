@@ -1,7 +1,8 @@
 name: Package
 
-# Builds a wheel for each system and installs it. CI and the release workflows both call this,
-# so what gets published is built with the steps that CI checks. Only the profile differs.
+# Builds a wheel for each system and a source package, and installs each of them. CI and the release
+# workflows both call this, so what gets published is built with the steps that CI checks. Only the
+# profile differs.
 on:
   workflow_call:
     inputs:
@@ -45,10 +46,7 @@ jobs:
         if: inputs.dev-number
         env:
           DEV_NUMBER: ${{ inputs.dev-number }}
-        run: |
-          sed "s/^version = \"\(.*\)\"/version = \"\1-dev.$DEV_NUMBER\"/" Cargo.toml > Cargo.toml.new
-          mv Cargo.toml.new Cargo.toml
-          cargo update --workspace
+        run: .github/set_dev_version.sh "$DEV_NUMBER"
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       # A release is built from nothing but the source, without what earlier builds left.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -99,5 +97,42 @@ jobs:
         run: .github/try_package.sh dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheel-${{ matrix.name }}
+          name: package-${{ matrix.name }}
+          path: dist
+
+  source:
+    name: source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - name: Make it a trial version
+        if: inputs.dev-number
+        env:
+          DEV_NUMBER: ${{ inputs.dev-number }}
+        run: .github/set_dev_version.sh "$DEV_NUMBER"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          maturin-version: v1.17.0
+          args: --out dist
+      - name: Build guardlint from it, as pip does where no wheel fits
+        env:
+          # The quick profile: what this checks is that nothing is missing from the package.
+          MATURIN_PEP517_ARGS: --profile ci
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          python3 -m venv env
+          env/bin/python -m pip install dist/*.tar.gz
+          env/bin/guardlint --version
+          env/bin/python -m guardlint --version
+          env/bin/guardlint test
+          env/bin/guardlint check --format github
+          ls env/lib/python3*/site-packages/guardlint-*.dist-info/licenses/{LICENSE,THIRD-PARTY-LICENSES.txt}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-source
           path: dist
