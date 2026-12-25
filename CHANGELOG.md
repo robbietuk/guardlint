@@ -4,6 +4,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **A pre-commit hook that installs guardlint itself**, from
+  [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit). The hook in this repository still works.
 - **A source package** on PyPI lets pip build guardlint where no ready-built package fits, such as on
   Windows on ARM. That needs a C compiler and Rust 1.98 or newer.
 - **What guardlint tells an agent** now also says which workarounds are no fix. For

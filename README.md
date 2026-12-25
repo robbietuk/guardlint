@@ -266,52 +266,30 @@ remove it.
 
 ## Add it to pre-commit
 
-**With uv:**
-
-1. Add both tools to your project's development dependencies:
-
-   ```sh
-   uv add --dev pre-commit guardlint
-   ```
-
-2. Add this to `.pre-commit-config.yaml`:
+1. [Install pre-commit](https://pre-commit.com/#install), for example with `uv tool install pre-commit`, and
+   add this to `.pre-commit-config.yaml`:
 
    ```yaml
    repos:
-   - repo: local
+   - repo: https://github.com/robbietuk/guardlint-pre-commit
+     rev: v0.2.0
      hooks:
      - id: guardlint
-       name: guardlint
-       entry: uv run guardlint check
-       language: system
-       types_or: [python, pyi]
-       require_serial: true
-       verbose: true  # shows warnings even when the check passes
    ```
 
-3. Turn the hook on, and check everything once:
+2. Turn the hook on, and check everything once:
 
    ```sh
-   uv run pre-commit install
-   uv run pre-commit run guardlint --all-files
+   pre-commit install
+   pre-commit run guardlint --all-files
    ```
 
-From then on, `git commit` checks the changed Python files and stops when there is a finding. To
-upgrade guardlint, run `uv lock --upgrade-package guardlint`.
+From then on, `git commit` checks the changed Python files and stops when there is a finding. The
+hook installs guardlint from PyPI, and `pre-commit autoupdate` upgrades it.
 
-**Without uv:** run `pip install pre-commit guardlint` in the project's environment, and use the
-hook that this repository provides:
-
-```yaml
-repos:
-- repo: https://github.com/robbietuk/guardlint
-  rev: v0.2.0
-  hooks:
-  - id: guardlint
-```
-
-Then run `pre-commit install`. This hook runs the guardlint on your `PATH`, so activate the
-environment before you commit. Otherwise it fails with "Executable `guardlint` not found".
+**If your environment is not in `.venv`**, as with conda, this hook can't see your packages, and rules about
+them find less. guardlint warns when a rule names a package that it can't see.
+[Three ways to solve it](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit).
 
 If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
 that only new ones fail. Or have a pull request report only what it adds, with

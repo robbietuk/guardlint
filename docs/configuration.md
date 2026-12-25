@@ -414,8 +414,50 @@ person review those.
 
 ## pre-commit
 
-The [README](../README.md#add-it-to-pre-commit) has the steps. Keep `verbose: true` in the hook:
-pre-commit hides the output of a hook that passes, and with it the warnings.
+The [README](../README.md#add-it-to-pre-commit) has the steps. If you write the hook yourself, keep
+`verbose: true` in it: pre-commit hides the output of a hook that passes, and with it the warnings.
+
+The hook from [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit) runs in an environment that
+pre-commit makes for it. From there it finds your packages in the project's `.venv`, but not in
+another environment, even an active one. If yours is elsewhere, do one of these:
+
+- **Name the packages that your rules are about**, so that pre-commit installs them for the hook:
+
+  ```yaml
+  - id: guardlint
+    additional_dependencies: [requests==2.32.5]
+  ```
+
+- **Set `python`** in guardlint's settings, if the environment is in the same place on every computer.
+- **Run the guardlint in your environment instead.** Install it there, and use this hook. Activate the
+  environment before you commit, or it fails with "Executable `guardlint` not found":
+
+  ```yaml
+  repos:
+  - repo: https://github.com/robbietuk/guardlint
+    rev: v0.2.0
+    hooks:
+    - id: guardlint
+  ```
+
+  With uv, a hook that needs no activating keeps guardlint's version in `uv.lock`, after
+  `uv add --dev guardlint`:
+
+  ```yaml
+  repos:
+  - repo: local
+    hooks:
+    - id: guardlint
+      name: guardlint
+      entry: uv run guardlint check
+      language: system
+      types_or: [python, pyi]
+      require_serial: true
+      verbose: true  # shows warnings even when the check passes
+  ```
+
+Rules written in Python run with the Python of the same environment, so this also decides which packages
+they can import.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
 because a change in one file can change what a name means in another.

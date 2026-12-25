@@ -119,12 +119,20 @@ does not have were added: `attribute-defined-outside-init`, `too-many-lines` and
 misses them, as with `@attr.s(auto_attribs=True)`.
 **To change:** easy, with `max` in the rule's settings.
 
-## 16. The pre-commit hook uses the guardlint the project installed
+## 16. The pre-commit hook that installs itself has its own repository
 
-**Why:** pre-commit would otherwise compile guardlint on every machine, which needs Rust and
-takes minutes. After the first release, a small mirror repository can install it from PyPI,
-as Ruff does.
-**To change:** easy after a release.
+**Why:** pre-commit builds a hook from the repository that offers it. From this one, that would compile
+guardlint on every machine, which needs Rust and takes minutes. So
+[guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit) holds only a hook and one dependency,
+guardlint from PyPI, as Ruff does. The hook in this repository stays, and runs the guardlint that the project
+installed.
+
+- **That repository looks for new versions on PyPI itself,** every six hours, and tests the hook before
+  it adds the tag. A step in the release here would need a stored token for another repository.
+- **An environment outside `.venv` is not found.** pre-commit puts its own in place of the active one. The
+  warning about missing packages says so, and [pre-commit](configuration.md#pre-commit) has the ways around it.
+
+**To change:** easy, but people's settings name that repository, so it has to stay.
 
 ## 17. Wheels only, no source package yet
 
