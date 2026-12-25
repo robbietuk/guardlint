@@ -1,9 +1,11 @@
 //! The imports of a file, going by their text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::ast::name::Name;
+use crate::ast::visitor::source_order::{self, SourceOrderVisitor};
 use crate::ast::visitor::{Visitor, walk_stmt};
-use crate::ast::{Expr, ModModule, Stmt, StmtImport, StmtImportFrom};
+use crate::ast::{Expr, Identifier, ModModule, Stmt, StmtImport, StmtImportFrom};
 
 #[derive(Default)]
 pub(crate) struct ImportFinder<'a> {
@@ -22,6 +24,56 @@ impl<'a> Visitor<'a> for ImportFinder<'a> {
 
     // Imports are statements, so there is nothing to find inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// What the imports of a file could give each name in it, so that ty need not be asked about names
+/// that no import binds.
+pub(crate) struct Sources {
+    /// By the name that is bound: the statement, and what it is called where it comes from.
+    named: HashMap<Name, Vec<(Source, Name)>>,
+    /// The star imports, which can bind any name.
+    stars: Vec<Source>,
+}
+
+/// The module that `from ..a import b` names.
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub module: Option<Name>,
+    pub level: u32,
+}
+
+impl Sources {
+    pub(crate) fn of(module: &ModModule) -> Self {
+        let mut finder = ImportFinder::default();
+        finder.visit_body(&module.body);
+        let mut found = Self {
+            named: HashMap::new(),
+            stars: Vec::new(),
+        };
+        for import in finder.from {
+            let source = Source {
+                module: import.module.as_ref().map(|name| name.id.clone()),
+                level: import.level,
+            };
+            for alias in &import.names {
+                if alias.name.as_str() == "*" {
+                    found.stars.push(source.clone());
+                    continue;
+                }
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                let all = found.named.entry(bound.id.clone()).or_default();
+                all.push((source.clone(), alias.name.id.clone()));
+            }
+        }
+        found
+    }
+
+    /// Where `name` may come from, and what it is called there.
+    pub(crate) fn of_name(&self, name: &Name) -> Vec<(Source, Name)> {
+        let stars = self.stars.iter().map(|star| (star.clone(), name.clone()));
+        let named = self.named.get(name).into_iter().flatten().cloned();
+        named.chain(stars).collect()
+    }
 }
 
 /// What each name that an import binds stands for, going by the imports anywhere in the file.
@@ -76,4 +128,142 @@ pub(crate) fn imported_names(imported: &Imported, expr: &Expr) -> Vec<String> {
     };
     let names = imported.get(root.id.as_str()).into_iter().flatten();
     names.map(|name| format!("{name}{rest}")).collect()
+}
+
+/// Every word in what the imports of a file bring in, found without parsing it. Words in text
+/// that only looks like an import are in there too. `None` when a star or an unusual letter means
+/// that any name may be imported.
+pub(crate) fn words_in_imports(source: &str) -> Option<HashSet<&str>> {
+    let mut found = HashSet::new();
+    for (at, import) in source.match_indices("import") {
+        let after = &source[at + import.len()..];
+        let in_brackets = after
+            .trim_start_matches(|letter: char| letter == '\\' || letter.is_whitespace())
+            .starts_with('(');
+        for (number, line) in after.lines().enumerate() {
+            let code = line.split('#').next().unwrap_or(line);
+            // No real import is this long, and a lone `\r` ends a line in Python.
+            if number > 1000 || !code.is_ascii() || code.contains('*') || line.contains('\r') {
+                return None;
+            }
+            found.extend(words(code));
+            let goes_on = if in_brackets {
+                !code.contains(')')
+            } else {
+                line.ends_with('\\')
+            };
+            if !goes_on {
+                break;
+            }
+        }
+    }
+    Some(found)
+}
+
+pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| letter != '_' && !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+/// Every name in the file that is not only read. An attribute or a keyword argument counts too,
+/// which is more than needed, but nothing that binds a name is missed.
+pub(crate) fn names_that_may_be_bound(module: &ModModule) -> HashSet<&str> {
+    #[derive(Default)]
+    struct Finder<'a>(HashSet<&'a str>);
+
+    impl<'a> SourceOrderVisitor<'a> for Finder<'a> {
+        fn visit_identifier(&mut self, name: &'a Identifier) {
+            // `import os.path` binds `os`.
+            let name = name.as_str();
+            self.0.insert(name.split('.').next().unwrap_or(name));
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(name) = expr
+                && !name.ctx.is_load()
+            {
+                self.0.insert(name.id.as_str());
+            }
+            source_order::walk_expr(self, expr);
+        }
+    }
+
+    let mut finder = Finder::default();
+    finder.visit_body(&module.body);
+    finder.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::PySourceType;
+
+    #[test]
+    fn the_text_of_an_import_shows_what_it_binds() {
+        let cases = [
+            "from a import b as target",
+            "import a, target",
+            "import a; from b import target",
+            "from a import (\n    b,  # not ) the end\n    target,\n)",
+            "from a import \\\n    b, \\\n    target",
+            "from a import(target)",
+            "from a import \\\n(\nb, target)",
+            "from a import b, \\\r\n    target",
+            // These can't be told, so any name may be bound.
+            "from a import *",
+            "from a import (b, # c\r target)",
+            "from a import é, target",
+        ];
+        for source in cases {
+            let found = words_in_imports(source);
+            assert!(
+                found.is_none_or(|words| words.contains("target")),
+                "{source}"
+            );
+        }
+        let found = words_in_imports("from a import b\ntarget = 1\n").unwrap();
+        assert_eq!(found, HashSet::from(["b"]));
+    }
+
+    #[test]
+    fn every_way_to_bind_a_name_is_seen() {
+        let cases = [
+            "target = 1",
+            "target: int",
+            "target += 1",
+            "a, (*target, b) = c",
+            "del target",
+            "(target := 1)",
+            "[1 for target in a]",
+            "for target in a: ...",
+            "with a as target: ...",
+            "try: ...\nexcept A as target: ...",
+            "import target.a",
+            "import a as target",
+            "from a import target",
+            "def target(): ...",
+            "class target: ...",
+            "def f(target): ...",
+            "def f(*target): ...",
+            "def f(**target): ...",
+            "lambda target: 1",
+            "def f():\n    global target",
+            "def f[target](): ...",
+            "type target = int",
+            "match a:\n    case target: ...",
+            "match a:\n    case [*target]: ...",
+            "match a:\n    case {**target}: ...",
+            "match a:\n    case A() as target: ...",
+        ];
+        for source in cases {
+            let parsed = ruff_python_parser::parse_unchecked_source(source, PySourceType::Python);
+            assert!(parsed.errors().is_empty(), "{source}");
+            assert!(
+                names_that_may_be_bound(parsed.syntax()).contains("target"),
+                "{source}"
+            );
+        }
+        let parsed = ruff_python_parser::parse_unchecked_source("f(target)", PySourceType::Python);
+        assert!(!names_that_may_be_bound(parsed.syntax()).contains("target"));
+    }
 }
