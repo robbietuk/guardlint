@@ -61,6 +61,20 @@ When a method's name is common, such as `get`, `close` or `execute`, and the pro
 hints, the lint reports many calls that "may be" it. If most of them are not, add `unknown = "ignore"`
 to the ban. Then only certain uses are reported, so say in your summary that others can be missed.
 
+### Layers
+
+To keep one part of the project from using another, ban the module and say where:
+
+```toml
+[[ban]]
+id = "domain-no-infra"
+names = ["infra"]
+message = "The domain must not know about infra. Pass it what it needs."
+
+[rules."local/domain-no-infra"]
+only-in = ["src/domain"]
+```
+
 ### A pattern
 
 ```toml

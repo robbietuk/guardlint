@@ -26,7 +26,7 @@ from collections.abc import Generator, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TextIO, TypedDict
 
-from guardlint import Argument, File, Rule, Use, Where, registered
+from guardlint import Argument, File, Rule, UnreadableError, Use, Where, registered
 
 
 class Span(TypedDict):
@@ -80,6 +80,7 @@ class Found(TypedDict):
     span: Span | None
     certain: bool
     message: str
+    not_checked: bool
 
 
 packages: dict[str, str] = {}
@@ -155,7 +156,7 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
         for index, item in enumerate(request.get("uses", [])):
             with naming(f"{item['path']}:{item['line']}"):
                 for message in messages(rule.check_use(read_use(item))):
-                    yield Found(item=index, span=None, certain=item["certain"], message=message)
+                    yield found(index, None, message, certain=item["certain"])
     if rule.check_file is not None:
         for asked in request.get("files", []):
             index = asked["file"]
@@ -165,10 +166,34 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
             # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
             object.__setattr__(file, "_whole", whole)
             with naming(file.path):
-                for where, message in rule.check_file(file) or ():
-                    certain = where.certain if isinstance(where, Use) else True
-                    span = span_of(file, where)
-                    yield Found(item=index, span=span, certain=certain, message=message)
+                try:
+                    for where, message in rule.check_file(file) or ():
+                        certain = where.certain if isinstance(where, Use) else True
+                        span = span_of(file, where)
+                        yield found(index, span, message, certain=certain)
+                except UnreadableError as error:
+                    if error.file is not whole:
+                        raise  # The rule read something else.
+                if file._unread is not None:
+                    yield unread(index, file, file._unread.reason)
+
+
+def found(item: int, span: Span | None, message: str, *, certain: bool) -> Found:
+    return Found(item=item, span=span, certain=certain, message=message, not_checked=False)
+
+
+def unread(item: int, file: File, reason: Exception) -> Found:
+    is_syntax = isinstance(reason, SyntaxError)
+    line = (reason.lineno or 1) if is_syntax else 1
+    text = reason.msg if is_syntax else str(reason) or type(reason).__name__
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    return Found(
+        item=item,
+        span=span_of(file, min(max(1, line), max(1, len(file.lines)))),
+        certain=True,
+        message=f"Python {version} can't read it: {text}",
+        not_checked=True,
+    )
 
 
 class RuleError(Exception):

@@ -78,6 +78,15 @@ class Use:  # guardlint: ignore[structure/max-instance-attributes] all that a pl
     end_column: int = 0
 
 
+class UnreadableError(SyntaxError):
+    """A file is in newer or older Python than the one that runs the rules, or too deeply nested."""
+
+    def __init__(self, file: File, reason: Exception) -> None:
+        super().__init__(str(reason))
+        self.file = file
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class File:
     """One file, for rules that look at the code around a use or at the whole file."""
@@ -89,18 +98,27 @@ class File:
     """Each use of a name in the rule's ``uses``, in no particular order."""
     _whole: File | None = field(default=None, init=False, repr=False, compare=False)
     """The same file as all rules see it. It holds the syntax tree."""
+    _unread: UnreadableError | None = field(default=None, init=False, repr=False, compare=False)
+    """Why there is no tree. A rule may catch that, and then the file must still not look clean."""
 
     @cached_property
     def tree(self) -> ast.Module:
         """The file as Python's own syntax tree. All rules share it, so do not change it."""
         if self._whole is not None:
-            return self._whole.tree
+            try:
+                return self._whole.tree
+            except UnreadableError as error:
+                # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+                object.__setattr__(self, "_unread", error)
+                raise
         # Python's garbage collector would look through every node again and again. Trees have no
         # cycles, so it has nothing to find in them.
         was_on = gc.isenabled()
         gc.disable()
         try:
             return ast.parse(self.source, self.path)
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+            raise UnreadableError(self, error) from error
         finally:
             gc.freeze()
             if was_on:

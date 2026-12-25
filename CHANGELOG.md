@@ -28,6 +28,15 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `file.uses`, `file.node(use)` and `file.parents(use)`. See
   [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
 - **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
+- **`only-in`** limits a rule to some folders, such as a ban on `infra` in `src/domain`.
+- **Patterns about `try`** also match one with more handlers, an `as` name, `else` or `finally`.
+- **Code for another operating system** has its types checked, so results are the same on every system.
+- **Rules in Python** run in the Python that `python` names, also when it is not a virtual environment, and
+  in an active conda environment. A file which that Python can't read is reported as
+  `guardlint/not-checked`, and no longer hides all other findings.
+- **Path patterns that can never match**, such as `.`, `../app` or `/src/app`, are an error.
+- **A link to a missing `guardlint.toml` or `guardlint-baseline.json`** is an error, not a project
+  without one.
 - **JSON output** says in `certain` whether a finding may be something else.
 - **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
   third less with every rule on and many bans.

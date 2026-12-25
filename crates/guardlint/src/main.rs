@@ -223,7 +223,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut missing = 0;
             for path in report.unreadable() {
                 eprintln!(
-                    "warning: {path} could not be checked, so its exceptions are not listed. See \
+                    "warning: {path} could not be checked, so some of its exceptions may be missing. See \
                      `guardlint check`."
                 );
                 missing += 1;

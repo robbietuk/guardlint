@@ -103,5 +103,9 @@ So does a rule that takes longer than `time-limit` to check all the files, and t
 If guardlint itself is stopped, a rule that is still running is too: at once, or soon after its
 time limit if it is inside C code that blocks Python, such as a slow regular expression.
 
+A file that the project's Python can't read, for example because its syntax is newer, is reported as
+`guardlint/not-checked` for each rule that reads `file.tree`. The other files are still checked. Set `python` to a Python that
+can read it, or list the file in `allow-in` for the rule.
+
 Python rules are code from the repository, and `guardlint check` runs them. Treat checking an
 untrusted repository like running its tests.

@@ -40,3 +40,58 @@ fn a_text_rule_finds_the_end_of_a_windows_line() {
         ["1 local/end"]
     );
 }
+
+/// The lines where a pattern matches.
+fn lines_like(pattern: &str, source: &str) -> Vec<String> {
+    let config = format!(
+        "select = []\n[[pattern]]\nid = 'p'\nmatch = \"\"\"\n{pattern}\n\"\"\"\nmessage = 'm'\n"
+    );
+    findings(&[("guardlint.toml", &config), ("a.py", source)])
+        .iter()
+        .map(|found| found.split(' ').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_pattern_about_try_accepts_what_it_does_not_mention() {
+    let source = "try: a()
+except E: pass
+try: a()
+except E as error: pass
+try: a()
+except E: pass
+except F: b()
+try: a()
+except F: b()
+except E: pass
+finally: b()
+try: a()
+except E: pass
+else: b()
+try: a()
+except: pass
+try: a()
+except E: b()
+";
+    let swallowed = "try:\n    $$$_\nexcept $E:\n    pass";
+    assert_eq!(lines_like(swallowed, source), ["1", "3", "5", "8", "12"]);
+    let last = "try:\n    $$$_\nexcept $E:\n    $$$_\nfinally:\n    $X";
+    assert_eq!(lines_like(last, source), ["8"]);
+    // `$$$_` may stand for nothing, but the `else` or `finally` itself has to be there.
+    let any_last = "try:\n    $$$_\nexcept $E:\n    $$$_\nfinally:\n    $$$_";
+    assert_eq!(lines_like(any_last, source), ["8"]);
+    let any_other = "try:\n    $$$_\nexcept $E:\n    $$$_\nelse:\n    $$$_";
+    assert_eq!(lines_like(any_other, source), ["12"]);
+    let loops =
+        "for x in y: a()\nfor x in y: a()\nelse: b()\nwhile x: a()\nwhile x: a()\nelse: b()\n";
+    let any = "for $X in $Y:\n    $$$_\nelse:\n    $$$_";
+    assert_eq!(lines_like(any, loops), ["2"]);
+    let any = "while $X:\n    $$$_\nelse:\n    $$$_";
+    assert_eq!(lines_like(any, loops), ["5"]);
+    let named = "try:\n    $$$_\nexcept $E as $N:\n    pass";
+    assert_eq!(lines_like(named, source), ["3"]);
+    let bare = "try:\n    $$$_\nexcept:\n    pass";
+    assert_eq!(lines_like(bare, source), ["15"]);
+    let other = "try:\n    $$$_\nexcept $E:\n    pass\nelse:\n    b()";
+    assert_eq!(lines_like(other, source), ["12"]);
+}

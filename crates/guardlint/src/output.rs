@@ -100,15 +100,20 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     }
     // Printed once per rule, so that many findings do not bury the instruction.
     if !help.is_empty() {
+        // Problems of guardlint itself have no exceptions.
+        let can_except = help.keys().any(|rule| !rule.starts_with("guardlint/"));
         writeln!(out, "\nHow to fix:")?;
         for (rule, text) in help {
             writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
         }
-        writeln!(
-            out,
-            "\nLook at each one. Fix it, or if the rule does not apply there, say why on that line:\n  \
-             # guardlint: ignore[plugin/rule] the reason\n"
-        )?;
+        if can_except {
+            writeln!(
+                out,
+                "\nLook at each one. Fix it, or if the rule does not apply there, say why on that \
+                 line:\n  # guardlint: ignore[plugin/rule] the reason"
+            )?;
+        }
+        writeln!(out)?;
     }
     summary(out, compared, files)
 }
