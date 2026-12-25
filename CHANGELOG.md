@@ -48,6 +48,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Path patterns that can never match**, such as `.`, `../app` or `/src/app`, are an error.
 - **A link to a missing `guardlint.toml` or `guardlint-baseline.json`** is an error, not a project
   without one.
+- **`exceptions/no-silent-fallback`** reports a handler that raises only sometimes, as after `if strict:`.
+- **`typing/no-unexplained-ignore`** covers `# nosec` and more settings of mypy, and `# type: ignore[code]` with a
+  reason that has no `#` before it. mypy does not read those.
+- **Two exceptions in one comment** are an error, because the second never counted.
+- **A path that is no file or folder** is an error, and a folder without Python files gives a warning when
+  others were checked too.
+- **Control characters** in the checked code are spelled out in text output, so that nothing can hide a line of it.
+- **`--format github`** also makes annotations of errors that are not findings.
 - **JSON output** says in `certain` whether a finding may be something else.
 - **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
   third less with every rule on and many bans.

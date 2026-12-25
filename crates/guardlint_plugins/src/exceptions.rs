@@ -128,6 +128,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        error\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
+                "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -139,6 +140,8 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: error)",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: (lambda error=error: error))",
                 "try:\n    a()\nexcept Exception:\n    pass",
+                "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
+                "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
                 "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
                 "async def f():\n    try:\n        x = a()\n    except Exception:\n        if verbose():\n            await log('failed')\n        x = []",
             ],
@@ -191,13 +194,19 @@ impl Rule for SilentFallback {
                 in_value: false,
                 in_call: false,
                 found: false,
+                raises: false,
             };
             reader.visit_body(&handler.body);
-            if !reader.found {
+            if !reader.found && !reader.raises {
                 let caught = caught(file, handler);
+                let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
+                    "ends the loop"
+                } else {
+                    "may be replaced by a fallback"
+                };
                 report.report(
                     header(file, handler),
-                    format!("{caught} is replaced by a fallback, and nothing records it"),
+                    format!("{caught} {result}, and nothing records it"),
                 );
             }
         }
@@ -206,6 +215,10 @@ impl Rule for SilentFallback {
 
 /// Looks for a sign that the error goes somewhere: a raise, a use of the error, or a call that
 /// is a statement of its own. Other calls build the fallback or choose between fallbacks.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate fact about the place or the handler"
+)]
 struct Reaction<'a> {
     error: Option<&'a str>,
     /// Inside anything but a statement that only makes a call.
@@ -213,6 +226,22 @@ struct Reaction<'a> {
     /// Inside the arguments of a call.
     in_call: bool,
     found: bool,
+    /// Whether every way through what was read so far raises something.
+    raises: bool,
+}
+
+impl Reaction<'_> {
+    /// Reads blocks of which only one runs. `is_complete` says whether one of them always does.
+    fn read_branches<'a>(&mut self, bodies: impl Iterator<Item = &'a [Stmt]>, is_complete: bool) {
+        let before = self.raises;
+        let mut all_raise = is_complete;
+        for body in bodies {
+            self.raises = false;
+            self.visit_body(body);
+            all_raise &= self.raises;
+        }
+        self.raises = before || all_raise;
+    }
 }
 
 impl<'a> Visitor<'a> for Reaction<'_> {
@@ -221,7 +250,44 @@ impl<'a> Visitor<'a> for Reaction<'_> {
         if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) || drops_a_name(stmt) {
             return;
         }
-        self.found |= stmt.is_raise_stmt();
+        self.raises |= stmt.is_raise_stmt();
+        let outer = std::mem::replace(&mut self.in_value, true);
+        match stmt {
+            // `if strict: raise` leaves a way through that raises nothing.
+            Stmt::If(branches) => {
+                self.visit_expr(&branches.test);
+                for clause in &branches.elif_else_clauses {
+                    if let Some(test) = &clause.test {
+                        self.visit_expr(test);
+                    }
+                }
+                let has_else = branches.elif_else_clauses.last();
+                let others = branches
+                    .elif_else_clauses
+                    .iter()
+                    .map(|clause| &*clause.body);
+                self.read_branches(
+                    std::iter::once(&*branches.body).chain(others),
+                    has_else.is_some_and(|clause| clause.test.is_none()),
+                );
+                self.in_value = outer;
+                return;
+            }
+            Stmt::Match(choice) => {
+                self.visit_expr(&choice.subject);
+                for guard in choice.cases.iter().filter_map(|case| case.guard.as_deref()) {
+                    self.visit_expr(guard);
+                }
+                let catches_all = choice
+                    .cases
+                    .last()
+                    .is_some_and(|case| case.guard.is_none() && case.pattern.is_irrefutable());
+                self.read_branches(choice.cases.iter().map(|case| &*case.body), catches_all);
+                self.in_value = outer;
+                return;
+            }
+            _ => self.in_value = outer,
+        }
         let acts = stmt
             .as_expr_stmt()
             .is_some_and(|stmt| !stmt.value.is_yield_expr() && !stmt.value.is_yield_from_expr());

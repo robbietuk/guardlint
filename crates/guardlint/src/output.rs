@@ -75,8 +75,11 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
         if is_shown {
             writeln!(
                 out,
-                "{path}:{}:{}: {rule}: {message}",
-                span.line, span.column
+                "{}:{}:{}: {rule}: {}",
+                visible(path),
+                span.line,
+                span.column,
+                visible(message)
             )?;
         }
         if !finding.help.is_empty() {
@@ -129,6 +132,29 @@ fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()
 
 pub(crate) fn count(number: usize, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
+}
+
+/// Text from the code that was checked, with everything that a terminal would act on spelled out. Otherwise
+/// a reason could erase its own line, or a file name could look like another finding.
+pub(crate) fn visible(text: &str) -> String {
+    let mut shown = String::new();
+    for letter in text.chars() {
+        let changes_direction = matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if letter.is_control() && letter != '\t' || changes_direction {
+            shown.extend(letter.escape_default());
+        } else {
+            shown.push(letter);
+        }
+    }
+    shown
+}
+
+/// Shows why the run failed, when no finding says so.
+pub(crate) fn fail(format: Format, problem: &str) {
+    match format {
+        Format::Github => eprintln!("::error title=guardlint::{}", escape(problem)),
+        Format::Text | Format::Json => eprintln!("error: {problem}"),
+    }
 }
 
 /// Shows something the user should know that is not a finding. In GitHub Actions, few people read
@@ -195,6 +221,14 @@ mod tests {
         assert_eq!(
             annotation(&finding(), "x/a,b.py"),
             "::error file=x/a%2Cb.py,line=3,col=5,endLine=3,title=local/x::100%25 bad%0ADo this.%0AThen that."
+        );
+    }
+
+    #[test]
+    fn text_from_the_code_can_not_control_the_terminal() {
+        assert_eq!(
+            visible("a\u{1b}[2K\nb\tc é \u{202e}"),
+            "a\\u{1b}[2K\\nb\tc é \\u{202e}"
         );
     }
 

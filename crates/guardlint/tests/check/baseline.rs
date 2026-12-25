@@ -505,3 +505,23 @@ fn a_long_violation_outside_a_function_stays_recorded_after_formatting() {
         assert_recorded(BAN, &one_line, &split, true);
     }
 }
+
+#[test]
+fn violations_of_a_file_that_is_now_excluded_are_gone_whatever_is_checked() {
+    let folder = project(&[("a.py", "getattr(a, 'b')\n"), ("b.py", "x = 1\n")]);
+    assert_eq!(run(folder.path(), &["baseline", "--allow-more"]).code, 0);
+    let config = folder.path().join("guardlint.toml");
+    std::fs::write(config, "exclude = ['a.py']\n").unwrap();
+    let outcome = run(
+        folder.path(),
+        &["check", "--exact-baseline", "--format", "github", "b.py"],
+    );
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .err
+            .contains("::error title=guardlint::1 recorded violation is gone"),
+        "{}",
+        outcome.err
+    );
+}

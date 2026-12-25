@@ -879,6 +879,13 @@ impl Checker {
             } else if ignore.reason.is_empty() {
                 report(BAD_IGNORE, "this exception gives no reason".into(), form);
             }
+            if ignore.has_another {
+                report(
+                    BAD_IGNORE,
+                    "only the first exception in a comment counts".into(),
+                    "Write one exception with all the rules: `# guardlint: ignore[plugin/a, plugin/b] why`.",
+                );
+            }
             for rule in &ignore.rules {
                 if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
                     report(BAD_IGNORE, format!("there is no rule `{rule}`"), form);

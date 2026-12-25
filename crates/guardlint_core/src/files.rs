@@ -98,10 +98,17 @@ pub(crate) fn find(
     let include: Vec<PathBuf> = include.iter().map(|path| absolute(root, path)).collect();
     let mut found = Found::default();
     let mut outside = 0;
+    let mut empty = Vec::new();
     for path in paths {
         let path = absolute(root, path);
         if !path.exists() {
             bail!("no such file or folder: {}", path.display());
+        }
+        if !path.is_file() && !path.is_dir() {
+            bail!(
+                "{} is neither a file nor a folder. Write what it holds to a file first.",
+                path.display()
+            );
         }
         if path.is_file() {
             // Named explicitly, for example by pre-commit. Exclusions still apply.
@@ -115,6 +122,7 @@ pub(crate) fn find(
             }
             continue;
         }
+        let before = found.files.len();
         let filter_root = root.to_path_buf();
         let filter_exclude = exclude.clone();
         let walk = walk(&path)
@@ -141,6 +149,17 @@ pub(crate) fn find(
                 )),
             }
         }
+        if found.files.len() == before {
+            empty.push(path);
+        }
+    }
+    if paths.len() > 1 {
+        found.notes.extend(empty.iter().map(|folder| {
+            format!(
+                "there are no Python files to check in `{}`",
+                display_path(root, folder)
+            )
+        }));
     }
     if outside > 0 {
         let files = if outside == 1 {

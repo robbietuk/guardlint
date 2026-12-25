@@ -13,8 +13,13 @@ def find() -> str:
     folders = [
         sysconfig.get_path("scripts"),
         sysconfig.get_path("scripts", scheme=user_scheme),
-        # `pip install --target` puts programs next to the packages.
-        str(Path(__file__).parent.parent / "bin"),
+        # `pip install --target` puts programs next to the packages. `uv run --with` lays one
+        # environment over another. The program can be in the lower one, some folders further up.
+        *(
+            str(folder / place)
+            for folder in list(Path(__file__).parents)[1:5]
+            for place in ("bin", "Scripts")
+        ),
     ]
     for folder in folders:
         path = Path(folder) / name

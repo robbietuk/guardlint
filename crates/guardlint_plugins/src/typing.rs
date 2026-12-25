@@ -81,6 +81,12 @@ impl Plugin for Typing {
                         "# pyright: basic",
                         "# pyre-ignore-all-errors",
                         "x = 1  # type: ignore[arg-type]  # x",
+                        "x = 1  # type: ignore[arg-type] the stub is out of date",
+                        "x = 1  # nosec",
+                        "x = 1  # nosec B602",
+                        "# mypy: allow-untyped-defs",
+                        "# mypy: disallow-untyped-defs=False",
+                        "# mypy: no-strict-optional",
                     ],
                     &[
                         "x = 1  # type: ignore[arg-type]  # the stub is out of date",
@@ -89,6 +95,8 @@ impl Plugin for Typing {
                         "x = 1  # noqa: F401 re-exported",
                         "# pylint: disable = no-member because the module builds it at run time",
                         "# mypy: ignore-errors=False",
+                        "# mypy: disallow-untyped-defs, no-implicit-optional",
+                        "x = 1  # nosec B602 the command is a constant",
                         "x = 1  # a comment about noqa",
                         "x = '# type: ignore'",
                     ],
@@ -133,10 +141,16 @@ impl Rule for UnexplainedIgnore {
                 continue;
             }
             let comment = file.text(token.range());
-            if let Some(what) = directives::switched_off(comment)
-                && !directives::gives_reason(comment)
-            {
+            let Some(what) = directives::switched_off(comment) else {
+                continue;
+            };
+            if !directives::gives_reason(comment) {
                 report.report(token, format!("`{what}` gives no reason"));
+            } else if directives::is_unread_by_mypy(comment) {
+                report.report(
+                    token,
+                    format!("`{what}` needs a `#` before its reason, or mypy does not read it"),
+                );
             }
         }
     }

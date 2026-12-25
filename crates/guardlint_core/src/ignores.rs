@@ -10,6 +10,10 @@ use crate::directives;
 use crate::finding::Span;
 use crate::{Ranged, TextRange, TextSize};
 
+/// Where another exception starts in the reason of the first.
+static ANOTHER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"#\s*guardlint:\s*ignore\b").expect("the pattern is valid"));
+
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"#\s*guardlint:\s*ignore(?:\[(?<rules>[^\]]*)\])?(?<reason>.*)")
         .expect("the pattern is valid")
@@ -21,6 +25,8 @@ pub(crate) struct Ignore {
     /// Empty when none was given.
     pub reason: String,
     pub span: Span,
+    /// Whether the comment has another exception, which does nothing.
+    pub has_another: bool,
     /// The line of code the exception is about, or the first of several.
     pub line: usize,
     /// The first line that it covers: where the brackets opened that its own line closes.
@@ -189,8 +195,10 @@ pub(crate) fn find(
             continue;
         };
         let rules = rules_in(&captures).map(ToString::to_string).collect();
-        let reason =
-            captures["reason"].trim_matches(|c: char| c.is_whitespace() || "-:,".contains(c));
+        let another = ANOTHER.find(&captures["reason"]);
+        let end = another.map_or(captures["reason"].len(), |other| other.start());
+        let reason = captures["reason"][..end]
+            .trim_matches(|c: char| c.is_whitespace() || "-:,".contains(c));
         let span = span_of(token.range());
         let start = usize::from(token.range().start());
         let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
@@ -218,6 +226,7 @@ pub(crate) fn find(
             } else {
                 String::new()
             },
+            has_another: another.is_some(),
             line,
             last_line,
             comment: below.and_then(|below| below.comment),

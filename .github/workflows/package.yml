@@ -94,6 +94,9 @@ jobs:
           export PATH="$(uv tool dir --bin):$PATH"
           guardlint test
           guardlint check --format github
+      - name: Try other ways to install and run it
+        if: matrix.name == 'linux-x86_64'
+        run: .github/try_package.sh dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.name }}

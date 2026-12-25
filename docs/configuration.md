@@ -273,7 +273,8 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
   named parts of a class in a `case`.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
-  are different: `def $F():` has none, and `def $F($$$_):` has any.
+  are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
+  the blank needs one too: `def $F($$$_, $X=[], $$$_=$_): $$$_`.
 - **Blanks** stand for something whole, not for part of a name or of the text in a string.
 
 ### Text: a regular expression
