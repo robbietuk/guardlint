@@ -144,3 +144,69 @@ fn a_long_list_of_possible_findings_is_cut_as_text_but_not_as_json() {
     };
     assert_eq!((certain(true), certain(false)), (1, 30));
 }
+
+#[test]
+fn an_agent_is_told_to_fix_the_cause_and_not_to_work_around_the_rule() {
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("broken.py", "def (:\n"),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    for expected in [
+        "Stay within the type system: ",
+        "fix the cause. Code that does the same in a way that guardlint misses is not a fix.\n\
+         If the rule does not apply there, say why on that line:\n",
+    ] {
+        assert!(out.contains(expected), "{out}");
+    }
+    // This one is not about a rule.
+    let out = run(folder.path(), &["check", "broken.py"]).out;
+    assert!(out.contains("Correct the syntax."), "{out}");
+    assert!(!out.contains("fix the cause"), "{out}");
+}
+
+#[test]
+fn every_problem_with_an_exception_says_how_to_fix_it() {
+    let source = "x = 1  # guardlint: ignore[typing/nope] old\ny = 1  # guardlint: ignore\n";
+    let folder = project(&[("guardlint.toml", ""), ("a.py", source)]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("Correct the name"), "{out}");
+    assert!(
+        out.contains("run guardlint again to see what the rule finds"),
+        "{out}"
+    );
+}
+
+#[test]
+fn nobody_is_asked_for_a_reason_that_would_not_be_accepted() {
+    let config = "[rules.\"attributes/no-dynamic-access\"]\ninline-exceptions = false\n";
+    let source = "getattr(1, 'a')  # guardlint: ignore[attributes/no-dynamic-access]\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("takes no exceptions in comments"), "{out}");
+    assert!(!out.contains("gives no reason"), "{out}");
+
+    // The other rule does take exceptions.
+    let both = source.replace("[attributes", "[typing/no-unexplained-ignore, attributes");
+    std::fs::write(folder.path().join("a.py"), both).unwrap();
+    let out = run(folder.path(), &["check"]).out;
+    assert!(out.contains("gives no reason"), "{out}");
+}
+
+#[test]
+fn a_rule_without_advice_still_warns_against_workarounds() {
+    let rule = "from guardlint import file_rule\n@file_rule(help='')\ndef first(file):\n    \
+                'Finds line 1.'\n    yield 1, 'no'\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = ['rules/r.py']\n",
+        ),
+        ("rules/r.py", rule),
+        ("a.py", "x = 1\n"),
+    ]);
+    let out = run(folder.path(), &["check", "a.py"]).out;
+    assert!(out.contains("fix the cause"), "{out}");
+    assert!(!out.contains("How to fix"), "{out}");
+}

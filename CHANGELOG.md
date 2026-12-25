@@ -6,6 +6,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **A source package** on PyPI lets pip build guardlint where no ready-built package fits, such as on
   Windows on ARM. That needs a C compiler and Rust 1.98 or newer.
+- **What guardlint tells an agent** now also says which workarounds are no fix. For
+  `attributes/no-dynamic-access`, these are dunder methods, a helper around the lookup, and `Any`. The rules find the same as before.
+  The text after the findings says so for every rule, and a file that can't be checked or an exception that is
+  wrong comes with a way to fix it.
+- **An empty `message`** in a ban, a pattern, a text rule or the settings of a rule is an error, because it leaves
+  whoever reads the finding without a way to fix it.
 
 ## 0.2.0 (2026-12-25)
 

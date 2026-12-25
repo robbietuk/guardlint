@@ -665,3 +665,22 @@ tested. The owner asked for it on 25 December 2026.
 **What this costs:** without a wheel, pip now builds for minutes. It stops if Rust is too old or there is no C
 compiler. If there is no Rust at all, maturin may download it into the user's cache.
 **To change:** easy, for the next version.
+
+## 57. Messages rule out the workarounds too
+
+**Why:** told only what to do instead of `getattr`, an agent went from a loop over names to one `getattr` for each name,
+and then to `lambda: module.name` on a `module` typed as `Any`. Nothing was reported any more, and the
+type checker still could not check the names. The owner asked for messages that lead away from this.
+
+- **The rule still reports the same.** Finding every such workaround would need rules that guess.
+  Saying that they are no fix costs nothing.
+- **Every built-in message was read again.** All of them said what to do instead. Outside `modern`, most
+  now also name the easy ways around them, after the better way. The rules in `modern` name one exact replacement each, so they
+  stayed as they were.
+- **The text after all findings says it for every rule,** so a project's own bans have it as well. The JSON
+  and GitHub formats only have the message of each rule.
+- **An empty `message` is an error.** A rule in Python may still leave `help` empty,
+  because it writes the message of each finding itself.
+
+**What this misses:** whether agents now do better has not been measured.
+**To change:** easy.

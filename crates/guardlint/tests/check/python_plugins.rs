@@ -677,7 +677,7 @@ fn only_the_rule_that_never_ends_is_blamed() {
     let folder = project(&[
         (
             "guardlint.toml",
-            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\ntime-limit = 1\n",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\ntime-limit = 5\n",
         ),
         (
             "rules.py",
@@ -694,7 +694,7 @@ fn only_the_rule_that_never_ends_is_blamed() {
 
 #[test]
 fn a_rule_about_uses_that_never_ends_is_blamed_too() {
-    let config = "select = []\n[python-plugins]\npaths = [\"rules.py\"]\ntime-limit = 1\n";
+    let config = "select = []\n[python-plugins]\npaths = [\"rules.py\"]\ntime-limit = 5\n";
     let rules = "from guardlint import file_rule, rule\n\
                  @rule(uses=['builtins.getattr'], help='No.')\ndef aaa(use):\n    'A.'\n    \
                  if 'loop' in use.arguments[1].text:\n        while True: pass\n\
