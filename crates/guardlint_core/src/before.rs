@@ -86,8 +86,14 @@ impl Commit {
             );
         };
         let asked = String::from_utf8_lossy(&asked).trim().to_string();
+        // During a merge that is not committed yet, the files on disk have both sides in them.
+        let merging = git::command(root)
+            .args(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])
+            .output()
+            .context("could not run git")?;
         let common = git::command(root)
             .args(["merge-base", &asked, "HEAD"])
+            .args(merging.status.success().then_some("MERGE_HEAD"))
             .output()
             .context("could not run git")?;
         let common = String::from_utf8_lossy(&common.stdout).trim().to_string();

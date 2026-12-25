@@ -637,6 +637,35 @@ fn without_settings_everything_was_checked() {
     assert_new(folder.path(), &[]);
 }
 
+#[test]
+fn a_merge_that_is_not_committed_yet_brings_nothing_new() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let folder = folder.path();
+    git(folder, &["checkout", "-q", "-b", "change"]);
+    write(folder, "b.py", "getattr(1, 'b')\n");
+    commit(folder);
+    git(folder, &["checkout", "-q", "main"]);
+    write(folder, "a.py", "getattr(1, 'a')\n");
+    commit(folder);
+    git(folder, &["checkout", "-q", "change"]);
+    let merge = ["merge", "-q", "--no-commit", "main"];
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(folder, &[&name[..], &merge[..]].concat());
+    assert_new(folder, &["b.py:1"]);
+}
+
+#[test]
+fn a_file_that_leaves_an_exception_which_goes_too_is_new() {
+    let allow = "[rules.\"local/dynamic\"]\nallow-in = [\"tests\"]\n";
+    let folder = repository(&[
+        ("guardlint.toml", &format!("{BAN}{allow}")),
+        ("tests/b.py", "getattr(1, 'a')\n"),
+    ]);
+    git(folder.path(), &["mv", "tests", "lib"]);
+    write(folder.path(), "guardlint.toml", BAN);
+    assert_new(folder.path(), &["lib/b.py:1"]);
+}
+
 #[cfg(unix)]
 mod links {
     use std::os::unix::fs::symlink;

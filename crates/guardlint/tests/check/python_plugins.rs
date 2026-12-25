@@ -691,3 +691,29 @@ fn only_the_rule_that_never_ends_is_blamed() {
     assert!(!outcome.err.contains("python/aaa"), "{}", outcome.err);
     assert!(outcome.err.contains("python/bbb"), "{}", outcome.err);
 }
+
+#[test]
+fn a_rule_about_uses_that_never_ends_is_blamed_too() {
+    let config = "select = []\n[python-plugins]\npaths = [\"rules.py\"]\ntime-limit = 1\n";
+    let rules = "from guardlint import file_rule, rule\n\
+                 @rule(uses=['builtins.getattr'], help='No.')\ndef aaa(use):\n    'A.'\n    \
+                 if 'loop' in use.arguments[1].text:\n        while True: pass\n\
+                 @file_rule(help='No.')\ndef bbb(file):\n    'B.'\n    return []\n";
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("rules.py", rules),
+        ("a.py", "getattr(1, 'loop')\n"),
+    ]);
+    let git = |arguments: &[&str]| super::git(folder.path(), arguments);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(&[&name[..], &["commit", "-q", "-m", "x"]].concat());
+    let changed = rules.replace("return []", "yield 1, 'x'");
+    fs::write(folder.path().join("rules.py"), changed).unwrap();
+    fs::write(folder.path().join("a.py"), "x = 1\n").unwrap();
+    let outcome = run(folder.path(), &["check", "a.py", "--since", "main"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    let blames = "because the rule `python/aaa` failed";
+    assert!(outcome.err.contains(blames), "{}", outcome.err);
+}

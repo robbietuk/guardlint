@@ -541,6 +541,7 @@ impl Engine {
             .map(PathBuf::as_path)
             .collect();
         let mut before = Before::read(commit, &wanted)?;
+        let then = before.settings(&self.config);
         // Once each, since a file can be named through a link as well.
         let mut new_paths: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
         for (new, shown) in new.iter().zip(paths) {
@@ -571,9 +572,20 @@ impl Engine {
         };
         let report = self.run_on(&project, &checker, &jobs, true)?;
         let mut findings = Vec::new();
+        let mut allowed = BTreeMap::new();
+        for (rule, options) in then.iter().flat_map(|then| &then.rules) {
+            allowed.insert(rule.as_str(), PathMatcher::new(&options.allow_in)?);
+        }
         for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
             for path in paths {
-                findings.extend(found.iter().map(|finding| Finding {
+                // In a file that moved, what the old settings allowed there was not found.
+                let was_found = |finding: &&Finding| {
+                    finding.path == *path
+                        || !allowed
+                            .get(finding.rule.as_str())
+                            .is_some_and(|allowed| allowed.matches(&finding.path))
+                };
+                findings.extend(found.iter().filter(was_found).map(|finding| Finding {
                     path: (*path).to_string(),
                     ..finding.clone()
                 }));

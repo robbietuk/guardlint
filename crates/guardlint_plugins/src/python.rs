@@ -348,6 +348,15 @@ struct InFile {
 }
 
 impl Shared {
+    /// Remembers which rule failed if that stopped the process.
+    fn note_if_over(&mut self, rule: &str, error: &Error) {
+        let is_over =
+            self.worker.requests.is_none() || error.chain().any(|why| why.to_string() == STOPPED);
+        if is_over {
+            self.stopped_by = Some((rule.to_string(), format!("{error:#}")));
+        }
+    }
+
     /// Runs every rule about files on every file that waits.
     fn check_files(&mut self) {
         let mut files = std::mem::take(&mut self.files).into_iter().peekable();
@@ -397,11 +406,7 @@ impl Shared {
                         self.answers.entry(rule).or_default().extend(found);
                     }
                     Err(error) => {
-                        let is_over = self.worker.requests.is_none()
-                            || error.chain().any(|why| why.to_string() == STOPPED);
-                        if is_over {
-                            self.stopped_by = Some((rule.clone(), format!("{error:#}")));
-                        }
+                        self.note_if_over(&rule, &error);
                         self.answers.remove(&rule);
                         self.failed.insert(rule, error);
                     }
@@ -503,9 +508,13 @@ impl Rule for PythonRule {
         }
         if !self.targets.is_empty() {
             let uses: Vec<&Value> = deferred.iter().map(|item| &item.payload).collect();
-            let mut answer: Answer = shared
+            let asked = shared
                 .worker
-                .ask(json!({ "run": self.info.name, "uses": uses }))?;
+                .ask(json!({ "run": self.info.name, "uses": uses }));
+            if let Err(error) = &asked {
+                shared.note_if_over(&self.info.name, error);
+            }
+            let mut answer: Answer = asked?;
             for found in &mut answer.found {
                 // The core refuses an item that does not exist.
                 let asked = uses.get(found.item);

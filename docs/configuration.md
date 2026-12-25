@@ -333,6 +333,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - A finding that was only possible, because a type was not known, is new once it is certain.
 - When a ban names something that the change moves or renames, as from `old.db.load` to `new.db.load`, uses
   of it under its old name are not recognised, so they are reported as new.
+- When the folder that holds the settings is itself moved or renamed, every finding is new.
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 
