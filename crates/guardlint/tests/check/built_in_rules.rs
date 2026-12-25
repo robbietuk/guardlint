@@ -723,10 +723,18 @@ fn only_a_version_block_in_a_docstring_may_tell_what_changed() {
 def g():
     \"\"\".. versionadded:: 2.0
         Previously in h.
+
+    This no longer sorts.
+
+    /// version-control
+    It was changed.
+    ///
+    /// version-added
+    Previously slow.
     \"\"\"
 ";
     assert_eq!(
         built_in("comments/no-change-notes", source),
-        ["13 comments/no-change-notes", "15 comments/no-change-notes"]
+        [13, 15, 22, 25, 28].map(|line| format!("{line} comments/no-change-notes"))
     );
 }

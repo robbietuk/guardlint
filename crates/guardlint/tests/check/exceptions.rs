@@ -458,4 +458,6 @@ fn a_rule_can_refuse_exceptions_in_comments() {
     assert_eq!(outcome.out.matches("b.py:1:").count(), 2, "{}", outcome.out);
     let listed = run(folder.path(), &["exceptions"]).out;
     assert!(listed.contains("1 exception in 3 files"), "{listed}");
+    let listed = run(folder.path(), &["exceptions", "--select", "typing"]).out;
+    assert!(listed.contains("1 exception in 3 files"), "{listed}");
 }

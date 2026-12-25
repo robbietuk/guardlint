@@ -357,6 +357,11 @@ impl Engine {
         &self.unselected
     }
 
+    /// Whether the project has rules in Python that were not loaded, so that nothing here lists them.
+    pub fn leaves_out_python(&self) -> bool {
+        self.config.is_left_out(PYTHON)
+    }
+
     /// Things the user should know that are not findings.
     pub fn notes(&self) -> &[String] {
         &self.notes
@@ -375,7 +380,7 @@ impl Engine {
             .map(|rule| rule.id.as_str())
             .collect();
         let mut off = off;
-        if self.config.is_left_out(PYTHON) {
+        if self.leaves_out_python() && picked(&self.config.ignore, PYTHON) {
             off.push(PYTHON);
         }
         if !off.is_empty() {
@@ -515,13 +520,10 @@ impl Engine {
             .map(|entry| entry.id.as_str())
             .collect();
         // An exception that has no effect is a finding, and not one to review.
-        let refused: BTreeSet<&str> = self
-            .checker
-            .rules
-            .iter()
-            .filter(|entry| !entry.can_except)
-            .map(|entry| entry.id.as_str())
-            .collect();
+        let refused = |rule: &String| {
+            let options = self.config.rules.get(rule);
+            options.is_some_and(|options| options.inline_exceptions == Some(false))
+        };
         let exceptions = results
             .iter()
             .flat_map(|result| {
@@ -529,12 +531,7 @@ impl Engine {
                     .ignores
                     .iter()
                     .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
-                    .filter(|ignore| {
-                        !ignore
-                            .rules
-                            .iter()
-                            .all(|rule| refused.contains(rule.as_str()))
-                    })
+                    .filter(|ignore| !ignore.rules.iter().all(refused))
                     .map(|ignore| Exception {
                         path: result.path.clone(),
                         line: ignore.line,

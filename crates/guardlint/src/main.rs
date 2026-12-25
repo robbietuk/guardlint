@@ -260,6 +260,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let engine = shared.engine(&here, &[], Format::Text)?;
             list(&mut out, "Running", engine.rules())?;
             list(&mut out, "Not running", engine.unselected_rules())?;
+            if engine.leaves_out_python() {
+                writeln!(out, "Left out, and not loaded: the rules in Python")?;
+            }
             true
         }
         Command::Test { mut shared } => {

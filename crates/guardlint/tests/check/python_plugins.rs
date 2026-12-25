@@ -1142,7 +1142,14 @@ fn a_run_can_leave_out_the_code_of_the_project() {
             "{arguments:?}: {}",
             outcome.err
         );
-        if arguments[0] == "exceptions" {
+        if arguments == ["rules"] {
+            assert!(
+                outcome.out.contains("not loaded: the rules in Python"),
+                "{}",
+                outcome.out
+            );
+        }
+        if arguments == ["exceptions"] {
             assert!(
                 outcome.out.trim_end().ends_with(" python"),
                 "{}",

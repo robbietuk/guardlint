@@ -170,7 +170,7 @@ fn lookup<'a>(file: &FileContext, expr: &'a Expr) -> Option<Lookup<'a>> {
         // takes a while, so look for the word first.
         Expr::Call(call)
             if !call.arguments.is_empty()
-                && file.source().contains("vars")
+                && file.mentions("vars")
                 && file
                     .full_names(&call.func)
                     .iter()

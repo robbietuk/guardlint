@@ -210,11 +210,17 @@ impl Rule for Phrases {
 fn version_notes(docstring: &str) -> Vec<Range<usize>> {
     static START: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r#"^(?:[rRuU]?(?:"{3}|'{3}))?\s*(?:\.\. (?:version(?:changed|added|removed)|deprecated)::|(?<block>/{3,}) *version-)"#,
+            r#"^(?:[rRuU]?(?:"{3}|'{3}))?\s*(?:\.\. (?:version(?:changed|added|removed)|deprecated)::|(?<block>/{3,}) *version-(?:changed|added|removed|deprecated)\b)"#,
         )
         .expect("the pattern is valid")
     });
     let indent = |line: &str| line.len() - line.trim_start().len();
+    // The first line starts after the quotes, so the others say how far the docstring is indented.
+    let rest = docstring
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty());
+    let whole = rest.map(indent).min().unwrap_or(0);
     let mut found = Vec::new();
     let mut lines = docstring.split_inclusive('\n').peekable();
     let mut at = 0;
@@ -225,8 +231,12 @@ fn version_notes(docstring: &str) -> Vec<Range<usize>> {
             continue;
         };
         let closing = opening.name("block").map(|slashes| slashes.as_str());
+        if closing.is_some_and(|end| !docstring[at..].lines().any(|line| line.trim() == end)) {
+            continue;
+        }
+        let own = if start == 0 { whole } else { indent(line) };
         while let Some(next) = lines.peek() {
-            if closing.is_none() && !next.trim().is_empty() && indent(next) <= indent(line) {
+            if closing.is_none() && !next.trim().is_empty() && indent(next) <= own {
                 break;
             }
             let is_end = closing == Some(next.trim());

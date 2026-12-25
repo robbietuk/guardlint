@@ -417,7 +417,8 @@ If guardlint is not on the `PATH`, write `uv run guardlint hook`.
 
 guardlint runs the rules in Python that the settings name, and so code of the project. `check`, `rules`, `test`,
 `exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are
-only left out when `ignore` has `python`, or when `--select` names no rule in Python. `baseline` always needs them.
+only left out when `ignore` has `python`, or when `--select` names no rule in Python. `--select` goes before `ignore`,
+and `test` selects every rule unless told otherwise. `baseline` always needs them.
 
 In JSON, `certain` is false for a finding that may be something else, because a type is not known.
 

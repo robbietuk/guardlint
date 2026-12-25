@@ -1,4 +1,5 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 
 use ruff_source_file::LineIndex;
 use ruff_text_size::TextLen;
@@ -34,6 +35,8 @@ pub struct FileContext<'a> {
     active: Vec<&'a str>,
     tree: OnceCell<Tree>,
     imported: OnceCell<Imported>,
+    /// See [`Self::mentions`].
+    mentioned: RefCell<BTreeMap<&'static str, bool>>,
 }
 
 impl<'a> FileContext<'a> {
@@ -56,6 +59,7 @@ impl<'a> FileContext<'a> {
             active,
             tree: OnceCell::new(),
             imported: OnceCell::new(),
+            mentioned: RefCell::default(),
         }
     }
 
@@ -66,6 +70,14 @@ impl<'a> FileContext<'a> {
     /// Whether a rule, given as `plugin/rule`, runs on this file.
     pub fn is_checked_by(&self, rule: &str) -> bool {
         self.active.contains(&rule)
+    }
+
+    /// Whether a word is anywhere in the file. That is quick to ask again, and saves asking more.
+    pub fn mentions(&self, word: &'static str) -> bool {
+        let mut known = self.mentioned.borrow_mut();
+        *known
+            .entry(word)
+            .or_insert_with(|| self.source.contains(word))
     }
 
     /// The path relative to the project root, with forward slashes.
