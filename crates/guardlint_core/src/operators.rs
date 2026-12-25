@@ -108,7 +108,7 @@ pub(crate) fn in_place_method(operator: Operator) -> &'static str {
 }
 
 /// Methods that Python also calls for code that guardlint does not look at, with an example of it.
-const UNSEEN: [(&str, &str); 27] = [
+const UNSEEN: [(&str, &str); 45] = [
     ("__call__", "x()"),
     ("__iter__", "for item in x"),
     ("__next__", "next(x)"),
@@ -136,6 +136,24 @@ const UNSEEN: [(&str, &str); 27] = [
     ("__rtruediv__", "1 / x"),
     ("__rmod__", "7 % x"),
     ("__ror__", "other | x"),
+    ("__rmatmul__", "other @ x"),
+    ("__rfloordiv__", "7 // x"),
+    ("__rdivmod__", "divmod(7, x)"),
+    ("__rpow__", "2 ** x"),
+    ("__rlshift__", "1 << x"),
+    ("__rrshift__", "1 >> x"),
+    ("__rand__", "other & x"),
+    ("__rxor__", "other ^ x"),
+    ("__fspath__", "open(x)"),
+    ("__getattr__", "x.name"),
+    ("__getattribute__", "x.name"),
+    ("__missing__", "x[\"key\"]"),
+    ("__new__", "X()"),
+    ("__init__", "X()"),
+    ("__del__", "del x"),
+    ("__instancecheck__", "isinstance(x, X)"),
+    ("__get__", "x.name"),
+    ("__set__", "x.name = 1"),
 ];
 
 /// Code that calls this method without its name, when guardlint does not see that.

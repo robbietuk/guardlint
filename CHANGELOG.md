@@ -50,7 +50,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   without one.
 - **`exceptions/no-silent-fallback`** reports a handler that raises only sometimes, as after `if strict:`.
 - **`typing/no-unexplained-ignore`** covers `# nosec` and more settings of mypy, and `# type: ignore[code]` with a
-  reason that has no `#` before it. mypy does not read those.
+  reason that has no `#` before it. mypy does not read those. It reads everything after `# mypy:` as settings, so the
+  reason for one goes on the line above.
 - **Two exceptions in one comment** are an error, because the second never counted.
 - **A path that is no file or folder** is an error, and a folder without Python files gives a warning when
   others were checked too.

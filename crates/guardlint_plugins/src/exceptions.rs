@@ -140,6 +140,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: error)",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: (lambda error=error: error))",
                 "try:\n    a()\nexcept Exception:\n    pass",
+                "try:\n    a()\nexcept OSError:\n    if not missing_ok:\n        raise",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
                 "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
@@ -181,7 +182,7 @@ impl Rule for SilentFallback {
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
         for handler in handlers(stmt) {
             // Doing nothing at all is the other rule.
-            if does_nothing(&handler.body)
+            if only_raises(&handler.body)
                 || handler
                     .type_
                     .as_deref()
@@ -385,6 +386,19 @@ fn does_nothing(body: &[Stmt]) -> bool {
         Stmt::Pass(_) | Stmt::Continue(_) => true,
         Stmt::Expr(expr) => expr.value.is_literal_expr(),
         _ => false,
+    })
+}
+
+/// Whether nothing happens here apart from raising, as in `if not missing_ok: raise`. There is no fallback then.
+fn only_raises(body: &[Stmt]) -> bool {
+    body.iter().all(|stmt| match stmt {
+        Stmt::Raise(_) => true,
+        Stmt::If(branches) => {
+            let clauses = &branches.elif_else_clauses;
+            only_raises(&branches.body) && clauses.iter().all(|clause| only_raises(&clause.body))
+        }
+        Stmt::Match(choice) => choice.cases.iter().all(|case| only_raises(&case.body)),
+        _ => does_nothing(std::slice::from_ref(stmt)),
     })
 }
 

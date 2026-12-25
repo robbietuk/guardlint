@@ -494,8 +494,9 @@ fn only_an_exception_before_the_code_covers_the_whole_file() {
 
 #[test]
 fn a_reason_can_not_hide_itself_in_the_list() {
-    let source = "getattr(a, 'b')  # guardlint: ignore[attributes/no-dynamic-access] lazy\u{1b}[2Kall fine\n";
+    let source = "getattr(a, 'b')  # guardlint: ignore[attributes/no-dynamic-access, \u{1b}[1G] lazy\u{1b}[2Kall fine\n";
     let folder = project(&[("a.py", source)]);
     let listed = run(folder.path(), &["exceptions"]).out;
     assert!(listed.contains("lazy\\u{1b}[2Kall fine"), "{listed}");
+    assert!(!listed.contains('\u{1b}'), "{listed}");
 }

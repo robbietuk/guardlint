@@ -243,8 +243,8 @@ impl Pattern {
         let module = match ruff_python_parser::parse_module(&source) {
             Ok(parsed) => parsed.into_syntax(),
             Err(error) if error.to_string().contains("without a default") => bail!(
-                "the pattern is not valid Python: {error}. Give the blank after it a default too, as in \
-                 `def $F($$$_, $X=[], $$$_=$_): $$$_`"
+                "the pattern is not valid Python: {error}. Use `**` for what comes after it, as in \
+                 `def $F($$$_, $X=[], **$$$_): $$$_`"
             ),
             Err(error) => bail!("the pattern is not valid Python: {error}"),
         };

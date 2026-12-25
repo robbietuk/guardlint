@@ -1388,6 +1388,8 @@ fn every_operator_leads_to_its_method() {
         ("__eq__", "m == 1"),
         ("__eq__", "1 < 2 != m == 3"),
         ("__lt__", "m < 1"),
+        ("__getitem__", "m['a'] += 1"),
+        ("__setitem__", "m['a'] += 1"),
         ("__contains__", "1 not in m"),
         ("__getitem__", "m['a']"),
         ("__setitem__", "m['a'] = 1"),
@@ -1434,4 +1436,23 @@ fn a_ban_on_a_method_that_python_calls_unseen_says_so() {
     assert_eq!(outcome.code, 0, "{}", outcome.out);
     assert!(outcome.err.contains("as for `len(x)`"), "{}", outcome.err);
     assert!(!outcome.err.contains("__setattr__"), "{}", outcome.err);
+}
+
+#[test]
+fn a_ban_on_equality_alone_warns_about_the_opposite() {
+    for (names, warns) in [
+        ("'a.V.__eq__'", true),
+        ("'a.V.__eq__', 'a.V.__ne__'", false),
+    ] {
+        let config = format!("select = []\n[[ban]]\nid = 'x'\nnames = [{names}]\nmessage = 'm'\n");
+        let source = "class V:\n    def __eq__(self, other): return True\n    def __ne__(self, other): return True\n";
+        let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(
+            outcome.err.contains("as for `x != 1`"),
+            warns,
+            "{}",
+            outcome.err
+        );
+    }
 }

@@ -326,7 +326,14 @@ impl Engine {
             .filter(|&&id| names.in_classes[id])
             .filter_map(|&id| {
                 let name = &names.all[id];
-                let example = operators::unseen(last_part(name))?;
+                let example = match name.strip_suffix(".__eq__") {
+                    // Most classes have no `__ne__`, and then Python asks `__eq__`.
+                    Some(class) => {
+                        let other = format!("{class}.__ne__");
+                        (!names.all.contains(&other)).then_some("x != 1")?
+                    }
+                    None => operators::unseen(last_part(name))?,
+                };
                 Some(format!(
                     "guardlint only finds `{name}` where its name is written, and not where Python calls it \
                      by itself, as for `{example}`"
@@ -1877,6 +1884,12 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                     methods.push(operators::binary_method(assign.op));
                 }
                 let object = &*assign.target;
+                // `a[b] += c` reads the item before it writes it.
+                if let Expr::Subscript(item) = object {
+                    let object = &*item.value;
+                    let method = "__getitem__";
+                    self.look_up_operators(&assign.target, vec![Called { object, method }]);
+                }
                 let called = methods.into_iter().map(|method| Called { object, method });
                 self.look_up_operators(object, called.collect());
             }

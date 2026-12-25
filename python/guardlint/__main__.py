@@ -13,11 +13,13 @@ def find() -> str:
     folders = [
         sysconfig.get_path("scripts"),
         sysconfig.get_path("scripts", scheme=user_scheme),
-        # `pip install --target` puts programs next to the packages. `uv run --with` lays one
-        # environment over another. The program can be in the lower one, some folders further up.
+        # `pip install --target` puts programs next to the packages.
+        str(Path(__file__).parent.parent / "bin"),
+        # `uv run --with` lays one environment over another, and this can be in the lower one.
         *(
             str(folder / place)
-            for folder in list(Path(__file__).parents)[1:5]
+            for folder in Path(__file__).parents
+            if (folder / "pyvenv.cfg").is_file()
             for place in ("bin", "Scripts")
         ),
     ]

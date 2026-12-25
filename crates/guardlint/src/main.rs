@@ -226,7 +226,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let report = engine.check(&paths)?;
             warn(Format::Text, &report.notes);
             for found in &report.exceptions {
-                let rules = found.rules.join(", ");
+                let rules = output::visible(&found.rules.join(", "));
                 writeln!(
                     out,
                     "{}:{}: {rules}: {}",

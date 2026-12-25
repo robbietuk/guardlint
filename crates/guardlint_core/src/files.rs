@@ -149,7 +149,7 @@ pub(crate) fn find(
                 )),
             }
         }
-        if found.files.len() == before {
+        if found.files.len() == before && !empty.contains(&path) {
             empty.push(path);
         }
     }
