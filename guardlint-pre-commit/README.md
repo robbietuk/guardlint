@@ -30,8 +30,8 @@ A ban on something from a package, such as `requests.Session.get`, works fully o
 see that package. The hook looks in the `.venv` folder next to your settings.
 
 **If your environment is elsewhere**, as with conda, the hook can't see it, even when it is active,
-because pre-commit runs the hook in an environment of its own. guardlint then warns that the package
-is not installed, and finds less. Do one of these:
+because pre-commit runs the hook in an environment of its own. guardlint then finds less, and warns
+when a rule names a package that it can't see. Do one of these:
 
 - Name the packages that your rules are about, so that pre-commit installs them for the hook:
 

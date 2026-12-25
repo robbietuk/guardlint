@@ -263,7 +263,8 @@ remove it.
 
 ## Add it to pre-commit
 
-1. Add this to `.pre-commit-config.yaml`:
+1. [Install pre-commit](https://pre-commit.com/#install), for example with `uv tool install pre-commit`, and
+   add this to `.pre-commit-config.yaml`:
 
    ```yaml
    repos:
@@ -284,7 +285,7 @@ From then on, `git commit` checks the changed Python files and stops when there 
 hook installs guardlint from PyPI, and `pre-commit autoupdate` upgrades it.
 
 **If your environment is not in `.venv`**, as with conda, this hook can't see your packages, and rules about
-them find less. guardlint warns about that.
+them find less. guardlint warns when a rule names a package that it can't see.
 [Three ways to solve it](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit).
 
 If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
