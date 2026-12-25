@@ -43,6 +43,7 @@ pub struct RuleEntry {
     /// `plugin/rule`.
     pub id: String,
     rule: Box<dyn Rule>,
+    only_in: Option<PathMatcher>,
     allow_in: PathMatcher,
     message: Option<String>,
 }
@@ -50,6 +51,11 @@ pub struct RuleEntry {
 impl RuleEntry {
     pub fn info(&self) -> &RuleInfo {
         self.rule.info()
+    }
+
+    fn applies_to(&self, path: &str) -> bool {
+        let is_inside = self.only_in.as_ref().is_none_or(|only| only.matches(path));
+        is_inside && !self.allow_in.matches(path)
     }
 
     fn help(&self) -> &str {
@@ -352,9 +358,14 @@ impl Engine {
             found.push(format!("not running: {}", off.join(", ")));
         }
         for rule in &self.checker.rules {
-            if let Some(options) = self.config.rules.get(&rule.id)
-                && !options.allow_in.is_empty()
-            {
+            let Some(options) = self.config.rules.get(&rule.id) else {
+                continue;
+            };
+            if !options.only_in.is_empty() {
+                let paths = options.only_in.join(", ");
+                found.push(format!("{} is only running in: {paths}", rule.id));
+            }
+            if !options.allow_in.is_empty() {
                 let paths = options.allow_in.join(", ");
                 found.push(format!("{} is not running in: {paths}", rule.id));
             }
@@ -406,7 +417,7 @@ impl Engine {
         report.notes = found.notes;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if shows_all {
-            report.notes.extend(self.unused_patterns());
+            report.notes.extend(self.unused_patterns()?);
         }
         Ok(report)
     }
@@ -417,10 +428,13 @@ impl Engine {
     }
 
     /// Says which patterns match nothing in the project, now that its files were looked at.
-    fn unused_patterns(&self) -> Vec<String> {
+    fn unused_patterns(&self) -> Result<Vec<String>> {
         let root = &self.config.root;
         let mut lists = vec![("`exclude`".to_string(), &self.exclude)];
         for rule in &self.checker.rules {
+            if let Some(only_in) = &rule.only_in {
+                lists.push((format!("`only-in` for `{}`", rule.id), only_in));
+            }
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
         if lists
@@ -436,7 +450,20 @@ impl Engine {
                 }
             }
         }
-        lists
+        // Such a rule would be off, and look as if it had found nothing.
+        for rule in &self.checker.rules {
+            if let (Some(only_in), Some(options)) = (&rule.only_in, self.config.rules.get(&rule.id))
+                && only_in.unused(root).count() == options.only_in.len()
+            {
+                bail!(
+                    "`only-in` for `{}` matches nothing in the project, so the rule would never run. \
+                     Check the spelling of: {}",
+                    rule.id,
+                    options.only_in.join(", ")
+                );
+            }
+        }
+        Ok(lists
             .iter()
             .flat_map(|(name, list)| {
                 list.unused(root).map(move |pattern| {
@@ -446,7 +473,7 @@ impl Engine {
                     )
                 })
             })
-            .collect()
+            .collect())
     }
 
     pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
@@ -538,7 +565,7 @@ impl Checker {
             active: (0..self.rules.len())
                 .filter(|&rule| match job.only {
                     Some(only) => rule == only,
-                    None => !self.rules[rule].allow_in.matches(&path),
+                    None => self.rules[rule].applies_to(&path),
                 })
                 .collect(),
             path,
@@ -1881,7 +1908,12 @@ fn build_rules(
                 bail!("two rules are called `{id}`");
             }
             let settings = config.rules.get(&id).cloned().unwrap_or_default();
+            let only_in =
+                (!settings.only_in.is_empty()).then(|| PathMatcher::new(&settings.only_in));
             entries.push(RuleEntry {
+                only_in: only_in
+                    .transpose()
+                    .with_context(|| format!("in [rules.\"{id}\"]"))?,
                 allow_in: PathMatcher::new(&settings.allow_in)
                     .with_context(|| format!("in [rules.\"{id}\"]"))?,
                 message: settings.message,

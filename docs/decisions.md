@@ -178,6 +178,8 @@ was a note about an edit. `# Now uses the cache` is still reported.
 every class missed classes with bases. A rule that silently misses its target is the worst kind
 of mistake here. So named arguments match in any order, and a function or class pattern accepts
 the decorators, bases, return type and `async` that it does not mention, next to those it does.
+So does a pattern for `try` with other handlers, `as`, `else` and `finally`: in eight packages the
+one in our guide found 63 of 84 handlers that only `pass`.
 Every way to fill the blanks is tried. Code with too many ways is reported as a possible match,
 because giving up quietly would be a miss. A blank that could never
 match, such as one inside a string, is now an error.
@@ -572,3 +574,11 @@ only made when a rule asks for it.
 **What this misses:** classes inside containers, the bound of a type variable, and what a type that is
 not known may be. A rule can't see that a class inherits from another one indirectly.
 **To change:** hard once people have written plugins.
+
+## 51. Code for every operating system is checked, wherever guardlint runs
+
+**Why:** ty gave code for other systems no type. A ban on a method missed it with `unknown = "ignore"`,
+and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
+**What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
+still has no types, and what it finds is only possible.
+**To change:** easy.

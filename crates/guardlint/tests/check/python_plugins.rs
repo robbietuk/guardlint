@@ -922,3 +922,80 @@ def shown(file):
         assert_eq!(certain.matches("\"certain\":true").count(), 1, "{out}");
     }
 }
+
+#[test]
+fn a_file_that_this_python_cannot_read_does_not_hide_the_others() {
+    // Python allows 200 brackets inside each other, and Ruff's parser more.
+    let deep = format!("x = 1\ny = {}1{}\n", "(".repeat(201), ")".repeat(201));
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        (
+            "rules.py",
+            &PLUGIN.replace("CODE", "yield file.tree.body[0], 'found'"),
+        ),
+        ("deep.py", &deep),
+        ("fine.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "deep.py", "fine.py"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("deep.py:2:1: python/noisy: not checked, because Python 3."),
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains("fine.py:1:1: python/noisy: found"),
+        "{}",
+        outcome.out
+    );
+
+    let outcome = run_plugin("import ast; ast.parse('('); yield 1, ''");
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+}
+
+#[cfg(unix)]
+#[test]
+fn python_rules_run_in_the_python_that_the_settings_name() {
+    let found = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(found.stdout).unwrap();
+    for (setting, expected) in [
+        ("env", Some("env/bin/python\n")),
+        ("env/bin/python", Some("env/bin/python\n")),
+        ("empty", None),
+    ] {
+        let settings =
+            format!("select = []\npython = '{setting}'\n[python-plugins]\npaths = ['rules.py']\n");
+        let folder = project(&[
+            ("guardlint.toml", &settings),
+            (
+                "rules.py",
+                &PLUGIN.replace("CODE", "import sys; yield 1, sys.executable"),
+            ),
+            ("a.py", "x = 1\n"),
+            ("env/lib/python3.12/site-packages/x.py", ""),
+            ("env/bin/keep", ""),
+            ("empty/lib/python3.12/site-packages/x.py", ""),
+        ]);
+        std::os::unix::fs::symlink(real.trim(), folder.path().join("env/bin/python")).unwrap();
+        let outcome = run(folder.path(), &["check", "a.py"]);
+        if let Some(expected) = expected {
+            assert!(
+                outcome.out.contains(expected),
+                "{setting}: {}{}",
+                outcome.out,
+                outcome.err
+            );
+        } else {
+            assert_eq!(outcome.code, 2, "{}", outcome.out);
+            assert!(outcome.err.contains("Set `python`"), "{}", outcome.err);
+        }
+    }
+}

@@ -30,7 +30,7 @@ named, but `exclude` always applies.
 
 Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
 one anyway, name it on the command line. When guardlint checks the whole project, it warns about
-patterns in `exclude` and `allow-in` that match nothing.
+patterns in `exclude`, `only-in` and `allow-in` that match nothing.
 
 A selector is a rule (`attributes/no-dynamic-access`), a plugin (`attributes`) or `all`.
 Rules you write yourself always run unless they are in `ignore`. When no rule is left to run,
@@ -118,11 +118,12 @@ These work for any rule, whichever plugin it comes from:
 
 ```toml
 [rules."attributes/no-dynamic-access"]
+only-in = ["src"]                                       # the rule applies only here; default: everywhere
 allow-in = ["src/plugins", "tests/**/test_loader.py"]   # the rule does not apply here
 message = "Use the attribute, or add a Protocol."       # replaces the rule's help
 ```
 
-In `exclude` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
+In `exclude`, `only-in` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
 `pkg/deep/b.py`, but `pkg/**/*.py` does. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
 
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
@@ -216,6 +217,10 @@ message = "Handle the error, or let it propagate."
 `$X` stands for one expression, statement or name, and `$$$X` for any number. A blank used
 twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
+
+A pattern says what must be there. More named arguments, decorators, bases, handlers of a `try`, an
+`as` name, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern:
+`if $X: $$$_` does not match an `if` with an `else`.
 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the

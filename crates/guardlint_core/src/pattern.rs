@@ -501,8 +501,53 @@ impl<'t> Search<'t, '_> {
                 self.list(&patterns, &nodes, false, held)
             }
             _ if pattern.detail != node.detail => Vec::new(),
+            Kind::Node(NodeKind::StmtTry) => self.attempt(&patterns, &nodes, held),
+            Kind::Node(NodeKind::ExceptHandlerExceptHandler) => {
+                let is_name = |tree: &&Tree| tree.kind == Kind::Node(NodeKind::Identifier);
+                let mut nodes = nodes;
+                if !patterns.iter().any(is_name) {
+                    nodes.retain(|node| !is_name(node));
+                }
+                self.list(&patterns, &nodes, false, held)
+            }
             _ => self.list(&patterns, &nodes, false, held),
         }
+    }
+
+    /// What the pattern leaves out of a `try` may be there: other handlers, `else` and `finally`.
+    fn attempt(
+        &mut self,
+        patterns: &[&'t Tree],
+        nodes: &[&'t Tree],
+        held: &Held<'t>,
+    ) -> Vec<Held<'t>> {
+        // The blocks of `else` and `finally` are always there, and empty when they are not written.
+        let (
+            [pattern, wanted @ .., wanted_else, wanted_finally],
+            [body, handlers @ .., orelse, finally],
+        ) = (patterns, nodes)
+        else {
+            return Vec::new();
+        };
+        let mut ways = self.same(pattern, body, held);
+        for (patterns, nodes, others_allowed) in [
+            (wanted, handlers, true),
+            (&[*wanted_else], &[*orelse], false),
+            (&[*wanted_finally], &[*finally], false),
+        ] {
+            if patterns
+                .iter()
+                .all(|part| part.children.is_empty() && part.kind == Kind::Block)
+            {
+                continue;
+            }
+            let mut next = BTreeSet::new();
+            for held in &ways {
+                next.extend(self.list(patterns, nodes, others_allowed, held));
+            }
+            ways = next.into_iter().collect();
+        }
+        ways
     }
 
     /// What the pattern leaves out of a function or class may be anything: decorators, bases, a

@@ -169,8 +169,19 @@ pub(crate) fn find_environment(
         root: config.root.clone(),
         prefix: found
             .as_ref()
-            .filter(|found| found.is_virtual())
+            // Any that the project names is its own. Otherwise, one that belongs to the system is
+            // only there by chance.
+            .filter(|found| {
+                config.python.is_some()
+                    || found.is_virtual()
+                    || *found.origin() == SysPrefixPathOrigin::CondaPrefixVar
+            })
             .map(|found| found.sys_prefix().as_std_path().to_path_buf()),
+        program: config
+            .python
+            .as_ref()
+            .map(|python| crate::files::absolute(&config.root, python))
+            .filter(|python| python.is_file()),
     };
     Ok((environment, found))
 }
@@ -260,7 +271,9 @@ impl Project {
             analysis: Arc::new(AnalysisSettings::default()),
             settings: Arc::new(ProgramSettings {
                 python_version: version,
-                python_platform: PythonPlatform::default(),
+                // The code for each system is checked on all of them, so that a result does not depend on
+                // where guardlint runs.
+                python_platform: PythonPlatform::All,
                 python_environment: Ok(environment),
                 search_paths,
             }),

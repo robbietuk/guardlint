@@ -50,6 +50,8 @@ pub struct Discovered {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct RuleOptions {
+    /// The only files where the rule applies. Everywhere, when there are none.
+    pub only_in: Vec<String>,
     /// Files where the rule does not apply.
     pub allow_in: Vec<String>,
     /// Replaces the rule's own help text.
@@ -62,8 +64,10 @@ pub struct RuleOptions {
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
     pub root: PathBuf,
-    /// The folder of the virtual environment, when there is one.
+    /// The folder of the project's environment, when there is one.
     pub prefix: Option<PathBuf>,
+    /// The program that the `python` setting names, when it names one instead of a folder.
+    pub program: Option<PathBuf>,
 }
 
 impl Config {
@@ -315,7 +319,9 @@ fn settings_file(
 /// only when it mentions guardlint.
 fn settings_in(folder: &Path) -> Result<Option<PathBuf>> {
     let own = folder.join("guardlint.toml");
-    if own.is_file() {
+    // Also when it can't be read, such as a link to nothing. Reading it then says so. Passing over it
+    // would switch off every rule in it without a word.
+    if own.symlink_metadata().is_ok() {
         return Ok(Some(own));
     }
     let pyproject = folder.join("pyproject.toml");

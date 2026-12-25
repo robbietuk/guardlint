@@ -165,10 +165,23 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
             # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
             object.__setattr__(file, "_whole", whole)
             with naming(file.path):
-                for where, message in rule.check_file(file) or ():
-                    certain = where.certain if isinstance(where, Use) else True
-                    span = span_of(file, where)
-                    yield Found(item=index, span=span, certain=certain, message=message)
+                try:
+                    for where, message in rule.check_file(file) or ():
+                        certain = where.certain if isinstance(where, Use) else True
+                        span = span_of(file, where)
+                        yield Found(item=index, span=span, certain=certain, message=message)
+                except SyntaxError as error:
+                    if error.filename != file.path:
+                        raise  # The rule read something else.
+                    yield unread(index, file, error)
+
+
+def unread(item: int, file: File, error: SyntaxError) -> Found:
+    """Says that a file is in newer or older Python than this one, so the rule can't check it."""
+    line = min(max(1, error.lineno or 1), max(1, len(file.lines)))
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    message = f"not checked, because Python {version} can't read this file: {error.msg}"
+    return Found(item=item, span=span_of(file, line), certain=True, message=message)
 
 
 class RuleError(Exception):

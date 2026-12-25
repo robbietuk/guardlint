@@ -195,7 +195,7 @@ impl Worker {
         for (name, text) in PACKAGE {
             std::fs::write(package.join(name), text)?;
         }
-        let python = interpreter(environment);
+        let python = interpreter(environment)?;
         let mut process = Command::new(&python)
             .arg("-I")
             // A cache next to the rules would clutter the project, and can be out of date.
@@ -312,17 +312,30 @@ fn converse(
     let _ = read();
 }
 
-fn interpreter(environment: &Environment) -> PathBuf {
-    let inside = if cfg!(windows) {
-        "Scripts/python.exe"
-    } else {
-        "bin/python"
-    };
-    match &environment.prefix {
-        Some(prefix) => prefix.join(inside),
-        None if cfg!(windows) => "python".into(),
-        None => "python3".into(),
+fn interpreter(environment: &Environment) -> Result<PathBuf> {
+    if let Some(program) = &environment.program {
+        return Ok(program.clone());
     }
+    let Some(prefix) = &environment.prefix else {
+        return Ok(if cfg!(windows) { "python" } else { "python3" }.into());
+    };
+    // On Windows, conda keeps it at the top.
+    let places: &[&str] = if cfg!(windows) {
+        &["Scripts/python.exe", "python.exe"]
+    } else {
+        &["bin/python", "bin/python3"]
+    };
+    places
+        .iter()
+        .map(|place| prefix.join(place))
+        .find(|python| python.is_file())
+        .with_context(|| {
+            format!(
+                "Python rules need Python, and there is none in {}. Set `python` in the \
+                 configuration to the project's environment.",
+                prefix.display()
+            )
+        })
 }
 
 /// What all the rules use.

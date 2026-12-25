@@ -360,3 +360,73 @@ fn two_places_with_settings_in_one_folder_are_an_error() {
     let outcome = run(folder.path(), &["check", "sub"]);
     assert!(outcome.err.contains("are not used"), "{}", outcome.err);
 }
+
+#[cfg(unix)]
+#[test]
+fn settings_that_cannot_be_read_are_an_error_and_not_the_defaults() {
+    for name in ["guardlint.toml", "guardlint-baseline.json"] {
+        let folder = project(&[("a.py", "x = 1\n")]);
+        std::os::unix::fs::symlink("missing", folder.path().join(name)).unwrap();
+        let outcome = run(folder.path(), &["check", "a.py"]);
+        assert_eq!(outcome.code, 2, "{name}: {}", outcome.out);
+        assert!(outcome.err.contains(name), "{name}: {}", outcome.err);
+    }
+    let folder = project(&[("a.py", "x = 1\n"), ("guardlint.toml/x", "")]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+}
+
+#[test]
+fn a_rule_can_be_limited_to_some_folders() {
+    let settings = |rule: &str| {
+        format!(
+            "select = []\n{}[rules.\"local/dynamic\"]\n{rule}\n",
+            BAN.trim_start().replace("select = []", "")
+        )
+    };
+    let code = "getattr(x, 'a')\n";
+    let files = |config: &str| {
+        project(&[
+            ("guardlint.toml", config),
+            ("domain/a.py", code),
+            ("domain/old/b.py", code),
+            ("app/a.py", code),
+        ])
+    };
+    let folder = files(&settings("only-in = ['domain']\nallow-in = ['domain/old']"));
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("domain/a.py:1:1"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+    assert!(
+        outcome.out.contains("1 problem in 3 files"),
+        "{}",
+        outcome.out
+    );
+    for (path, code) in [("app/a.py", 0), ("domain/a.py", 1)] {
+        let outcome = run(folder.path(), &["check", path]);
+        assert_eq!(outcome.code, code, "{path}: {}", outcome.err);
+    }
+    let listed = run(folder.path(), &["exceptions"]).out;
+    assert!(
+        listed.contains("local/dynamic is only running in: domain"),
+        "{listed}"
+    );
+
+    let folder = files(&settings("only-in = ['domian']"));
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.contains("would never run"), "{}", outcome.err);
+
+    let folder = files(&settings("only-in = ['domain', 'domian']"));
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("`domian`, which matches nothing"),
+        "{}",
+        outcome.err
+    );
+}

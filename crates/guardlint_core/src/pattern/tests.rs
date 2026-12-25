@@ -53,12 +53,14 @@ fn matches_statements_with_a_body() {
     );
     assert!(matches(pattern, "try:\n    a()\nexcept ValueError:\n    pass").is_empty());
     assert!(matches(pattern, "try:\n    a()\nexcept Exception:\n    log()").is_empty());
-    assert!(
+    // What the pattern does not mention may be there.
+    assert_eq!(
         matches(
             pattern,
             "try:\n    a()\nexcept Exception:\n    pass\nelse:\n    b()"
         )
-        .is_empty()
+        .len(),
+        1
     );
 }
 
