@@ -537,6 +537,16 @@ impl Before {
         Config::from_table(toml::Table::new(), &config.root).ok()
     }
 
+    /// The path that settings in `root` had for a file: they may be in the folder that a link led to.
+    pub(crate) fn within(&self, root: &Path, path: &Path) -> PathBuf {
+        let followed = self.followed(path);
+        if !path.starts_with(root) && followed.starts_with(root) {
+            followed
+        } else {
+            path.to_path_buf()
+        }
+    }
+
     /// Whether a file that is checked at `new` was checked at `old`, going by the settings then.
     fn was_checked(
         &self,
@@ -555,10 +565,7 @@ impl Before {
             let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
             folders.any(|folder| path.starts_with(self.follow(&folder)))
         };
-        // The settings may be in the folder that a link led to.
-        let followed = self.followed(old);
-        let is_outside = !old.starts_with(&then.root) && followed.starts_with(&then.root);
-        let old = if is_outside { &followed } else { old };
+        let old = &self.within(&then.root, old);
         let is_hidden = |path: &Path, config: &Config| {
             // Outside the project, a hidden folder that holds the whole repository does not count.
             let is_inside = path.starts_with(&config.root);

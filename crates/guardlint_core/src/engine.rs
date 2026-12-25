@@ -689,7 +689,7 @@ impl Engine {
                 only: then
                     .as_ref()
                     .filter(|_| !now.contains(&&*files::display_path(root, path)))
-                    .map(|then| self.rules_that_ran(then, path)),
+                    .map(|then| self.rules_that_ran(then, &before.within(&then.root, path))),
             })
             .collect();
         let mut notes = std::mem::take(&mut before.notes);

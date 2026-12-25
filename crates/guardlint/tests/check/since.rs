@@ -1078,6 +1078,31 @@ mod links {
     }
 
     #[test]
+    fn a_renamed_link_does_not_hide_which_rules_ran_where_it_led() {
+        for (setting, is_new) in [("allow-in", true), ("only-in", false)] {
+            let config = format!("{BAN}\n[rules.\"local/dynamic\"]\n{setting} = [\"a.py\"]\n");
+            let folder = repository(&[
+                ("lib/guardlint.toml", &config),
+                ("lib/a.py", "getattr(1, 'a')\n"),
+            ]);
+            let folder = folder.path();
+            symlink("lib", folder.join("sub")).unwrap();
+            commit(folder);
+            fs::remove_file(folder.join("lib/guardlint.toml")).unwrap();
+            write(folder, "guardlint.toml", BAN);
+            git(folder, &["mv", "sub", "new"]);
+            git(folder, &["add", "-A"]);
+            let outcome = run(folder, &["check", "new/a.py", "--since", "main"]);
+            assert_eq!(
+                outcome.code,
+                i32::from(is_new),
+                "{setting}: {}",
+                outcome.out
+            );
+        }
+    }
+
+    #[test]
     fn a_renamed_link_can_lead_out_of_the_project() {
         let folder = repository(&[
             ("inner/guardlint.toml", BAN),
