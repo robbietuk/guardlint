@@ -1011,7 +1011,7 @@ impl<'db> OpenFile<'db> {
                     TypeVarKind::TypingSelf { .. }
                 ) =>
             {
-                self.class_around(&attribute.value)
+                self.class_of_self(&attribute.value, object)
             }
             _ => None,
         }
@@ -1042,7 +1042,7 @@ impl<'db> OpenFile<'db> {
                     TypeVarKind::TypingSelf { .. }
                 ) =>
             {
-                classes.extend(self.class_around(expr));
+                classes.extend(self.class_of_self(expr, held));
             }
             // The value is a class itself, not an instance of it.
             Type::ClassLiteral(_)
@@ -1069,11 +1069,35 @@ impl<'db> OpenFile<'db> {
     fn class_around(&self, inside: &Expr) -> Option<Definition<'db>> {
         let db = self.model.db();
         let index = semantic_index(db, self.model.program_file());
-        let start = index.try_expression_scope_id(inside)?;
         index
-            .ancestor_scopes(start)
+            .ancestor_scopes(index.try_expression_scope_id(inside)?)
             .find_map(|(_, scope)| scope.node().as_class())
             .map(|class| index.expect_single_definition(db, class))
+    }
+
+    /// The class that `held`, the type of a `self`, stands for in the code around `inside`.
+    fn class_of_self(&self, inside: &Expr, held: Type<'db>) -> Option<Definition<'db>> {
+        let db = self.model.db();
+        let index = semantic_index(db, self.model.program_file());
+        let module = &self.module;
+        // ty shows which method it belongs to, as in `Self@save`. A class in a method can use the
+        // `self` of that method, so the nearest class is not always the right one.
+        let shown = held
+            .display(db, &self.model.program_environment())
+            .to_string();
+        let method = shown.rsplit('@').next();
+        let mut function = None;
+        for (_, scope) in index.ancestor_scopes(index.try_expression_scope_id(inside)?) {
+            if let Some(node) = scope.node().as_function() {
+                function = Some(node.node(module).name.as_str());
+            } else if let Some(class) = scope.node().as_class() {
+                if function.is_some() && function == method {
+                    return Some(index.expect_single_definition(db, class));
+                }
+                function = None;
+            }
+        }
+        self.class_around(inside)
     }
 
     /// What `name` may refer to, going by where the file binds it.

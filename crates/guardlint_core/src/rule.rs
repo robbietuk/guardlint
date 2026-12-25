@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde::Deserialize;
 
 use crate::TextRange;
-use crate::ast::{Expr, ExprCall, Stmt};
+use crate::ast::{Expr, ExprCall, PythonVersion, Stmt};
 use crate::config::PluginConfig;
 use crate::context::{FileContext, Reporter};
 use crate::finding::Span;
@@ -27,6 +27,9 @@ pub struct RuleInfo {
     pub help: String,
     /// Whether the rule runs when the configuration does not mention it.
     pub default: bool,
+    /// The oldest Python that has what the rule asks for instead. In a project that supports an
+    /// older one, the rule does not run.
+    pub needs_python: Option<PythonVersion>,
     /// Snippets the rule must flag.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.

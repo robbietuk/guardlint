@@ -737,6 +737,10 @@ def g(other: Other, many: list[Patient], unknown):
     print(many)
     print(unknown)
     print(Patient)
+class Visit(Patient):
+    def show(self):
+        class Row(int):
+            def write(row): print(self); print(row)
 ";
     let outcome = found_by(rules, app);
     let shown: Vec<&str> = messages(&outcome)
@@ -759,6 +763,8 @@ def g(other: Other, many: list[Patient], unknown):
             "many ",
             "unknown ",
             "Patient ",
+            "self clinic.Patient",
+            "row ",
         ]
     );
     assert!(

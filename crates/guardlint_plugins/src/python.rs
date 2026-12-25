@@ -118,6 +118,7 @@ impl Plugin for Python {
                         summary: rule.summary,
                         help: rule.help,
                         default: true,
+                        needs_python: None,
                         bad: rule.bad,
                         good: rule.good,
                     },

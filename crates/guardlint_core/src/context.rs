@@ -153,6 +153,7 @@ impl<'a> FileContext<'a> {
     }
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Reported {
     pub range: TextRange,
     pub message: String,
@@ -167,6 +168,8 @@ pub struct Reporter {
 }
 
 impl Reporter {
+    /// Reports a finding. Saying the same about the same place twice in a row is one finding, as when
+    /// two targets of a rule are one thing: `typing_extensions.TypeVar` is often `typing.TypeVar`.
     pub fn report(&mut self, at: impl Ranged, message: impl Into<String>) {
         self.add(at, message, true);
     }
@@ -177,11 +180,14 @@ impl Reporter {
     }
 
     fn add(&mut self, at: impl Ranged, message: impl Into<String>, certain: bool) {
-        self.findings.push(Reported {
+        let finding = Reported {
             range: at.range(),
             message: message.into(),
             certain,
-        });
+        };
+        if self.findings.last() != Some(&finding) {
+            self.findings.push(finding);
+        }
     }
 
     /// Sets something aside for [`crate::Rule::finish`].

@@ -39,7 +39,8 @@ other, and the first line of its docstring is its summary.
   argument may be an instance of. A subclass counts, and so does a part of a union such as
   `Patient | None`. Another class with the same name does not, and a name that does not exist is an error.
   It is empty when the type is not known, for what is inside a container such as `list[Patient]`,
-  and for a type variable with a bound. `argument.type` is text for messages. Don't compare it:
+  for a type variable with a bound, and for an alias that refers to itself without a `type` statement.
+  What a class inherits from a package that is not installed is not seen either. `argument.type` is text for messages. Don't compare it:
   for `Patient | None` it is not `Patient`, and for `0.1` it is `float*`.
 - **`@file_rule`** calls the function with each whole file. Yield a use, a line number, or
   a node of `file.tree`, with a message. This is slower, because every file is parsed again in Python.

@@ -500,7 +500,43 @@ third of the recorded violations in six packages of the standard library new.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
 
-## 48. A rule in Python names the classes it looks for, and a file rule can have uses
+## 47. Rules about newer Python are a group that is off, and follow the project's Python
+
+**Why:** the owner asked for a lint against old-style generics, and for lints like it to be optional.
+They are in the plugin `modern`, so one selector turns them all on. A rule says in `needs_python` which
+Python its replacement needs. On a project that supports an older one it does not run, because following
+it would break the project. That is said in one line for all of them, so that no rule is silently off.
+**Which generics:** `no-old-generics` reports the declaration of a type variable, not its uses. Without
+declarations there is no old style left, and one finding covers one change. Ruff 0.17.8 has `UP046` and
+`UP047` for the uses, but these skip methods, classes that are generic only through a base class such as
+`class Names(Box[T])`, and protocols. In eight packages, such as pydantic and SQLAlchemy, with 977
+declarations, they reported none of 536 generic methods and none of 259 such classes. The fix also leaves
+the declaration behind. `no-old-generics` found every declaration. Pyrefly 1.5.3 has no rule for this.
+**What it leaves to Ruff:** `typing.List` (`UP006`) and `TypeAlias` (`UP040`), which it finds except
+in quotes.
+**What this misses:** `V = TypeVar` followed by `V("T")`, and a type variable imported
+from a package that is not checked. `X = list[int]`, an alias without `TypeAlias`, looks like any other assignment. A `pyproject.toml` further down in a
+monorepo is not read for its version, and neither is Poetry's own `python` setting.
+**To change:** easy.
+
+## 48. When CI fails on main, Claude proposes a fix but can't apply it
+
+**Why:** the owner asked for an agent that looks into it and proposes a solution. The repository is
+public, so what can start the agent and what it can reach matter more than its convenience.
+**Who can start it:** only a push to main whose CI failed. Pull requests, forks, issues and comments
+can't, and Claude reads none of them.
+**What it can reach:** Claude runs in a job that can only read the repository, and its commands run
+in a sandbox without the credential. No later step of that job uses a secret, because those
+commands can replace programs that it runs. A second job, which has no Claude credential and never
+runs the fix, opens the issue and the pull request, which a person reads before merging.
+**What it can cost:** see the limits in [CONTRIBUTING.md](../CONTRIBUTING.md). It takes only a
+subscription token, not an API key, so runs count towards a plan's limits instead of an API bill.
+**Why not Claude's own GitHub action:** it would do the same here, with a GitHub App and many more
+settings to get right. One command with the version pinned can also be tried outside GitHub.
+**What is not done:** failed jobs are not run again first. That would hide failures that come and go.
+**To change:** easy: the limits and the model are in `main-failure.yml`.
+
+## 49. A rule in Python names the classes it looks for, and a file rule can have uses
 
 **Why:** a rule could only compare the text of a type, which missed unions and subclasses and matched
 other classes with the same name. Handing over the full names of all parents was the alternative. It
