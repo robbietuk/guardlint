@@ -106,9 +106,8 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
    Check that the commit is on `main`, then approve it on its page to upload them. It then
    installs guardlint from PyPI and puts the changelog in a release on GitHub.
 4. Within about six hours, [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit/tags) gets the
-   same tag by itself. If not, its *Follow PyPI* workflow failed, or GitHub turned it off
-   after 60 days without activity. Enable it on
-   [its page](https://github.com/robbietuk/guardlint-pre-commit/actions/workflows/update.yml), and press *Run workflow*.
+   same tag by itself. If not, [its README](https://github.com/robbietuk/guardlint-pre-commit#how-this-repository-is-updated)
+   says what to look at. When a release adds or drops a system, change the list in its `update.py` too.
 
 A version on PyPI can't be replaced. The workflow stops before it builds if the tag is not on
 `main`, or if the `pypi` environment has no required reviewer, and before it uploads if the tag,

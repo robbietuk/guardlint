@@ -285,7 +285,9 @@ remove it.
    ```
 
 From then on, `git commit` checks the changed Python files and stops when there is a finding. The
-hook installs guardlint from PyPI, and `pre-commit autoupdate` upgrades it.
+hook installs guardlint from PyPI, and `pre-commit autoupdate` upgrades it. The guardlint that you run yourself
+or in CI is installed separately. Keep it at the same version, because a new one can find more, or use
+[one that serves for both](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit).
 
 **If your environment is not in `.venv`**, as with conda, this hook can't see your packages, and rules about
 them find less. guardlint warns when a rule names a package that it can't see.
