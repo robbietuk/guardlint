@@ -671,3 +671,23 @@ fn an_error_in_a_python_rule_names_the_rule_the_file_and_the_line() {
         }
     }
 }
+
+#[test]
+fn only_the_rule_that_never_ends_is_blamed() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = [\"rules.py\"]\ntime-limit = 1\n",
+        ),
+        (
+            "rules.py",
+            "from guardlint import file_rule\n@file_rule(help='No.')\ndef aaa(file):\n    'A.'\n    \
+             yield 1, 'x'\n@file_rule(help='No.')\ndef bbb(file):\n    'B.'\n    while True: pass\n",
+        ),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert_eq!(outcome.code, 2);
+    assert!(!outcome.err.contains("python/aaa"), "{}", outcome.err);
+    assert!(outcome.err.contains("python/bbb"), "{}", outcome.err);
+}

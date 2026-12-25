@@ -150,21 +150,26 @@ pub(crate) fn find(
 pub fn is_python(path: &Path) -> bool {
     match path.extension() {
         Some(extension) => ["py", "pyi", "pyw"].iter().any(|known| extension == *known),
-        None => runs_python(path).unwrap_or(false),
+        None => first_bytes(path).is_ok_and(|start| runs_python(&start)),
     }
 }
 
-/// Whether a script starts with a line such as `#!/usr/bin/env python3`.
-fn runs_python(path: &Path) -> std::io::Result<bool> {
+fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut start = Vec::new();
     File::open(path)?.take(200).read_to_end(&mut start)?;
+    Ok(start)
+}
+
+/// Whether a script starts with a line such as `#!/usr/bin/env python3`.
+pub(crate) fn runs_python(text: &[u8]) -> bool {
+    let start = &text[..text.len().min(200)];
     let line = start.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
-    Ok(line.starts_with(b"#!")
+    line.starts_with(b"#!")
         && String::from_utf8_lossy(line)
             .split_whitespace()
             .filter_map(|word| word.trim_start_matches("#!").rsplit('/').next())
             // `uv run --script` runs Python too.
-            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv"))
+            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv")
 }
 
 /// Files that are in the repository although `.gitignore` lists them. Git checks them in, and

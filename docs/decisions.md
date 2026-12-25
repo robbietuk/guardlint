@@ -577,6 +577,6 @@ as recorded violations are.
 
 **Checked:** for 24 pairs of commits of that project, with every rule on, the result was the same as
 recording the old version's violations and checking the new version against them.
-**What this misses:** weaker settings, what a new commit of a submodule causes elsewhere, and an old finding that is swapped for one with the same
+**What this misses:** weaker settings, what a changed submodule causes elsewhere, and an old finding that is swapped for one with the same
 rule, function and code.
 **To change:** easy.

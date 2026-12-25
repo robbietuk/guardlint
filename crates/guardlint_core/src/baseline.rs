@@ -68,8 +68,13 @@ impl Compared {
             .iter()
             .map(|finding| {
                 let place = place(finding);
-                // Nothing says what else is in a file that can't be checked.
-                could_not_check(finding) || now.get(&place) > before.get(&place)
+                let (then, now) = (before.get(&place), now.get(&place));
+                // Nothing says what else is in a file that can't be checked. And what was only
+                // possible may be certain now.
+                could_not_check(finding)
+                    || now.map(|now| now.all) > then.map(|then| then.all)
+                    || (finding.certain
+                        && now.map(|now| now.certain) > then.map(|then| then.certain))
             })
             .collect();
         let count = is_new.iter().filter(|&&is_new| !is_new).count();
@@ -97,10 +102,18 @@ fn place(finding: &Finding) -> Place<'_> {
     (&finding.path, &finding.rule, message, key(&finding.place))
 }
 
-fn places(findings: &[Finding]) -> BTreeMap<Place<'_>, usize> {
-    let mut counts = BTreeMap::new();
+#[derive(Default)]
+struct Count {
+    all: usize,
+    certain: usize,
+}
+
+fn places(findings: &[Finding]) -> BTreeMap<Place<'_>, Count> {
+    let mut counts: BTreeMap<_, Count> = BTreeMap::new();
     for finding in findings {
-        *counts.entry(place(finding)).or_default() += 1;
+        let count = counts.entry(place(finding)).or_default();
+        count.all += 1;
+        count.certain += usize::from(finding.certain);
     }
     counts
 }

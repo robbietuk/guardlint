@@ -330,8 +330,10 @@ guardlint reads the old version of each file that has findings, and compares the
   adds is therefore silent about old code, and so is a file that the change takes out of `exclude`.
 - A file that can't be read is always reported. If only its old version can't be, all its findings are new.
 - A Python rule that fails on the old code gives a warning, and all it finds is reported as new.
-- When the change moves a submodule to another commit, a warning says that what this causes in other files is
-  not reported as new.
+- A finding that was only possible, because a type was not known, is new once it is certain.
+- When a ban names something that the change moves or renames, as from `old.db.load` to `new.db.load`, uses
+  of it under its old name are not recognised, so they are reported as new.
+- When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a

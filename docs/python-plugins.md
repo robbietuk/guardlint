@@ -46,6 +46,10 @@ other, and the first line of its docstring is its summary.
   `from ._helpers import WORD`. Without the dot, Python takes a `_helpers` of the project's
   environment first, and inside a function it can find the one of another folder with rules.
 
+A rule must decide about each file, or each use, on its own. guardlint does not promise which files a rule sees or
+how often: pre-commit names only some, and `check --since` runs the rules on old code too, in the same
+process. A rule that remembers what it saw in other files would give answers that depend on that.
+
 guardlint runs the files in a separate process, with the project's own Python, so a rule can
 import anything the project can. That has to be Python 3.9 or newer. `print` is safe and goes to the error output. A rule that
 raises, asks for input or names a line that does not exist stops the run with exit code 2, because

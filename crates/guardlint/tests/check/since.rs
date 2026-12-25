@@ -320,9 +320,12 @@ fn a_file_with_another_extension_can_be_named() {
     let out = check("a.wsgi");
     assert!(out.starts_with("a.wsgi:2:"), "{out}");
     assert!(out.contains("1 problem in 1 file, and 1 not new"), "{out}");
-    git(folder.path(), &["mv", "a.wsgi", "b.py"]);
-    let out = check("b.py");
+    git(folder.path(), &["mv", "a.wsgi", "b.wsgi"]);
+    let out = check("b.wsgi");
     assert!(out.contains("1 problem in 1 file, and 1 not new"), "{out}");
+    // Now it is checked without being named, which it was not before.
+    git(folder.path(), &["mv", "b.wsgi", "b.py"]);
+    assert_new(folder.path(), &["b.py:1", "b.py:2"]);
 }
 
 #[test]
@@ -609,6 +612,31 @@ fn old_settings_are_found_from_another_folder_or_file() {
     assert_new(folder.path(), &[]);
 }
 
+#[test]
+fn a_finding_that_is_now_certain_is_new() {
+    let connect = |returns: &str| format!("import sqlite3\ndef connect(){returns}: ...\n");
+    let folder = repository(&[
+        ("guardlint.toml", &bans(&["sqlite3.Connection.commit"])),
+        ("db.py", &connect("")),
+        ("a.py", "from db import connect\nconnect().commit()\n"),
+    ]);
+    assert!(check(folder.path()).out.contains("1 not new"));
+    write(folder.path(), "db.py", &connect(" -> sqlite3.Connection"));
+    assert_new(folder.path(), &["a.py:2"]);
+    // The other way round, it is only less clear.
+    commit(folder.path());
+    write(folder.path(), "db.py", &connect(""));
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn without_settings_everything_was_checked() {
+    let folder = repository(&[("pkg/a.py", "getattr(1, 'a')\n")]);
+    git(folder.path(), &["mv", "pkg", "code"]);
+    write(folder.path(), "guardlint.toml", "include = [\"code\"]\n");
+    assert_new(folder.path(), &[]);
+}
+
 #[cfg(unix)]
 mod links {
     use std::os::unix::fs::symlink;
@@ -728,5 +756,25 @@ mod links {
             outcome.out,
             outcome.err
         );
+    }
+
+    #[test]
+    fn a_folder_beside_the_project_is_seen_through_a_link() {
+        let config = bans(&["sqlite3.Connection.commit"]);
+        let config = config.replacen("select", "src = [\"../shared\", \".\"]\nselect", 1);
+        let folder = repository(&[
+            ("inner/guardlint.toml", &config),
+            ("inner/a.py", "from db import connect\nconnect().commit()\n"),
+            (
+                "shared/db.py",
+                "class Mine:\n    def commit(self): ...\ndef connect() -> Mine: ...\n",
+            ),
+        ]);
+        write(folder.path(), "shared/db.py", DEFINE);
+        let other = TempDir::new().unwrap();
+        symlink(folder.path(), other.path().join("link")).unwrap();
+        let arguments = ["check", "link/inner", "--since", "main"];
+        let outcome = run(other.path(), &arguments);
+        assert!(outcome.out.starts_with("a.py:2:"), "{}", outcome.out);
     }
 }

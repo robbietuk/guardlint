@@ -372,6 +372,8 @@ impl Shared {
             let opened = self.worker.ask::<Value>(json!({ "open": sent })).err();
             for (rule, indices) in wanted {
                 if self.failed.contains_key(&rule) || self.stopped_by.is_some() {
+                    // What it found is only a part.
+                    self.answers.remove(&rule);
                     continue;
                 }
                 let limit = left
@@ -493,7 +495,10 @@ impl Rule for PythonRule {
         if let Some(error) = shared.failed.remove(&self.info.name) {
             return Err(error);
         }
-        if let Some((rule, why)) = &shared.stopped_by {
+        let has_answer = shared.answers.contains_key(&self.info.name);
+        if let Some((rule, why)) = &shared.stopped_by
+            && !has_answer
+        {
             bail!("it could not run, because the rule `python/{rule}` failed: {why}");
         }
         if !self.targets.is_empty() {

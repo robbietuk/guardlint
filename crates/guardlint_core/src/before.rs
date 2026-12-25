@@ -30,7 +30,9 @@ struct Places {
     /// The top folder of the repository.
     top: PathBuf,
     root: PathBuf,
-    real_root: PathBuf,
+    /// A folder as the project's paths have it, and really: the top one, if the project's path has it.
+    shown: PathBuf,
+    real: PathBuf,
 }
 
 impl Places {
@@ -42,22 +44,30 @@ impl Places {
             Ok(answer.trim_end_matches(['\n', '\r']).to_string())
         };
         let top = PathBuf::from(ask("--show-toplevel")?);
+        let inside = files::absolute(Path::new(&ask("--show-prefix")?), Path::new(""));
+        let has_top = !inside.as_os_str().is_empty() && root.ends_with(&inside);
+        let shown = root.ancestors().nth(inside.components().count());
+        let (shown, real) = match shown.filter(|_| has_top) {
+            Some(shown) => (shown.to_path_buf(), top.clone()),
+            None => (root.to_path_buf(), top.join(&inside).components().collect()),
+        };
         Ok(Self {
-            real_root: files::absolute(&top, Path::new(&ask("--show-prefix")?)),
-            root: root.to_path_buf(),
             top,
+            root: root.to_path_buf(),
+            shown,
+            real,
         })
     }
 
     fn real(&self, path: &Path) -> PathBuf {
-        path.strip_prefix(&self.root)
-            .map_or_else(|_| path.to_path_buf(), |rest| self.real_root.join(rest))
+        path.strip_prefix(&self.shown)
+            .map_or_else(|_| path.to_path_buf(), |rest| self.real.join(rest))
     }
 
     /// The other way round.
     fn shown(&self, real: &Path) -> PathBuf {
-        real.strip_prefix(&self.real_root)
-            .map_or_else(|_| real.to_path_buf(), |rest| self.root.join(rest))
+        real.strip_prefix(&self.real)
+            .map_or_else(|_| real.to_path_buf(), |rest| self.shown.join(rest))
     }
 }
 
@@ -185,8 +195,8 @@ impl Before {
             if before.submodules.iter().any(|top| from.starts_with(top)) {
                 // Nothing says what was in it, so what is there now stands for that.
                 before.notes.push(format!(
-                    "the submodule {} changed, and only its current code was read, so what that \
-                     change causes in other files is not reported as new",
+                    "the submodule {} changed, and its old code was not read, so findings that depend on \
+                     it may be reported as new when they are old, or the other way round",
                     commit
                         .places
                         .shown(&from)
@@ -338,10 +348,14 @@ impl Before {
             return Ok(None);
         };
         // Another file that is there now stands for the old one.
-        if self.replaced.contains(old) || !old.starts_with(&self.places.real_root) {
+        if self.replaced.contains(old) {
             return Ok(None);
         }
         let old = self.places.shown(old);
+        if !old.starts_with(&self.places.root) || (files::is_python(path) && !self.was_python(&old))
+        {
+            return Ok(None);
+        }
         // The settings may have moved along with the file.
         let was_checked = match self.settings(config) {
             Some(then) => {
@@ -353,11 +367,19 @@ impl Before {
         Ok(was_checked.then_some(old))
     }
 
+    fn was_python(&self, path: &Path) -> bool {
+        match self.at(path) {
+            Old::Text(text) if path.extension().is_none() => files::runs_python(text),
+            _ => files::is_python(path),
+        }
+    }
+
     /// The settings as they were, if they have changed and could be read.
     pub(crate) fn settings(&self, config: &Config) -> Option<Config> {
         let current = config.file.clone();
         // They can move from one of these files to the other.
         let others = ["guardlint.toml", "pyproject.toml"].map(|name| config.root.join(name));
+        let mut had_any = false;
         for file in current.into_iter().chain(others) {
             if !self.existed.contains(&self.follow(&file)) {
                 continue;
@@ -371,14 +393,28 @@ impl Before {
             let table = String::from_utf8(text)
                 .ok()
                 .and_then(|text| text.parse().ok());
+            let Some(table): Option<toml::Table> = table else {
+                had_any = true;
+                continue;
+            };
             // A `pyproject.toml` without settings for guardlint is not where they were.
-            if let Some(table) = table
-                && let Ok(then) = Config::from_document(&file, table)
-            {
+            let is_other = file.ends_with("pyproject.toml")
+                && table
+                    .get("tool")
+                    .and_then(|tool| tool.get("guardlint"))
+                    .is_none();
+            if is_other {
+                continue;
+            }
+            if let Ok(then) = Config::from_document(&file, table) {
                 return Some(then);
             }
+            had_any = true;
         }
-        None
+        if had_any || config.file.is_none() {
+            return None;
+        }
+        Config::from_table(toml::Table::new(), &config.root).ok()
     }
 
     /// Whether a file that is checked at `new` was checked at `old`, going by the settings then.
