@@ -504,3 +504,77 @@ fn every_kind_of_rule_can_be_limited_to_a_folder() {
         lines[1]
     );
 }
+
+#[test]
+fn two_rules_with_the_same_name_are_an_error() {
+    let ban = BAN.trim_start().replace("select = []", "");
+    let folder = project(&[
+        ("guardlint.toml", &format!("select = []\n{ban}\n{ban}")),
+        ("a.py", ""),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("two rules are called"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn an_error_in_the_settings_is_an_annotation_on_github() {
+    let folder = project(&[("guardlint.toml", "selekt = []\n"), ("a.py", "")]);
+    let outcome = run(folder.path(), &["check", "--format", "github"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.starts_with("::error title=guardlint::"),
+        "{}",
+        outcome.err
+    );
+}
+
+/// The code blocks in one language of a page in `docs`.
+fn blocks(page: &str, language: &str) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs")
+        .join(page);
+    let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    text.split(&format!("```{language}\n"))
+        .skip(1)
+        .map(|rest| rest.split("\n```").next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_examples_in_the_guides_work() {
+    let settings = blocks("adding-lints.md", "toml").join("\n\n");
+    let rules = blocks("adding-lints.md", "python").join("\n\n");
+    let folder = project(&[
+        ("guardlint.toml", &settings),
+        ("lint/rules.py", &rules),
+        ("infra/__init__.py", ""),
+        ("src/domain/a.py", "import infra\n"),
+    ]);
+    let outcome = run(folder.path(), &["test", "--select", "local,python"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome
+            .out
+            .contains("src/domain/a.py:1:8: local/domain-no-infra"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+
+    let settings = blocks("python-plugins.md", "toml").join("\n\n");
+    let rules = blocks("python-plugins.md", "python").join("\n\n");
+    let folder = project(&[
+        ("guardlint.toml", &settings),
+        ("lint/rules.py", &rules),
+        ("clinic/__init__.py", ""),
+        ("clinic/models.py", "class Patient: ...\n"),
+    ]);
+    let outcome = run(folder.path(), &["test", "--select", "python"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+}

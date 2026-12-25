@@ -1,6 +1,6 @@
 //! Rules made of a code pattern or a regular expression.
 
-use super::findings;
+use super::{findings, project, run};
 
 #[test]
 fn patterns_and_text_rules_find_shapes_and_comments() {
@@ -94,4 +94,33 @@ except E: b()
     assert_eq!(lines_like(bare, source), ["15"]);
     let other = "try:\n    $$$_\nexcept $E:\n    pass\nelse:\n    b()";
     assert_eq!(lines_like(other, source), ["12"]);
+}
+
+#[test]
+fn the_pattern_that_the_error_advises_finds_every_mutable_default() {
+    let config = |parameters: &str| {
+        format!(
+            "select = []\n[[pattern]]\nid = 'x'\nmatch = 'def $F({parameters}): $$$_'\nmessage = 'm'\n"
+        )
+    };
+    let source = "def a(x=[]): ...
+def b(q, x=[]): ...
+def c(q, x=[], y=1): ...
+def d(q=1, x=[]): ...
+def e(q, *, x=[], y): ...
+def g(q, x=[], *a, y=2, **k): ...
+def h(x=[], z=[]): ...
+def j(q, x: list = []): ...
+def k(q, x=[], y=1, z=2): ...
+def none(q, x=1, *a, y=2, **k): ...
+";
+    let advised = "$$$_, $X=[], **$$$_";
+    let found = findings(&[("guardlint.toml", &config(advised)), ("a.py", source)]);
+    assert_eq!(found.len(), 9, "{found:?}");
+
+    let refused = config("$$$_, $X=[], $$$_");
+    let folder = project(&[("guardlint.toml", refused.as_str()), ("a.py", "")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.contains(advised), "{}", outcome.err);
 }

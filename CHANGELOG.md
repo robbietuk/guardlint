@@ -37,6 +37,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `file.uses`, `file.node(use)` and `file.parents(use)`. See
   [the guide](docs/python-plugins.md#rules-about-the-code-around-a-use).
 - **Bans on methods** follow `self` into a class inside a method, where it was taken for the inner class.
+- **Bans on operators.** A ban on `builtins.str.__mod__` finds `text % value`, and the same goes for other operators,
+  comparisons, brackets and `with`.
 - **`only-in`** limits a rule to some folders, such as a ban on `infra` in `src/domain`.
 - **Patterns about `try`** also match one with more handlers, an `as` name, `else` or `finally`.
 - **Code for another operating system** has its types checked, so results are the same on every system.
@@ -46,6 +48,16 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Path patterns that can never match**, such as `.`, `../app` or `/src/app`, are an error.
 - **A link to a missing `guardlint.toml` or `guardlint-baseline.json`** is an error, not a project
   without one.
+- **`exceptions/no-silent-fallback`** reports a handler that raises only sometimes, as after `if strict:`, and
+  otherwise goes on with a fallback.
+- **`typing/no-unexplained-ignore`** covers `# nosec` and more settings of mypy, and `# type: ignore[code]` with a
+  reason that has no `#` before it. mypy does not read those. It reads everything after `# mypy:` as settings, so the
+  reason for one goes on the line above.
+- **Two exceptions in one comment** are an error, because the second never counted.
+- **A path that is no file or folder** is an error, and a folder without Python files gives a warning when
+  others were checked too.
+- **Control characters** in the checked code are spelled out in text output, so that nothing can hide a line of it.
+- **`--format github`** also makes annotations of errors that are not findings.
 - **JSON output** says in `certain` whether a finding may be something else.
 - **Checking is faster**: about half the time on large projects with the default rules, and a fifth to a
   third less with every rule on and many bans.

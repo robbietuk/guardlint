@@ -28,6 +28,7 @@ import ast
 import gc
 import io
 import sys
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -116,7 +117,11 @@ class File:
         was_on = gc.isenabled()
         gc.disable()
         try:
-            return ast.parse(self.source, self.path)
+            with warnings.catch_warnings():
+                # Python warns about text such as "\\d". No rule asked for that.
+                warnings.simplefilter("ignore", SyntaxWarning)
+                warnings.simplefilter("ignore", DeprecationWarning)
+                return ast.parse(self.source, self.path)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
             raise UnreadableError(self, error) from error
         finally:

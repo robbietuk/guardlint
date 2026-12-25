@@ -1339,3 +1339,120 @@ if sys.platform == 'win32':
 ";
     check_marks("sqlite3.Connection.commit", "", source);
 }
+
+#[test]
+fn a_ban_on_an_operator_method_finds_the_operator() {
+    let source = "from pathlib import Path
+class Text(str): ...
+class Own(str):
+    def __mod__(self, other): ...
+def f(text: str, sub: Text, own: Own, maybe: str | None, n: int, path: Path):
+    '%s' % n  # bad
+    text % n  # bad
+    sub % n  # bad
+    text.__mod__(n)  # bad
+    f'{text % n}'  # bad
+    maybe and maybe % n  # bad
+    text %= n  # bad
+    own % n
+    7 % 2
+    n %= 2
+    text + 'a'
+    path / text
+";
+    check_marks("builtins.str.__mod__", "", source);
+}
+
+#[test]
+fn every_operator_leads_to_its_method() {
+    let class = "class Money:
+    def __init__(self): ...
+    def __add__(self, other): ...
+    def __iadd__(self, other): ...
+    def __neg__(self): ...
+    def __eq__(self, other): ...
+    def __lt__(self, other): ...
+    def __contains__(self, other): ...
+    def __getitem__(self, other): ...
+    def __setitem__(self, key, value): ...
+    def __delitem__(self, other): ...
+    def __class_getitem__(cls, item): ...
+    def __enter__(self): ...
+    def __exit__(self, *_): ...
+    def __or__(self, other): ...
+";
+    for (method, code) in [
+        ("__add__", "m + 1"),
+        ("__iadd__", "m += 1"),
+        ("__neg__", "-m"),
+        ("__eq__", "m == 1"),
+        ("__eq__", "1 < 2 != m == 3"),
+        ("__lt__", "m < 1"),
+        ("__getitem__", "m['a'] += 1"),
+        ("__setitem__", "m['a'] += 1"),
+        ("__contains__", "1 not in m"),
+        ("__getitem__", "m['a']"),
+        ("__setitem__", "m['a'] = 1"),
+        ("__delitem__", "del m['a']"),
+        ("__enter__", "with m: ..."),
+        ("__exit__", "with open('a'), m as n: ..."),
+        ("__or__", "m | 1"),
+    ] {
+        let source = format!(
+            "from money import Money\ndef f(m: Money, x: Money | None, y: 'Money[int]'):\n    {code}\n\
+             Alias = Money | None\nMoney[int]\n"
+        );
+        let config = format!(
+            "select = []\n[[ban]]\nid = 'x'\nnames = ['money.Money.{method}']\nmessage = 'm'\n"
+        );
+        let found = findings(&[
+            ("guardlint.toml", &config),
+            ("money.py", class),
+            ("a.py", &source),
+        ]);
+        assert_eq!(found, ["3 local/x"], "{method}: {code}");
+    }
+}
+
+#[test]
+fn an_operator_on_an_unknown_object_follows_the_setting() {
+    for (unknown, expected) in [("likely", 1), ("report", 1), ("ignore", 0)] {
+        let config = format!(
+            "select = []\n[[ban]]\nid = 'x'\nnames = ['builtins.str.__mod__']\nunknown = '{unknown}'\nmessage = 'm'\n"
+        );
+        let found = findings(&[
+            ("guardlint.toml", &config),
+            ("a.py", "def f(a, b): a % b\n"),
+        ]);
+        assert_eq!(found.len(), expected, "{unknown}: {found:?}");
+    }
+}
+
+#[test]
+fn a_ban_on_a_method_that_python_calls_unseen_says_so() {
+    let config = "select = []\n[[ban]]\nid = 'x'\nnames = ['builtins.str.__len__', 'builtins.object.__setattr__']\nmessage = 'm'\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", "len('a')\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(outcome.err.contains("as for `len(x)`"), "{}", outcome.err);
+    assert!(!outcome.err.contains("__setattr__"), "{}", outcome.err);
+}
+
+#[test]
+fn a_ban_on_equality_alone_warns_about_the_opposite() {
+    for (names, warns) in [
+        ("'a.V.__eq__'", true),
+        ("'a.V.__eq__', 'a.V.__ne__'", false),
+    ] {
+        let config = format!("select = []\n[[ban]]\nid = 'x'\nnames = [{names}]\nmessage = 'm'\n");
+        let source = "class V:\n    def __eq__(self, other): return True\n    def __ne__(self, other): return True\n";
+        let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(
+            outcome.err.contains("as for `x != 1`"),
+            warns,
+            "{}",
+            outcome.err
+        );
+    }
+}

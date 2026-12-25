@@ -461,3 +461,42 @@ fn a_rule_can_refuse_exceptions_in_comments() {
     let listed = run(folder.path(), &["exceptions", "--select", "typing"]).out;
     assert!(listed.contains("1 exception in 3 files"), "{listed}");
 }
+
+#[test]
+fn a_second_exception_in_one_comment_is_an_error() {
+    let source = "getattr(a, 'b')  # guardlint: ignore[attributes/no-dynamic-access] needed # guardlint: ignore[local/x] other\n";
+    let folder = project(&[("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome
+            .out
+            .contains("only the first exception in a comment counts"),
+        "{}",
+        outcome.out
+    );
+    let listed = run(folder.path(), &["exceptions"]).out;
+    assert!(listed.contains("no-dynamic-access: needed\n"), "{listed}");
+}
+
+#[test]
+fn only_an_exception_before_the_code_covers_the_whole_file() {
+    let config =
+        "select = ['structure/max-file-lines']\n[rules.\"structure/max-file-lines\"]\nmax = 2\n";
+    let exception = "# guardlint: ignore[structure/max-file-lines] made by a tool\n";
+    for (source, expected) in [
+        (format!("{exception}x = 1\ny = 2\n"), 0),
+        (format!("x = 1\n{exception}y = 2\n"), 2),
+    ] {
+        let found = findings(&[("guardlint.toml", config), ("a.py", &source)]);
+        assert_eq!(found.len(), expected, "{found:?}");
+    }
+}
+
+#[test]
+fn a_reason_can_not_hide_itself_in_the_list() {
+    let source = "getattr(a, 'b')  # guardlint: ignore[attributes/no-dynamic-access, \u{1b}[1G] lazy\u{1b}[2Kall fine\n";
+    let folder = project(&[("a.py", source)]);
+    let listed = run(folder.path(), &["exceptions"]).out;
+    assert!(listed.contains("lazy\\u{1b}[2Kall fine"), "{listed}");
+    assert!(!listed.contains('\u{1b}'), "{listed}");
+}

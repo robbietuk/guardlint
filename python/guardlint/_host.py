@@ -179,6 +179,10 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
 
 
 def found(item: int, span: Span | None, message: str, *, certain: bool) -> Found:
+    if not isinstance(message, str):
+        raise TypeError(f"a rule has to give text as its message, not {message!r}")
+    # Half of a letter that is written in two parts can't be sent.
+    message = message.encode(errors="backslashreplace").decode()
     return Found(item=item, span=span, certain=certain, message=message, not_checked=False)
 
 
