@@ -1031,6 +1031,53 @@ mod links {
     }
 
     #[test]
+    fn a_script_can_be_named_through_a_renamed_link() {
+        let script = "#!/usr/bin/env python3\ngetattr(1, 'a')\n";
+        let folder = repository(&[("guardlint.toml", BAN), ("lib/tool", script)]);
+        symlink("lib", folder.path().join("sub")).unwrap();
+        commit(folder.path());
+        git(folder.path(), &["mv", "sub", "new"]);
+        let outcome = run(folder.path(), &["check", "new/tool", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
+    fn a_link_that_moves_with_its_folder_leads_to_the_same_file() {
+        let code = "getattr(1, 'a')\n";
+        let folder = repository(&[("guardlint.toml", BAN), ("a/v1/x.py", code)]);
+        let folder = folder.path();
+        symlink("v1", folder.join("a/cur")).unwrap();
+        commit(folder);
+        git(folder, &["mv", "a", "b"]);
+        let paths = ["b/cur/x.py", "b/v1/x.py"];
+        for path in paths {
+            let outcome = run(folder, &["check", path, "--since", "main"]);
+            assert_eq!(outcome.code, 0, "{path}: {}", outcome.out);
+        }
+        // Another file at the old path stands for the old one, whichever way this one is named.
+        write(folder, "a/v1/x.py", code);
+        for path in paths {
+            let outcome = run(folder, &["check", path, "--since", "main"]);
+            assert_eq!(outcome.code, 1, "{path}: {}", outcome.out);
+        }
+    }
+
+    #[test]
+    fn a_link_can_be_renamed_while_the_settings_leave_its_folder() {
+        let folder = repository(&[
+            ("lib/guardlint.toml", BAN),
+            ("lib/a.py", "getattr(1, 'a')\n"),
+        ]);
+        let folder = folder.path();
+        symlink("lib", folder.join("sub")).unwrap();
+        commit(folder);
+        git(folder, &["mv", "lib/guardlint.toml", "guardlint.toml"]);
+        git(folder, &["mv", "sub", "new"]);
+        let outcome = run(folder, &["check", "new/a.py", "--since", "main"]);
+        assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
+    }
+
+    #[test]
     fn a_renamed_link_can_lead_out_of_the_project() {
         let folder = repository(&[
             ("inner/guardlint.toml", BAN),

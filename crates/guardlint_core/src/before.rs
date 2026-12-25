@@ -442,7 +442,11 @@ impl Before {
         if led_to != *old {
             let now = path.canonicalize().ok()?;
             let is_same = self.places.shown(&led_to).canonicalize().ok().as_ref() == Some(&now);
-            if !is_same && self.renamed.get(&now) != Some(&led_to) {
+            // On Windows, git and Rust write the same path in two ways.
+            let top = &self.places.top;
+            let now = now.strip_prefix(top.canonicalize().ok()?).ok();
+            let was_renamed = now.and_then(|now| self.renamed.get(&top.join(now))) == Some(&led_to);
+            if !is_same && (!was_renamed || self.replaced.contains(&led_to)) {
                 return None;
             }
         }
@@ -470,6 +474,8 @@ impl Before {
     fn was_python(&self, path: &Path) -> bool {
         match self.at(path) {
             Old::Text(text) if path.extension().is_none() => files::runs_python(text),
+            // The path itself may have gone through a link that is not there any more.
+            Old::Same(now) => files::is_python(path) || files::is_python(&now),
             _ => files::is_python(path),
         }
     }
@@ -541,15 +547,27 @@ impl Before {
     ) -> bool {
         let is_included = |path: &Path, config: &Config| {
             if config.include.is_empty() {
-                return path.starts_with(&config.root);
+                return path.starts_with(&config.root)
+                    || self.follow(path).starts_with(self.follow(&config.root));
             }
             let path = self.follow(path);
             let folders = &config.include;
             let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
             folders.any(|folder| path.starts_with(self.follow(&folder)))
         };
-        let is_hidden = |path, config: &Config| {
-            files::display_path(&config.root, path)
+        // The settings may be in the folder that a link led to.
+        let followed = self.followed(old);
+        let is_outside = !old.starts_with(&then.root) && followed.starts_with(&then.root);
+        let old = if is_outside { &followed } else { old };
+        let is_hidden = |path: &Path, config: &Config| {
+            // Outside the project, a hidden folder that holds the whole repository does not count.
+            let is_inside = path.starts_with(&config.root);
+            let root = if is_inside {
+                &config.root
+            } else {
+                &self.places.shown
+            };
+            files::display_path(root, path)
                 .split('/')
                 .any(|part| part.starts_with('.') && part != "..")
         };
