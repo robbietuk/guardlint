@@ -738,3 +738,40 @@ def g():
         [13, 15, 22, 25, 28].map(|line| format!("{line} comments/no-change-notes"))
     );
 }
+
+#[test]
+fn a_helper_that_hides_errors_is_named_at_each_call() {
+    let source = "def _try(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+x = _try(lambda: a.b())
+y = [_try(z) for z in x]
+";
+    assert_eq!(
+        messages("exceptions/no-error-hiding-helper", "", source),
+        [
+            "7 `_try` hides every error in here, even a typing mistake",
+            "8 `_try` hides every error in here, even a typing mistake",
+        ]
+    );
+}
+
+#[test]
+fn each_test_of_an_error_text_is_a_finding() {
+    let source = "try:
+    f()
+except OSError as error:
+    text = str(error)
+    text = text.lower()
+    if 'busy' in text or text.startswith('x'):
+        g()
+";
+    let message = "6 this guesses the cause from the words of an error";
+    assert_eq!(
+        messages("guesses/no-cause-from-error-text", "", source),
+        [message, message]
+    );
+}

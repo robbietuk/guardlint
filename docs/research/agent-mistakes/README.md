@@ -1,24 +1,25 @@
 # Rules from mistakes that agents made
 
-Prototypes from December 26, 2026. They are not part of guardlint. They come from reading 16 solutions that
-coding agents wrote for four tasks in one project, and the list of problems that reviewers found in them.
+Notes from December 26, 2026. Coding agents wrote 16 solutions for four tasks in one project, and reviewers
+listed the problems in them. This is what became of the question whether a rule could have found them.
 
-Try them in a project by copying both files, or run their examples here with `guardlint test --config guardlint.toml`.
+Of 17 serious problems, counting each solution that had one:
 
-| Rule | In the new code, without tests | In six packages (138,000 lines) |
-| --- | --- | --- |
-| `no-unproven-import` | 6 findings, in all 4 solutions of one task | 12 |
-| `no-guessing-from-error-text` | 7, in 7 of the 8 solutions of two tasks | 6 |
-| `no-error-hiding-helper` | 5, in 5 solutions | 0 |
-| `no-number-for-unknown` | 4, in all 4 solutions of one task | 58 |
-| `no-second-copy` | 2 comments, in 2 of the 4 solutions of one task | 1 |
-| `no-exec` | 4, in all 4 solutions of one task | 0 |
+| Could a rule have helped? | Problems |
+| --- | --- |
+| Yes, `guesses/no-unproven-import` points at the line | 4 |
+| Only a ban that asks a question, `no-exec` in [Lints to copy](../../adding-lints.md#lints-to-copy) | 3 |
+| Only a ban that fits that one project | 2 |
+| Another tool does it, `mixed-line-ending` in pre-commit | 1 |
+| No, the code looks fine and behaves wrongly | 7 |
 
-The packages are black 25.1.0, flask 3.1.1, httpx 0.28.1, pip 25.1.1 without what it bundles, pydantic 2.11.7 and
-rich 14.0.0. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 (strict) report none of these mistakes in small
+The other rules come from habits that led to smaller problems or to none yet: `guesses/no-cause-from-error-text`,
+`guesses/no-number-for-unknown`, `exceptions/no-error-hiding-helper` and `no-second-copy`, which is also there to copy.
+[Evaluation](../../evaluation.md#rules-from-mistakes-that-agents-made) has their findings.
+
+The packages used to look for false alarms are black 25.1.0, flask 3.1.1, httpx 0.28.1, pip 25.1.1 without what it bundles, pydantic 2.11.7
+and rich 14.0.0. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 (strict) report none of these mistakes in small
 examples. Ruff's `S606` does report `os.execve`, but as a security matter.
-
-Whether an agent that reads these messages writes better code is not tested.
 
 ## Tried and left out
 

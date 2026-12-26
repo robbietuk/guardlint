@@ -40,17 +40,18 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-three built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-four built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Three have findings that seldom lead to a change.** Turn them on where they suit your code:
+**Four have findings that seldom lead to a change.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
 | `attributes/no-dict-access` | Code where nothing should reach attributes by name |
 | `comments/no-unfinished` | Code where `TODO` and the like must not be merged |
 | `structure/max-instance-attributes` | Code with few large data classes |
+| `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 
 ```toml
 extend-select = ["comments/no-unfinished"]

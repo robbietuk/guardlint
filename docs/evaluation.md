@@ -105,7 +105,27 @@ they should be deleted ([issue 78](https://github.com/robbietuk/guardlint/issues
 in the table are now off by default: see [decision 40](decisions.md). So is `no-swallowed-errors`, because Ruff
 finds nearly all of the same: see [decision 18](decisions.md).
 
+## Rules from mistakes that agents made
+
+On December 26, 2026, four rules were built from the mistakes in 16 solutions that coding agents wrote for four tasks in
+one project. They were written after seeing the mistakes, so the first column says that they work, not how often they would help elsewhere.
+
+| Rule | In the new code, without tests | In six packages (138,000 lines) |
+| --- | --- | --- |
+| `no-unproven-import` | 5 findings, in all 4 solutions of one task | 4 |
+| `no-cause-from-error-text` | 6, in 6 of the 8 solutions of two tasks | 3 |
+| `no-error-hiding-helper` | 5, in 5 solutions | 0 |
+| `no-number-for-unknown` | 4, in all 4 solutions of one task | 57 |
+
+The packages are the ones [named here](research/agent-mistakes/README.md). Whether an agent that reads these messages
+writes better code has not been measured.
+
 ## Known gaps
+
+- `no-error-hiding-helper` finds a helper only when it is in the same file as the call.
+- `no-cause-from-error-text` doesn't follow text through a function of the project, or a list made elsewhere. It also takes a name
+  for error text everywhere in a function, even if the name holds something else in one place.
+- No rule sees into a program that is kept in a string.
 
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.

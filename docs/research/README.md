@@ -1,13 +1,14 @@
 # Research
 
-What was learned before any product code was written. Both documents are dated
-snapshots from December 23, 2026: they are kept as written, so where they differ
+What was learned before any product code was written, and later from trying guardlint. The documents are dated
+snapshots, the first two from December 23, 2026: they are kept as written, so where they differ
 from the code, [decisions.md](../decisions.md) is the one to trust.
 
 | Document | Question it answers |
 | --- | --- |
 | [How linters take custom rules](how-linters-take-custom-rules.md) | What do 20 existing linters and type checkers do, and what is worth borrowing? |
 | [How to build the linter](how-to-build-the-linter.md) | Which approach, what are the risks, and in what order? |
+| [Rules from mistakes that agents made](agent-mistakes/README.md) | Which mistakes of coding agents could a rule have found? |
 
 ## Summary
 

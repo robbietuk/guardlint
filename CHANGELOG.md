@@ -12,6 +12,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `attributes/no-dynamic-access`, these are dunder methods, a helper around the lookup, and `Any`. The rules find the same as before.
   The text after the findings says so for every rule, and a file that can't be checked or an exception that is
   wrong comes with a way to fix it.
+- **Four new rules**, from mistakes that coding agents made in a trial. The first three are on by default:
+  - `guesses/no-unproven-import` bans reading a module's `__file__` without treating `None` as a failed import.
+    An empty folder imports without an error.
+  - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
+  - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
+  - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
 - **An empty `message`** in a ban, a pattern, a text rule or the settings of a rule is an error, because it leaves
   whoever reads the finding without a way to fix it.
 

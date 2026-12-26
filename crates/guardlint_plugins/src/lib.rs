@@ -5,6 +5,7 @@
 mod attributes;
 mod comments;
 mod exceptions;
+mod guesses;
 mod local;
 mod modern;
 mod python;
@@ -19,6 +20,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
     vec![
         Box::new(attributes::Attributes),
         Box::new(exceptions::Exceptions),
+        Box::new(guesses::Guesses),
         Box::new(typing::Typing),
         Box::new(comments::Comments),
         Box::new(structure::Structure),
