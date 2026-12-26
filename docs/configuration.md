@@ -440,8 +440,8 @@ another environment, even an active one. If yours is elsewhere, do one of these:
     - id: guardlint
   ```
 
-  With uv, a hook that needs no activating keeps guardlint's version in `uv.lock`, after
-  `uv add --dev guardlint`:
+  With uv, use this one after `uv add --dev guardlint`. It needs no activating, and `uv.lock` holds one version
+  of guardlint for the hook, the command line and CI:
 
   ```yaml
   repos:
@@ -460,7 +460,8 @@ Rules written in Python run with the Python of the same environment, so this als
 they can import.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
-because a change in one file can change what a name means in another.
+because a change in one file can change what a name means in another. pre-commit also doesn't recognise a script
+without `.py` in its name that starts with `uv run --script`, so only the run on the whole project checks those.
 
 ## Telling an agent after each edit
 

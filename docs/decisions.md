@@ -127,10 +127,12 @@ guardlint on every machine, which needs Rust and takes minutes. So
 guardlint from PyPI, as Ruff does. The hook in this repository stays, and runs the guardlint that the project
 installed.
 
-- **That repository looks for new versions on PyPI itself,** every six hours, and tests the hook before
+- **That repository looks for the newest version on PyPI itself,** every six hours, and tests the hook before
   it adds the tag. A step in the release here would need a stored token for another repository.
-- **An environment outside `.venv` is not found.** pre-commit puts its own in place of the active one. The
-  warning about missing packages says so, and [pre-commit](configuration.md#pre-commit) has the ways around it.
+- **The hook's version is separate** from the guardlint that runs in CI, so the two can disagree until both are
+  upgraded. The README says so, and the hook with `uv run` avoids it.
+- **An environment outside `.venv` is not found.** pre-commit puts its own in place of the active one. guardlint
+  then warns that the packages are not installed, and [pre-commit](configuration.md#pre-commit) has the ways around it.
 
 **To change:** easy, but people's settings name that repository, so it has to stay.
 
