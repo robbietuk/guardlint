@@ -10,13 +10,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   it leaves whoever reads the finding without a way to fix it.
 - **Add `Bash` and `PowerShell` to the matcher** of `guardlint hook` in `.claude/settings.json`, and the block for commands that fail, as in
   [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
-  Without that, the hook hears only about edits, as before.
+  Without that, the hook hears only about edits, as before. The first command also reports old violations in files that you
+  changed and have not committed.
 - The built-in rules find the same as in 0.2.0, and recorded violations still match.
 
 ### New and better
 
 - **`guardlint hook` also finds what an agent changed with a shell command**, such as `sed -i`. It asks git which files
-  changed, and tells the agent once after each change.
+  changed, and tells the agent once after each change. Outside a git repository, it hears only about edits.
 - **What guardlint tells an agent** now also says which workarounds are no fix. For
   `attributes/no-dynamic-access`, these are dunder methods, a helper around the lookup, and `Any`.
   The text after the findings says so for every rule, and a file that can't be checked or an exception that is
