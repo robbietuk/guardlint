@@ -227,8 +227,22 @@ fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-fn in_repository(path: &Path) -> bool {
+pub(crate) fn in_repository(path: &Path) -> bool {
     path.ancestors().any(|folder| folder.join(".git").exists())
+}
+
+/// Files that git does not track, without those of an environment that `.gitignore` does not list.
+pub(crate) fn not_installed(untracked: &[String]) -> impl Iterator<Item = &str> {
+    let environments: Vec<&str> = untracked
+        .iter()
+        .filter_map(|name| name.strip_suffix("pyvenv.cfg"))
+        .filter(|folder| folder.ends_with('/'))
+        .collect();
+    untracked.iter().map(String::as_str).filter(move |name| {
+        let is_package = |part| ["site-packages", "dist-packages"].contains(&part);
+        !name.split('/').any(is_package)
+            && !environments.iter().any(|folder| name.starts_with(folder))
+    })
 }
 
 fn walk(path: &Path) -> ignore::WalkBuilder {

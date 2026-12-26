@@ -8,6 +8,7 @@
 
 mod baseline;
 mod before;
+mod changes;
 mod config;
 mod context;
 pub mod directives;
@@ -29,6 +30,7 @@ mod standard_library;
 
 pub use baseline::{Baseline, Compared, Older};
 pub use before::Commit;
+pub use changes::{Changes, Repository, content};
 pub use config::{Config, Discovered, Environment, PluginConfig, RuleOptions};
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};

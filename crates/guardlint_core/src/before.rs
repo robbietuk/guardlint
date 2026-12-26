@@ -26,9 +26,9 @@ pub struct Commit {
 /// A project may be reached through a link, and git knows only where it really is. Here, a "real" path is
 /// one as git sees it.
 #[derive(Debug, Clone, Default)]
-struct Places {
+pub(crate) struct Places {
     /// The top folder of the repository.
-    top: PathBuf,
+    pub(crate) top: PathBuf,
     root: PathBuf,
     /// A folder as the project's paths have it, and really: the top one, if the project's path has it.
     shown: PathBuf,
@@ -36,10 +36,10 @@ struct Places {
 }
 
 impl Places {
-    fn find(root: &Path) -> Result<Self> {
+    pub(crate) fn find(root: &Path) -> Result<Self> {
         let ask = |what| -> Result<String> {
             let answer = git::output(git::command(root).args(["rev-parse", what]))
-                .context("--since needs the project to be in a git repository")?;
+                .context("could not ask git about the repository")?;
             let answer = String::from_utf8_lossy(&answer);
             Ok(answer.trim_end_matches(['\n', '\r']).to_string())
         };
@@ -67,7 +67,7 @@ impl Places {
     }
 
     /// The other way round.
-    fn shown(&self, real: &Path) -> PathBuf {
+    pub(crate) fn shown(&self, real: &Path) -> PathBuf {
         real.strip_prefix(&self.real)
             .map_or_else(|_| real.to_path_buf(), |rest| self.shown.join(rest))
     }
@@ -77,7 +77,8 @@ impl Commit {
     /// The last commit that `name` and the current one have in common, for the repository that
     /// `root` is in. What was done on the main branch since then is not part of the change.
     pub fn find(root: &Path, name: &str) -> Result<Self> {
-        let places = Places::find(root)?;
+        let places =
+            Places::find(root).context("--since needs the project to be in a git repository")?;
         let wanted = format!("{name}^{{commit}}");
         let asked = git::output(git::command(root).args(["rev-parse", "--verify", &wanted]));
         // git takes a name that starts with a dash for an option.
@@ -249,20 +250,8 @@ impl Before {
         ]))
         .context("could not list the files that git does not track")?;
         let new: Vec<String> = git::names(&new).collect();
-        let environments: Vec<&str> = new
-            .iter()
-            .filter_map(|name| name.strip_suffix("pyvenv.cfg"))
-            .filter(|folder| folder.ends_with('/'))
-            .collect();
-        for name in &new {
-            // An environment that `.gitignore` does not list is still today's environment.
-            let is_installed = name
-                .split('/')
-                .any(|part| ["site-packages", "dist-packages"].contains(&part))
-                || environments.iter().any(|folder| name.starts_with(folder));
-            if is_installed {
-                continue;
-            }
+        // An environment that `.gitignore` does not list is still today's environment.
+        for name in files::not_installed(&new) {
             let path = top.join(name);
             if before.existed.contains_key(&path) {
                 before.replaced.insert(path.clone());

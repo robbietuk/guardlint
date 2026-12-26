@@ -118,7 +118,7 @@ method name, such as `get`, in code with few type hints.
 
 - Test each lint on its own good and bad snippets, with `guardlint test`.
 - Run in the terminal, in pre-commit and in CI, and print text, JSON or GitHub annotations.
-- Tell Claude Code about each file right after it edits it, with
+- Tell Claude Code about each file right after it changes it, also through a shell command, with
   [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 - Work beside a formatter: exceptions and recorded violations survive a change of layout.
 
@@ -254,7 +254,7 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
 In Claude Code, [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit)
-does steps 2 and 4 after each edit. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+does steps 2 and 4 after each edit and shell command. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
 finding cannot be skipped by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer
