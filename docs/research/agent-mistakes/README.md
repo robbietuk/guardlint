@@ -19,7 +19,8 @@ The other rules come from habits that led to smaller problems or to none yet: `g
 
 The packages used to look for false alarms are black 25.1.0, flask 3.1.1, httpx 0.28.1, pip 25.1.1 without what it bundles, pydantic 2.11.7
 and rich 14.0.0. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 (strict) report none of these mistakes in small
-examples. Ruff's `S606` does report `os.execve`, but as a security matter.
+examples, with two exceptions in Ruff. `BLE001` reports the `except Exception` in a helper that hides errors, but not the calls to it. `S606` reports
+`os.execve`, but as a security matter.
 
 ## Tried and left out
 

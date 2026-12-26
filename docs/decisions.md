@@ -704,7 +704,7 @@ messages that lead to something better.
 - **A plugin of its own, `guesses`,** holds what the code states as a fact without knowing it: that an import worked, why
   something failed, how large a missing value is. The helper that hides errors belongs with `exceptions`.
 - **They leave out code where the mistake can't happen.** `Path(module.__file__)` raises for `None`, so nothing goes on as if the
-  import had worked. An `assert` about an error's text is a test. `def f(width=None)` says that the caller may leave
+  import had worked. A helper that raises in the end, such as one that tries three times, hides nothing. An `assert` about an error's text is a test. `def f(width=None)` says that the caller may leave
   it out, not that something is unknown.
 - **`no-number-for-unknown` is off by default.** It had 57 findings in six packages, and many are fine, such as `width or 80`.
 - **`no-error-hiding-helper` looks in one file.** Following imports to the body of a function needs more from the core.

@@ -753,8 +753,8 @@ y = [_try(z) for z in x]
     assert_eq!(
         messages("exceptions/no-error-hiding-helper", "", source),
         [
-            "7 `_try` hides every error in here, even a typing mistake",
-            "8 `_try` hides every error in here, even a typing mistake",
+            "7 `_try` hides errors in here that nobody expected, even a typing mistake",
+            "8 `_try` hides errors in here that nobody expected, even a typing mistake",
         ]
     );
 }
@@ -769,7 +769,7 @@ except OSError as error:
     if 'busy' in text or text.startswith('x'):
         g()
 ";
-    let message = "6 this guesses the cause from the words of an error";
+    let message = "6 this decides by the words of an error, or of what a program wrote to stderr";
     assert_eq!(
         messages("guesses/no-cause-from-error-text", "", source),
         [message, message]

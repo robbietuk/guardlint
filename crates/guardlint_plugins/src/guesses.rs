@@ -8,7 +8,8 @@ use guardlint_core::ast::visitor::{
 };
 use guardlint_core::ast::{
     BoolOp, CmpOp, Comprehension, ExceptHandler, Expr, ExprCall, ExprCompare, ExprIf,
-    InterpolatedStringElement, ModModule, Parameters, Stmt, StmtIf, UnaryOp,
+    InterpolatedStringElement, ModModule, Operator, Parameters, PythonVersion, Stmt, StmtIf,
+    UnaryOp,
 };
 use guardlint_core::{FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo};
 
@@ -41,6 +42,9 @@ impl Plugin for Guesses {
                         "def f(m):\n    if m.__file__ is None:\n        return '(not found)'\n    return m.__file__",
                         "def f(m, n):\n    if n.__file__ is None:\n        raise ImportError\n    return m.__file__",
                         "def f(m):\n    def g():\n        if m.__file__ is None:\n            raise ImportError\n    return m.__file__",
+                        "def f(m, x):\n    assert x or m.__file__\n    return m.__file__",
+                        "def f(m):\n    if m.__file__ is not None:\n        return m.__file__\n    return '(not found)'",
+                        "def f(m):\n    return m.__file__ if m.__file__ is not None else None",
                     ],
                     &[
                         "from pathlib import Path\nROOT = Path(__file__).parent",
@@ -55,6 +59,16 @@ impl Plugin for Guesses {
                         "def f(m):\n    m.__file__ = 'a.py'",
                         "import os\nimport x\nFOLDER, NAME = os.path.split(x.__file__)",
                         "class Entry:\n    def f(self):\n        return self.__file__",
+                        "def f(m):\n    if m.__file__ is not None:\n        return m.__file__\n    raise ImportError",
+                        "def f(m):\n    if (path := m.__file__) is None:\n        raise ImportError\n    return path",
+                        "def f(m):\n    if getattr(m, '__file__', None) is None:\n        raise ImportError\n    return m.__file__",
+                        "import sys\nfor m in sys.modules.values():\n    path = getattr(m, '__file__', None)\n    if path is None:\n        continue\n    print(path)",
+                        "def f(m):\n    if m.__file__ == None:\n        raise ImportError\n    return m.__file__",
+                        "def f(m):\n    if None is m.__file__:\n        raise ImportError\n    return m.__file__",
+                        "def test_f(self, m):\n    self.assertIsNotNone(m.__file__)\n    print(m.__file__)",
+                        "def f(m):\n    if m.__file__ is not None:\n        g()",
+                        "import os\nimport x\nwith open(x.__file__) as file:\n    print(os.path.join(x.__file__, 'a'))",
+                        "import dataclasses\nprint(dataclasses.__file__)",
                     ],
                 ),
             }),
@@ -64,7 +78,8 @@ impl Plugin for Guesses {
                     "Bans deciding what went wrong by looking for words in an error message.",
                     "Decide by the error's type or an attribute such as `errno`, `name` or \
                      `returncode`, or test the cause directly. If only the text tells, show it to \
-                     the user as it is and don't name a cause. Longer lists of words are no fix.",
+                     the user as it is and don't name a cause. For a program, look for an option \
+                     that answers in a fixed form, such as JSON. Longer lists of words are no fix.",
                     &[
                         "try:\n    f()\nexcept Exception as e:\n    if 'numpy' in str(e):\n        g()",
                         "try:\n    f()\nexcept OSError as e:\n    if 'busy' in e.args[0].lower():\n        g()",
@@ -79,6 +94,12 @@ impl Plugin for Guesses {
                         "try:\n    f()\nexcept ValueError as e:\n    if str(e).find('empty') >= 0:\n        g()",
                         "import traceback\ntry:\n    f()\nexcept ValueError:\n    if 'numpy' in traceback.format_exc():\n        g()",
                         "async def f(p):\n    out, stderr = await p.communicate()\n    return b'denied' in stderr",
+                        "def f(p):\n    out, err = p.communicate()\n    return 'denied' in err",
+                        "def f(stderr: str):\n    return 'denied' in stderr",
+                        "def f(e: OSError):\n    match str(e):\n        case 'busy':\n            g()",
+                        "def f(e: OSError):\n    kind, text = 'x', str(e)\n    return 'denied' in text",
+                        "def f(e: OSError):\n    return 'denied' in '{}'.format(e)",
+                        "def f(e: OSError):\n    return 'denied' in '%s' % e",
                         "def f(p):\n    lines = [line for line in p.stderr.splitlines() if line.strip()]\n    return 'x' in lines[-1]",
                         "def f(e: Exception):\n    text = describe(e).lower()\n    return 'x' in text",
                         "def f(report):\n    return 'x' in report.error.lower()",
@@ -97,6 +118,11 @@ impl Plugin for Guesses {
                         "def f(p):\n    return 'x' in p.stdout",
                         "def f(e: Exception):\n    return 'x' in attributes_of(e)",
                         "def f(report):\n    return 'x' in report.error",
+                        "import subprocess\ndef f(stderr=None):\n    return stderr in (subprocess.PIPE, subprocess.STDOUT)",
+                        "def f(stderr='inherit'):\n    return stderr == 'inherit'",
+                        "def f(p):\n    return p.stderr in (None, '')",
+                        "import ssl\ndef f(e: ssl.SSLError):\n    return e.reason == 'CERTIFICATE_VERIFY_FAILED'",
+                        "def test_f(self, e: OSError):\n    self.assertTrue('x' in str(e))\n    self.assertTrue(str(e).startswith('x'))",
                         "def f(e: Exception):\n    if type(e).__name__ == 'Busy':\n        g()",
                     ],
                 ),
@@ -184,11 +210,15 @@ fn compared_with_none(condition: &Expr) -> Option<(&Expr, bool)> {
         return None;
     };
     let is_none = match operator {
-        CmpOp::Is => true,
-        CmpOp::IsNot => false,
+        CmpOp::Is | CmpOp::Eq => true,
+        CmpOp::IsNot | CmpOp::NotEq => false,
         _ => return None,
     };
-    right.is_none_literal_expr().then_some((left, is_none))
+    if right.is_none_literal_expr() {
+        Some((left, is_none))
+    } else {
+        left.is_none_literal_expr().then_some((right, is_none))
+    }
 }
 
 struct UnprovenImport {
@@ -213,12 +243,12 @@ impl Rule for UnprovenImport {
             };
             reads.visit_body(scope.body);
             for read in &reads.found {
-                let text = file.text(*read);
-                let is_handled = reads.handled.contains(text)
+                let value = reads.key(read);
+                let is_handled = reads.handled.contains(&value)
                     || reads
                         .names
                         .iter()
-                        .any(|(name, value)| *value == text && reads.handled.contains(name));
+                        .any(|(name, held)| *held == value && reads.handled.contains(*name));
                 if !is_handled {
                     report.report(
                         *read,
@@ -234,44 +264,110 @@ impl Rule for UnprovenImport {
 struct FileReads<'a, 'f> {
     file: &'f FileContext<'a>,
     found: Vec<&'f Expr>,
-    /// Names that hold the `__file__` with that text.
-    names: Vec<(&'a str, &'a str)>,
-    /// The text of what the scope stops for when it is `None`.
-    handled: HashSet<&'a str>,
+    /// Names, each with the [`Self::key`] of the `__file__` it holds.
+    names: Vec<(&'a str, String)>,
+    /// The keys of what the scope stops for when it is `None`.
+    handled: HashSet<String>,
+}
+
+impl<'f> FileReads<'_, 'f> {
+    /// The same text for each way to write one value: `m.__file__`, and `getattr(m, "__file__", None)`.
+    fn key(&self, expr: &Expr) -> String {
+        match expr {
+            Expr::Named(named) => self.key(&named.value),
+            _ => match module_of(expr) {
+                Some(module) => format!("{}.__file__", self.file.text(module)),
+                None => self.file.text(expr).to_string(),
+            },
+        }
+    }
+
+    fn is_from_standard_library(&self, module: &Expr) -> bool {
+        let names = self.file.full_names(module);
+        // The rule is about whether a module is there, so any Python in use will do.
+        let is_known = |name: &String| {
+            self.file
+                .always_in_standard_library(name, None, PythonVersion::PY310)
+        };
+        !names.is_empty() && names.iter().all(is_known)
+    }
+
+    fn note_name(&mut self, target: &Expr, value: &Expr) {
+        if target.is_name_expr() && module_of(value).is_some() {
+            self.names.push((self.file.text(target), self.key(value)));
+        }
+    }
+
+    fn note_handled<'e>(&mut self, values: impl IntoIterator<Item = &'e Expr>) {
+        for value in values {
+            let key = self.key(value);
+            self.handled.insert(key);
+        }
+    }
+
+    /// Reads a condition of an `if` or an `assert`. Comparing with `None` there uses no value yet.
+    fn visit_test(&mut self, test: &'f Expr) {
+        for condition in conditions(test) {
+            match compared_with_none(condition) {
+                Some((Expr::Named(named), _)) if module_of(&named.value).is_some() => {
+                    self.note_name(&named.target, &named.value);
+                }
+                Some((value, _)) if module_of(value).is_some() => {}
+                _ => self.visit_expr(condition),
+            }
+        }
+    }
 }
 
 impl<'f> Visitor<'f> for FileReads<'_, 'f> {
+    fn visit_body(&mut self, body: &'f [Stmt]) {
+        for (index, stmt) in body.iter().enumerate() {
+            // `if m.__file__ is not None: ...`, and what comes after it stops.
+            if let Stmt::If(branches) = stmt
+                && branches.elif_else_clauses.is_empty()
+                && stops(&body[index + 1..])
+            {
+                self.note_handled(proven(&branches.test));
+            }
+            self.visit_stmt(stmt);
+        }
+    }
+
     fn visit_stmt(&mut self, stmt: &'f Stmt) {
         match stmt {
             Stmt::FunctionDef(_) => return,
-            Stmt::Assign(assign) if is_module_file(&assign.value) => {
-                for target in assign.targets.iter().filter(|target| target.is_name_expr()) {
-                    let names = (self.file.text(target), self.file.text(&*assign.value));
-                    self.names.push(names);
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    self.note_name(target, &assign.value);
                 }
             }
             Stmt::AnnAssign(assign) => {
-                if let Some(value) = assign
-                    .value
-                    .as_deref()
-                    .filter(|value| is_module_file(value))
-                {
-                    let names = (self.file.text(&*assign.target), self.file.text(value));
-                    self.names.push(names);
+                if let Some(value) = &assign.value {
+                    self.note_name(&assign.target, value);
                 }
             }
             Stmt::If(branches) => {
-                let missing = stops_when_none(branches);
-                self.handled
-                    .extend(missing.iter().map(|expr| self.file.text(*expr)));
+                self.note_handled(stops_when_none(branches));
+                self.visit_test(&branches.test);
+                self.visit_body(&branches.body);
+                for clause in &branches.elif_else_clauses {
+                    if let Some(test) = &clause.test {
+                        self.visit_test(test);
+                    }
+                    self.visit_body(&clause.body);
+                }
+                return;
             }
             Stmt::Assert(assert) => {
-                for condition in conditions(&assert.test) {
-                    let proven = match compared_with_none(condition) {
-                        Some((value, is_none)) => (!is_none).then_some(value),
-                        None => Some(condition),
-                    };
-                    self.handled.extend(proven.map(|expr| self.file.text(expr)));
+                self.note_handled(proven(&assert.test));
+                self.visit_test(&assert.test);
+                return;
+            }
+            Stmt::Expr(stmt) => {
+                if let Expr::Call(call) = &*stmt.value
+                    && last_name(&call.func) == Some("assertIsNotNone")
+                {
+                    self.note_handled(call.arguments.args.first());
                 }
             }
             _ => {}
@@ -280,37 +376,45 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
     }
 
     fn visit_expr(&mut self, expr: &'f Expr) {
-        if is_module_file(expr) {
+        if let Some(module) = module_of(expr)
+            && !self.is_from_standard_library(module)
+        {
             self.found.push(expr);
         }
-        if let Expr::Call(call) = expr
-            && fails_for_none(&call.func)
-            && let [argument] = &*call.arguments.args
-            && is_module_file(argument)
-        {
-            self.visit_expr(&call.func);
-            return;
+        match expr {
+            Expr::Named(named) => self.note_name(&named.target, &named.value),
+            Expr::Call(call) if fails_for_none(&call.func) => {
+                self.visit_expr(&call.func);
+                let others = call.arguments.args.iter();
+                for argument in others.filter(|argument| module_of(argument).is_none()) {
+                    self.visit_expr(argument);
+                }
+                for keyword in &call.arguments.keywords {
+                    self.visit_expr(&keyword.value);
+                }
+                return;
+            }
+            _ => {}
         }
         walk_expr(self, expr);
     }
 }
 
-/// `module.__file__`, or `getattr(module, "__file__", None)`.
-fn is_module_file(expr: &Expr) -> bool {
+/// `module` in `module.__file__` and `getattr(module, "__file__", None)`.
+fn module_of(expr: &Expr) -> Option<&Expr> {
     match expr {
-        Expr::Attribute(attribute) => {
-            attribute.attr.as_str() == "__file__"
-                && attribute.ctx.is_load()
-                && last_name(&attribute.value) != Some("self")
+        Expr::Attribute(attribute) => (attribute.attr.as_str() == "__file__"
+            && attribute.ctx.is_load()
+            && last_name(&attribute.value) != Some("self"))
+        .then_some(&*attribute.value),
+        Expr::Call(call) if last_name(&call.func) == Some("getattr") => {
+            let [module, name, ..] = &*call.arguments.args else {
+                return None;
+            };
+            let name = name.as_string_literal_expr()?;
+            (name.value.to_str() == "__file__").then_some(module)
         }
-        Expr::Call(call) => {
-            last_name(&call.func) == Some("getattr")
-                && call.arguments.args.get(1).is_some_and(|name| {
-                    name.as_string_literal_expr()
-                        .is_some_and(|name| name.value.to_str() == "__file__")
-                })
-        }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -323,24 +427,38 @@ fn fails_for_none(function: &Expr) -> bool {
                 | "PurePath"
                 | "abspath"
                 | "realpath"
+                | "relpath"
                 | "dirname"
                 | "basename"
                 | "split"
+                | "join"
+                | "exists"
+                | "isfile"
                 | "fspath"
+                | "open"
         )
     )
 }
 
-/// What is `None` or empty whenever an `if` raises, exits or returns something else than a text.
+/// What is not `None` once a condition holds. With `or`, nothing is sure.
+fn proven(test: &Expr) -> Vec<&Expr> {
+    if matches!(test, Expr::BoolOp(all) if all.op == BoolOp::Or) {
+        return Vec::new();
+    }
+    let value = |condition| match compared_with_none(condition) {
+        Some((value, is_none)) => (!is_none).then_some(value),
+        None => Some(condition),
+    };
+    conditions(test).into_iter().filter_map(value).collect()
+}
+
+/// What is `None` or empty whenever an `if` stops, or its `else` does.
 fn stops_when_none(branches: &StmtIf) -> Vec<&Expr> {
     let mut found = Vec::new();
-    if stops(&branches.body) {
-        // With `and`, there is a way past it.
-        let tests = match &*branches.test {
-            Expr::BoolOp(all) if all.op == BoolOp::And => Vec::new(),
-            test => conditions(test),
-        };
-        for condition in tests {
+    // With `and`, there is a way past it.
+    let is_and = matches!(&*branches.test, Expr::BoolOp(all) if all.op == BoolOp::And);
+    if stops(&branches.body) && !is_and {
+        for condition in conditions(&branches.test) {
             match (compared_with_none(condition), condition) {
                 (Some((value, true)), _) => found.push(value),
                 (None, Expr::UnaryOp(not)) if not.op == UnaryOp::Not => found.push(&*not.operand),
@@ -352,20 +470,17 @@ fn stops_when_none(branches: &StmtIf) -> Vec<&Expr> {
         && clause.test.is_none()
         && stops(&clause.body)
     {
-        match compared_with_none(&branches.test) {
-            Some((value, false)) => found.push(value),
-            None => found.push(&*branches.test),
-            Some((_, true)) => {}
-        }
+        found.extend(proven(&branches.test));
     }
     found
 }
 
+/// Whether a block ends by leaving, without giving a text that could pass for a result.
 fn stops(body: &[Stmt]) -> bool {
     match body.last() {
-        Some(Stmt::Raise(_)) => true,
+        Some(Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_)) => true,
         Some(Stmt::Return(end)) => !end.value.as_deref().is_some_and(|value| {
-            value.is_string_literal_expr() || value.is_f_string_expr() || is_module_file(value)
+            value.is_string_literal_expr() || value.is_f_string_expr() || module_of(value).is_some()
         }),
         Some(Stmt::Expr(end)) => end
             .value
@@ -385,9 +500,17 @@ impl Rule for CauseFromErrorText {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        if !["except", "Error", "Exception", "Warning", "stderr", "error"]
-            .into_iter()
-            .any(|word| file.mentions(word))
+        if ![
+            "except",
+            "Error",
+            "Exception",
+            "Warning",
+            "stderr",
+            "error",
+            "communicate",
+        ]
+        .into_iter()
+        .any(|word| file.mentions(word))
         {
             return;
         }
@@ -415,10 +538,17 @@ impl<'a> ErrorNames<'a> {
             if parameter.annotation().is_some_and(is_error_type) {
                 names.errors.insert(parameter.name().as_str());
             }
+            // Without a type it may be where the output goes, as in `stderr=subprocess.PIPE`.
+            let is_text = |kind| matches!(last_name(kind), Some("str" | "bytes"));
+            if parameter.name().as_str() == "stderr" && parameter.annotation().is_some_and(is_text)
+            {
+                names.texts.insert("stderr");
+            }
         }
         let mut found = Assigned::default();
         found.visit_body(scope.body);
         names.errors.extend(found.caught);
+        names.texts.extend(found.outputs);
         // A name can get its value further up in a loop, so go on until nothing is new.
         loop {
             let before = names.errors.len() + names.texts.len();
@@ -451,16 +581,20 @@ impl<'a> ErrorNames<'a> {
     /// Whether this is the message of an error, what a program wrote to `stderr`, or made from one.
     fn is_text(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Name(name) => name.id == "stderr" || self.texts.contains(name.id.as_str()),
+            Expr::Name(name) => self.texts.contains(name.id.as_str()),
             Expr::Attribute(attribute) => {
                 attribute.attr.as_str() == "stderr"
                     || (matches!(
                         attribute.attr.as_str(),
-                        "args" | "msg" | "message" | "strerror" | "reason"
+                        "args" | "msg" | "message" | "strerror"
                     ) && self.is_error(&attribute.value))
             }
             Expr::Subscript(part) => self.is_text(&part.value),
-            Expr::BinOp(both) => self.is_text(&both.left) || self.is_text(&both.right),
+            Expr::BinOp(both) => {
+                self.is_text(&both.left)
+                    || self.is_text(&both.right)
+                    || (both.op == Operator::Mod && self.is_error(&both.right))
+            }
             Expr::BoolOp(either) => either.values.iter().any(|value| self.is_text(value)),
             Expr::If(either) => self.is_text(&either.body) || self.is_text(&either.orelse),
             Expr::Named(named) => self.is_text(&named.value),
@@ -496,6 +630,11 @@ impl<'a> ErrorNames<'a> {
             (_, Some("format_exc" | "format_exception" | "format_exception_only")) => true,
             (Expr::Name(_), Some("str" | "repr")) => {
                 takes(&|value| self.is_error(value) || self.is_text(value))
+            }
+            (Expr::Attribute(_), Some("format"))
+                if takes(&|value| self.is_error(value) || self.is_text(value)) =>
+            {
+                true
             }
             (Expr::Attribute(_), Some("join")) => takes(&|value| self.is_text(value)),
             // `text.lower()`, `text.splitlines()`. What `text.find()` gives is not text.
@@ -537,13 +676,39 @@ fn is_error_type(annotation: &Expr) -> bool {
 struct Assigned<'a> {
     values: Vec<(&'a str, &'a Expr)>,
     caught: Vec<&'a str>,
+    /// The names for what a program wrote to `stderr`: `err` in `out, err = process.communicate()`.
+    outputs: Vec<&'a str>,
 }
 
 impl<'a> Assigned<'a> {
     fn add(&mut self, target: &'a Expr, value: &'a Expr) {
-        if let Expr::Name(name) = target {
-            self.values.push((name.id.as_str(), value));
+        match (target, value) {
+            (Expr::Name(name), _) => self.values.push((name.id.as_str(), value)),
+            (Expr::Tuple(targets), Expr::Tuple(values)) if targets.len() == values.len() => {
+                for (target, value) in targets.iter().zip(values) {
+                    self.add(target, value);
+                }
+            }
+            (Expr::Tuple(targets), _) if is_communicate(value) => {
+                if let [_, Expr::Name(name)] = &*targets.elts {
+                    self.outputs.push(name.id.as_str());
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// `process.communicate()`, or with `await` and a time limit around it.
+fn is_communicate(value: &Expr) -> bool {
+    match value {
+        Expr::Await(awaited) => is_communicate(&awaited.value),
+        Expr::Call(call) => match last_name(&call.func) {
+            Some("communicate") => true,
+            Some("wait_for") => call.arguments.args.first().is_some_and(is_communicate),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -587,6 +752,8 @@ impl<'a> Visitor<'a> for Assigned<'a> {
     }
 }
 
+const GUESSED: &str = "this decides by the words of an error, or of what a program wrote to stderr";
+
 /// Reports where a scope looks for words in the text of an error.
 struct TextTests<'a, 'r> {
     known: ErrorNames<'a>,
@@ -596,20 +763,31 @@ struct TextTests<'a, 'r> {
 impl<'a> Visitor<'a> for TextTests<'a, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         // A test may check what an error says. It decides nothing.
-        if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::Assert(_)) {
-            walk_stmt(self, stmt);
+        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::Assert(_)) {
+            return;
         }
+        if let Stmt::Match(choice) = stmt
+            && self.known.is_text(&choice.subject)
+        {
+            self.report.report(&*choice.subject, GUESSED);
+        }
+        walk_stmt(self, stmt);
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         let guesses = match expr {
             Expr::Compare(compare) => self.known.is_word_test(compare),
-            Expr::Call(call) => self.known.is_word_search(call),
+            Expr::Call(call) => {
+                // `self.assertIn("x", str(error))` is a test as well.
+                if last_name(&call.func).is_some_and(|name| name.starts_with("assert")) {
+                    return;
+                }
+                self.known.is_word_search(call)
+            }
             _ => false,
         };
         if guesses {
-            self.report
-                .report(expr, "this guesses the cause from the words of an error");
+            self.report.report(expr, GUESSED);
         }
         walk_expr(self, expr);
     }
@@ -622,8 +800,14 @@ impl ErrorNames<'_> {
         };
         match operator {
             CmpOp::In | CmpOp::NotIn => {
-                let is_list = right.is_tuple_expr() || right.is_list_expr() || right.is_set_expr();
-                (self.is_text(right) && !is_blank(left)) || (is_list && self.is_text(left))
+                let list = match right {
+                    Expr::Tuple(list) => &*list.elts,
+                    Expr::List(list) => &*list.elts,
+                    Expr::Set(list) => &*list.elts,
+                    _ => &[],
+                };
+                (self.is_text(right) && !is_blank(left))
+                    || (list.iter().any(is_words) && self.is_text(left))
             }
             CmpOp::Eq | CmpOp::NotEq => {
                 (is_words(left) && self.is_text(right)) || (is_words(right) && self.is_text(left))

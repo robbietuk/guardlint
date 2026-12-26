@@ -235,6 +235,8 @@ impl HidingHelper {
                     "def quiet(fn, *args):\n    try:\n        fn(*args)\n    except BaseException:\n        pass\nquiet(a, 1)",
                     "async def quiet(fn):\n    result = None\n    try:\n        result = await fn()\n    except (ValueError, Exception):\n        result = 0\n    return result\nasync def f():\n    await quiet(a)",
                     "class A:\n    def _try(self, fn):\n        try:\n            return fn()\n        except Exception:\n            return None\n    def f(self):\n        return self._try(a.b)",
+                    "from contextlib import suppress\ndef quiet(fn):\n    with suppress(Exception):\n        fn()\nquiet(a)",
+                    "class A:\n    @staticmethod\n    def _try(fn):\n        try:\n            return fn()\n        except Exception:\n            return dict()\nx = A._try(a)",
                 ],
                 &[
                     "def _try(fn):\n    try:\n        return fn()\n    except KeyError:\n        return None\nx = _try(a)",
@@ -243,6 +245,10 @@ impl HidingHelper {
                     "def load(path):\n    try:\n        return read(path)\n    except Exception:\n        return None\nx = load(a)",
                     // Only its definition is here, and that is for the other rules.
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception:\n        return None",
+                    "def retry(fn):\n    for left in (2, 1, 0):\n        try:\n            return fn()\n        except Exception:\n            if left == 0:\n                raise\nretry(a)",
+                    "def retry(fn):\n    for _ in range(3):\n        try:\n            return fn()\n        except Exception:\n            continue\n    raise RuntimeError\nretry(a)",
+                    "def raises(fn):\n    try:\n        fn()\n    except Exception:\n        return True\n    raise AssertionError\nraises(a)",
+                    "from contextlib import suppress\ndef quiet(fn):\n    with suppress(KeyError):\n        fn()\nquiet(a)",
                     "class A:\n    def _try(self, fn):\n        try:\n            return fn()\n        except Exception:\n            return None\ndef _try(fn):\n    return fn()\nx = _try(a)",
                 ],
             ),
@@ -256,19 +262,24 @@ impl Rule for HidingHelper {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        if !file.mentions("except") {
+        if !file.mentions("except") && !file.mentions("suppress") {
             return;
         }
         let mut found = Helpers::default();
         found.visit_body(&file.module().body);
-        for (name, call) in found.calls {
+        for (name, owner, call) in found.calls {
+            if owner.is_some_and(|owner| {
+                !matches!(owner, "self" | "cls") && !found.classes.contains(&owner)
+            }) {
+                continue;
+            }
             // When only some of the functions with this name hide errors, it is not clear which one this is.
             let mut same = found.functions.iter().filter(|(other, _)| *other == name);
             if same.clone().next().is_some() && same.all(|(_, hides)| *hides) {
                 report.report(
                     call,
                     format!(
-                        "`{}` hides every error in here, even a typing mistake",
+                        "`{}` hides errors in here that nobody expected, even a typing mistake",
                         name.name
                     ),
                 );
@@ -287,7 +298,9 @@ struct HelperName<'a> {
 #[derive(Default)]
 struct Helpers<'a> {
     functions: Vec<(HelperName<'a>, bool)>,
-    calls: Vec<(HelperName<'a>, &'a Expr)>,
+    /// With the name before the dot: `self` in `self.quiet(run)`.
+    calls: Vec<(HelperName<'a>, Option<&'a str>, &'a Expr)>,
+    classes: Vec<&'a str>,
     in_class: bool,
 }
 
@@ -295,7 +308,10 @@ impl<'a> Visitor<'a> for Helpers<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let outer = self.in_class;
         match stmt {
-            Stmt::ClassDef(_) => self.in_class = true,
+            Stmt::ClassDef(class) => {
+                self.classes.push(class.name.as_str());
+                self.in_class = true;
+            }
             Stmt::FunctionDef(function) => {
                 let name = HelperName {
                     name: function.name.as_str(),
@@ -313,16 +329,17 @@ impl<'a> Visitor<'a> for Helpers<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Call(call) = expr {
             let name = match &*call.func {
-                Expr::Name(name) => Some((name.id.as_str(), false)),
-                Expr::Attribute(method)
-                    if matches!(last_name(&method.value), Some("self" | "cls")) =>
-                {
-                    Some((method.attr.as_str(), true))
-                }
+                Expr::Name(name) => Some((name.id.as_str(), None)),
+                Expr::Attribute(method) => method
+                    .value
+                    .as_name_expr()
+                    .map(|owner| (method.attr.as_str(), Some(owner.id.as_str()))),
                 _ => None,
             };
-            if let Some((name, is_method)) = name {
-                self.calls.push((HelperName { name, is_method }, expr));
+            if let Some((name, owner)) = name {
+                let is_method = owner.is_some();
+                self.calls
+                    .push((HelperName { name, is_method }, owner, expr));
             }
         }
         walk_expr(self, expr);
@@ -333,24 +350,43 @@ impl<'a> Visitor<'a> for Helpers<'a> {
 fn hides_errors(function: &StmtFunctionDef) -> bool {
     struct Finder<'a> {
         parameters: &'a Parameters,
+        /// Whether something so far hides every error.
         found: bool,
+    }
+    impl Finder<'_> {
+        fn runs_parameter(&self, body: &[Stmt]) -> bool {
+            let mut calls = Calls(Vec::new());
+            calls.visit_body(body);
+            calls.0.iter().any(|call| {
+                let name = call.func.as_name_expr();
+                name.is_some_and(|name| self.parameters.includes(&name.id))
+            })
+        }
     }
     impl<'a> Visitor<'a> for Finder<'a> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
             match stmt {
                 Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
-                Stmt::Try(attempt) => {
-                    let mut calls = Calls(Vec::new());
-                    calls.visit_body(&attempt.body);
-                    let runs_it = calls.0.iter().any(|call| {
-                        let name = call.func.as_name_expr();
-                        name.is_some_and(|name| self.parameters.includes(&name.id))
-                    });
-                    self.found |= runs_it && handlers(stmt).any(hides_everything);
-                }
+                // A failure can still get out, as when a loop has used up its attempts.
+                Stmt::Raise(_) => self.found = false,
                 _ => {}
             }
             walk_stmt(self, stmt);
+            self.found |= match stmt {
+                Stmt::Try(attempt) => {
+                    self.runs_parameter(&attempt.body) && handlers(stmt).any(hides_everything)
+                }
+                Stmt::With(block) => {
+                    self.runs_parameter(&block.body)
+                        && block.items.iter().any(|item| {
+                            item.context_expr.as_call_expr().is_some_and(|call| {
+                                last_name(&call.func) == Some("suppress")
+                                    && call.arguments.args.iter().any(is_every_error)
+                            })
+                        })
+                }
+                _ => false,
+            };
         }
     }
     let mut finder = Finder {
@@ -370,19 +406,39 @@ impl<'a> Visitor<'a> for Calls<'a> {
     }
 }
 
-/// Whether a handler catches every error, and neither raises nor calls anything, nor uses the error.
+/// Whether a handler catches every error, never raises, and calls nothing that could record the error.
 fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
-    let is_broad = |kind: &Expr| matches!(last_name(kind), Some("Exception" | "BaseException"));
+    struct Raises(bool);
+    impl<'a> Visitor<'a> for Raises {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            self.0 |= stmt.is_raise_stmt();
+            walk_stmt(self, stmt);
+        }
+    }
     let catches_all = match handler.type_.as_deref() {
         None => true,
-        Some(Expr::Tuple(kinds)) => kinds.iter().any(is_broad),
-        Some(kind) => is_broad(kind),
+        Some(Expr::Tuple(kinds)) => kinds.iter().any(is_every_error),
+        Some(kind) => is_every_error(kind),
     };
+    let mut raises = Raises(false);
+    raises.visit_body(&handler.body);
     let mut calls = Calls(Vec::new());
     calls.visit_body(&handler.body);
     let mut reader = Reaction::to(handler);
     reader.visit_body(&handler.body);
-    catches_all && calls.0.is_empty() && !reader.found && !reader.raises
+    catches_all && !raises.0 && !reader.found && calls.0.iter().all(|call| makes_empty(call))
+}
+
+fn is_every_error(kind: &Expr) -> bool {
+    matches!(last_name(kind), Some("Exception" | "BaseException"))
+}
+
+/// `dict()`, which is `{}`.
+fn makes_empty(call: &ExprCall) -> bool {
+    call.arguments.is_empty()
+        && call.func.as_name_expr().is_some_and(|name| {
+            matches!(name.id.as_str(), "dict" | "list" | "set" | "tuple" | "str")
+        })
 }
 
 /// Looks for a sign that the error goes somewhere: a raise, a use of the error, or a call that

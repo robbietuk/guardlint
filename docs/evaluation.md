@@ -112,7 +112,7 @@ one project. They were written after seeing the mistakes, so the first column sa
 
 | Rule | In the new code, without tests | In six packages (138,000 lines) |
 | --- | --- | --- |
-| `no-unproven-import` | 5 findings, in all 4 solutions of one task | 4 |
+| `no-unproven-import` | 5 findings, in all 4 solutions of one task | 1 |
 | `no-cause-from-error-text` | 6, in 6 of the 8 solutions of two tasks | 3 |
 | `no-error-hiding-helper` | 5, in 5 solutions | 0 |
 | `no-number-for-unknown` | 4, in all 4 solutions of one task | 57 |
@@ -122,11 +122,13 @@ writes better code has not been measured.
 
 ## Known gaps
 
-- `no-error-hiding-helper` finds a helper only when it is in the same file as the call.
-- `no-cause-from-error-text` doesn't follow text through a function of the project, or a list made elsewhere. It also takes a name
-  for error text everywhere in a function, even if the name holds something else in one place.
+- `no-error-hiding-helper` finds a helper only when it is in the same file as the call. It misses decorators that
+  hide errors, and helpers that are given several functions.
+- `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
+  for error text everywhere in a function or module, even if the name holds something else in one place. It also
+  reports programs that write ordinary output to `stderr`, such as `java -version`.
+- `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`.
 - No rule sees into a program that is kept in a string.
-
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
 - In a decorator on a function, a generic type alias hides a type in quotes: `Maybe["Any"]` after
