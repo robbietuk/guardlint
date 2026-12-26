@@ -134,16 +134,17 @@ impl Engines {
 
     fn check(&self, project: &Path, paths: &[PathBuf]) -> Outcome {
         let mut outcome = Outcome::default();
-        let mut projects: BTreeMap<PathBuf, (Config, Vec<PathBuf>)> = BTreeMap::new();
-        let mut notes = BTreeSet::new();
+        let mut projects: BTreeMap<PathBuf, (Config, BTreeSet<String>, Vec<PathBuf>)> =
+            BTreeMap::new();
         for path in paths {
             match Config::discover_for(project, std::slice::from_ref(path)) {
                 Ok(mut found) if path.starts_with(&found.config.root) => {
-                    notes.extend(found.notes);
                     found.config.no_python_plugins = self.no_python_plugins;
                     let group = projects.entry(found.config.root.clone());
-                    let group = group.or_insert_with(|| (found.config, Vec::new()));
-                    group.1.push(path.clone());
+                    let group =
+                        group.or_insert_with(|| (found.config, BTreeSet::new(), Vec::new()));
+                    group.1.extend(found.notes);
+                    group.2.push(path.clone());
                 }
                 // Scratch files elsewhere have not agreed to anything.
                 Ok(_) => outcome.unchecked.push(path.clone()),
@@ -153,11 +154,8 @@ impl Engines {
                 }
             }
         }
-        for note in notes {
-            eprintln!("note: {note}");
-        }
-        for (config, paths) in projects.into_values() {
-            match Found::of(config, &paths) {
+        for (config, notes, paths) in projects.into_values() {
+            match Found::of(config, notes, &paths) {
                 Ok(found) if found.compared.new.is_empty() => {}
                 Ok(found) => outcome.found.push(found),
                 Err(error) => {
@@ -172,17 +170,20 @@ impl Engines {
 
 /// What is wrong in one project.
 struct Found {
+    /// About which settings were used.
+    notes: BTreeSet<String>,
     compared: Compared,
     files: usize,
     engine: Engine,
 }
 
 impl Found {
-    fn of(config: Config, paths: &[PathBuf]) -> Result<Self> {
+    fn of(config: Config, notes: BTreeSet<String>, paths: &[PathBuf]) -> Result<Self> {
         let engine = Shared::default().engine_for(config, Format::Text)?;
         // For single files, its notes only say that `include` leaves some out. Nobody named them here.
         let report = engine.check(paths)?;
         Ok(Self {
+            notes,
             files: report.paths.len(),
             compared: compare(&engine, report)?,
             engine,
@@ -207,13 +208,17 @@ impl Outcome {
         }
         let mut out = std::io::stderr().lock();
         for found in &self.found {
+            // Paths are relative to each project, so this has to be next to them.
+            for note in &found.notes {
+                writeln!(out, "note: {note}")?;
+            }
             let root = found.engine.root();
             output::print(&mut out, Format::Text, &found.compared, found.files, root)?;
         }
         if let Some(error) = self.problem {
             writeln!(
                 out,
-                "warning: not all changed files were checked: {error:#}"
+                "warning: guardlint had a problem with the changed files: {error:#}"
             )?;
         }
         Ok(false)

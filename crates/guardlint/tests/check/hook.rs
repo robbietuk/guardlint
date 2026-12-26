@@ -300,6 +300,16 @@ fn a_command_may_change_files_with_different_settings() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("local/dynamic: "), "{err}");
     assert!(err.contains("local/set: "), "{err}");
+    // Both files are called `a.py`, so each needs its project next to it.
+    let err = err.replace('\\', "/");
+    let parts = [
+        "one/guardlint.toml",
+        "local/dynamic: ",
+        "two/guardlint.toml",
+        "local/set: ",
+    ];
+    let places: Vec<_> = parts.iter().map(|part| err.find(part).unwrap()).collect();
+    assert!(places.is_sorted(), "{err}");
 }
 
 #[test]
@@ -311,7 +321,10 @@ fn a_problem_in_one_repository_does_not_hide_what_is_in_the_other() {
     let (code, err) = hook(broken.path(), Some(folder.path()), COMMAND);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("a.py:1:1: local/dynamic"), "{err}");
-    assert!(err.contains("not all changed files were checked"), "{err}");
+    assert!(
+        err.contains("had a problem with the changed files"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -326,7 +339,10 @@ fn a_problem_in_one_project_does_not_hide_what_is_in_the_other() {
     let (code, err) = hook(folder.path(), None, COMMAND);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("a.py:1:1"), "{err}");
-    assert!(err.contains("not all changed files were checked"), "{err}");
+    assert!(
+        err.contains("had a problem with the changed files"),
+        "{err}"
+    );
     // The other one was not checked yet, and the first one is not said again.
     assert_eq!(hook(folder.path(), None, COMMAND).0, 1);
     fs::write(at("bad/guardlint.toml"), BAN).unwrap();

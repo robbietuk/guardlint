@@ -705,7 +705,7 @@ scripts.
   repeat the same findings. An edit counts as looked at too, but is always answered itself.
 - **The record is in git's own folder**, one for each worktree. There it can't be committed, and needs no line in
   `.gitignore`. It is not per session: a new agent doesn't hear again what the last one ignored, but the
-  commit does. If the record can't be written, that is an error for the person, since the agent would hear the same after every command.
+  commit does. If the record can't be opened, that is an error for the person, since the agent would hear the same after every command.
 - **A problem with some files doesn't hide findings in others.** The agent gets the findings, and the files with the problem are
   looked at again after the next command.
 - **Two hooks at once wait for each other**, so that a finding is said once.
