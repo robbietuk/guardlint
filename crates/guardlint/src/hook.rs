@@ -202,10 +202,12 @@ struct Outcome {
 
 impl Outcome {
     /// Prints what was found, and says whether that is nothing.
-    fn tell(self) -> Result<bool> {
+    fn tell(mut self) -> Result<bool> {
         if self.found.is_empty() {
             return self.problem.map_or(Ok(true), Err);
         }
+        // The agent's own project has no note, and must not look like a part of another one.
+        self.found.sort_by_key(|found| !found.notes.is_empty());
         let mut out = std::io::stderr().lock();
         for found in &self.found {
             // Paths are relative to each project, so this has to be next to them.

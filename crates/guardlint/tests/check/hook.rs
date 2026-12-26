@@ -310,6 +310,15 @@ fn a_command_may_change_files_with_different_settings() {
     ];
     let places: Vec<_> = parts.iter().map(|part| err.find(part).unwrap()).collect();
     assert!(places.is_sorted(), "{err}");
+
+    // Its own project needs no name, so that must not come after another one's.
+    fs::write(folder.path().join("one/a.py"), "getattr(1, 'b')\n").unwrap();
+    fs::write(folder.path().join("two/a.py"), "setattr(1, 'b', 1)\n").unwrap();
+    let (_, err) = hook(&folder.path().join("two"), None, COMMAND);
+    let err = err.replace('\\', "/");
+    let parts = ["local/set: ", "one/guardlint.toml", "local/dynamic: "];
+    let places: Vec<_> = parts.iter().map(|part| err.find(part).unwrap()).collect();
+    assert!(places.is_sorted(), "{err}");
 }
 
 #[test]
