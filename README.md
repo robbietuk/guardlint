@@ -277,9 +277,10 @@ remove it.
      - id: guardlint
    ```
 
-2. Turn the hook on, and check everything once:
+2. Take the newest version, turn the hook on, and check everything once:
 
    ```sh
+   pre-commit autoupdate --repo https://github.com/robbietuk/guardlint-pre-commit  # the newest version
    pre-commit install
    pre-commit run guardlint --all-files
    ```
