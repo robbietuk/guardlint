@@ -460,8 +460,8 @@ Rules written in Python run with the Python of the same environment, so this als
 they can import.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
-because a change in one file can change what a name means in another. pre-commit also doesn't take a script that starts
-with `uv run --script` for Python, so only the run on the whole project checks those.
+because a change in one file can change what a name means in another. pre-commit also doesn't recognise a script
+without `.py` in its name that starts with `uv run --script`, so only the run on the whole project checks those.
 
 ## Telling an agent after each edit
 
