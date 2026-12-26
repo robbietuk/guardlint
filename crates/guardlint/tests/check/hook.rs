@@ -1,10 +1,13 @@
 //! `guardlint hook`, which coding agents run after an edit.
 
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{BAN, project};
+use tempfile::TempDir;
+
+use super::{BAN, git, project};
 
 /// The exit code, and what is on standard error. Nothing may be on standard output.
 fn hook(folder: &Path, project: Option<&Path>, input: &str) -> (i32, String) {
@@ -127,4 +130,302 @@ fn a_hook_finds_the_record_through_a_link() {
         let input = edit(&file.join("a.py"));
         assert_eq!(hook(project, Some(project), &input), (0, String::new()));
     }
+}
+
+/// What a hook gets after a shell command, which does not say what the command changed.
+const COMMAND: &str = r#"{"tool_name": "Bash", "tool_input": {"command": "\ud83d ..."}}"#;
+const NOTHING: (i32, String) = (0, String::new());
+
+/// A project with everything committed.
+fn repository(files: &[(&str, &str)]) -> TempDir {
+    let folder = project(files);
+    commit(folder.path());
+    folder
+}
+
+fn commit(folder: &Path) {
+    git(folder, &["init", "-q"]);
+    git(folder, &["add", "--all"]);
+    let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(folder, &[&who[..], &["commit", "-qm", "x"]].concat());
+}
+
+#[test]
+fn a_hook_tells_the_agent_once_about_files_that_a_command_changed() {
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("changed.py", "x = 1\n"),
+        ("staged.py", "x = 1\n"),
+        ("deleted.py", "x = 1\n"),
+        ("old.py", "getattr(1, 'old')\n"),
+    ]);
+    let at = |name: &str| folder.path().join(name);
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+
+    fs::write(at("changed.py"), "getattr(1, 'a')\n").unwrap();
+    fs::write(at("staged.py"), "getattr(1, 'a')\n").unwrap();
+    git(folder.path(), &["add", "staged.py"]);
+    fs::create_dir(at("new é")).unwrap();
+    fs::write(at("new é/a b.py"), "getattr(1, 'a')\n").unwrap();
+    fs::remove_file(at("deleted.py")).unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    for name in ["changed.py", "staged.py", "new é/a b.py"] {
+        assert!(err.contains(&format!("{name}:1:1: local/dynamic")), "{err}");
+    }
+    assert!(!err.contains("old.py"), "{err}");
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+
+    // Only the one that changed again.
+    fs::write(at("changed.py"), "getattr(1, 'b')\n").unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.ends_with("1 problem in 1 file\n"), "{err}");
+}
+
+#[test]
+fn a_hook_says_nothing_about_a_command_that_changed_no_python() {
+    let folder = repository(&[("guardlint.toml", BAN), (".gitignore", "ignored.py\n")]);
+    for (name, text) in [
+        ("notes.txt", "getattr(1, 'a')\n"),
+        ("ignored.py", "getattr(1, 'a')\n"),
+        ("clean.py", "x = 1\n"),
+        ("env/pyvenv.cfg", ""),
+        ("env/bin/tool", "#!/usr/bin/python\ngetattr(1, 'a')\n"),
+        ("env/lib/site-packages/a.py", "getattr(1, 'a')\n"),
+    ] {
+        let path = folder.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        assert_eq!(hook(folder.path(), None, COMMAND), NOTHING, "{name}");
+    }
+}
+
+#[test]
+fn a_hook_does_not_repeat_after_a_command_what_it_said_about_an_edit() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "x = 1\n")]);
+    let file = folder.path().join("a.py");
+    fs::write(&file, "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, &edit(&file)).0, 2);
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+    // An edit is always answered.
+    assert_eq!(hook(folder.path(), None, &edit(&file)).0, 2);
+}
+
+#[test]
+fn a_hook_does_nothing_about_commands_outside_git() {
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+}
+
+#[test]
+fn a_hook_leaves_nothing_in_the_project() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 2);
+    let names = fs::read_dir(folder.path()).unwrap();
+    let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, [".git", "a.py", "guardlint.toml"]);
+}
+
+#[test]
+fn a_hook_checks_files_again_when_the_check_could_not_run() {
+    let folder = repository(&[("guardlint.toml", "selct = []\n")]);
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 1);
+    fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 2);
+}
+
+#[test]
+fn a_hook_goes_on_when_what_it_remembers_is_damaged() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    fs::write(folder.path().join(".git/guardlint-hook.json"), "{").unwrap();
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 2);
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+}
+
+#[test]
+fn a_hook_finds_what_a_command_changed_wherever_the_agent_is() {
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("sub/x.py", ""),
+        ("other/a.py", ""),
+    ]);
+    let sub = folder.path().join("sub");
+    let elsewhere = project(&[]);
+    for (number, (here, project)) in [
+        (folder.path(), folder.path()),
+        (&sub, folder.path()),
+        (&sub, &sub),
+        (elsewhere.path(), folder.path()),
+        (folder.path(), elsewhere.path()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("getattr(1, 'a{number}')\n");
+        fs::write(folder.path().join("other/a.py"), text).unwrap();
+        let (code, err) = hook(here, Some(project), COMMAND);
+        assert_eq!(code, 2, "{number}: {err}");
+        assert!(err.contains("other/a.py:1:1"), "{number}: {err}");
+    }
+}
+
+#[test]
+fn a_hook_finds_what_a_command_changed_in_a_worktree() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "x = 1\n")]);
+    git(folder.path(), &["worktree", "add", "-q", ".trees/one"]);
+    let tree = folder.path().join(".trees/one");
+    assert_eq!(hook(&tree, Some(folder.path()), COMMAND), NOTHING);
+    fs::write(tree.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(&tree, Some(folder.path()), COMMAND).0, 2);
+    assert_eq!(hook(&tree, Some(folder.path()), COMMAND), NOTHING);
+}
+
+#[test]
+fn a_command_may_change_files_with_different_settings() {
+    let folder = repository(&[
+        ("one/guardlint.toml", BAN),
+        (
+            "two/guardlint.toml",
+            &BAN.replace("getattr", "setattr").replace("dynamic", "set"),
+        ),
+    ]);
+    fs::write(folder.path().join("one/a.py"), "getattr(1, 'a')\n").unwrap();
+    fs::write(folder.path().join("two/a.py"), "setattr(1, 'a', 1)\n").unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("local/dynamic: "), "{err}");
+    assert!(err.contains("local/set: "), "{err}");
+    // Both files are called `a.py`, so each needs its project next to it.
+    let err = err.replace('\\', "/");
+    let parts = [
+        "one/guardlint.toml",
+        "local/dynamic: ",
+        "two/guardlint.toml",
+        "local/set: ",
+    ];
+    let places: Vec<_> = parts.iter().map(|part| err.find(part).unwrap()).collect();
+    assert!(places.is_sorted(), "{err}");
+
+    // Its own project needs no name, so that must not come after another one's.
+    fs::write(folder.path().join("one/a.py"), "getattr(1, 'b')\n").unwrap();
+    fs::write(folder.path().join("two/a.py"), "setattr(1, 'b', 1)\n").unwrap();
+    let (_, err) = hook(&folder.path().join("two"), None, COMMAND);
+    let err = err.replace('\\', "/");
+    let parts = ["local/set: ", "one/guardlint.toml", "local/dynamic: "];
+    let places: Vec<_> = parts.iter().map(|part| err.find(part).unwrap()).collect();
+    assert!(places.is_sorted(), "{err}");
+}
+
+#[test]
+fn a_problem_in_one_repository_does_not_hide_what_is_in_the_other() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    let broken = repository(&[("guardlint.toml", "selct = []\n")]);
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
+    fs::write(broken.path().join("a.py"), "x = 1\n").unwrap();
+    let (code, err) = hook(broken.path(), Some(folder.path()), COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("a.py:1:1: local/dynamic"), "{err}");
+    assert!(
+        err.contains("had a problem with the changed files"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_problem_in_one_project_does_not_hide_what_is_in_the_other() {
+    let folder = repository(&[
+        ("one/guardlint.toml", BAN),
+        ("bad/guardlint.toml", "selct = []\n"),
+    ]);
+    let at = |name: &str| folder.path().join(name);
+    fs::write(at("one/a.py"), "getattr(1, 'a')\n").unwrap();
+    fs::write(at("bad/b.py"), "getattr(1, 'b')\n").unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("a.py:1:1"), "{err}");
+    assert!(
+        err.contains("had a problem with the changed files"),
+        "{err}"
+    );
+    // The other one was not checked yet, and the first one is not said again.
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 1);
+    fs::write(at("bad/guardlint.toml"), BAN).unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("b.py:1:1"), "{err}");
+    assert!(!err.contains("a.py"), "{err}");
+}
+
+#[test]
+fn a_hook_can_start_in_a_folder_that_git_has_no_files_in() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
+    let inside = folder.path().join(".git");
+    assert_eq!(hook(&inside, Some(&inside), COMMAND), NOTHING);
+    assert_eq!(hook(&inside, Some(folder.path()), COMMAND).0, 2);
+}
+
+#[test]
+fn a_hook_does_not_count_a_file_that_it_skipped_as_checked() {
+    let folder = repository(&[("one/guardlint.toml", BAN)]);
+    let two = folder.path().join("two");
+    fs::create_dir(&two).unwrap();
+    fs::write(two.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    let one = folder.path().join("one");
+    assert_eq!(hook(&one, Some(&one), COMMAND), NOTHING);
+    let input = edit(&two.join("a.py"));
+    assert_eq!(hook(&one, Some(&one), &input), NOTHING);
+    fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 2);
+}
+
+#[test]
+fn a_hook_says_nothing_about_files_that_are_not_included() {
+    let settings = format!("include = [\"src\"]\n{BAN}");
+    let folder = repository(&[("guardlint.toml", &settings), ("src/x.py", "")]);
+    let file = folder.path().join("a.py");
+    fs::write(&file, "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, &edit(&file)), NOTHING);
+    fs::write(&file, "getattr(1, 'b')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+}
+
+#[test]
+fn a_hook_leaves_recorded_violations_out_after_a_command() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let outcome = super::run(folder.path(), &["baseline", "--allow-more"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\nx = 1\n").unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_finds_what_a_command_changed_through_a_link() {
+    let folder = repository(&[("real/guardlint.toml", BAN), ("real/a.py", "")]);
+    let elsewhere = project(&[]);
+    let link = elsewhere.path().join("link");
+    let real = folder.path().join("real");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // A link is not a file of its own.
+    std::os::unix::fs::symlink("a.py", real.join("b.py")).unwrap();
+    for (number, (here, project)) in [(&link, &link), (&real, &link), (&link, &real)]
+        .into_iter()
+        .enumerate()
+    {
+        let text = format!("getattr(1, 'a{number}')\n");
+        fs::write(real.join("a.py"), text).unwrap();
+        let (code, err) = hook(here, Some(project), COMMAND);
+        assert_eq!(code, 2, "{number}: {err}");
+        assert!(err.ends_with("1 problem in 1 file\n"), "{number}: {err}");
+    }
+    // The edit goes by another name.
+    fs::write(real.join("a.py"), "getattr(1, 'b')\n").unwrap();
+    assert_eq!(hook(&real, Some(&real), &edit(&link.join("a.py"))).0, 2);
+    assert_eq!(hook(&real, Some(&real), COMMAND), NOTHING);
 }

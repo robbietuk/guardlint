@@ -4,22 +4,37 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
-- **A pre-commit hook that installs guardlint itself**, from
-  [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit). The hook in this repository still works.
-- **A source package** on PyPI lets pip build guardlint where no ready-built package fits, such as on
-  Windows on ARM. That needs a C compiler and Rust 1.98 or newer.
-- **What guardlint tells an agent** now also says which workarounds are no fix. For
-  `attributes/no-dynamic-access`, these are dunder methods, a helper around the lookup, and `Any`. The rules find the same as before.
-  The text after the findings says so for every rule, and a file that can't be checked or an exception that is
-  wrong comes with a way to fix it.
 - **Four new rules**, from mistakes that coding agents made in a trial. The first three are on by default:
   - `guesses/no-unproven-import` bans reading a module's `__file__` without treating `None` as a failed import.
     An empty folder imports without an error.
   - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
-- **An empty `message`** in a ban, a pattern, a text rule or the settings of a rule is an error, because it leaves
-  whoever reads the finding without a way to fix it.
+
+## 0.3.0 (2026-12-26)
+
+### When you upgrade
+
+- **Give every ban, pattern and text rule a `message`.** An empty one is an error now, also in the settings of a rule, because
+  it leaves whoever reads the finding without a way to fix it.
+- **Add `Bash` and `PowerShell` to the matcher** of `guardlint hook` in `.claude/settings.json`, and the block for commands that fail, as in
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+  Without that, the hook hears only about edits, as before. The first command also reports old violations in files that you
+  changed and have not committed.
+- The built-in rules find the same as in 0.2.0, and recorded violations still match.
+
+### New and better
+
+- **`guardlint hook` also finds what an agent changed with a shell command**, such as `sed -i`. It asks git which files
+  changed, and tells the agent once after each change. Outside a git repository, it hears only about edits.
+- **What guardlint tells an agent** now also says which workarounds are no fix. For
+  `attributes/no-dynamic-access`, these are dunder methods, a helper around the lookup, and `Any`.
+  The text after the findings says so for every rule, and a file that can't be checked or an exception that is
+  wrong comes with a way to fix it.
+- **A pre-commit hook that installs guardlint itself**, from
+  [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit). The hook in this repository still works.
+- **A source package** on PyPI lets pip build guardlint where no ready-built package fits, such as on
+  Windows on ARM. That needs a C compiler and Rust 1.98 or newer.
 
 ## 0.2.0 (2026-12-25)
 

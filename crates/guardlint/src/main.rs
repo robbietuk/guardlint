@@ -56,7 +56,7 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Check the file that a coding agent has just edited, as a hook of Claude Code.
+    /// Check the files that a coding agent has just changed, as a hook of Claude Code.
     ///
     /// Reads what the agent did from standard input. Findings go to standard error with exit code 2,
     /// which is what makes Claude Code show them to the agent.
@@ -83,7 +83,7 @@ enum Command {
     },
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Shared {
     /// The configuration file. Found automatically when not given.
     #[arg(long)]

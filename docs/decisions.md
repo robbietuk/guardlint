@@ -695,6 +695,29 @@ type checker still could not check the names. The owner asked for messages that 
 **What this misses:** whether agents now do better has not been measured.
 **To change:** easy.
 
+## 58. After a shell command, the hook asks git what changed
+
+**Why:** in a trial, all eight agents changed files with shell commands, and two never used the edit tools, so
+the hook never ran for them. A command doesn't say which files it changed, and guessing that from its text would miss most
+scripts.
+
+- **Only what changed since the hook last looked is checked**, going by what is in each file. Otherwise every `ls` would
+  repeat the same findings. An edit counts as looked at too, but is always answered itself.
+- **The record is in git's own folder**, one for each worktree. There it can't be committed, and needs no line in
+  `.gitignore`. It is not per session: a new agent doesn't hear again what the last one ignored, but the
+  commit does. If the record can't be opened, that is an error for the person, since the agent would hear the same after every command.
+- **A problem with some files doesn't hide findings in others.** The agent gets the findings, and the files with the problem are
+  looked at again after the next command.
+- **Two hooks at once wait for each other**, so that a finding is said once.
+- **Checking when the agent wants to finish** was the alternative. It needs no record, but the findings come late,
+  and an agent that doesn't fix them must not be kept going for ever.
+
+**Checked:** with Claude Code 2.1.358, a command that failed after changing a file and one that succeeded both showed the
+agent the finding, and `ls` between them showed nothing. In a repository with 10,000 files, a command that changes nothing
+costs about 0.13 seconds, nearly all of it for `git status`.
+**What this misses:** a change that the same command commits, ignored files, notebooks, and submodules that the agent is not in. It also reports what the person,
+another agent or a merge changed and nobody committed yet, because git can't tell who did it.
+
 ## 59. Rules from what agents got wrong, even when no error is hidden
 
 **Why:** the first rules came from known code smells. In a trial, the serious mistakes of agents were of other

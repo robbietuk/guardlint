@@ -45,6 +45,9 @@ impl Plugin for Guesses {
                         "def f(m, x):\n    assert x or m.__file__\n    return m.__file__",
                         "def f(m):\n    if m.__file__ is not None:\n        return m.__file__\n    return '(not found)'",
                         "def f(m):\n    return m.__file__ if m.__file__ is not None else None",
+                        "def f(m):\n    if m.__file__ is not None:\n        print('from', m.__file__)\n    print('it works')\n    return True",
+                        "def f(m, v):\n    if v:\n        if m.__file__ is None:\n            raise ImportError\n    return m.__file__",
+                        "def f(m):\n    if m.__file__ is None:\n        print('it works')\n        return True\n    return m.__file__",
                     ],
                     &[
                         "from pathlib import Path\nROOT = Path(__file__).parent",
@@ -121,6 +124,7 @@ impl Plugin for Guesses {
                         "import subprocess\ndef f(stderr=None):\n    return stderr in (subprocess.PIPE, subprocess.STDOUT)",
                         "def f(stderr='inherit'):\n    return stderr == 'inherit'",
                         "def f(p):\n    return p.stderr in (None, '')",
+                        "def f(p):\n    return p.stderr == 'inherit' or p.stderr in ('pipe', 'null')",
                         "import ssl\ndef f(e: ssl.SSLError):\n    return e.reason == 'CERTIFICATE_VERIFY_FAILED'",
                         "def test_f(self, e: OSError):\n    self.assertTrue('x' in str(e))\n    self.assertTrue(str(e).startswith('x'))",
                         "def f(e: Exception):\n    if type(e).__name__ == 'Busy':\n        g()",
@@ -242,19 +246,12 @@ impl Rule for UnprovenImport {
                 handled: HashSet::new(),
             };
             reads.visit_body(scope.body);
-            for read in &reads.found {
-                let value = reads.key(read);
-                let is_handled = reads.handled.contains(&value)
-                    || reads
-                        .names
-                        .iter()
-                        .any(|(name, held)| *held == value && reads.handled.contains(*name));
-                if !is_handled {
-                    report.report(
-                        *read,
-                        "`__file__` is None when the import only found an empty folder",
-                    );
-                }
+            reads.drop_handled(0);
+            for read in reads.found {
+                report.report(
+                    read,
+                    "`__file__` is None when the import only found an empty folder",
+                );
             }
         }
     }
@@ -280,6 +277,31 @@ impl<'f> FileReads<'_, 'f> {
                 None => self.file.text(expr).to_string(),
             },
         }
+    }
+
+    /// Forgets the reads from `start` on that the scope stops for when they are `None`.
+    fn drop_handled(&mut self, start: usize) {
+        let kept: Vec<&Expr> = self.found[start..]
+            .iter()
+            .copied()
+            .filter(|read| {
+                let value = self.key(read);
+                let is_name =
+                    |(name, held): &(&str, String)| *held == value && self.handled.contains(*name);
+                !self.handled.contains(&value) && !self.names.iter().any(is_name)
+            })
+            .collect();
+        self.found.truncate(start);
+        self.found.extend(kept);
+    }
+
+    /// Reads one branch of an `if`. What it stops for says nothing about the code after the `if`.
+    fn visit_branch(&mut self, body: &'f [Stmt]) {
+        let start = self.found.len();
+        let outside = self.handled.clone();
+        self.visit_body(body);
+        self.drop_handled(start);
+        self.handled = outside;
     }
 
     fn is_from_standard_library(&self, module: &Expr) -> bool {
@@ -322,9 +344,10 @@ impl<'f> FileReads<'_, 'f> {
 impl<'f> Visitor<'f> for FileReads<'_, 'f> {
     fn visit_body(&mut self, body: &'f [Stmt]) {
         for (index, stmt) in body.iter().enumerate() {
-            // `if m.__file__ is not None: ...`, and what comes after it stops.
+            // `if m.__file__ is not None: return ...`, and what is left for `None` stops.
             if let Stmt::If(branches) = stmt
                 && branches.elif_else_clauses.is_empty()
+                && leaves(&branches.body)
                 && stops(&body[index + 1..])
             {
                 self.note_handled(proven(&branches.test));
@@ -349,12 +372,12 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
             Stmt::If(branches) => {
                 self.note_handled(stops_when_none(branches));
                 self.visit_test(&branches.test);
-                self.visit_body(&branches.body);
+                self.visit_branch(&branches.body);
                 for clause in &branches.elif_else_clauses {
                     if let Some(test) = &clause.test {
                         self.visit_test(test);
                     }
-                    self.visit_body(&clause.body);
+                    self.visit_branch(&clause.body);
                 }
                 return;
             }
@@ -475,13 +498,21 @@ fn stops_when_none(branches: &StmtIf) -> Vec<&Expr> {
     found
 }
 
-/// Whether a block ends by leaving, without giving a text that could pass for a result.
+/// Whether a block ends by leaving, and not with a text or `True`, which could pass for success.
 fn stops(body: &[Stmt]) -> bool {
+    let is_claim = |value: &Expr| {
+        value.is_string_literal_expr()
+            || value.is_f_string_expr()
+            || matches!(value, Expr::BooleanLiteral(literal) if literal.value)
+            || module_of(value).is_some()
+    };
+    let end = body.last().and_then(Stmt::as_return_stmt);
+    leaves(body) && !end.is_some_and(|end| end.value.as_deref().is_some_and(is_claim))
+}
+
+fn leaves(body: &[Stmt]) -> bool {
     match body.last() {
-        Some(Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_)) => true,
-        Some(Stmt::Return(end)) => !end.value.as_deref().is_some_and(|value| {
-            value.is_string_literal_expr() || value.is_f_string_expr() || module_of(value).is_some()
-        }),
+        Some(Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_) | Stmt::Return(_)) => true,
         Some(Stmt::Expr(end)) => end
             .value
             .as_call_expr()
@@ -807,13 +838,20 @@ impl ErrorNames<'_> {
                     _ => &[],
                 };
                 (self.is_text(right) && !is_blank(left))
-                    || (list.iter().any(is_words) && self.is_text(left))
+                    || (list.iter().any(is_words) && self.is_message(left))
             }
             CmpOp::Eq | CmpOp::NotEq => {
-                (is_words(left) && self.is_text(right)) || (is_words(right) && self.is_text(left))
+                (is_words(left) && self.is_message(right))
+                    || (is_words(right) && self.is_message(left))
             }
             _ => false,
         }
+    }
+
+    /// Text that could be a whole message. A plain `stderr` compared with a word is more likely an
+    /// option, as in `self.stderr == "inherit"`.
+    fn is_message(&self, expr: &Expr) -> bool {
+        !(expr.is_attribute_expr() && last_name(expr) == Some("stderr")) && self.is_text(expr)
     }
 
     fn is_word_search(&self, call: &ExprCall) -> bool {
@@ -901,6 +939,12 @@ impl MadeUpNumbers<'_, '_> {
         }
     }
 
+    fn is_read_as_choice(&self, value: &Expr) -> bool {
+        value.as_if_expr().is_some_and(|choice| {
+            self.tests_unknown(&choice.test, true) || self.tests_unknown(&choice.test, false)
+        })
+    }
+
     fn read_branch(&mut self, body: &[Stmt]) {
         for stmt in body {
             let value = match stmt {
@@ -909,7 +953,8 @@ impl MadeUpNumbers<'_, '_> {
                 Stmt::AnnAssign(assign) => assign.value.as_deref(),
                 _ => None,
             };
-            if let Some(value) = value {
+            // A choice between two values is read as an expression too.
+            if let Some(value) = value.filter(|value| !self.is_read_as_choice(value)) {
                 self.report_in(value);
             }
         }

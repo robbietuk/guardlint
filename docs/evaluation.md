@@ -128,6 +128,7 @@ writes better code has not been measured.
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
 - `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`.
+  It also takes a check that some way through the code skips, such as in a loop, as done.
 - No rule sees into a program that is kept in a string.
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.

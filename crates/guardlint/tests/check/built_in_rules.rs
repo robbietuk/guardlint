@@ -775,3 +775,12 @@ except OSError as error:
         [message, message]
     );
 }
+
+#[test]
+fn a_number_for_none_is_reported_once() {
+    let source = "x = g()\nif x is None:\n    y = 0 if x is None else 1\n";
+    assert_eq!(
+        messages("guesses/no-number-for-unknown", "", source),
+        ["3 a missing value becomes a number that looks real"]
+    );
+}

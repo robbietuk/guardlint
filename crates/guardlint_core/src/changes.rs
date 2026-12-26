@@ -1,0 +1,184 @@
+//! Which files a coding agent changed, when all that is known is that it ran a command.
+//!
+//! git knows which files differ from the last commit. A record in git's own folder says which of those
+//! were looked at already, so that each change is looked at once.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use crate::before::Places;
+use crate::files;
+use crate::git;
+
+/// In git's folder for this worktree, where git does not look at it.
+const RECORD: &str = "guardlint-hook.json";
+
+/// A number that stands for what is in each file, by its path in the repository.
+type Seen = BTreeMap<String, u64>;
+
+/// The repository that a folder is in.
+pub struct Repository {
+    places: Places,
+    record: PathBuf,
+}
+
+/// The files that changed since the last time. While this exists, others that ask wait.
+pub struct Changes {
+    pub paths: Vec<PathBuf>,
+    record: File,
+    /// The name in the record of each path.
+    names: Vec<String>,
+    seen: Seen,
+    now: Seen,
+}
+
+impl Repository {
+    /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
+    pub fn around(folder: &Path) -> Result<Option<Self>> {
+        // Without asking git, since that also fails when something is wrong.
+        if !files::in_repository(&folder.canonicalize()?) {
+            return Ok(None);
+        }
+        let asked = ["rev-parse", "--is-inside-work-tree", "--git-path", RECORD];
+        let answer = git::output(git::command(folder).args(asked))
+            .context("could not ask git about the repository")?;
+        let answer = String::from_utf8_lossy(&answer);
+        let Some(record) = answer.strip_prefix("true").map(str::trim_start) else {
+            return Ok(None);
+        };
+        let record = folder.join(record.trim_end_matches(['\n', '\r']));
+        let places = Places::find(folder)?;
+        Ok(Some(Self { places, record }))
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        self.places.top == other.places.top
+    }
+
+    /// The Python files that are new or differ from the last commit, and were not remembered as
+    /// they are now.
+    pub fn changes(&self) -> Result<Changes> {
+        // First, so that of two hooks at once, the second one sees what the first remembered.
+        let mut record = self.open()?;
+        let seen = read(&mut record)?;
+        let status = git::output(git::command(&self.places.top).args([
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ]))
+        .context("could not list the files that changed")?;
+        // As in `?? new.py` or ` M changed.py`.
+        let (mut names, mut new) = (Vec::new(), Vec::new());
+        for entry in git::names(&status) {
+            if let Some(name) = entry.strip_prefix("?? ") {
+                new.push(name.to_string());
+            } else if let Some(name) = entry.get(3..) {
+                names.push(name.to_string());
+            }
+        }
+        names.extend(files::not_installed(&new).map(str::to_string));
+
+        let (mut paths, mut changed, mut now) = (Vec::new(), Vec::new(), Seen::new());
+        for name in names {
+            let path = self.places.top.join(&name);
+            let is_file = path.symlink_metadata().is_ok_and(|kind| kind.is_file());
+            if !is_file || !files::is_python(&path) {
+                continue;
+            }
+            let content = content(&path);
+            if seen.get(&name) != Some(&content) {
+                paths.push(self.places.shown(&path));
+                changed.push(name.clone());
+            }
+            now.insert(name, content);
+        }
+        Ok(Changes {
+            paths,
+            record,
+            names: changed,
+            seen,
+            now,
+        })
+    }
+
+    /// Remembers one file, which had this [`content`].
+    pub fn remember(&self, path: &Path, content: u64) -> Result<()> {
+        let path = path.canonicalize()?;
+        let Ok(name) = path.strip_prefix(self.places.top.canonicalize()?) else {
+            return Ok(());
+        };
+        let mut record = self.open()?;
+        let mut seen = read(&mut record)?;
+        let name = files::display_path(Path::new(""), name);
+        if seen.insert(name, content) == Some(content) {
+            return Ok(());
+        }
+        write(&mut record, &seen)
+    }
+
+    fn open(&self) -> Result<File> {
+        let open = || {
+            let record = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&self.record)?;
+            record.lock()?;
+            Ok::<_, std::io::Error>(record)
+        };
+        open().with_context(|| {
+            format!(
+                "could not open {}, which says what was checked before",
+                self.record.display()
+            )
+        })
+    }
+}
+
+impl Changes {
+    /// Remembers all but `unchecked`, so that the next time says only what changed after this.
+    pub fn remember(mut self, unchecked: &[PathBuf]) -> Result<()> {
+        let unchecked: HashSet<&PathBuf> = unchecked.iter().collect();
+        for (path, name) in self.paths.iter().zip(&self.names) {
+            if unchecked.contains(path) {
+                self.now.remove(name);
+            }
+        }
+        if self.now == self.seen {
+            return Ok(());
+        }
+        write(&mut self.record, &self.now)
+    }
+}
+
+/// A number that stands for what is in a file. One that can't be read has one too, since not being able
+/// to is worth telling once.
+pub fn content(path: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    std::fs::read(path).ok().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn read(record: &mut File) -> Result<Seen> {
+    let mut text = Vec::new();
+    record.read_to_end(&mut text)?;
+    // A damaged one costs no more than hearing about the same files again.
+    Ok(serde_json::from_slice(&text).unwrap_or_default())
+}
+
+fn write(record: &mut File, seen: &Seen) -> Result<()> {
+    record.rewind()?;
+    record.set_len(0)?;
+    record
+        .write_all(&serde_json::to_vec(seen)?)
+        .context("could not remember what was checked")
+}
