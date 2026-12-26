@@ -253,6 +253,9 @@ impl HidingHelper {
                     "def wait(fn, deadline):\n    while True:\n        if now() > deadline:\n            raise TimeoutError\n        try:\n            return fn()\n        except Exception:\n            continue\nwait(a, 1)",
                     "def retry(fn):\n    for _ in range(2):\n        try:\n            return fn()\n        except Exception:\n            pass\n    return fn()\nretry(a)",
                     "def check(fn):\n    failed = False\n    try:\n        fn()\n    except Exception:\n        failed = True\n    if failed:\n        raise RuntimeError\ncheck(a)",
+                    "def run(fn):\n    result = None\n    try:\n        result = fn()\n    except Exception:\n        pass\n    if result is None:\n        raise RuntimeError\n    return result\nrun(a)",
+                    "def run(all, fn):\n    errors = 0\n    for each in all:\n        try:\n            fn(each)\n        except Exception:\n            errors += 1\n    if errors:\n        raise RuntimeError\nrun(a, b)",
+                    "def raises(fn):\n    try:\n        fn()\n    except Exception:\n        pass\n    else:\n        raise AssertionError\nraises(a)",
                     "class A:\n    @classmethod\n    def parse(cls, text):\n        try:\n            return cls(text)\n        except Exception:\n            return None\nA.parse('x')",
                     "def parse(text, kind=int):\n    try:\n        return kind(text)\n    except Exception:\n        return None\nparse('1')",
                     "class A:\n    def _try(self, fn):\n        try:\n            return fn()\n        except Exception:\n            return None\ndef _try(fn):\n    return fn()\nx = _try(a)",
@@ -384,7 +387,10 @@ impl Runner<'_> {
             match stmt {
                 Stmt::Try(attempt) => {
                     let is_hidden = |handler| {
-                        hides_everything(handler) && !is_retried && !self.fails_in(&after, handler)
+                        hides_everything(handler)
+                            && !is_retried
+                            && !raises(&attempt.orelse)
+                            && !self.fails_in(&after, &[&attempt.body, &handler.body])
                     };
                     (self.runs_one(&attempt.body) && handlers(stmt).any(is_hidden))
                         || hides_in(&attempt.body)
@@ -428,14 +434,20 @@ impl Runner<'_> {
         })
     }
 
-    /// Whether a failure still gets out in what comes after a handler: it raises, runs the function
-    /// once more, or raises depending on what the handler set, as in `if failed: raise`.
-    fn fails_in(&self, after: &[&[Stmt]], handler: &ExceptHandlerExceptHandler) -> bool {
-        let set: Vec<&str> = handler
-            .body
+    /// Whether a failure still gets out in what comes after a `try`: it raises, runs the function
+    /// once more, or raises depending on what the `try` or its handler set, as in `if failed: raise`.
+    fn fails_in(&self, after: &[&[Stmt]], attempt: &[&[Stmt]]) -> bool {
+        let targets = attempt
             .iter()
-            .filter_map(Stmt::as_assign_stmt)
-            .flat_map(|assign| &assign.targets)
+            .copied()
+            .flatten()
+            .flat_map(|stmt| match stmt {
+                Stmt::Assign(assign) => assign.targets.iter().collect(),
+                Stmt::AnnAssign(assign) => vec![&*assign.target],
+                Stmt::AugAssign(assign) => vec![&*assign.target],
+                _ => Vec::new(),
+            });
+        let set: Vec<&str> = targets
             .filter_map(|target| Some(target.as_name_expr()?.id.as_str()))
             .collect();
         after.iter().copied().flatten().any(|stmt| match stmt {

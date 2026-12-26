@@ -123,11 +123,13 @@ writes better code has not been measured.
 ## Known gaps
 
 - `no-error-hiding-helper` finds a helper only when it is in the same file as the call. It misses decorators that
-  hide errors, and helpers that are given several functions.
+  hide errors, helpers that are given several functions, and those with any `raise` in the loop around the call, because that
+  is often the last of several attempts.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
-- `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`.
+- `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`. It
+  reports code that only records the failure, as in `problems.append(name)`, because that looks the same as printing success.
   It also takes a check that some way through the code skips, such as in a loop, as done.
 - No rule sees into a program that is kept in a string.
 - A type in quotes is missed outside annotations, base classes and the like, as in

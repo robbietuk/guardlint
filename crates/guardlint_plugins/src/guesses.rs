@@ -8,8 +8,8 @@ use guardlint_core::ast::visitor::{
 };
 use guardlint_core::ast::{
     BoolOp, CmpOp, Comprehension, ExceptHandler, Expr, ExprCall, ExprCompare, ExprIf,
-    InterpolatedStringElement, ModModule, Operator, Parameters, PythonVersion, Stmt, StmtIf,
-    UnaryOp,
+    InterpolatedStringElement, ModModule, Operator, Parameters, Pattern, PythonVersion, Stmt,
+    StmtIf, UnaryOp,
 };
 use guardlint_core::{FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo};
 
@@ -43,6 +43,7 @@ impl Plugin for Guesses {
                         "def f(m, n):\n    if n.__file__ is None:\n        raise ImportError\n    return m.__file__",
                         "def f(m):\n    def g():\n        if m.__file__ is None:\n            raise ImportError\n    return m.__file__",
                         "def f(m, x):\n    assert x or m.__file__\n    return m.__file__",
+                        "def f(m, x):\n    if x:\n        g()\n    elif m.__file__ is None:\n        raise ImportError\n    return m.__file__",
                         "def f(m):\n    if m.__file__ is not None:\n        return m.__file__\n    return '(not found)'",
                         "def f(m):\n    return m.__file__ if m.__file__ is not None else None",
                         "def f(m):\n    if m.__file__ is not None:\n        print('from', m.__file__)\n    print('it works')\n    return True",
@@ -70,6 +71,9 @@ impl Plugin for Guesses {
                         "def f(m):\n    if None is m.__file__:\n        raise ImportError\n    return m.__file__",
                         "def test_f(self, m):\n    self.assertIsNotNone(m.__file__)\n    print(m.__file__)",
                         "def f(m):\n    if m.__file__ is not None:\n        g()",
+                        "def f(m):\n    return m.__file__ is not None",
+                        "def f(modules):\n    return [m for m in modules if m.__file__ is None]",
+                        "def f(m):\n    if m is None:\n        raise ValueError\n    elif m.__file__ is None:\n        raise ImportError\n    return m.__file__",
                         "import os\nimport x\nwith open(x.__file__) as file:\n    print(os.path.join(x.__file__, 'a'))",
                         "import dataclasses\nprint(dataclasses.__file__)",
                     ],
@@ -124,6 +128,7 @@ impl Plugin for Guesses {
                         "import subprocess\ndef f(stderr=None):\n    return stderr in (subprocess.PIPE, subprocess.STDOUT)",
                         "def f(stderr='inherit'):\n    return stderr == 'inherit'",
                         "def f(p):\n    return p.stderr in (None, '')",
+                        "def f(e: Failure | Exception):\n    match e.message:\n        case Request():\n            g()",
                         "def f(p):\n    return p.stderr == 'inherit' or p.stderr in ('pipe', 'null')",
                         "import ssl\ndef f(e: ssl.SSLError):\n    return e.reason == 'CERTIFICATE_VERIFY_FAILED'",
                         "def test_f(self, e: OSError):\n    self.assertTrue('x' in str(e))\n    self.assertTrue(str(e).startswith('x'))",
@@ -326,19 +331,6 @@ impl<'f> FileReads<'_, 'f> {
             self.handled.insert(key);
         }
     }
-
-    /// Reads a condition of an `if` or an `assert`. Comparing with `None` there uses no value yet.
-    fn visit_test(&mut self, test: &'f Expr) {
-        for condition in conditions(test) {
-            match compared_with_none(condition) {
-                Some((Expr::Named(named), _)) if module_of(&named.value).is_some() => {
-                    self.note_name(&named.target, &named.value);
-                }
-                Some((value, _)) if module_of(value).is_some() => {}
-                _ => self.visit_expr(condition),
-            }
-        }
-    }
 }
 
 impl<'f> Visitor<'f> for FileReads<'_, 'f> {
@@ -371,11 +363,11 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
             }
             Stmt::If(branches) => {
                 self.note_handled(stops_when_none(branches));
-                self.visit_test(&branches.test);
+                self.visit_expr(&branches.test);
                 self.visit_branch(&branches.body);
                 for clause in &branches.elif_else_clauses {
                     if let Some(test) = &clause.test {
-                        self.visit_test(test);
+                        self.visit_expr(test);
                     }
                     self.visit_branch(&clause.body);
                 }
@@ -383,7 +375,7 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
             }
             Stmt::Assert(assert) => {
                 self.note_handled(proven(&assert.test));
-                self.visit_test(&assert.test);
+                self.visit_expr(&assert.test);
                 return;
             }
             Stmt::Expr(stmt) => {
@@ -406,6 +398,21 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
         }
         match expr {
             Expr::Named(named) => self.note_name(&named.target, &named.value),
+            // Comparing with `None` is what the rule asks for.
+            Expr::Compare(_) => {
+                let value = compared_with_none(expr).map(|(value, _)| value);
+                if let Some(Expr::Named(named)) = value {
+                    self.note_name(&named.target, &named.value);
+                }
+                let value = value.map(|value| match value {
+                    Expr::Named(named) => &*named.value,
+                    _ => value,
+                });
+                if let Some(module) = value.and_then(module_of) {
+                    self.visit_expr(module);
+                    return;
+                }
+            }
             Expr::Call(call) if fails_for_none(&call.func) => {
                 self.visit_expr(&call.func);
                 let others = call.arguments.args.iter();
@@ -475,27 +482,42 @@ fn proven(test: &Expr) -> Vec<&Expr> {
     conditions(test).into_iter().filter_map(value).collect()
 }
 
-/// What is `None` or empty whenever an `if` stops, or its `else` does.
+/// What is `None` or empty whenever an `if` stops, or its `elif` or `else` does.
 fn stops_when_none(branches: &StmtIf) -> Vec<&Expr> {
     let mut found = Vec::new();
-    // With `and`, there is a way past it.
-    let is_and = matches!(&*branches.test, Expr::BoolOp(all) if all.op == BoolOp::And);
-    if stops(&branches.body) && !is_and {
-        for condition in conditions(&branches.test) {
-            match (compared_with_none(condition), condition) {
-                (Some((value, true)), _) => found.push(value),
-                (None, Expr::UnaryOp(not)) if not.op == UnaryOp::Not => found.push(&*not.operand),
-                _ => {}
+    let mut test = Some(&*branches.test);
+    let mut body = &branches.body;
+    let mut others = branches.elif_else_clauses.iter();
+    loop {
+        // With `and`, there is a way past it.
+        let is_and = matches!(test, Some(Expr::BoolOp(all)) if all.op == BoolOp::And);
+        if stops(body) && !is_and {
+            for condition in test.into_iter().flat_map(conditions) {
+                match (compared_with_none(condition), condition) {
+                    (Some((value, true)), _) => found.push(value),
+                    (None, Expr::UnaryOp(not)) if not.op == UnaryOp::Not => {
+                        found.push(&*not.operand);
+                    }
+                    _ => {}
+                }
             }
         }
+        // An `elif` is skipped when the branch before it runs, so that one has to leave.
+        let leaves_before = leaves(body);
+        let Some(next) = others.next() else {
+            return found;
+        };
+        if let (Some(test), None) = (test, &next.test)
+            && stops(&next.body)
+        {
+            found.extend(proven(test));
+        }
+        if !leaves_before {
+            return found;
+        }
+        test = next.test.as_ref();
+        body = &next.body;
     }
-    if let [clause] = &*branches.elif_else_clauses
-        && clause.test.is_none()
-        && stops(&clause.body)
-    {
-        found.extend(proven(&branches.test));
-    }
-    found
 }
 
 /// Whether a block ends by leaving, and not with a text or `True`, which could pass for success.
@@ -648,7 +670,18 @@ impl<'a> ErrorNames<'a> {
         match expr {
             Expr::Call(call) => {
                 let mut arguments = call.arguments.args.iter();
-                arguments.any(|value| self.is_error(value) || self.is_text(value))
+                // One level is enough. Going deeper takes twice as long with each level.
+                arguments.any(|value| match value {
+                    Expr::Call(inner) => inner
+                        .arguments
+                        .args
+                        .iter()
+                        .any(|value| self.is_error(value)),
+                    Expr::Name(_) | Expr::Attribute(_) => {
+                        self.is_error(value) || self.is_text(value)
+                    }
+                    _ => false,
+                })
             }
             Expr::Attribute(attribute) => attribute.attr.as_str() == "error",
             _ => false,
@@ -798,6 +831,7 @@ impl<'a> Visitor<'a> for TextTests<'a, '_> {
             return;
         }
         if let Stmt::Match(choice) = stmt
+            && choice.cases.iter().any(|case| has_words(&case.pattern))
             && self.known.is_text(&choice.subject)
         {
             self.report.report(&*choice.subject, GUESSED);
@@ -880,6 +914,17 @@ fn is_search(method: &str) -> bool {
     )
 }
 
+/// `case "busy":`, also as one of several, as in `case "busy" | "locked":`.
+fn has_words(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::MatchValue(value) => is_words(&value.value),
+        Pattern::MatchOr(either) => either.patterns.iter().any(has_words),
+        Pattern::MatchSequence(all) => all.patterns.iter().any(has_words),
+        Pattern::MatchAs(named) => named.pattern.as_deref().is_some_and(has_words),
+        _ => false,
+    }
+}
+
 fn is_words(expr: &Expr) -> bool {
     (expr.is_string_literal_expr() || expr.is_bytes_literal_expr()) && !is_blank(expr)
 }
@@ -933,7 +978,8 @@ impl MadeUpNumbers<'_, '_> {
     }
 
     fn report_in(&mut self, value: &Expr) {
-        if is_number(value) {
+        // A choice that tests for `None` itself is read where it stands.
+        if is_number(value) && !self.is_read_as_choice(value) {
             self.report
                 .report(value, "a missing value becomes a number that looks real");
         }
@@ -953,8 +999,7 @@ impl MadeUpNumbers<'_, '_> {
                 Stmt::AnnAssign(assign) => assign.value.as_deref(),
                 _ => None,
             };
-            // A choice between two values is read as an expression too.
-            if let Some(value) = value.filter(|value| !self.is_read_as_choice(value)) {
+            if let Some(value) = value {
                 self.report_in(value);
             }
         }

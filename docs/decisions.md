@@ -717,6 +717,7 @@ agent the finding, and `ls` between them showed nothing. In a repository with 10
 costs about 0.13 seconds, nearly all of it for `git status`.
 **What this misses:** a change that the same command commits, ignored files, notebooks, and submodules that the agent is not in. It also reports what the person,
 another agent or a merge changed and nobody committed yet, because git can't tell who did it.
+**To change:** easy.
 
 ## 59. Rules from what agents got wrong, even when no error is hidden
 
