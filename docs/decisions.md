@@ -718,3 +718,22 @@ costs about 0.13 seconds, nearly all of it for `git status`.
 **What this misses:** a change that the same command commits, ignored files, notebooks, and submodules that the agent is not in. It also reports what the person,
 another agent or a merge changed and nobody committed yet, because git can't tell who did it.
 **To change:** easy.
+
+## 59. Rules from what agents got wrong, even when no error is hidden
+
+**Why:** the first rules came from known code smells. In a trial, the serious mistakes of agents were of other
+kinds, and guardlint said nothing about them. The owner asked for rules from what agents really do, with
+messages that lead to something better.
+
+- **A plugin of its own, `guesses`,** holds what the code states as a fact without knowing it: that an import worked, why
+  something failed, how large a missing value is. The helper that hides errors belongs with `exceptions`.
+- **They leave out code where the mistake can't happen.** `Path(module.__file__)` raises for `None`, so nothing goes on as if the
+  import had worked. A helper that raises in the end, such as one that tries three times, hides nothing. An `assert` about an error's text is a test. `def f(width=None)` says that the caller may leave
+  it out, not that something is unknown.
+- **`no-number-for-unknown` is off by default.** It had 57 findings in six packages, and many are fine, such as `width or 80`.
+- **`no-error-hiding-helper` looks in one file.** Following imports to the body of a function needs more from the core.
+- **Two rules are only for copying,** in [Adding a lint](adding-lints.md#lints-to-copy), because they ask a question more than they find a mistake.
+
+**What this misses:** most of the serious mistakes in that trial. Seven of 17 were code that looks fine and
+behaves wrongly, which needs a test. [Evaluation](evaluation.md#rules-from-mistakes-that-agents-made) has the numbers.
+**To change:** easy.

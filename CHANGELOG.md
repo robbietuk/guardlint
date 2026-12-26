@@ -2,6 +2,15 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **Four new rules**, from mistakes that coding agents made in a trial. The first three are on by default:
+  - `guesses/no-unproven-import` bans reading a module's `__file__` without treating `None` as a failed import.
+    An empty folder imports without an error.
+  - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
+  - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
+  - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
+
 ## 0.3.0 (2026-12-26)
 
 ### When you upgrade

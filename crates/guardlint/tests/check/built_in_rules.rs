@@ -738,3 +738,49 @@ def g():
         [13, 15, 22, 25, 28].map(|line| format!("{line} comments/no-change-notes"))
     );
 }
+
+#[test]
+fn a_helper_that_hides_errors_is_named_at_each_call() {
+    let source = "def _try(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+x = _try(lambda: a.b())
+y = [_try(z) for z in x]
+";
+    assert_eq!(
+        messages("exceptions/no-error-hiding-helper", "", source),
+        [
+            "7 `_try` hides errors in here that nobody expected, even a typing mistake",
+            "8 `_try` hides errors in here that nobody expected, even a typing mistake",
+        ]
+    );
+}
+
+#[test]
+fn each_test_of_an_error_text_is_a_finding() {
+    let source = "try:
+    f()
+except OSError as error:
+    text = str(error)
+    text = text.lower()
+    if 'busy' in text or text.startswith('x'):
+        g()
+";
+    let message = "6 this decides by the words of an error, or of what a program wrote to stderr";
+    assert_eq!(
+        messages("guesses/no-cause-from-error-text", "", source),
+        [message, message]
+    );
+}
+
+#[test]
+fn a_number_for_none_is_reported_once() {
+    let source = "x = g()\nif x is None:\n    y = 0 if x is None else 1\n";
+    assert_eq!(
+        messages("guesses/no-number-for-unknown", "", source),
+        ["3 a missing value becomes a number that looks real"]
+    );
+}

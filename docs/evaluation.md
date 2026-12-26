@@ -105,8 +105,33 @@ they should be deleted ([issue 78](https://github.com/robbietuk/guardlint/issues
 in the table are now off by default: see [decision 40](decisions.md). So is `no-swallowed-errors`, because Ruff
 finds nearly all of the same: see [decision 18](decisions.md).
 
+## Rules from mistakes that agents made
+
+On December 26, 2026, four rules were built from the mistakes in 16 solutions that coding agents wrote for four tasks in
+one project. They were written after seeing the mistakes, so the first column says that they work, not how often they would help elsewhere.
+
+| Rule | In the new code, without tests | In six packages (138,000 lines) |
+| --- | --- | --- |
+| `no-unproven-import` | 5 findings, in all 4 solutions of one task | 1 |
+| `no-cause-from-error-text` | 6, in 6 of the 8 solutions of two tasks | 3 |
+| `no-error-hiding-helper` | 5, in 5 solutions | 0 |
+| `no-number-for-unknown` | 4, in all 4 solutions of one task | 57 |
+
+The packages are the ones [named here](research/agent-mistakes/README.md). Whether an agent that reads these messages
+writes better code has not been measured.
+
 ## Known gaps
 
+- `no-error-hiding-helper` finds a helper only when it is in the same file as the call. It misses decorators that
+  hide errors, helpers that are given several functions, and those with any `raise` in the loop around the call, because that
+  is often the last of several attempts.
+- `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
+  for error text everywhere in a function or module, even if the name holds something else in one place. It also
+  reports programs that write ordinary output to `stderr`, such as `java -version`.
+- `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`. It
+  reports code that only records the failure, as in `problems.append(name)`, because that looks the same as printing success.
+  It also takes a check that some way through the code skips, such as in a loop, as done.
+- No rule sees into a program that is kept in a string.
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
 - In a decorator on a function, a generic type alias hides a type in quotes: `Maybe["Any"]` after

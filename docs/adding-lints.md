@@ -139,6 +139,40 @@ name of the function becomes the name of the lint, here `python/no-naive-now`, a
 is required. [Rules in Python](python-plugins.md) lists what a rule is given, and how to check
 whole files.
 
+## Lints to copy
+
+Both come from mistakes that coding agents made in a trial, and neither is certain. Copy the ones that suit
+the project.
+
+**A value that only a comment keeps equal.** Agents write a constant twice and note that it is "the same
+as" the other:
+
+```toml
+[[text]]
+id = "no-second-copy"
+regex = '\bsame (value )?as `*(\w+\.)*[A-Z][A-Z0-9]*_[A-Z0-9_]+|\b[Kk]eep ((this|these|it|them|both) )?(in (sync|step)|the same as)|\b([Mm]ust|[Hh]as to) (stay|be kept) (in sync|equal|the same)'
+in = "comments"
+message = "Import the value, or move it to a small module that both sides can import. If that is not possible, add a test that compares the two. Rewording or deleting the comment is no fix."
+bad = [
+    "CACHE_MIB = 1024  # the same as model.DEFAULT_CACHE_BYTES",
+    "LIMIT = 1  # keep in sync with app.py",
+]
+good = ["# the same steps as below\nLIMIT = 1"]
+```
+
+**A program that restarts itself with other environment variables.** Agents did this only after the user had
+changed a setting, so the next ordinary start ran without them. The ban can't tell whether that is so. It asks
+at the right moment, and code that is right needs an exception:
+
+```toml
+[[ban]]
+id = "no-exec"
+names = ["os.execv", "os.execve", "os.execvp", "os.execvpe"]
+message = "Check at every start whether the program needs this environment, not only after the action that led here. Otherwise the next ordinary start runs without it."
+bad = ["import os\nos.execve('a', [], {})"]
+good = ["import os\nos.getcwd()"]
+```
+
 ## If something goes wrong
 
 | Output | What to do |

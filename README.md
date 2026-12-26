@@ -99,7 +99,7 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 29 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), six of them on by default.
+- Look for habits common in agent-written code, with 33 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), nine of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -154,12 +154,15 @@ took 4.70 seconds for the same four.
 
 ## Built-in lints
 
-These look for habits common in agent-written code. Six are on by default:
+These look for habits common in agent-written code. Nine are on by default:
 
 | Lint | What it bans |
 | --- | --- |
 | `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr` and `delattr`, and looking an attribute up in `vars()` or `__dict__` |
 | `exceptions/no-silent-fallback` | Catching an error and carrying on with a made-up value |
+| `exceptions/no-error-hiding-helper` | Calling a helper that runs a function and hides every error in it, if the helper is in the same file |
+| `guesses/no-unproven-import` | Reading a module's `__file__` without treating `None` as a failed import. An empty folder imports too |
+| `guesses/no-cause-from-error-text` | Deciding what went wrong by looking for words in an error message |
 | `typing/no-unexplained-ignore` | Switching off a check, as with `# type: ignore`, without saying why |
 | `comments/no-compat` | Comments about backwards compatibility and legacy code |
 | `comments/no-change-notes` | Comments that narrate an edit |
@@ -167,7 +170,7 @@ These look for habits common in agent-written code. Six are on by default:
 
 Ruff covers part of the first: `B009` reports `getattr` with a fixed name.
 
-Seven more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Eight more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -176,6 +179,7 @@ Seven more are [off by default](https://github.com/robbietuk/guardlint/blob/main
 | `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
 | `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
+| `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 
