@@ -496,11 +496,11 @@ Agents also change files with shell commands, such as `sed -i` or a short script
 does. A command doesn't say what it changed, so guardlint asks git:
 
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
-  file again only after another change, so the agent hears about a finding once, and nothing after a
+  file again only after another change, so the agent hears about a finding once after each change, and nothing after a
   command that changed no Python file.
 - The first time, that includes what you changed yourself and have not committed.
-- It can't see a change that the same command also commits, files that git ignores, or notebooks. Outside a
-  git repository, it checks only edits. The check in pre-commit or CI finds the rest.
+- It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
+  a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
 - What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. You can delete it.
 
 For all changes:

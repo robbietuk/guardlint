@@ -4,11 +4,12 @@
 //! agent sees what is on standard error. With any other code, only the person does.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
-use guardlint_core::{Config, Discovered, Repository, content, is_python};
+use anyhow::{Context, Error, Result};
+use guardlint_core::{Compared, Config, Engine, Repository, content, is_python};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -87,85 +88,134 @@ impl Engines {
             project = project.canonicalize()?;
         }
         let had = content(&edited);
-        let is_clean = self.check(&project, std::slice::from_ref(&edited))?;
-        // The agent has to hear what was found, whatever goes wrong here. After a command, the same
-        // problem is an error.
-        let folder = edited.parent().unwrap_or(&project);
-        if let Ok(Some(repository)) = Repository::around(folder) {
-            let _ = repository.remember(&edited, had);
+        let outcome = self.check(&project, std::slice::from_ref(&edited));
+        if outcome.unchecked.is_empty() {
+            // The agent has to hear what was found, whatever goes wrong here. After a command, the
+            // same problem is an error.
+            let folder = edited.parent().unwrap_or(&project);
+            if let Ok(Some(repository)) = Repository::around(folder) {
+                let _ = repository.remember(&edited, had);
+            }
         }
-        Ok(is_clean)
+        outcome.tell()
     }
 
     /// The command may have changed any file. Those that git knows about in the project, and where the
     /// agent is now, are looked at once after each change.
     fn check_changed(&self, here: &Path) -> Result<bool> {
-        let project = Repository::around(&self.project)?;
-        let other = Repository::around(here)?
-            .filter(|other| !project.as_ref().is_some_and(|project| project.is(other)));
-        let mut is_clean = true;
-        let mut problem = None;
-        for repository in project.iter().chain(&other) {
-            match self.check_repository(repository) {
-                Ok(nothing) => is_clean &= nothing,
-                Err(error) => problem = Some(error),
+        let mut outcome = Outcome::default();
+        let mut repositories: Vec<Repository> = Vec::new();
+        for folder in [&self.project, here] {
+            match Repository::around(folder) {
+                Ok(Some(new)) if !repositories.iter().any(|known| known.is(&new)) => {
+                    repositories.push(new);
+                }
+                Ok(_) => {}
+                Err(error) => outcome.problem = Some(error),
             }
         }
-        match problem {
-            Some(error) if is_clean => Err(error),
-            // What was found in the other one is not said again, so it has to get to the agent now.
-            Some(error) => {
-                eprintln!("warning: not all changed files were checked: {error:#}");
-                Ok(false)
+        for repository in repositories {
+            if let Err(error) = self.check_repository(&repository, &mut outcome) {
+                outcome.problem = Some(error);
             }
-            None => Ok(is_clean),
         }
+        outcome.tell()
     }
 
-    fn check_repository(&self, repository: &Repository) -> Result<bool> {
+    fn check_repository(&self, repository: &Repository, outcome: &mut Outcome) -> Result<()> {
         let changes = repository.changes()?;
-        let is_clean = self.check(&self.project, &changes.paths)?;
-        changes.remember()?;
-        Ok(is_clean)
+        let new = self.check(&self.project, &changes.paths);
+        outcome.found.extend(new.found);
+        if new.problem.is_some() {
+            outcome.problem = new.problem;
+        }
+        changes.remember(&new.unchecked)
     }
 
-    /// Prints what is wrong in `paths`, and says whether that is nothing.
-    fn check(&self, project: &Path, paths: &[PathBuf]) -> Result<bool> {
+    fn check(&self, project: &Path, paths: &[PathBuf]) -> Outcome {
+        let mut outcome = Outcome::default();
         let mut projects: BTreeMap<PathBuf, (Config, Vec<PathBuf>)> = BTreeMap::new();
         let mut notes = BTreeSet::new();
         for path in paths {
-            let Discovered {
-                mut config,
-                notes: about,
-            } = Config::discover_for(project, std::slice::from_ref(path))?;
-            // Scratch files elsewhere have not agreed to anything.
-            if path.starts_with(&config.root) {
-                notes.extend(about);
-                config.no_python_plugins = self.no_python_plugins;
-                let group = projects.entry(config.root.clone());
-                let group = group.or_insert_with(|| (config, Vec::new()));
-                group.1.push(path.clone());
+            match Config::discover_for(project, std::slice::from_ref(path)) {
+                Ok(mut found) if path.starts_with(&found.config.root) => {
+                    notes.extend(found.notes);
+                    found.config.no_python_plugins = self.no_python_plugins;
+                    let group = projects.entry(found.config.root.clone());
+                    let group = group.or_insert_with(|| (found.config, Vec::new()));
+                    group.1.push(path.clone());
+                }
+                // Scratch files elsewhere have not agreed to anything.
+                Ok(_) => outcome.unchecked.push(path.clone()),
+                Err(error) => {
+                    outcome.unchecked.push(path.clone());
+                    outcome.problem = Some(error);
+                }
             }
         }
         for note in notes {
             eprintln!("note: {note}");
         }
-        let mut found = Vec::new();
         for (config, paths) in projects.into_values() {
-            let engine = Shared::default().engine_for(config, Format::Text)?;
-            let report = engine.check(&paths)?;
-            output::warn(Format::Text, &report.notes);
-            let files = report.paths.len();
-            let compared = compare(&engine, report)?;
-            if !compared.new.is_empty() {
-                found.push((compared, files, engine));
+            match Found::of(config, &paths) {
+                Ok(found) if found.compared.new.is_empty() => {}
+                Ok(found) => outcome.found.push(found),
+                Err(error) => {
+                    outcome.unchecked.extend(paths);
+                    outcome.problem = Some(error);
+                }
             }
         }
-        // Not before all of them are done, because an error means that they are checked again.
-        let mut out = std::io::stderr().lock();
-        for (compared, files, engine) in &found {
-            output::print(&mut out, Format::Text, compared, *files, engine.root())?;
+        outcome
+    }
+}
+
+/// What is wrong in one project.
+struct Found {
+    compared: Compared,
+    files: usize,
+    engine: Engine,
+}
+
+impl Found {
+    fn of(config: Config, paths: &[PathBuf]) -> Result<Self> {
+        let engine = Shared::default().engine_for(config, Format::Text)?;
+        // For single files, its notes only say that `include` leaves some out. Nobody named them here.
+        let report = engine.check(paths)?;
+        Ok(Self {
+            files: report.paths.len(),
+            compared: compare(&engine, report)?,
+            engine,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Outcome {
+    found: Vec<Found>,
+    /// Those that have no settings, or had a problem.
+    unchecked: Vec<PathBuf>,
+    /// The last one. A problem with some files must not hide what is wrong in others.
+    problem: Option<Error>,
+}
+
+impl Outcome {
+    /// Prints what was found, and says whether that is nothing.
+    fn tell(self) -> Result<bool> {
+        if self.found.is_empty() {
+            return self.problem.map_or(Ok(true), Err);
         }
-        Ok(found.is_empty())
+        let mut out = std::io::stderr().lock();
+        for found in &self.found {
+            let root = found.engine.root();
+            output::print(&mut out, Format::Text, &found.compared, found.files, root)?;
+        }
+        if let Some(error) = self.problem {
+            writeln!(
+                out,
+                "warning: not all changed files were checked: {error:#}"
+            )?;
+        }
+        Ok(false)
     }
 }

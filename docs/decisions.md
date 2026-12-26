@@ -706,6 +706,8 @@ scripts.
 - **The record is in git's own folder**, one for each worktree. There it can't be committed, and needs no line in
   `.gitignore`. It is not per session: a new agent doesn't hear again what the last one ignored, but the
   commit does. If the record can't be written, that is an error for the person, since the agent would hear the same after every command.
+- **A problem with some files doesn't hide findings in others.** The agent gets the findings, and the files with the problem are
+  looked at again after the next command.
 - **Two hooks at once wait for each other**, so that a finding is said once.
 - **Checking when the agent wants to finish** was the alternative. It needs no record, but the findings come late,
   and an agent that doesn't fix them must not be kept going for ever.
@@ -713,6 +715,6 @@ scripts.
 **Checked:** with Claude Code 2.1.358, a command that failed after changing a file and one that succeeded both showed the
 agent the finding, and `ls` between them showed nothing. In a repository with 10,000 files, a command that changes nothing
 costs about 0.13 seconds, nearly all of it for `git status`.
-**What this misses:** a change that the same command commits, ignored files and notebooks. It also reports what the person,
+**What this misses:** a change that the same command commits, ignored files, notebooks, and submodules that the agent is not in. It also reports what the person,
 another agent or a merge changed and nobody committed yet, because git can't tell who did it.
 **To change:** easy.

@@ -3,7 +3,7 @@
 //! git knows which files differ from the last commit. A record in git's own folder says which of those
 //! were looked at already, so that each change is looked at once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, Write};
@@ -31,21 +31,28 @@ pub struct Repository {
 pub struct Changes {
     pub paths: Vec<PathBuf>,
     record: File,
-    /// What to remember, if it is not in the record already.
-    now: Option<Seen>,
+    /// The name in the record of each path.
+    names: Vec<String>,
+    seen: Seen,
+    now: Seen,
 }
 
 impl Repository {
-    /// `None` when `folder` is in none.
+    /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
     pub fn around(folder: &Path) -> Result<Option<Self>> {
         // Without asking git, since that also fails when something is wrong.
         if !files::in_repository(&folder.canonicalize()?) {
             return Ok(None);
         }
-        let places = Places::find(folder)?;
-        let record = git::output(git::command(folder).args(["rev-parse", "--git-path", RECORD]))?;
-        let record = String::from_utf8_lossy(&record);
+        let asked = ["rev-parse", "--is-inside-work-tree", "--git-path", RECORD];
+        let answer = git::output(git::command(folder).args(asked))
+            .context("could not ask git about the repository")?;
+        let answer = String::from_utf8_lossy(&answer);
+        let Some(record) = answer.strip_prefix("true").map(str::trim_start) else {
+            return Ok(None);
+        };
         let record = folder.join(record.trim_end_matches(['\n', '\r']));
+        let places = Places::find(folder)?;
         Ok(Some(Self { places, record }))
     }
 
@@ -79,7 +86,7 @@ impl Repository {
         }
         names.extend(files::not_installed(&new).map(str::to_string));
 
-        let (mut paths, mut now) = (Vec::new(), Seen::new());
+        let (mut paths, mut changed, mut now) = (Vec::new(), Vec::new(), Seen::new());
         for name in names {
             let path = self.places.top.join(&name);
             let is_file = path.symlink_metadata().is_ok_and(|kind| kind.is_file());
@@ -89,13 +96,16 @@ impl Repository {
             let content = content(&path);
             if seen.get(&name) != Some(&content) {
                 paths.push(self.places.shown(&path));
+                changed.push(name.clone());
             }
             now.insert(name, content);
         }
         Ok(Changes {
             paths,
             record,
-            now: (now != seen).then_some(now),
+            names: changed,
+            seen,
+            now,
         })
     }
 
@@ -135,12 +145,18 @@ impl Repository {
 }
 
 impl Changes {
-    /// Remembers all of them, so that the next time says only what changed after this.
-    pub fn remember(mut self) -> Result<()> {
-        match &self.now {
-            Some(now) => write(&mut self.record, now),
-            None => Ok(()),
+    /// Remembers all but `unchecked`, so that the next time says only what changed after this.
+    pub fn remember(mut self, unchecked: &[PathBuf]) -> Result<()> {
+        let unchecked: HashSet<&PathBuf> = unchecked.iter().collect();
+        for (path, name) in self.paths.iter().zip(&self.names) {
+            if unchecked.contains(path) {
+                self.now.remove(name);
+            }
         }
+        if self.now == self.seen {
+            return Ok(());
+        }
+        write(&mut self.record, &self.now)
     }
 }
 

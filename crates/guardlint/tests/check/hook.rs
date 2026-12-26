@@ -315,6 +315,62 @@ fn a_problem_in_one_repository_does_not_hide_what_is_in_the_other() {
 }
 
 #[test]
+fn a_problem_in_one_project_does_not_hide_what_is_in_the_other() {
+    let folder = repository(&[
+        ("one/guardlint.toml", BAN),
+        ("bad/guardlint.toml", "selct = []\n"),
+    ]);
+    let at = |name: &str| folder.path().join(name);
+    fs::write(at("one/a.py"), "getattr(1, 'a')\n").unwrap();
+    fs::write(at("bad/b.py"), "getattr(1, 'b')\n").unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("a.py:1:1"), "{err}");
+    assert!(err.contains("not all changed files were checked"), "{err}");
+    // The other one was not checked yet, and the first one is not said again.
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 1);
+    fs::write(at("bad/guardlint.toml"), BAN).unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("b.py:1:1"), "{err}");
+    assert!(!err.contains("a.py"), "{err}");
+}
+
+#[test]
+fn a_hook_can_start_in_a_folder_that_git_has_no_files_in() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
+    let inside = folder.path().join(".git");
+    assert_eq!(hook(&inside, Some(&inside), COMMAND), NOTHING);
+    assert_eq!(hook(&inside, Some(folder.path()), COMMAND).0, 2);
+}
+
+#[test]
+fn a_hook_does_not_count_a_file_that_it_skipped_as_checked() {
+    let folder = repository(&[("one/guardlint.toml", BAN)]);
+    let two = folder.path().join("two");
+    fs::create_dir(&two).unwrap();
+    fs::write(two.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    let one = folder.path().join("one");
+    assert_eq!(hook(&one, Some(&one), COMMAND), NOTHING);
+    let input = edit(&two.join("a.py"));
+    assert_eq!(hook(&one, Some(&one), &input), NOTHING);
+    fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND).0, 2);
+}
+
+#[test]
+fn a_hook_says_nothing_about_files_that_are_not_included() {
+    let settings = format!("include = [\"src\"]\n{BAN}");
+    let folder = repository(&[("guardlint.toml", &settings), ("src/x.py", "")]);
+    let file = folder.path().join("a.py");
+    fs::write(&file, "getattr(1, 'a')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, &edit(&file)), NOTHING);
+    fs::write(&file, "getattr(1, 'b')\n").unwrap();
+    assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+}
+
+#[test]
 fn a_hook_leaves_recorded_violations_out_after_a_command() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
     let outcome = super::run(folder.path(), &["baseline", "--allow-more"]);
