@@ -466,7 +466,7 @@ without `.py` in its name that starts with `uv run --script`, so only the run on
 ## Telling an agent after each edit
 
 `guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
-file that the agent has just edited, and shows the agent what it found. `guardlint check` can't do that,
+files that the agent has just changed, and shows the agent what it found. `guardlint check` can't do that,
 because Claude Code passes on only what is on standard error, and only with exit code 2. Put this in
 `.claude/settings.json`:
 
@@ -475,7 +475,13 @@ because Claude Code passes on only what is on standard error, and only with exit
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit",
+        "matcher": "Edit|Write|NotebookEdit|Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "guardlint hook" }]
       }
     ]
@@ -484,6 +490,20 @@ because Claude Code passes on only what is on standard error, and only with exit
 ```
 
 If guardlint is not on the `PATH`, write `uv run guardlint hook`.
+
+Agents also change files with shell commands, such as `sed -i` or a short script. The matchers `Bash` and
+`PowerShell` cover those, and `PostToolUseFailure` the commands that change a file and then fail, as when a test
+does. A command doesn't say what it changed, so guardlint asks git:
+
+- After each command, it checks the Python files that are new or differ from the last commit. It looks at each
+  file again only after another change, so the agent hears about a finding once after each change, and nothing after a
+  command that changed no Python file. New settings alone don't make it look again.
+- The first time, that includes what you changed yourself and have not committed.
+- It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
+  a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
+- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. You can delete it.
+
+For all changes:
 
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
@@ -498,7 +518,7 @@ If guardlint is not on the `PATH`, write `uv run guardlint hook`.
 | Command | What it does |
 | --- | --- |
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
-| `guardlint hook` | Tells a coding agent about [the file it just edited](#telling-an-agent-after-each-edit) |
+| `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |

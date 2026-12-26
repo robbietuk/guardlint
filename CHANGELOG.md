@@ -12,6 +12,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `attributes/no-dynamic-access`, these are dunder methods, a helper around the lookup, and `Any`. The rules find the same as before.
   The text after the findings says so for every rule, and a file that can't be checked or an exception that is
   wrong comes with a way to fix it.
+- **`guardlint hook` also finds what an agent changed with a shell command**, such as `sed -i`. For that,
+  add `Bash` and `PowerShell` to the matcher in `.claude/settings.json`, as in
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+  It needs git, and tells the agent once about each change.
 - **An empty `message`** in a ban, a pattern, a text rule or the settings of a rule is an error, because it leaves
   whoever reads the finding without a way to fix it.
 
