@@ -110,8 +110,12 @@ raises, asks for input or names a line that does not exist stops the run with ex
 a crashed check must not look like a clean one. The error names the rule, the file and the line.
 
 So does a rule that takes longer than `time-limit` to check all the files, and the error names it.
-If guardlint itself is stopped, a rule that is still running is too: at once, or soon after its
+If guardlint itself is stopped, a rule that is still running is too: at once, or on Windows soon after its
 time limit if it is inside C code that blocks Python, such as a slow regular expression.
+
+Programs that a rule starts are stopped with it, and those still running when guardlint is done are too. On Linux and
+macOS, that leaves out a program in a session of its own, as with `start_new_session=True`, and programs can't ask questions
+in the terminal.
 
 A file that the project's Python can't read, for example because its syntax is newer, is reported as
 `guardlint/not-checked` for each rule that reads `file.tree`. The other files are still checked. Set `python` to a Python that

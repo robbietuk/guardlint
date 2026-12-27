@@ -169,20 +169,27 @@ const ENDLESS: [&str; 2] = [
     "import re; re.match('(a|a)+$', 'a' * 99 + 'b')",
 ];
 
+/// Waits for another program, which has the same error output and prints to it.
+const PROGRAM: &str = "import subprocess, sys; subprocess.run([sys.executable, '-c', \
+                       'import time; print(\"started\", flush=True); time.sleep(60)'])";
+
 fn after_printing(code: &str) -> String {
     format!("print('started')\n    {code}")
 }
 
 #[test]
 fn a_python_rule_that_never_ends_is_stopped_and_named() {
-    for code in ENDLESS {
-        let code = after_printing(code);
+    for code in [
+        &after_printing(ENDLESS[0]),
+        &after_printing(ENDLESS[1]),
+        PROGRAM,
+    ] {
         let folder = project(&[
             (
                 "guardlint.toml",
                 "select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 5\n",
             ),
-            ("rules.py", &PLUGIN.replace("CODE", &code)),
+            ("rules.py", &PLUGIN.replace("CODE", code)),
             ("a.py", "x = 1\n"),
         ]);
         let start = Instant::now();
@@ -193,6 +200,15 @@ fn a_python_rule_that_never_ends_is_stopped_and_named() {
         }
         assert!(start.elapsed() < Duration::from_secs(20), "{code}");
     }
+}
+
+#[test]
+fn a_program_that_a_python_rule_left_running_ends_with_the_run() {
+    let start = Instant::now();
+    let left = PROGRAM.replace(".run(", ".Popen(");
+    let outcome = run_plugin(&format!("{left}; yield 1, 'bad'"));
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
@@ -301,14 +317,21 @@ fn a_time_limit_must_be_a_positive_number() {
 
 #[test]
 fn python_stops_when_guardlint_is_stopped() {
-    // A minute for the first, so that only the end of guardlint can be what stops it.
-    for (code, limit) in ENDLESS.into_iter().zip([60, 5]) {
+    // A minute, so that only the end of guardlint can be what stops it. On Windows, that takes until
+    // the limit if no other Python thread can run.
+    for (code, limit) in [
+        (&*after_printing(ENDLESS[0]), 60),
+        (
+            &*after_printing(ENDLESS[1]),
+            if cfg!(windows) { 5 } else { 60 },
+        ),
+        (PROGRAM, 60),
+    ] {
         let settings =
             format!("select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
-        let code = after_printing(code);
         let folder = project(&[
             ("guardlint.toml", &settings),
-            ("rules.py", &PLUGIN.replace("CODE", &code)),
+            ("rules.py", &PLUGIN.replace("CODE", code)),
             ("a.py", "x = 1\n"),
         ]);
         let mut guardlint = Command::new(env!("CARGO_BIN_EXE_guardlint"))

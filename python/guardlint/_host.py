@@ -350,11 +350,48 @@ def read(requests: TextIO, waiting: queue.SimpleQueue[str]) -> None:
         os._exit(0)
 
 
+def end_programs_with_this() -> None:
+    """Makes Windows stop the programs that rules started when this process ends, however it does.
+
+    Elsewhere, guardlint does that itself.
+    """
+    if sys.platform == "win32":
+        import ctypes
+
+        class Limits(ctypes.Structure):
+            """JOBOBJECT_EXTENDED_LIMIT_INFORMATION, of which only the flags are used."""
+
+            _fields_ = [
+                ("times", ctypes.c_int64 * 2),
+                ("flags", ctypes.c_uint32),
+                ("working_set", ctypes.c_size_t * 2),
+                ("processes", ctypes.c_uint32),
+                ("affinity", ctypes.c_size_t),
+                ("classes", ctypes.c_uint32 * 2),
+                ("transfers", ctypes.c_uint64 * 6),
+                ("memory", ctypes.c_size_t * 4),
+            ]
+
+        extended_limits = 9
+        kill_on_close = 0x2000
+        windows = ctypes.WinDLL("kernel32")
+        windows.CreateJobObjectW.restype = ctypes.c_void_p
+        windows.GetCurrentProcess.restype = ctypes.c_void_p
+        # Never closed here: Windows does that when this process ends, and then stops the others.
+        job = ctypes.c_void_p(windows.CreateJobObjectW(None, None))
+        limits = Limits(flags=kill_on_close)
+        size = ctypes.sizeof(limits)
+        # If one of these fails, only this process is stopped.
+        if windows.SetInformationJobObject(job, extended_limits, ctypes.byref(limits), size):
+            windows.AssignProcessToJobObject(job, ctypes.c_void_p(windows.GetCurrentProcess()))
+
+
 def main() -> None:
     # Ctrl-C reaches this process too. Python would only raise an error, which a rule can catch.
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
     try:
+        end_programs_with_this()
         serve()
     # guardlint: ignore[exceptions/no-swallowed-errors] it was stopped, so nobody waits
     except (KeyboardInterrupt, BrokenPipeError):
