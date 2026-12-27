@@ -34,6 +34,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
 
+### Fixed
+
+- **A notebook with code that is nested too deeply** is reported, as any other file is. Before, it stopped the whole run with a
+  stack overflow.
+
 ## 0.3.0 (2026-12-26)
 
 ### When you upgrade

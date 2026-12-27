@@ -138,6 +138,13 @@ fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
     let lambdas = format!("x = {}1\n", "lambda a, b: ".repeat(deep));
     // Long, but not deep.
     let list = format!("x = [{}]\n", "-1, f(2), ".repeat(deep));
+    let notebook = |cell: &str| {
+        format!(
+            r#"{{"cells": [{{"cell_type": "code", "execution_count": null, "metadata": {{}},
+                "outputs": [], "source": {cell:?}}}],
+                "metadata": {{}}, "nbformat": 4, "nbformat_minor": 4}}"#
+        )
+    };
     let folder = project(&[
         ("guardlint.toml", BAN),
         ("a.py", &sum),
@@ -160,9 +167,12 @@ fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
             "h.py",
             &format!("x = {}\n", "print + ".repeat(9000) + "print"),
         ),
+        ("i.ipynb", &notebook(&sum)),
+        ("j.ipynb", &notebook("!ls\ngetattr(1, 'a')\n")),
     ]);
-    let outcome = run(folder.path(), &["check"]);
-    let lines: Vec<&str> = outcome.out.lines().take(5).collect();
+    // A notebook is only checked when it is named.
+    let outcome = run(folder.path(), &["check", ".", "i.ipynb", "j.ipynb"]);
+    let lines: Vec<&str> = outcome.out.lines().take(7).collect();
     for (line, path) in lines.iter().zip(["a.py", "b.py", "c.py", "d.py"]) {
         assert!(
             line.starts_with(path) && line.contains("nested too deeply"),
@@ -171,6 +181,15 @@ fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
         );
     }
     assert!(lines[4].starts_with("f.py:2:1: local/dynamic"), "{lines:?}");
+    assert!(
+        lines[5].starts_with("i.ipynb:1:1:")
+            && lines[5].contains("the code on line 2 is nested too deeply"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[6].starts_with("j.ipynb:2:1: local/dynamic"),
+        "{lines:?}"
+    );
 }
 
 #[cfg(unix)]
