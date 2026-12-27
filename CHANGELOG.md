@@ -32,6 +32,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
 - **`modern/no-manual-cached-property`** no longer reports a property whose value a function defined inside `__init__` resets, such as a
   callback. With `cached_property`, that reset would do nothing and the old value would stay.
+- **`guesses/no-unproven-import` leaves out code that already fails when `__file__` is `None`:** a method, an index or `+`, as in
+  `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
 - **A path with braces or brackets matches itself** in `exclude`, `only-in` and `allow-in`, such as the folder `{{cookiecutter.slug}}` of
   a template. It was only read as a pattern, so it did not match the folder.
 - **`exceptions/no-error-hiding-helper` blames only calls that run the helper itself.** It took an imported function, a parameter or
