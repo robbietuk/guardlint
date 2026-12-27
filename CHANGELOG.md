@@ -7,8 +7,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 ### When you upgrade
 
 - **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
-  it leaves them out. That includes a git worktree outside the project's folder, and every project if `CLAUDE_PROJECT_DIR` is not set,
-  which Claude Code does itself. `guardlint check` still runs them all. If you start your agent in a folder without settings, above the project that has them,
+  it leaves them out. That includes a git worktree outside the project's folder, and every project if `CLAUDE_PROJECT_DIR` is not set.
+  Claude Code sets it for you, but another agent or a script may not. `guardlint check` still runs them all. If you start your agent in a folder without settings, above the project that has them,
   start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
   guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 - **Nine rules are new and on by default:** `no-either-or-assert`, `no-guarded-assert`, `no-unfailing-assert`, `no-skip-on-error` and
