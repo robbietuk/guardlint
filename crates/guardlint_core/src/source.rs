@@ -74,11 +74,7 @@ fn utf8(path: PathBuf) -> Result<SystemPathBuf> {
 impl System for PythonFiles {
     fn read_to_string(&self, path: &SystemPath) -> Result<String> {
         let source = decode(self.read(path)?)?;
-        if let Some(line) = too_deep(&source) {
-            return Err(invalid(format!(
-                "the code on line {line} is nested too deeply"
-            )));
-        }
+        not_too_deep(&source, Mode::Module)?;
         Ok(source)
     }
 
@@ -111,11 +107,15 @@ impl System for PythonFiles {
         self.disk.command_executor()
     }
     fn read_to_notebook(&self, path: &SystemPath) -> std::result::Result<Notebook, NotebookError> {
-        if self.before.is_none() {
-            return self.disk.read_to_notebook(path);
-        }
-        let text = String::from_utf8(self.read(path)?).map_err(|_| invalid("not UTF-8".into()))?;
-        Notebook::from_source_code(&text)
+        let notebook = if self.before.is_none() {
+            self.disk.read_to_notebook(path)?
+        } else {
+            let text =
+                String::from_utf8(self.read(path)?).map_err(|_| invalid("not UTF-8".into()))?;
+            Notebook::from_source_code(&text)?
+        };
+        not_too_deep(notebook.source_code(), Mode::Ipython)?;
+        Ok(notebook)
     }
     fn read_virtual_path_to_string(&self, path: &SystemVirtualPath) -> Result<String> {
         self.disk.read_virtual_path_to_string(path)
@@ -438,15 +438,26 @@ fn ends_value(kind: TokenKind) -> bool {
         )
 }
 
-/// The line where code nests more deeply than the limits, if any does.
+/// Fails if the code nests more deeply than the limits.
+fn not_too_deep(source: &str, mode: Mode) -> Result<()> {
+    match too_deep(source, mode) {
+        Some(line) => Err(invalid(format!(
+            "the code on line {line} is nested too deeply"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The line where code nests more deeply than the limits, if any does. The mode has to be the one
+/// that the code is parsed in, because only notebooks have commands such as `!ls`.
 ///
 /// This reads tokens instead of parsing, because parsing is what may fail. What is only long,
 /// such as a list or `a or b or c`, is not deep.
-fn too_deep(source: &str) -> Option<usize> {
+fn too_deep(source: &str, mode: Mode) -> Option<usize> {
     if source.len() <= MAX_OPEN {
         return None;
     }
-    let mut lexer = lex(source, Mode::Module);
+    let mut lexer = lex(source, mode);
     let mut heights = Heights::default();
     let mut blocks = 0_usize;
     let mut before = TokenKind::Newline;
@@ -616,7 +627,7 @@ mod tests {
             format!("x = [{}", "lambda a, b=1: ".repeat(many)),
             format!("(\n{}", ".b".repeat(many)),
         ] {
-            assert!(too_deep(&deep).is_some(), "{}", &deep[..20]);
+            assert!(too_deep(&deep, Mode::Module).is_some(), "{}", &deep[..20]);
         }
         for shallow in [
             "(1 + 2, -3), ".repeat(many),
@@ -640,8 +651,19 @@ mod tests {
             "a = ".repeat(many) + "1",
             "a < ".repeat(many) + "1",
         ] {
-            assert_eq!(too_deep(&shallow), None, "{}", &shallow[..20]);
+            assert_eq!(too_deep(&shallow, Mode::Module), None, "{}", &shallow[..20]);
         }
-        assert_eq!(too_deep(&format!("a\n\nb = {}", "-".repeat(many))), Some(3));
+        let third = format!("a\n\nb = {}", "-".repeat(many));
+        assert_eq!(too_deep(&third, Mode::Module), Some(3));
+    }
+
+    #[test]
+    fn commands_in_a_notebook_are_not_read_as_python() {
+        let many = MAX_DEPTH + 1;
+        // As Python, the quotes would start a string that hides the rest.
+        let hidden = format!("!echo \"\"\"\nx = {}1", "-".repeat(many));
+        assert_eq!(too_deep(&hidden, Mode::Ipython), Some(2));
+        let command = format!("!echo {}", "(".repeat(many));
+        assert_eq!(too_deep(&command, Mode::Ipython), None);
     }
 }
