@@ -420,6 +420,99 @@ message = "Remove it."
 size = 1  #! local/no-form-feed "`\u{c}`"
 ```
 
+## A long run of empty lines, and a match without any text
+
+The message shows only the first 60 letters of white space. A regex can also name a place and take nothing.
+
+```toml
+select = []
+
+[[text]]
+id = "no-gap"
+regex = '\n{4,}'
+message = "Leave two lines."
+
+[[text]]
+id = "no-name"
+regex = '^\b{start}'
+message = "Indent it."
+```
+
+```python
+first = 1  #! local/no-gap "\n\n …` is banned" #! local/no-name "without taking any text"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+(second) = 2
+```
+
 ## Text at the start of a string, with and without an f
 
 A string is searched with its quotes and prefix, and an f-string in the parts between its brackets, which have none.

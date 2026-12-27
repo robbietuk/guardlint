@@ -285,6 +285,8 @@ Patterns compare spelling: use a ban when an alias matters.
 A pattern says what must be there. More decorators, bases, handlers of a `try`, an
 `as` name of an `except` or a `with`, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
 `if $X: $$$_` does not match an `if` with an `else`. An `elif` counts as an `if`, together with the branches after it.
+That is only so when the whole pattern is an `if`: one with an `if` inside an `else` does not match an `elif`.
+A pattern can't ask for a `with` or an `except` that has no `as` name.
 The `as` name of an import or a `case` has to be in the pattern: `import numpy` does not match `import numpy as np`.
 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
@@ -296,6 +298,7 @@ The `as` name of an import or a `case` has to be in the pattern: `import numpy` 
   write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
   A `*` or `/` in the pattern makes it count how a parameter can be given: `def $F($$$_, *, $X=True, **$$$_): $$$_` is about flags
   that can only be given by name. Before the `*` are those that can be given by position.
+  `$$$_` after a `*` takes only those given by name, and before a `/` only those given by position. Elsewhere it takes any.
 - **Blanks** stand for something whole, not for part of a name or of the text in a string.
 
 ### Text: a regular expression

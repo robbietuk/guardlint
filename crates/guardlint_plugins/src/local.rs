@@ -11,6 +11,9 @@ use serde::Deserialize;
 
 use crate::{range_in, size};
 
+/// How many letters of the code a message shows.
+const LONGEST_SHOWN: usize = 60;
+
 pub(crate) struct Local;
 
 impl Plugin for Local {
@@ -219,7 +222,7 @@ impl Rule for PatternRule {
                 .next()
                 .unwrap_or_default()
                 .chars()
-                .take(60)
+                .take(LONGEST_SHOWN)
                 .collect();
             if shown.len() < text.len() {
                 shown.push_str(" …");
@@ -298,11 +301,20 @@ impl TextRule {
         for found in self.regex.find_iter(file.text(range)) {
             let shown = found.as_str().trim();
             if shown.is_empty() {
-                let shown = found.as_str().escape_debug();
-                report.report(
-                    range_in(range, found),
-                    format!("the white space `{shown}` is banned"),
-                );
+                let mut letters = found.as_str().chars();
+                let shown: String = letters
+                    .by_ref()
+                    .take(LONGEST_SHOWN)
+                    .flat_map(char::escape_debug)
+                    .collect();
+                let more = if letters.next().is_some() { " …" } else { "" };
+                let message = if found.is_empty() {
+                    "this place is banned: the regex matches here without taking any text"
+                        .to_string()
+                } else {
+                    format!("the white space `{shown}{more}` is banned")
+                };
+                report.report(range_in(range, found), message);
                 continue;
             }
             // `^\s*` also takes the empty lines above, and the finding is not about those.

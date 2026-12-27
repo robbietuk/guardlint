@@ -894,6 +894,49 @@ def fill(shape, filled=True, /, *, width=1): ...  #! local/no-flag-by-position
 def erase(shape, filled, *, width=1): ...
 ```
 
+## Any number of parameters after a star or before a slash
+
+After a `*`, the blank takes what can only be given by name, and before a `/` what can only be given by position.
+
+```toml
+select = []
+
+[[pattern]]
+id = "only-names"
+match = "def $F(self, *, $$$_): $$$_"
+message = "Use a data class."
+
+[[pattern]]
+id = "only-positions"
+match = "def $F($X, $$$_, /): $$$_"
+message = "Let callers name them."
+```
+
+```python
+class Lamp:
+    def paint(self, *, colour, shine=1): ...  #! local/only-names
+
+    def set(self, *, colour, **options): ...  #! local/only-names
+
+    def turn(self, angle, axis): ...
+
+    def move(self, *steps, fast): ...
+
+    def bend(self, angle, *, axis): ...
+
+
+def add(a, b, /): ...  #! local/only-positions
+
+
+def take(a, b): ...
+
+
+def drop(a, /, b): ...
+
+
+def keep(*, b): ...
+```
+
 ## Code that fits two patterns of one rule
 
 It is one finding, whatever else is in the file.

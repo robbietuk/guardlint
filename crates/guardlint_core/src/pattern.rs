@@ -162,6 +162,16 @@ fn keep_written_marks(tree: &mut Tree) {
             if child.kind != Kind::Node(NodeKind::ParameterWithDefault) {
                 continue;
             }
+            if is_many(child) {
+                // `$$$X` takes `**kwargs` too. Before a `*` or after a `/` it stays open, so that there may
+                // be others next to the parameter that the pattern is about.
+                child.detail = match child.detail.as_str() {
+                    NAME if has_star => format!("{NAME} **"),
+                    POSITION => POSITION.to_string(),
+                    _ => String::new(),
+                };
+                continue;
+            }
             let ways: &[&str] = match (child.detail.as_str(), has_slash, has_star) {
                 (_, false, false) => &[],
                 (NAME, _, true) => &[NAME],
@@ -982,9 +992,11 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
         Kind::Node(NodeKind::StmtExpr) => is_statement(kind),
         Kind::Node(NodeKind::ExprName) => is_expression(kind) || kind == NodeKind::Keyword,
         Kind::Unpacked => is_expression(kind),
-        Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) => {
+        Kind::Node(parameter @ (NodeKind::Parameter | NodeKind::ParameterWithDefault)) => {
+            // `**$$$X` is any number of parameters of every kind.
+            let is_open = takes_many && parameter == NodeKind::Parameter;
             matches!(kind, NodeKind::Parameter | NodeKind::ParameterWithDefault)
-                && (takes_many || given_alike(pattern, node))
+                && (is_open || given_alike(pattern, node))
         }
         Kind::Node(NodeKind::PatternMatchAs) => {
             format!("{kind:?}").starts_with("PatternMatch")

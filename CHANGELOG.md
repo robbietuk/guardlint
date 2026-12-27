@@ -27,7 +27,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A `[[text]]` rule reports where the text starts,** not the empty line above it, for a regex such as `^\s*print`. Violations of
   such a rule that are in your record may then count as new. If so, record them again.
 - **A `*` or `/` among the parameters of a pattern counts.** `def $F($$$_, *, $X=True, **$$$_): $$$_` now finds only flags that must be given by
-  name. Before, the `*` was ignored. An exception for code that no longer matches has to go.
+  name, and `$$$_` right after a `*` or before a `/` takes only such parameters. Before, both signs were ignored. An exception for code that no longer matches has to go.
 
 ### Fixed
 

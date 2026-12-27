@@ -206,6 +206,9 @@ fn how_a_parameter_is_given_counts_when_the_pattern_says_it() {
         ("lambda $$$_, /, $X: 1", [false, true, true, true]),
         ("lambda $$$_, *, $X: 1", [false, false, true, true]),
         ("lambda $X, *, $$$_: 1", [true, true, false, true]),
+        ("lambda *, $$$_: 1", [false, false, true, false]),
+        ("lambda $$$_, /: 1", [true, false, false, false]),
+        ("lambda $X, *, $$$_, y: 1", [false, false, false, true]),
         (
             "lambda $$$_, /, $X, *, $$$_: 1",
             [false, true, false, false],
