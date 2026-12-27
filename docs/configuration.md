@@ -29,7 +29,8 @@ the hook and a run on the whole project agree. A folder outside `include` is che
 named, but `exclude` always applies.
 
 Jupyter notebooks (`.ipynb`) are checked when they are named, on the command line or in `include`, or edited by an agent that uses
-[the hook](#telling-an-agent-after-each-edit). One that says it is for another language is left out. A line number
+[the hook](#telling-an-agent-after-each-edit). One whose `language_info` or `kernelspec` gives another
+language is left out. The name of the kernel alone, such as `ir` for R, does not count. A line number
 counts through the code cells, as if they were one file. An empty cell counts as one line, and a cell in another
 language, such as `%%bash`, does not count.
 

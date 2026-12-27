@@ -229,7 +229,7 @@ pub fn is_python(path: &Path) -> bool {
     }
 }
 
-/// The language that a notebook says it is for, when that is not Python. One that says nothing is taken for
+/// The language that a notebook says it is for, when that is not Python, ready to be shown. One that says nothing is taken for
 /// Python, and so is one that can't be read, because that is worth telling.
 fn other_language(path: &Path) -> Option<String> {
     if path
@@ -254,7 +254,7 @@ fn other_language(path: &Path) -> Option<String> {
         {
             return None;
         }
-        language = language.or_else(|| Some(name.to_string()));
+        language = language.or_else(|| Some(name.escape_debug().to_string()));
     }
     language
 }

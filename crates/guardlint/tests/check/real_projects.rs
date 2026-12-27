@@ -510,6 +510,8 @@ fn a_notebook_that_does_not_say_its_language_is_for_python() {
         "{}",
         outcome.err
     );
+    let outcome = check(&json!({"language_info": {"name": "R\u{1b}[2K"}}));
+    assert!(!outcome.err.contains('\u{1b}'), "{:?}", outcome.err);
     let input = json!({"tool_input": {"notebook_path": "n.ipynb"}});
     assert_eq!(hook(folder, &input), (0, String::new()));
 }
@@ -527,4 +529,31 @@ fn a_notebook_that_cannot_be_read_gets_advice_for_a_notebook() {
         assert!(outcome.out.contains("in Jupyter"), "{}", outcome.out);
         assert!(!outcome.out.contains("UTF-8"), "{}", outcome.out);
     }
+}
+
+#[test]
+fn the_record_can_shrink_once_every_file_can_be_checked() {
+    let folder = repository(&[("a.py", USE)]);
+    let folder = folder.path();
+    record(folder);
+    write(folder, "a.py", "x = 1\n");
+    write(folder, "d.py", "x = (\n");
+    let outcome = run(folder, &["check"]);
+    assert!(
+        outcome.err.contains("once every file can be checked"),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(run(folder, &["baseline"]).code, 2);
+    // An exception that nothing needs does not stand in the way.
+    let unused = "x = 1  # guardlint: ignore[local/dynamic] it was needed\n";
+    write(folder, "d.py", unused);
+    let outcome = run(folder, &["check"]);
+    assert_eq!(places(&outcome), ["d.py:1"]);
+    assert!(
+        outcome.err.contains("gone. Run `guardlint baseline`"),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(run(folder, &["baseline"]).code, 0);
 }

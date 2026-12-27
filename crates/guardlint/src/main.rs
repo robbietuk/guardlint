@@ -199,6 +199,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let report = engine.check(&paths)?;
             warn(format, &report.notes);
             let files = report.paths.len();
+            let is_unreadable = report.unreadable().next().is_some();
             let mut compared = compare(&engine, report)?;
             if let Some(commit) = &since {
                 compared = compared.since(&engine, commit)?;
@@ -214,7 +215,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         .new
                         .iter()
                         .any(|finding| !finding.rule.starts_with("guardlint/"));
-                let advice = if is_refused {
+                let advice = if is_unreadable {
+                    "`guardlint baseline` takes them out once every file can be checked. Then commit the \
+                     record."
+                } else if is_refused {
                     "The record can't shrink while there are new ones. After fixing those, run \
                      `guardlint baseline` and commit the record. If code was only moved or renamed, a \
                      person can record it at its new place with `guardlint baseline --allow-more`."
