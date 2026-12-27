@@ -1,5 +1,9 @@
 //! The rules that ship with guardlint, and their options.
 
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use super::{built_in, findings, project, run};
 
 #[test]
@@ -277,6 +281,61 @@ def passed_on():
             "14 exceptions/no-silent-fallback"
         ]
     );
+}
+
+#[test]
+fn deeply_nested_branches_in_a_handler_are_read_quickly() {
+    let nested = |levels: &[&str], innermost: &str| {
+        let mut source = "try:\n    a()\nexcept KeyError:\n".to_string();
+        let mut indent = 4;
+        for line in levels.iter().cycle().take(60 * levels.len()) {
+            // What has its body on the same line, such as `if x: raise`, holds nothing deeper.
+            source += &format!("{:indent$}{line}\n", "");
+            if line.ends_with(':') {
+                indent += 4;
+            }
+        }
+        source + &format!("{:indent$}{innermost}\n", "")
+    };
+    for levels in [
+        &["if x:"][..],
+        &["if x: raise", "elif y:"],
+        &["if x: raise", "else:"],
+        &["match x:", "case 1:"],
+    ] {
+        for (innermost, expected) in [("raise", 0), ("b = 1", 1)] {
+            let folder = project(&[
+                (
+                    "guardlint.toml",
+                    "select = [\"exceptions/no-silent-fallback\"]\n",
+                ),
+                ("a.py", &nested(levels, innermost)),
+            ]);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+                .arg("check")
+                .current_dir(folder.path())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            let status = loop {
+                if let Some(status) = command.try_wait().unwrap() {
+                    break status;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    command.kill().unwrap();
+                    command.wait().unwrap();
+                    panic!("{levels:?} with `{innermost}` takes too long");
+                }
+                sleep(Duration::from_millis(10));
+            };
+            assert_eq!(
+                status.code(),
+                Some(expected),
+                "{levels:?} with `{innermost}`"
+            );
+        }
+    }
 }
 
 #[test]
