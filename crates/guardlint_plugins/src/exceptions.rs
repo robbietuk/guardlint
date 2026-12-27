@@ -12,6 +12,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
+use crate::calls::Calls;
 use crate::{describe, last_name, off_by_default, size};
 
 pub(crate) struct Exceptions;
@@ -510,22 +511,26 @@ impl Rule for HidingHelper {
         if !file.mentions("except") && !file.mentions("suppress") {
             return;
         }
-        let mut found = Helpers::default();
-        found.visit_body(&file.module().body);
-        for (name, owner, call) in found.calls {
-            if owner.is_some_and(|owner| {
-                !matches!(owner, "self" | "cls") && !found.classes.contains(&owner)
-            }) {
+        let mut helpers = HidingFunctions(Vec::new());
+        helpers.visit_body(&file.module().body);
+        if helpers.0.is_empty() {
+            return;
+        }
+        let hides =
+            |function: &StmtFunctionDef| helpers.0.iter().any(|each| std::ptr::eq(*each, function));
+        let calls = Calls::of(&file.module().body);
+        for call in &calls.all {
+            if !helpers.0.iter().any(|each| each.name.as_str() == call.name) {
                 continue;
             }
-            // When only some of the functions with this name hide errors, it is not clear which one this is.
-            let mut same = found.functions.iter().filter(|(other, _)| *other == name);
-            if same.clone().next().is_some() && same.all(|(_, hides)| *hides) {
+            // When only some of what this may run hides errors, it is not clear which one it is.
+            let functions = calls.functions(file, call);
+            if !functions.is_empty() && functions.iter().all(|each| each.is_some_and(hides)) {
                 report.report(
-                    call,
+                    call.expr,
                     format!(
                         "`{}` hides errors in here that nobody expected, even a typing mistake",
-                        name.name
+                        call.name
                     ),
                 );
             }
@@ -533,62 +538,18 @@ impl Rule for HidingHelper {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct HelperName<'a> {
-    name: &'a str,
-    is_method: bool,
-}
+/// The functions of a file that hide errors.
+struct HidingFunctions<'a>(Vec<&'a StmtFunctionDef>);
 
-/// The functions of a file with whether each hides errors, and the calls that may be to one of them.
-#[derive(Default)]
-struct Helpers<'a> {
-    functions: Vec<(HelperName<'a>, bool)>,
-    /// With the name before the dot: `self` in `self.quiet(run)`.
-    calls: Vec<(HelperName<'a>, Option<&'a str>, &'a Expr)>,
-    classes: Vec<&'a str>,
-    in_class: bool,
-}
-
-impl<'a> Visitor<'a> for Helpers<'a> {
+impl<'a> Visitor<'a> for HidingFunctions<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let outer = self.in_class;
-        match stmt {
-            Stmt::ClassDef(class) => {
-                self.classes.push(class.name.as_str());
-                self.in_class = true;
-            }
-            Stmt::FunctionDef(function) => {
-                let name = HelperName {
-                    name: function.name.as_str(),
-                    is_method: self.in_class,
-                };
-                self.functions.push((name, hides_errors(function)));
-                self.in_class = false;
-            }
-            _ => {}
-        }
+        let function = stmt.as_function_def_stmt();
+        self.0.extend(function.filter(|each| hides_errors(each)));
         walk_stmt(self, stmt);
-        self.in_class = outer;
     }
 
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Call(call) = expr {
-            let name = match &*call.func {
-                Expr::Name(name) => Some((name.id.as_str(), None)),
-                Expr::Attribute(method) => method
-                    .value
-                    .as_name_expr()
-                    .map(|owner| (method.attr.as_str(), Some(owner.id.as_str()))),
-                _ => None,
-            };
-            if let Some((name, owner)) = name {
-                let is_method = owner.is_some();
-                self.calls
-                    .push((HelperName { name, is_method }, owner, expr));
-            }
-        }
-        walk_expr(self, expr);
-    }
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
 /// Whether a function calls one of its parameters, and turns whatever that raises into a value or nothing.
@@ -665,7 +626,7 @@ impl Runner<'_> {
     }
 
     fn runs_one(&self, body: &[Stmt]) -> bool {
-        let mut calls = Calls(Vec::new());
+        let mut calls = CallExprs(Vec::new());
         calls.visit_body(body);
         calls.0.iter().any(|call| {
             let name = call.func.as_name_expr();
@@ -740,9 +701,9 @@ impl<'a> Visitor<'a> for Names<'a> {
     }
 }
 
-struct Calls<'a>(Vec<&'a ExprCall>);
+struct CallExprs<'a>(Vec<&'a ExprCall>);
 
-impl<'a> Visitor<'a> for Calls<'a> {
+impl<'a> Visitor<'a> for CallExprs<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.0.extend(expr.as_call_expr());
         walk_expr(self, expr);
@@ -756,7 +717,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
         Some(Expr::Tuple(kinds)) => kinds.iter().any(is_every_error),
         Some(kind) => is_every_error(kind),
     };
-    let mut calls = Calls(Vec::new());
+    let mut calls = CallExprs(Vec::new());
     calls.visit_body(&handler.body);
     let mut reader = Reaction::to(handler);
     reader.visit_body(&handler.body);

@@ -3,6 +3,7 @@
 //! To add one, write a module with a type that implements [`Plugin`] and list it in [`all`].
 
 mod attributes;
+mod calls;
 mod comments;
 mod exceptions;
 mod guesses;

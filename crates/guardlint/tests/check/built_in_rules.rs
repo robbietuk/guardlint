@@ -760,6 +760,104 @@ y = [_try(z) for z in x]
 }
 
 #[test]
+fn a_call_to_something_else_with_the_name_of_a_hiding_helper_is_left_alone() {
+    let helper = "def run(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+";
+    let hiding = |indent: &str| -> String {
+        helper
+            .lines()
+            .map(|line| format!("{indent}{line}\n"))
+            .collect()
+    };
+    let method = hiding("    ").replace("(fn):", "(self, fn):");
+    let inner = hiding("    ");
+    let left_alone = [
+        format!("from jobs import run\ndef outer():\n{inner}    return run\nrun(task)\n"),
+        format!("{helper}def f(run):\n    run(task)\n"),
+        format!("{helper}def f():\n    from jobs import run\n    run(task)\n"),
+        format!("{helper}def f():\n    run = jobs.run\n    run(task)\n"),
+        format!("{helper}f = lambda run: run(task)\n"),
+        format!("{helper}x = [run(task) for run in jobs]\n"),
+        format!("{helper}match a:\n    case run:\n        run(task)\n"),
+        format!("{helper}def f():\n    global run\n    run = jobs.run\nrun(task)\n"),
+        format!(
+            "def f():\n{inner}    def g():\n        nonlocal run\n        run = jobs.run\n    g()\n    run(task)\n"
+        ),
+        format!("{helper}[(run := each) for each in jobs]\nrun(task)\n"),
+        format!("try:\n    from jobs import run\nexcept ImportError:\n{inner}run(task)\n"),
+        // A method is no plain function, also not inside its class.
+        format!("class A:\n{method}    def f(self):\n        run(task)\n"),
+        // The class around the call has nothing to do with the one that has the helper.
+        format!(
+            "from jobs import Base\nclass A:\n{method}class B(Base):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!("class A:\n{method}class B:\n    def f(self):\n        self.run(task)\n"),
+        format!("class A:\n{method}def f(self):\n    self.run(task)\n"),
+        format!("class A:\n{method}def f(A):\n    A.run(task)\n"),
+        // `jobs.Base` goes before `A`, and may have a `run` of its own.
+        format!(
+            "from jobs import Base\nclass A:\n{method}class B(Base, A):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!(
+            "class A:\n{method}class B(A):\n    pass\nclass C(A):\n    def run(self, fn):\n        return fn()\nclass D(B, C):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!(
+            "class A:\n{method}    def __init__(self, run):\n        self.run = run\n    def f(self):\n        self.run(task)\n"
+        ),
+        // This inherits from the class that it replaces.
+        "class A(A):\n    def f(self):\n        self.run(task)\n".to_string() + helper,
+    ];
+    for source in left_alone {
+        let found = messages("exceptions/no-error-hiding-helper", "", &source);
+        assert!(found.is_empty(), "{source}\n{found:?}");
+    }
+
+    let found_at_the_end = [
+        format!("{helper}run(task)\n"),
+        format!("from jobs import other\n{helper}def f():\n    run = 1\nrun(task)\n"),
+        format!("{helper}class A:\n    run = 1\n    def f(self):\n        run(task)\n"),
+        format!(
+            "{helper}def f(run=1):\n    global other\n    return run\ndef g(x=1):\n    return lambda: [run(y) for y in x]\n"
+        ),
+        format!(
+            "{helper}def f():\n    def run(fn):\n        return fn()\n    def g():\n        global run\n        run(task)\n"
+        ),
+        format!("{helper}def f(run=run(task)): ...\n"),
+        format!("{helper}x = [run for run in run(task)]\n"),
+        format!("def outer():\n{inner}    def g():\n        return run(task)\n"),
+        format!(
+            "class A:\n{method}class B(A):\n    def f(self):\n        def g():\n            self.run(task)\n"
+        ),
+        format!(
+            "class A:\n{method}class B(A):\n    @classmethod\n    def f(cls):\n        cls.run(cls, task)\n"
+        ),
+        format!(
+            "from abc import ABC\nclass A:\n{method}class B(ABC, A):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!(
+            "from jobs import Base\nclass A[T]:\n{method}class B(A[int], Base):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!(
+            "class A:\n{method}class B:\n    def run(self, fn):\n        return fn()\nA().f()\nA.run(None, task)\n"
+        ),
+    ];
+    for source in found_at_the_end {
+        let line = source.lines().count();
+        assert_eq!(
+            messages("exceptions/no-error-hiding-helper", "", &source),
+            [format!(
+                "{line} `run` hides errors in here that nobody expected, even a typing mistake"
+            )],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn each_test_of_an_error_text_is_a_finding() {
     let source = "try:
     f()
