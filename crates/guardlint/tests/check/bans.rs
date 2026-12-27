@@ -353,6 +353,154 @@ message = "Use json."
     );
 }
 
+/// Checks `a.py` in a project whose other modules import from a package that is not installed.
+fn check_re_exports(modules: &[(&str, &str)], source: &str) {
+    let config = "select = []\n[[ban]]\nid = 'web'\nnames = ['nosuchpkg.get', 'nosuchpkg.api.post']\n\
+                  message = 'No.'\n";
+    let mut files = vec![("guardlint.toml", config)];
+    files.extend(modules);
+    files.push(("a.py", source));
+    let expected: Vec<String> = marked_lines(source)
+        .iter()
+        .map(|line| format!("{line} local/web"))
+        .collect();
+    assert_eq!(findings(&files), expected, "{modules:?}\n{source}");
+}
+
+#[test]
+fn a_function_of_a_package_that_is_not_installed_is_followed_through_re_exports() {
+    let every_way = "import compat\nimport compat as c\nfrom compat import get\nfrom compat import get as g\n\
+                     get('x')  # bad\ng('x')  # bad\ncompat.get('x')  # bad\nc.get('x')  # bad\n\
+                     compat.other('x')\nread = get  # bad\ndef f(get): get()\ndef h(x: 'get'): ...  # bad\n";
+    check_re_exports(
+        &[("compat.py", "from nosuchpkg import get, other\n")],
+        every_way,
+    );
+    let sources = [
+        "from nosuchpkg import *\n",
+        "from nosuchpkg import (\n    other,\n    get,\n)\n",
+        "try:\n    from nosuchpkg import get\nexcept ImportError:\n    get = None\n",
+        "try:\n    from nosuchpkg import *\nexcept ImportError:\n    get = None\n",
+        "from two import get\n",
+        "from two import fetch as get\n",
+        "from two import *\n",
+        "get = None\nfrom two import *\n",
+    ];
+    for source in sources {
+        check_re_exports(
+            &[
+                ("compat.py", source),
+                (
+                    "two.py",
+                    "from nosuchpkg import get, get as fetch\n__all__ = ['get', 'fetch']\n",
+                ),
+            ],
+            "from compat import get\nget('x')  # bad\n",
+        );
+    }
+}
+
+#[test]
+fn re_exports_from_a_missing_package_are_followed_through_packages_and_modules() {
+    let package = [
+        (
+            "pkg/__init__.py",
+            "from .web import fetch\nfrom . import web as w\n",
+        ),
+        (
+            "pkg/web.py",
+            "import nosuchpkg\nimport nosuchpkg.api as api\nfrom nosuchpkg import get as fetch\n",
+        ),
+    ];
+    check_re_exports(
+        &package,
+        "import pkg.web\nfrom pkg import fetch, w\nfrom pkg.web import *\n\
+         pkg.fetch()  # bad\nfetch()  # bad\npkg.web.fetch()  # bad\nw.fetch()  # bad\nw.api.post()  # bad\n\
+         w.nosuchpkg.get()  # bad\nw.nosuchpkg.api.post()  # bad\napi.post()  # bad\napi.get()\n",
+    );
+    let nested = [
+        ("pkg/__init__.py", "from .get import get\n"),
+        ("pkg/get.py", "from nosuchpkg import get\n"),
+    ];
+    check_re_exports(&nested, "from pkg import get\nget()  # bad\n");
+}
+
+#[test]
+fn a_name_that_a_module_does_not_pass_on_is_not_from_the_missing_package() {
+    let sources = [
+        "from nosuchpkg import get\ndef get(): ...\n",
+        "from nosuchpkg import *\ndef get(): ...\n",
+        "from nosuchpkg import get\ndel get\n",
+        "def f():\n    from nosuchpkg import get\ndef get(): ...\n",
+        "class Box:\n    from nosuchpkg import get\nget = Box\n",
+        "import nosuchpkg\ndef get(): return nosuchpkg.other()\n",
+        "from nosuchpkg import other as get\n",
+    ];
+    for source in sources {
+        check_re_exports(
+            &[("compat.py", source)],
+            "import compat\nfrom compat import get\nget()\ncompat.get()\n",
+        );
+    }
+    // A star import brings only what the module exports.
+    let sources = [
+        ("from nosuchpkg import get as open\n", "open()  # bad\n"),
+        (
+            "from nosuchpkg import get as open\n__all__ = ['x']\n",
+            "open()\n",
+        ),
+        ("from nosuchpkg import get as _g\n", "_g()\n"),
+        (
+            "from nosuchpkg import get as _g\n__all__ = ['_g']\n",
+            "_g()  # bad\n",
+        ),
+        ("from two import *\n", "fetch()  # bad\n_g()\n"),
+        (
+            "from two import *\n__all__ = ['_g']\n",
+            "fetch()\n_g()  # bad\n",
+        ),
+    ];
+    let two = "from nosuchpkg import get as fetch, get as _g\n__all__ = ['fetch', '_g']\n";
+    for (module, code) in sources {
+        check_re_exports(
+            &[("compat.py", module), ("two.py", two)],
+            &format!("from compat import *\n{code}"),
+        );
+    }
+}
+
+#[test]
+fn following_re_exports_from_a_missing_package_ends() {
+    let circles = [
+        [
+            ("one.py", "from two import get\n"),
+            ("two.py", "from one import get\n"),
+        ],
+        [
+            ("one.py", "from two import *\n"),
+            ("two.py", "from one import *\n"),
+        ],
+        // Neither of these can run. Each step makes the name longer.
+        [("one.py", "from one.get import get\n"), ("two.py", "")],
+        [
+            ("one.py", "from two.get import get\n"),
+            ("two.py", "from one.get import get\n"),
+        ],
+    ];
+    for modules in circles {
+        check_re_exports(&modules, "from one import get\nget()\n");
+    }
+    let way_out = [
+        ("one.py", "from two import get\n"),
+        (
+            "two.py",
+            "try:\n    from one import get\nexcept ImportError:\n    from nosuchpkg import get\n",
+        ),
+    ];
+    let source = "import one, two\none.get()  # bad\ntwo.get()  # bad\n";
+    check_re_exports(&way_out, source);
+}
+
 #[test]
 fn a_name_that_may_be_either_of_two_banned_functions_is_both() {
     let config = r#"

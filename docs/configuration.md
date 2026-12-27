@@ -242,7 +242,8 @@ and deleting it are uses too. Some details:
   - `"report"` leaves out nothing.
 
   `check` prints the first 20 of these for each rule, and how many more there are.
-- **Packages that are not installed.** guardlint warns, and matches by import name only.
+- **Packages that are not installed.** guardlint warns, and matches by import name only. It follows
+  imports through the project's own modules, but not through other installed packages.
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
   the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
   default, so list the root as `"."` if imports start there too.

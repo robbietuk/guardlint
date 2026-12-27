@@ -4,7 +4,7 @@
 //! them goes through here: opening a project, resolving names, and naming types.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,6 +30,7 @@ use ty_python_core::place::ScopedPlaceId;
 use ty_python_core::platform::PythonPlatform;
 use ty_python_core::program::ProgramSettings;
 use ty_python_core::scope::{NodeWithScopeRef, ScopeKind};
+use ty_python_core::static_dunder_all::static_dunder_all;
 use ty_python_core::{
     Db as CoreDb, FileScopeId, Program, ProgramFile, receiver_attribute_places, semantic_index,
 };
@@ -52,7 +53,7 @@ use crate::ast::{
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
-use crate::imports::{Source, Sources, words_in_imports};
+use crate::imports::{Source, Sources, binding, words_in_imports};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange, standard_library};
 
@@ -473,6 +474,11 @@ impl Project {
             sources: RefCell::default(),
             imported: RefCell::default(),
             builtins: RefCell::default(),
+            re_exported: RefCell::default(),
+            passed_on: RefCell::default(),
+            may_pass_on: RefCell::default(),
+            starred: RefCell::default(),
+            own_modules: RefCell::default(),
             lacks: RefCell::default(),
             ancestors: RefCell::default(),
         })
@@ -549,11 +555,60 @@ pub(crate) struct Resolver<'db> {
     imported: RefCell<HashMap<ProgramFile<'db>, Option<HashSet<String>>>>,
     /// What each builtin is, once it was asked for.
     builtins: RefCell<HashMap<Name, Rc<[ResolvedDefinition<'db>]>>>,
+    /// The answers of [`Self::re_exported`] so far, by the file with the imports.
+    re_exported: RefCell<KnownExports<'db>>,
+    /// The same for what a module of the project passes on, whichever file asks.
+    passed_on: RefCell<KnownExports<'db>>,
+    /// The answers of [`Self::may_pass_on`] so far.
+    may_pass_on: RefCell<KnownExports<'db>>,
+    /// The answers of [`Self::starred`] so far.
+    starred: RefCell<HashMap<ProgramFile<'db>, Rc<Starred<'db>>>>,
+    /// Whether the modules inside a top-level one may be part of the project, for each file.
+    own_modules: RefCell<HashMap<ProgramFile<'db>, HashMap<String, bool>>>,
     /// The answers of [`Self::lacks`] so far.
     lacks: RefCell<HashMap<(usize, &'static str), bool>>,
     /// The classes that each class looks in, once they are worked out.
     ancestors: RefCell<HashMap<Definition<'db>, Rc<[Ancestor<'db>]>>>,
 }
+
+/// A name such as `api.get` in a module.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Export<'db> {
+    module: ProgramFile<'db>,
+    name: String,
+    /// Whether a star import asks for it, which gets only what the module exports.
+    by_star: bool,
+}
+
+impl Export<'_> {
+    /// `api` and `.get` for `api.get`.
+    fn split(&self) -> (Name, &str) {
+        let dot = self.name.find('.').unwrap_or(self.name.len());
+        let (root, rest) = self.name.split_at(dot);
+        (Name::new(root), rest)
+    }
+}
+
+/// What a module may import under a name.
+#[derive(Default)]
+struct Onward<'db> {
+    /// The targets among them.
+    targets: Vec<usize>,
+    /// Those that are from a module of the project.
+    exports: Vec<Export<'db>>,
+}
+
+/// Where the star imports of a module lead, one after the other.
+#[derive(Default)]
+struct Starred<'db> {
+    /// The module itself, and those of the project.
+    own: Vec<ProgramFile<'db>>,
+    /// The full names of others, such as packages that are not installed.
+    others: Vec<String>,
+}
+
+/// The targets that names lead to.
+type KnownExports<'db> = HashMap<Export<'db>, Rc<[usize]>>;
 
 /// A class that another one gets its attributes from.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -810,6 +865,223 @@ impl<'db> Resolver<'db> {
             Rc::new(Sources::of(module.syntax()))
         };
         known.entry(file).or_insert_with(read).clone()
+    }
+
+    /// The targets in packages that are not installed that `name` leads to through modules of the
+    /// project, such as `requests.get` for `compat.get`. `name` is the full name that the imports in
+    /// `file` give, and `by_star` tells whether that was a star import. `target` finds a target by
+    /// its name.
+    ///
+    /// ty can't follow these, because there is no definition at the end.
+    pub(crate) fn re_exported(
+        &self,
+        file: &OpenFile<'db>,
+        name: String,
+        by_star: bool,
+        target: &dyn Fn(&str) -> Option<usize>,
+    ) -> Rc<[usize]> {
+        if !self.may_be_own(&file.model, &name) {
+            return Rc::default();
+        }
+        let asked = Export {
+            module: file.model.program_file(),
+            name,
+            by_star,
+        };
+        if let Some(known) = self.re_exported.borrow().get(&asked) {
+            return known.clone();
+        }
+        let export = self.export(&file.model, &asked.name, by_star);
+        let found = export.map_or_else(Rc::default, |export| self.passed_on(export, target));
+        self.re_exported.borrow_mut().insert(asked, found.clone());
+        found
+    }
+
+    /// Whether `full_name` may be from a module of the project. Most names stop here.
+    fn may_be_own(&self, model: &SemanticModel<'db>, full_name: &str) -> bool {
+        let first = full_name.split('.').next().unwrap_or(full_name);
+        let mut known = self.own_modules.borrow_mut();
+        let known = known.entry(model.program_file()).or_default();
+        if let Some(&is_own) = known.get(first) {
+            return is_own;
+        }
+        let module = model.resolve_module(Some(first), 0);
+        let is_own = module.is_some_and(|module| {
+            // A folder without an `__init__.py` has no search path. Several can share a name.
+            let path = module.search_path(self.db);
+            path.is_none_or(SearchPath::is_first_party)
+        });
+        known.insert(first.to_string(), is_own);
+        is_own
+    }
+
+    /// The module of the project that has what `full_name` stands for, and what it is called there.
+    fn export(
+        &self,
+        model: &SemanticModel<'db>,
+        full_name: &str,
+        by_star: bool,
+    ) -> Option<Export<'db>> {
+        let (module, name) = full_name
+            .rmatch_indices('.')
+            .map(|(dot, _)| (&full_name[..dot], &full_name[dot + 1..]))
+            .find_map(|(module, name)| Some((model.resolve_module(Some(module), 0)?, name)))?;
+        // Reading installed packages takes time, and they seldom need one that is not installed.
+        if !module.search_path(self.db)?.is_first_party() {
+            return None;
+        }
+        Some(Export {
+            module: self.db.program_file(module.file(self.db)?),
+            name: name.to_string(),
+            by_star,
+        })
+    }
+
+    /// The targets that a name in a module leads to.
+    fn passed_on(&self, first: Export<'db>, target: &dyn Fn(&str) -> Option<usize>) -> Rc<[usize]> {
+        follow(&self.passed_on, first, |export| {
+            let mut found = Onward::default();
+            // Working out the scopes of a file is slow, so go by the text of all the imports first.
+            if self.may_pass_on(export.clone(), target).is_empty() {
+                return found;
+            }
+            let model = SemanticModel::new(self.db, export.module);
+            for (full_name, by_star) in self.imported_as(&model, export) {
+                if let Some(id) = target(&full_name) {
+                    found.targets.push(id);
+                } else {
+                    let next = self.export(&model, &full_name, by_star);
+                    found.exports.extend(next);
+                }
+            }
+            found
+        })
+    }
+
+    /// The same, going by the text of the imports alone. It may find too many, but never too few.
+    fn may_pass_on(
+        &self,
+        first: Export<'db>,
+        target: &dyn Fn(&str) -> Option<usize>,
+    ) -> Rc<[usize]> {
+        follow(&self.may_pass_on, first, |export| {
+            let (root, rest) = export.split();
+            let starred = self.starred(export.module);
+            let full_names = starred.others.iter();
+            let full_names = full_names.map(|module| format!("{module}.{root}{rest}"));
+            let mut found = Onward {
+                targets: full_names.filter_map(|name| target(&name)).collect(),
+                exports: Vec::new(),
+            };
+            for &file in &starred.own {
+                if !self.may_import(file, &root) {
+                    continue;
+                }
+                let model = SemanticModel::new(self.db, file);
+                let sources = self.sources(file);
+                let modules = sources.modules_of(&root).iter().map(ToString::to_string);
+                let named = sources.named_of(&root).iter().filter_map(|(source, name)| {
+                    let module = absolute_module(&model, source.module.as_deref(), source.level)?;
+                    Some(format!("{module}.{name}"))
+                });
+                for full_name in modules.chain(named) {
+                    let full_name = full_name + rest;
+                    found.targets.extend(target(&full_name));
+                    // The star imports are all in `starred`, so what else asks makes no difference.
+                    found.exports.extend(self.export(&model, &full_name, false));
+                }
+            }
+            found
+        })
+    }
+
+    /// Where the star imports of a module lead, going by the text.
+    fn starred(&self, first: ProgramFile<'db>) -> Rc<Starred<'db>> {
+        if let Some(known) = self.starred.borrow().get(&first) {
+            return known.clone();
+        }
+        let mut found = Starred::default();
+        let mut seen = HashSet::from([first]);
+        let mut waiting = vec![first];
+        while let Some(file) = waiting.pop() {
+            found.own.push(file);
+            // Without a star in the text, there is no need to parse the file.
+            if self.may_import(file, &Name::new_static("*")) {
+                let model = SemanticModel::new(self.db, file);
+                for (star, _) in &self.sources(file).stars {
+                    let module = absolute_module(&model, star.module.as_deref(), star.level);
+                    let Some(module) = module else { continue };
+                    // What the name is does not matter here.
+                    match self.export(&model, &format!("{module}.*"), true) {
+                        Some(export) if seen.insert(export.module) => waiting.push(export.module),
+                        Some(_) => {}
+                        None => found.others.push(module),
+                    }
+                }
+            }
+        }
+        let found = Rc::new(found);
+        self.starred.borrow_mut().insert(first, found.clone());
+        found
+    }
+
+    /// The full names of what a module imports under a name that it passes on, and whether that was a
+    /// star import.
+    fn imported_as(&self, model: &SemanticModel<'db>, export: &Export<'db>) -> Vec<(String, bool)> {
+        let db = self.db;
+        let file = export.module;
+        let (root, rest) = export.split();
+        if export.by_star {
+            let is_exported = static_dunder_all(db, file)
+                .map_or_else(|| !root.starts_with('_'), |names| names.contains(&root));
+            if !is_exported {
+                return Vec::new();
+            }
+        }
+        let from = |module: Option<&str>, level: u32, name: &str| {
+            let module = absolute_module(model, module, level)?;
+            Some(format!("{module}.{name}{rest}"))
+        };
+        let parsed = parsed_module(db, file.python_file(db)).load(db);
+        let index = semantic_index(db, file);
+        let global = FileScopeId::global();
+        let uses = index.use_def_map(db, global);
+        let at_the_end: Vec<_> = index
+            .place_table(global)
+            .symbol_id(root.as_str())
+            .into_iter()
+            .flat_map(|symbol| uses.end_of_scope_symbol_bindings(symbol))
+            .map(|binding| binding.binding)
+            .collect();
+        let definitions = at_the_end.iter().filter_map(|state| state.definition());
+        let mut found: Vec<(String, bool)> = definitions
+            .filter_map(|definition| match definition.kind(db) {
+                DefinitionKind::Import(import) => {
+                    let (_, stands_for) = binding(import.alias(&parsed));
+                    Some(format!("{stands_for}{rest}"))
+                }
+                DefinitionKind::ImportFrom(import) => {
+                    let name = &import.alias(&parsed).name;
+                    let import = import.import(&parsed);
+                    from(import.module.as_deref(), import.level, name)
+                }
+                _ => None,
+            })
+            .map(|full_name| (full_name, false))
+            .collect();
+        // ty does not know what a star import brings from a package that is not installed.
+        for (star, range) in &self.sources(file).stars {
+            let may_last = at_the_end.is_empty()
+                || at_the_end.iter().any(|state| {
+                    state.is_undefined_or(|definition| {
+                        definition.kind(db).target_range(&parsed).start() < range.end()
+                    })
+                });
+            if may_last && let Some(full_name) = from(star.module.as_deref(), star.level, &root) {
+                found.push((full_name, true));
+            }
+        }
+        found
     }
 
     pub(crate) fn attribute_is(
@@ -1804,6 +2076,82 @@ fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor
         })
     };
     (!definitions.any(is_typing)).then_some(Ancestor::Unknown)
+}
+
+/// The targets that `first` leads to, when `onward` tells the next step from each name. `known` has
+/// the answers so far. It gets one for every name on the way, or a long chain of modules would be
+/// followed again from each of them.
+fn follow<'db>(
+    known: &RefCell<KnownExports<'db>>,
+    first: Export<'db>,
+    onward: impl Fn(&Export<'db>) -> Onward<'db>,
+) -> Rc<[usize]> {
+    if let Some(known) = known.borrow().get(&first) {
+        return known.clone();
+    }
+    // Each name, the ones that lead to it, and the targets it leads to.
+    let mut all = vec![(first, Vec::new(), BTreeSet::new())];
+    let mut places = HashMap::new();
+    let mut left_out = false;
+    let mut found = Vec::new();
+    let mut next = 0;
+    while next < all.len() {
+        let export = all[next].0.clone();
+        let answer = known.borrow().get(&export).cloned();
+        if let Some(targets) = answer {
+            found.extend(targets.iter().map(|&target| (next, target)));
+        } else {
+            let more = onward(&export);
+            found.extend(more.targets.into_iter().map(|target| (next, target)));
+            for export in more.exports {
+                // Without the rest of the name, which could grow forever in imports that can't work.
+                let key = (export.module, export.split().0, export.by_star);
+                let place = *places.entry(key).or_insert(all.len());
+                if place == all.len() {
+                    all.push((export, Vec::new(), BTreeSet::new()));
+                } else {
+                    left_out |= all[place].0.name != export.name;
+                }
+                all[place].1.push(next);
+            }
+        }
+        next += 1;
+    }
+    // Names can lead to each other in a circle, so go back from each target.
+    while let Some((place, target)) = found.pop() {
+        let (_, from, targets) = &mut all[place];
+        if targets.insert(target) {
+            found.extend(from.iter().map(|&place| (place, target)));
+        }
+    }
+    let mut answers = all.into_iter().map(|(export, _, targets)| {
+        let targets: Rc<[usize]> = targets.into_iter().collect();
+        (export, targets)
+    });
+    let mut known = known.borrow_mut();
+    let first = answers
+        .next()
+        .map_or_else(Rc::default, |(export, targets)| {
+            known.insert(export, targets.clone());
+            targets
+        });
+    if !left_out {
+        known.extend(answers);
+    }
+    first
+}
+
+/// The full name of the module in `from ..a import b`.
+fn absolute_module(model: &SemanticModel, module: Option<&str>, level: u32) -> Option<String> {
+    match module {
+        Some(module) if level == 0 => Some(module.to_string()),
+        _ => Some(
+            model
+                .resolve_module(module, level)?
+                .name(model.db())
+                .to_string(),
+        ),
+    }
 }
 
 /// The file of the module that `name` or `package.name` refers to, going by the imports.
