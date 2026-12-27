@@ -433,6 +433,9 @@ fn a_rule_in_a_subfolder_can_use_helpers_from_the_folder_above() {
     }
 }
 
+/// What a layout shows, its files with their text, and what guardlint finds.
+type Layout<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
 /// The rules `b` and `c` in `lint`, `one` or `two`, in layouts where Python could find a file twice or not at all.
 #[test]
 fn each_rule_runs_once_however_the_files_import_each_other() {
@@ -440,7 +443,7 @@ fn each_rule_runs_once_however_the_files_import_each_other() {
     let own = |helper: &str| format!("from {helper} import WORD\n{b}").replace("'found'", "WORD");
     let near = own("._h");
     let plain = own("_h");
-    let layouts: [(&str, &[(&str, &str)], &[&str]); 6] = [
+    let layouts: [Layout; 6] = [
         (
             "a package that imports its rules",
             &[
