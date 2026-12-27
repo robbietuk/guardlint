@@ -777,6 +777,28 @@ fn removing_the_future_import_warns_of_names_that_only_the_type_checker_has() {
 }
 
 #[test]
+fn a_marker_that_is_called_sentinel_needs_another_name() {
+    let source = "\
+def merge(items):
+    sentinel = object()
+    other = object()
+
+sentinel: object = object()
+";
+    let bare = "is a bare `object()`, which no type can name and whose copy is another object";
+    // `sentinel = sentinel("sentinel")` in a function raises UnboundLocalError.
+    let rename = "Give it another name too: `sentinel` is now the builtin that makes one";
+    assert_eq!(
+        modern("no-object-sentinel", "py315", source),
+        [
+            format!("2 `sentinel` {bare}. {rename}"),
+            format!("3 `other` {bare}"),
+            format!("5 `sentinel` {bare}. {rename}"),
+        ]
+    );
+}
+
+#[test]
 fn a_function_that_has_deprecated_and_warns_by_hand_is_told_what_to_remove() {
     let source = "\
 import warnings
