@@ -22,6 +22,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **`exceptions/no-error-hiding-helper` finds more calls:** `Runner().safe(load)`, and calls of a helper whose argument has a function as its
   default, as in `def quiet(step=lambda: None)`.
+- **`guesses/no-cause-from-error-text` knows more places where the text of an error comes from:** `process.communicate()[1]`, `error.output`,
+  `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
 
 ### Fixed
 
@@ -44,6 +46,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
 - **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
   `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
+- **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
+  and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
+  lambda inside.
+- **`guesses/no-unproven-import`** accepts `assert module.__file__ == path`, which fails for `None`, and a `raise` after the block
+  around the check.
+- **`guesses/no-cause-from-error-text`** no longer takes punctuation for words, as in `message.endswith(".")`.
 
 ## 0.4.0 (2026-12-27)
 

@@ -362,3 +362,140 @@ def position(match, rows):
     is_last = match.end is None or match.end == 0
     return first, seen, is_last, rows.get(first, 0)
 ```
+
+## Numbers where nothing is missing
+
+A calculation is never `None`, and `x and 1 or 0` is the old way to write `1 if x else 0`.
+
+```python
+def clock(hour, rows, bold, port):
+    shown = hour % 12 or 12
+    step = len(rows) // 100 or 1
+    pages = len(rows) or 1
+    weight = bold and 700 or 400
+    number = port and int(port) or 0  #! guesses/no-number-for-unknown
+    widest = max(rows, default=None) or 0  #! guesses/no-number-for-unknown
+    return shown, step, pages, weight, number, widest
+```
+
+## A setting that was left out, used in a function inside
+
+Decorators with settings use them two functions further in. The nearest argument of that name counts.
+
+```python
+def retry(limit=None, wait=None):
+    def wrap(function):
+        def run(wait):
+            pause = wait or 1  #! guesses/no-number-for-unknown
+            return repeat(function, limit or 10, pause)
+        return run
+    return wrap
+
+pad = lambda width=None: width or 80
+cut = lambda width: width or 80  #! guesses/no-number-for-unknown
+```
+
+## Comparing `__file__` with the path that is expected
+
+`None` is not that path, so the test fails for an empty folder. Two files can both be `None`.
+
+```python
+import importlib
+
+def test_finds_the_plugin(path):
+    module = importlib.import_module("plugin")
+    assert module.__file__ == str(path / "plugin.py")
+
+def test_finds_it(self, module, path):
+    self.assertEqual(module.__file__, str(path))
+
+def test_is_not_there(module, path):
+    assert module.__file__ != path  #! guesses/no-unproven-import
+
+def test_same(module, other):
+    assert module.__file__ == other.__file__  #! guesses/no-unproven-import #! guesses/no-unproven-import
+
+def test_same_as_before(module):
+    before = module.__file__  #! guesses/no-unproven-import
+    reload(module)
+    assert module.__file__ == before  #! guesses/no-unproven-import
+```
+
+## The error is raised after the block around the check
+
+```python
+def folder(module, paths):
+    if len(paths) == 1:
+        return paths[0]
+    else:
+        name = getattr(module, "__file__", None)
+        if name is not None:
+            return parent(name)
+    raise ValueError(module)
+
+def folder_or_text(module, paths):
+    if not paths:
+        name = getattr(module, "__file__", None)  #! guesses/no-unproven-import
+        if name is not None:
+            return parent(name)
+    return "not found"
+```
+
+## Looking at the punctuation of a message
+
+A full stop is not a word, and says nothing about the cause.
+
+```python
+def sentence(error: Exception) -> str:
+    text = str(error)
+    if not text.endswith("."):
+        text += "."
+    if ": " in text:
+        text = text.split(": ")[0]
+    if text.startswith("E:"):  #! guesses/no-cause-from-error-text
+        text = text[2:]
+    return text
+```
+
+## Other places where the text of an error comes from
+
+```python
+from concurrent.futures import Future
+from subprocess import CalledProcessError
+
+def denied(process):
+    text = process.communicate()[1]
+    return "denied" in text  #! guesses/no-cause-from-error-text
+
+def printed(process):
+    return "denied" in process.communicate()[0]
+
+def clone(call):
+    try:
+        call()
+    except CalledProcessError as error:
+        if "not found" in error.output.lower():  #! guesses/no-cause-from-error-text
+            return None
+        raise
+
+def busy(call):
+    try:
+        call()
+    except* OSError as group:
+        for error in group.exceptions:
+            if "busy" in str(error):  #! guesses/no-cause-from-error-text
+                wait()
+
+def bad_certificate(call):
+    try:
+        call()
+    except OSError as error:
+        return "verify failed" in str(error.reason)  #! guesses/no-cause-from-error-text
+
+def late(error: "TimeoutError | None"):
+    return "read" in str(error)  #! guesses/no-cause-from-error-text
+
+def failed(future: Future):
+    error = future.exception()
+    return "busy" in str(error)  #! guesses/no-cause-from-error-text
+```
