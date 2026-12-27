@@ -8,6 +8,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
   until the new one is complete. For that, it must be able to create a file in the record's folder.
+- **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
+  names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
 
 ## 0.4.0 (2026-12-27)
 
