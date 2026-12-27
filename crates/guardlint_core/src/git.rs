@@ -28,6 +28,11 @@ pub(crate) fn command(folder: &Path, trust: Trust) -> Command {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_PREFIX")
+        // Patterns for paths would mean something else.
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
         .stdin(Stdio::null());
     if trust == Trust::Untrusted {
         git.args(["-c", "core.hooksPath=/dev/null"])

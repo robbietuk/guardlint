@@ -463,11 +463,17 @@ pub struct PluginConfig<'a> {
     pub(crate) config: &'a Config,
     pub(crate) environment: &'a Environment,
     pub(crate) read: BTreeSet<(String, String)>,
+    pub(crate) notes: Vec<String>,
 }
 
 impl PluginConfig<'_> {
     pub fn environment(&self) -> &Environment {
         self.environment
+    }
+
+    /// Tells the user something about the settings that is not an error.
+    pub fn note(&mut self, note: String) {
+        self.notes.push(note);
     }
 
     /// Whether nothing in the project may be run.

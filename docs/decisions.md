@@ -778,3 +778,22 @@ alone in four, on two branches.
 opens an issue, and nothing is released, because a release runs everything again. For a change that could behave differently
 there, start CI by hand on the branch before merging.
 **To change:** easy.
+
+## 62. Hidden files are checked once git tracks them
+
+**Why:** pre-commit names every changed Python file, hidden ones too, but a run on the whole project left them out. So their old violations
+failed a commit and could not be recorded, and CI never saw them. Tracking them says that they are the project's own, as for files
+that `.gitignore` lists. What git does not track, such as `.tox`, mostly belongs to tools.
+**Instead of** skipping hidden files that are named. That would also make both agree, but nothing would check the scripts in `.github`.
+**To change:** easy.
+
+## 63. A folder of Python rules includes the folders inside it
+
+**Why:** `paths = ["lint"]` looked at one level only, so a rule in `lint/api` never ran, and nothing said so. A file without a rule is
+probably a forgotten `@rule`, so it is an error when `paths` names it. In a folder it can also be a helper, so it
+is a warning, and a name that starts with `_` says that it is one.
+A file in a folder inside is loaded as a part of the folder that `paths` names, so it can use helpers from above, and a rule that a
+file further up imports from it runs once.
+**What this can break:** tests or examples kept in a folder of rules are loaded now, and so is the `__init__.py` of a subfolder with rules. Start the name of
+a folder without rules with `_`.
+**To change:** easy.

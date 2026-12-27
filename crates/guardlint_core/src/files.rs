@@ -89,7 +89,7 @@ pub(crate) struct Found {
     pub notes: Vec<String>,
 }
 
-/// Finds Python files under `paths`, honouring `.gitignore`.
+/// Finds Python files under `paths`, honouring `.gitignore`. Hidden files count once git tracks them.
 ///
 /// `include` is the setting. A file that is named must be in it, so that pre-commit, which names
 /// files, and a run on the project agree. A folder is a choice to look there.
@@ -141,15 +141,15 @@ pub(crate) fn find(
             }
         }
         if in_repository(&path) {
-            match tracked_but_ignored(&path) {
+            match tracked_but_skipped(&path) {
                 Ok(tracked) => found.files.extend(tracked.into_iter().filter(|file| {
                     file.symlink_metadata().is_ok_and(|kind| kind.is_file())
                         && is_python(file)
                         && !exclude.matches(&display_path(root, file))
                 })),
                 Err(error) => found.notes.push(format!(
-                    "files that git tracks although .gitignore lists them are not checked, because \
-                     git could not list them: {error:#}"
+                    "files that git tracks although they are hidden or .gitignore lists them are not \
+                     checked, because git could not list them: {error:#}"
                 )),
             }
         }
@@ -206,27 +206,24 @@ pub(crate) fn runs_python(text: &[u8]) -> bool {
             .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv")
 }
 
-/// Files that are in the repository although `.gitignore` lists them. Git checks them in, and
-/// pre-commit names them, so they are part of the project.
-fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
-    let output = git::output(
-        // This compares nothing, so the only programs to keep out are those that fetch.
-        git::command(folder, git::Trust::Trusted)
-            .args([
-                "ls-files",
-                "-z",
-                "--cached",
-                "--ignored",
-                "--exclude-standard",
-            ])
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "none"),
-    )?;
-    Ok(git::names(&output)
-        // Hidden files are skipped, tracked or not.
-        .filter(|name| !name.split('/').any(|part| part.starts_with('.')))
-        .map(|name| folder.join(name))
-        .collect())
+/// Files that are in the repository although they are hidden or `.gitignore` lists them. Git checks
+/// them in, and pre-commit names them, so they are part of the project.
+fn tracked_but_skipped(folder: &Path) -> Result<Vec<PathBuf>> {
+    let ignored: &[&str] = &["--ignored", "--exclude-standard"];
+    let hidden = &["--", ":(glob)**/.*", ":(glob)**/.*/**"];
+    let mut found = Vec::new();
+    for which in [ignored, hidden] {
+        let output = git::output(
+            // This compares nothing, so the only programs to keep out are those that fetch.
+            git::command(folder, git::Trust::Trusted)
+                .args(["ls-files", "-z", "--cached"])
+                .args(which)
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "none"),
+        )?;
+        found.extend(git::names(&output).map(|name| folder.join(name)));
+    }
+    Ok(found)
 }
 
 pub(crate) fn in_repository(path: &Path) -> bool {
