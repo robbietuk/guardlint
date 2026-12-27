@@ -55,6 +55,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   reports the same lines, and says that `os.chdir` does not change it back by itself.
 - **A file that can't be checked because its path is not valid Unicode gets advice that helps:** rename it, or exclude it with a pattern
   such as `caf*.py`. The advice was about the content of the file.
+- **`modern/no-object-sentinel` says to rename a variable that is called `sentinel`.** Its advice led to `sentinel = sentinel("sentinel")`,
+  which raises `UnboundLocalError` in a function.
 
 ## 0.4.0 (2026-12-27)
 
