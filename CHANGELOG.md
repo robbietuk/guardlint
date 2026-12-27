@@ -29,6 +29,13 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
   - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
   - `@area.setter` and the like on the function `area`, which is part of defining a banned property.
+- **Rules in Python: a file that the project's Python can't read no longer passes** when a rule only looks around uses, with
+  `file.node` or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
+- **Rules in Python: `argument.classes` finds more.** A named tuple is a `builtins.tuple` and a `TypedDict` a `builtins.dict`. Functions,
+  lambdas, methods, modules and classes are found as `types.FunctionType`, `types.MethodType`, `types.ModuleType` and
+  `builtins.type`. Before, it stayed empty for these, so a rule that names one of those classes can report more.
+- **A ban on a method of `tuple`, such as `builtins.tuple.__new__`,** also finds `super().__new__(...)` in a class that inherits from
+  a named tuple.
 
 ### Fixed
 
@@ -58,6 +65,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - A method on an object with the type `object`, after `hasattr`. This is reported as possible.
 - **A ban on a name that a package imports only when needed**, with `__getattr__`, gives a warning and matches by import name.
   Before, guardlint stopped and said that the name does not exist.
+- **Rules in Python check notebooks with commands such as `%time` or `!pip`**, instead of giving `guardlint/not-checked`. In
+  `file.tree`, each command is `...`, and `size?` is `size`.
+- **Rules in Python: `classes` takes a second name of a class**, such as `IOError`, or `Old` after `Old = New`, and a class made by
+  `namedtuple(...)` and assigned to one name. These stopped the run with "is not a class".
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
