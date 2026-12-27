@@ -8,8 +8,9 @@ use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::before::Places;
 use crate::files;
@@ -27,9 +28,19 @@ pub struct Repository {
     record: PathBuf,
 }
 
+/// What git says about a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Tracked,
+    New,
+    Ignored,
+}
+
 /// The files that changed since the last time. While this exists, others that ask wait.
 pub struct Changes {
     pub paths: Vec<PathBuf>,
+    /// Those of `paths` that git does not track.
+    pub new: HashSet<PathBuf>,
     record: File,
     /// The name in the record of each path.
     names: Vec<String>,
@@ -61,6 +72,69 @@ impl Repository {
         self.places.top == other.places.top
     }
 
+    /// The top folder of the repository, as the path that it was found with has it, if that has it.
+    pub fn top(&self) -> PathBuf {
+        self.places.shown(&self.places.top)
+    }
+
+    /// What git says about a file that exists.
+    pub fn standing(path: &Path) -> Result<Standing> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(Standing::Tracked);
+        };
+        // Unlike `git status`, this does not read the file, which could start a filter.
+        let listed = git::output(
+            git::command(folder, Trust::Untrusted)
+                .arg("--literal-pathspecs")
+                .args(["ls-files", "-z", "-t", "--cached", "--others"])
+                .args(["--exclude-standard", "--"])
+                .arg(name),
+        )
+        .context("could not ask git about the edited file")?;
+        // As in `? new.py` or `H tracked.py`.
+        Ok(match listed.first() {
+            Some(b'?') => Standing::New,
+            // Git may also know it with other upper and lower case, and then lists nothing.
+            None if ignores(path, &[])? => Standing::Ignored,
+            _ => Standing::Tracked,
+        })
+    }
+
+    /// Whether `.gitignore` lists this folder, also when git tracks something in it.
+    pub fn lists_as_ignored(folder: &Path) -> Result<bool> {
+        ignores(folder, &["--no-index"])
+    }
+
+    /// The top folders of all the worktrees of the repository that `folder` is in, this one too.
+    pub fn worktrees(folder: &Path) -> Result<Vec<PathBuf>> {
+        let list = git::output(git::command(folder, Trust::Untrusted).args([
+            "worktree",
+            "list",
+            "--porcelain",
+        ]))
+        .context("could not list the worktrees")?;
+        Ok(String::from_utf8_lossy(&list)
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    /// The top folder of the worktree that `folder` is in, and the folder with the history, which all the
+    /// worktrees of a repository share.
+    pub fn top_and_history(folder: &Path) -> Result<(PathBuf, PathBuf)> {
+        let ask = |what| -> Result<PathBuf> {
+            let answer =
+                git::output(git::command(folder, Trust::Untrusted).args(["rev-parse", what]))
+                    .context("could not ask git about the repository")?;
+            let answer = String::from_utf8_lossy(&answer);
+            Ok(folder
+                .join(answer.trim_end_matches(['\n', '\r']))
+                .canonicalize()?)
+        };
+        Ok((ask("--show-toplevel")?, ask("--git-common-dir")?))
+    }
+
     /// The Python files that are new or differ from the last commit, and were not remembered as
     /// they are now.
     pub fn changes(&self) -> Result<Changes> {
@@ -86,8 +160,10 @@ impl Repository {
             }
         }
         names.extend(files::not_installed(&new).map(str::to_string));
+        let untracked: HashSet<&String> = new.iter().collect();
 
         let (mut paths, mut changed, mut now) = (Vec::new(), Vec::new(), Seen::new());
+        let mut new = HashSet::new();
         for name in names {
             let path = self.places.top.join(&name);
             let is_file = path.symlink_metadata().is_ok_and(|kind| kind.is_file());
@@ -96,13 +172,18 @@ impl Repository {
             }
             let content = content(&path);
             if seen.get(&name) != Some(&content) {
-                paths.push(self.places.shown(&path));
+                let path = self.places.shown(&path);
+                if untracked.contains(&name) {
+                    new.insert(path.clone());
+                }
+                paths.push(path);
                 changed.push(name.clone());
             }
             now.insert(name, content);
         }
         Ok(Changes {
             paths,
+            new,
             record,
             names: changed,
             seen,
@@ -158,6 +239,27 @@ impl Changes {
             return Ok(());
         }
         write(&mut self.record, &self.now)
+    }
+}
+
+/// Whether git ignores this file or folder.
+fn ignores(path: &Path, options: &[&str]) -> Result<bool> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(false);
+    };
+    let status = git::command(folder, Trust::Untrusted)
+        .args(["check-ignore", "-q"])
+        .args(options)
+        .arg("--")
+        // So that no name looks like a pattern with options, as `:(top)` does.
+        .arg(Path::new(".").join(name))
+        .stderr(Stdio::null())
+        .status()
+        .context("could not run git")?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => bail!("git could not say whether it ignores {}", path.display()),
     }
 }
 

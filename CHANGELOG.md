@@ -8,7 +8,38 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **Security: with `--no-python-plugins`, git starts no programs that the project's git settings name,** such as filters and hooks, and
   fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
-  changes, such as those in Git LFS, may then count as changed. Nothing is different for a project that may run its rules in Python.
+  changes, such as those in Git LFS, may then count as changed. Nothing is different for `guardlint check` without that
+  option, or for the project that the agent was started in. In the other worktrees of that project, the hook keeps these programs off too.
+- **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
+  whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
+  those, or put the folder in `exclude`.
+- **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
+  `paths` names and that has no rules is an error now, and one in a folder gives a warning. This runs code that did not run
+  before, such as tests in there. Start the name of what is not a rule with `_`.
+- **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
+  the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
+  agent's own repository, rules in Python run too, also when it is outside the project's folder.
+- **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+
+### Fixed
+
+- **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
+  which finds no time zones on Windows without it.
+- **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
+  until the new one is complete. For that, it must be able to create a file in the record's folder.
+- **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
+  names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
+- **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
+- **`modern/no-manual-cached-property`** no longer reports a property whose value a function defined inside `__init__` resets, such as a
+  callback. With `cached_property`, that reset would do nothing and the old value would stay.
+- **A path with braces or brackets matches itself** in `exclude`, `only-in` and `allow-in`, such as the folder `{{cookiecutter.slug}}` of
+  a template. It was only read as a pattern, so it did not match the folder.
+- **`exceptions/no-error-hiding-helper` blames only calls that run the helper itself.** It took an imported function, a parameter or
+  a method of another class for the helper when the names were the same. It also finds calls that it missed for that reason.
+- **The help of `modern/no-manual-file-digest` no longer leads to another hash.** For a hash with settings, such as
+  `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
+- **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
+  code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
 
 ### Clearer messages
 

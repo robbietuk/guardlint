@@ -1272,3 +1272,18 @@ mod links {
         assert!(outcome.out.contains("1 not new"), "{}", outcome.out);
     }
 }
+
+#[test]
+fn a_file_that_leaves_a_hidden_folder_is_not_new() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        (".tools/a.py", "getattr(1, 'a')\n"),
+    ]);
+    git(folder.path(), &["init", "-q"]);
+    git(folder.path(), &["add", "."]);
+    let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(folder.path(), &[&who[..], &["commit", "-qm", "x"]].concat());
+    git(folder.path(), &["mv", ".tools", "tools"]);
+    let outcome = run(folder.path(), &["check", "--since", "HEAD"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+}

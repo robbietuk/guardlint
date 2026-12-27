@@ -195,6 +195,55 @@ fn a_star_in_a_path_stays_in_one_folder() {
 }
 
 #[test]
+fn a_path_with_braces_or_brackets_matches_itself() {
+    for (name, pattern) in [
+        ("{{cookiecutter.slug}}", "{{cookiecutter.slug}}"),
+        ("{{cookiecutter.slug}}", "./{{cookiecutter.slug}}/"),
+        ("{{cookiecutter.slug}}", "{{cookiecutter.slug}}/deep/*.py"),
+        ("{{cookiecutter.slug}}", "**/{{cookiecutter.slug}}/**/a.py"),
+        ("[slug]", "[slug]"),
+        // They still have their meaning as a pattern.
+        ("one", "{one,two}"),
+        ("one", "[no]ne"),
+        // This is not a valid pattern, so it has to be written in another way.
+        ("[my-app]", "[[]my-app[]]"),
+        // On Windows, a backslash separates folders.
+        #[cfg(not(windows))]
+        ("[my-app]", r"\\[my-app\\]"),
+    ] {
+        let file = format!("{name}/deep/a.py");
+        for (settings, allowed) in [
+            (format!("exclude = [\"{pattern}\"]\n{BAN}"), true),
+            (
+                format!("{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"{pattern}\"]\n"),
+                true,
+            ),
+            (
+                format!("{BAN}\n[rules.\"local/dynamic\"]\nonly-in = [\"{pattern}\"]\n"),
+                false,
+            ),
+        ] {
+            let folder = project(&[
+                ("guardlint.toml", &settings),
+                (&file, "getattr(1, 'x')\n"),
+                ("other/a.py", "getattr(1, 'x')\n"),
+            ]);
+            let outcome = run(folder.path(), &["check"]);
+            assert_eq!(outcome.err, "", "{settings}");
+            let is_reported = outcome.out.contains(&format!("{file}:1:1: local/dynamic"));
+            assert_eq!(is_reported, !allowed, "{settings}{}", outcome.out);
+            // Where the pattern does not match, it is the other way round.
+            let is_reported = outcome.out.contains("other/a.py:1:1: local/dynamic");
+            assert_eq!(is_reported, allowed, "{settings}{}", outcome.out);
+        }
+    }
+    let folder = project(&[("guardlint.toml", "exclude = [\"[my-app]\"]"), ("a.py", "")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2);
+    assert!(outcome.err.contains("`[[]`"), "{}", outcome.err);
+}
+
+#[test]
 fn a_subproject_without_settings_uses_the_ones_above_it() {
     let folder = project(&[
         ("guardlint.toml", BAN),

@@ -4,6 +4,10 @@
 //! would let a new violation take the place of a fixed one, and positions change with every edit.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{ErrorKind, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -118,6 +122,41 @@ fn places(findings: &[Finding]) -> BTreeMap<Place<'_>, Count> {
     counts
 }
 
+/// Puts `text` in a file so that it holds either all of the old text or all of the new, also when
+/// the disk is full or guardlint is stopped halfway.
+fn replace(path: &Path, text: &str) -> Result<()> {
+    // Only what the link points to is replaced, not the link.
+    let path = if path.is_symlink() {
+        path.canonicalize()?
+    } else {
+        path.to_path_buf()
+    };
+    let old = match File::options().write(true).open(&path) {
+        Ok(file) => Some(file.metadata()?),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        // Putting another file in its place could work even so, but someone protected this one.
+        Err(error) => return Err(error.into()),
+    };
+    let mut new = tempfile::Builder::new();
+    new.prefix(".guardlint-baseline-").suffix(".tmp");
+    // Without this, only the user who runs guardlint could read the record.
+    #[cfg(unix)]
+    new.permissions(PermissionsExt::from_mode(0o666));
+    // Only a file in the same folder is sure to be on the same disk, and can take the other's place.
+    let folder = path.parent().context("it is not in a folder")?;
+    let mut new = new.tempfile_in(folder)?;
+    new.write_all(text.as_bytes())?;
+    if let Some(old) = old {
+        // Only an administrator can give a file away. For others, a file of their own has to do.
+        #[cfg(unix)]
+        let _ = fchown(new.as_file(), Some(old.uid()), Some(old.gid()));
+        new.as_file().set_permissions(old.permissions())?;
+    }
+    new.as_file().sync_all()?;
+    new.persist(path)?;
+    Ok(())
+}
+
 impl Baseline {
     pub fn path(root: &Path) -> PathBuf {
         root.join(FILE)
@@ -184,8 +223,13 @@ impl Baseline {
         })?;
         let mut text = serde_json::to_string_pretty(self)?;
         text.push('\n');
-        std::fs::write(Self::path(engine.root()), text)?;
-        Ok(())
+        let path = Self::path(engine.root());
+        replace(&path, &text).with_context(|| {
+            format!(
+                "could not write {}, so nothing was recorded",
+                path.display()
+            )
+        })
     }
 
     fn refuse_more_than(&self, old: Option<&Self>, allowed: impl Fn(&str) -> bool) -> Result<()> {
