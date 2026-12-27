@@ -207,6 +207,9 @@ fn a_path_with_braces_or_brackets_matches_itself() {
         ("one", "[no]ne"),
         // This is not a valid pattern, so it has to be written in another way.
         ("[my-app]", "[[]my-app[]]"),
+        // On Windows, a backslash separates folders.
+        #[cfg(not(windows))]
+        ("[my-app]", r"\\[my-app\\]"),
     ] {
         let file = format!("{name}/deep/a.py");
         for (settings, allowed) in [

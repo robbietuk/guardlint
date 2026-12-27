@@ -15,18 +15,18 @@ use crate::git;
 /// meaning in a pattern, and also stand for themselves, as in the folder of a cookiecutter template.
 #[derive(Debug, Clone, Default)]
 pub struct PathMatcher {
-    /// `GLOBS_PER_PATTERN` for each pattern.
+    /// Each pattern and what is inside it, also with its braces and brackets as plain text.
     globs: GlobSet,
+    /// For each of `globs`, the index of its pattern.
+    pattern_of: Arc<[usize]>,
     /// Each pattern, and whether it matched anything yet. Copies share this.
     patterns: Arc<[(String, AtomicBool)]>,
 }
 
-/// The pattern itself and what is inside it, each also with its braces and brackets as plain text.
-const GLOBS_PER_PATTERN: usize = 4;
-
 impl PathMatcher {
     pub fn new(patterns: &[String]) -> Result<Self> {
         let mut set = GlobSetBuilder::new();
+        let mut pattern_of = Vec::new();
         let mut seen = Vec::new();
         for pattern in patterns {
             let given = pattern;
@@ -38,13 +38,11 @@ impl PathMatcher {
                      configuration, without `.` or `..`, such as `src/app`."
                 );
             }
+            let mut globs = vec![pattern.to_string(), format!("{pattern}/**")];
             let plain = with_plain_brackets(pattern);
-            let globs: [String; GLOBS_PER_PATTERN] = [
-                pattern.to_string(),
-                format!("{pattern}/**"),
-                format!("{plain}/**"),
-                plain,
-            ];
+            if plain != pattern {
+                globs.extend([format!("{plain}/**"), plain]);
+            }
             for glob in globs {
                 let glob = GlobBuilder::new(&glob)
                     .literal_separator(true)
@@ -56,19 +54,21 @@ impl PathMatcher {
                         )
                     })?;
                 set.add(glob);
+                pattern_of.push(seen.len());
             }
             seen.push((pattern.to_string(), AtomicBool::new(false)));
         }
         Ok(Self {
             globs: set.build()?,
+            pattern_of: pattern_of.into(),
             patterns: seen.into(),
         })
     }
 
     pub fn matches(&self, path: &str) -> bool {
         let found = self.globs.matches(path);
-        for index in &found {
-            self.patterns[index / GLOBS_PER_PATTERN]
+        for &index in &found {
+            self.patterns[self.pattern_of[index]]
                 .1
                 .store(true, Ordering::Relaxed);
         }
@@ -90,11 +90,16 @@ impl PathMatcher {
     }
 }
 
-/// The pattern with its braces and brackets as plain text. `*` and `?` keep their meaning.
+/// The pattern with its braces and brackets as plain text. `*` and `?` keep their meaning, and so
+/// does a backslash, which already makes the next character plain, except on Windows.
 fn with_plain_brackets(pattern: &str) -> String {
     let mut plain = String::with_capacity(pattern.len());
-    for letter in pattern.chars() {
-        if ['{', '}', '[', ']'].contains(&letter) {
+    let mut letters = pattern.chars();
+    while let Some(letter) = letters.next() {
+        if letter == '\\' && !std::path::is_separator('\\') {
+            plain.push(letter);
+            plain.extend(letters.next());
+        } else if ['{', '}', '[', ']'].contains(&letter) {
             plain.extend(['[', letter, ']']);
         } else {
             plain.push(letter);
@@ -358,4 +363,30 @@ pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
         }
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_brackets_as_plain_text_refuses_no_valid_pattern() {
+        let parts = [
+            "\\", "\\[", "\\]", "\\{", "\\}", "[", "]", "{", "}", "y-a", "!", ",", "*",
+        ];
+        let mut patterns = vec![String::new()];
+        for _ in 0..4 {
+            patterns = patterns
+                .iter()
+                .flat_map(|start| parts.map(|part| format!("{start}{part}")))
+                .collect();
+            for pattern in &patterns {
+                let glob = |text: &str| GlobBuilder::new(text).literal_separator(true).build();
+                if glob(pattern).is_ok() {
+                    let plain = with_plain_brackets(pattern);
+                    assert!(glob(&plain).is_ok(), "{pattern} became {plain}");
+                }
+            }
+        }
+    }
 }
