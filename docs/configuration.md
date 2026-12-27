@@ -547,6 +547,10 @@ guardlint runs the rules in Python that the settings name, and so code of the pr
 only left out when `ignore` has `python`, or when `--select` names no rule in Python. `--select` goes before `ignore`,
 and `test` selects every rule unless told otherwise. `baseline` always needs them.
 
+With `--no-python-plugins`, git also starts no programs that the repository's own settings name, and fetches nothing. `hook`
+treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
+Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
+
 In JSON, `certain` is false for a finding that may be something else, because a type is not known.
 
 Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no

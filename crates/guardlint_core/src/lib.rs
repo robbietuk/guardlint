@@ -37,6 +37,7 @@ pub use engine::{Engine, Exception, Report, RuleEntry};
 pub use examples::{ExampleFailure, ExampleReport};
 pub use files::{PathMatcher, is_python};
 pub use finding::{Finding, Span};
+pub use git::Trust;
 pub use pattern::{Match, Pattern};
 pub use rule::{
     Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use,

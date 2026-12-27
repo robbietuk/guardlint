@@ -861,6 +861,33 @@ fn a_problem_in_one_project_does_not_hide_what_is_in_the_other() {
 }
 
 #[test]
+fn a_hook_starts_no_filter_of_a_project_that_is_not_trusted() {
+    let own = repository(&[("guardlint.toml", BAN)]);
+    let other = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(0, 'a')\n")]);
+    let file = other.path().join("a.py");
+    fs::write(&file, "getattr(1, 'a')\n").unwrap();
+    let ran = super::add_filter(other.path());
+    for (number, (project, options)) in [
+        (own.path(), &[][..]),
+        (other.path(), &["--no-python-plugins"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&file, format!("getattr({}, 'a')\n", number + 2)).unwrap();
+        let (code, err) = hook_with(other.path(), Some(project), COMMAND, options);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("a.py:1:1"), "{err}");
+        assert!(ran.iter().all(|ran| !ran.exists()));
+    }
+    // The agent's own project keeps its filters.
+    fs::write(&file, "getattr(9, 'a')\n").unwrap();
+    let (code, err) = hook_with(other.path(), Some(other.path()), COMMAND, &[]);
+    assert_eq!(code, 2, "{err}");
+    assert!(ran.iter().all(|ran| ran.exists()));
+}
+
+#[test]
 fn a_hook_can_start_in_a_folder_that_git_has_no_files_in() {
     let folder = repository(&[("guardlint.toml", BAN)]);
     fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();

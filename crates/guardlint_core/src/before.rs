@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
 use crate::files::{self, PathMatcher};
-use crate::git;
+use crate::git::{self, Trust};
 
 /// Where a change began.
 #[derive(Debug, Clone)]
@@ -33,12 +33,13 @@ pub(crate) struct Places {
     /// A folder as the project's paths have it, and really: the top one, if the project's path has it.
     shown: PathBuf,
     real: PathBuf,
+    pub(crate) trust: Trust,
 }
 
 impl Places {
-    pub(crate) fn find(root: &Path) -> Result<Self> {
+    pub(crate) fn find(root: &Path, trust: Trust) -> Result<Self> {
         let ask = |what| -> Result<String> {
-            let answer = git::output(git::command(root).args(["rev-parse", what]))
+            let answer = git::output(git::command(root, trust).args(["rev-parse", what]))
                 .context("could not ask git about the repository")?;
             let answer = String::from_utf8_lossy(&answer);
             Ok(answer.trim_end_matches(['\n', '\r']).to_string())
@@ -58,6 +59,7 @@ impl Places {
             root: root.to_path_buf(),
             shown,
             real,
+            trust,
         })
     }
 
@@ -76,11 +78,11 @@ impl Places {
 impl Commit {
     /// The last commit that `name` and the current one have in common, for the repository that
     /// `root` is in. What was done on the main branch since then is not part of the change.
-    pub fn find(root: &Path, name: &str) -> Result<Self> {
-        let places =
-            Places::find(root).context("--since needs the project to be in a git repository")?;
+    pub fn find(root: &Path, name: &str, trust: Trust) -> Result<Self> {
+        let places = Places::find(root, trust)
+            .context("--since needs the project to be in a git repository")?;
         let wanted = format!("{name}^{{commit}}");
-        let asked = git::output(git::command(root).args(["rev-parse", "--verify", &wanted]));
+        let asked = git::output(git::command(root, trust).args(["rev-parse", "--verify", &wanted]));
         // git takes a name that starts with a dash for an option.
         let Some(asked) = asked.ok().filter(|_| !name.starts_with('-')) else {
             bail!(
@@ -92,11 +94,11 @@ impl Commit {
         // During a merge that is not committed yet, the files on disk have both sides in them.
         // `git merge-base MERGE_HEAD` would take only the first of several branches.
         let merging =
-            git::output(git::command(root).args(["rev-parse", "--git-path", "MERGE_HEAD"]))?;
+            git::output(git::command(root, trust).args(["rev-parse", "--git-path", "MERGE_HEAD"]))?;
         let merging = String::from_utf8_lossy(&merging);
         let merging = std::fs::read_to_string(root.join(merging.trim_end_matches(['\n', '\r'])));
         let merging = merging.unwrap_or_default();
-        let common = git::command(root)
+        let common = git::command(root, trust)
             .args(["merge-base", &asked, "HEAD"])
             .args(merging.lines())
             .output()
@@ -161,6 +163,7 @@ impl Before {
     /// `wanted` are the files to compare, of whichever kind.
     pub(crate) fn read(commit: &Commit, wanted: &[&Path]) -> Result<Self> {
         let top = &commit.places.top;
+        let trust = commit.places.trust;
         let mut before = Self {
             places: commit.places.clone(),
             ..Self::default()
@@ -219,7 +222,7 @@ impl Before {
             )
         }));
         // git says nothing about a file that it was told not to look at.
-        let flagged = git::output(git::command(top).args(["ls-files", "-v", "-z"]))
+        let flagged = git::output(git::command(top, trust).args(["ls-files", "-v", "-z"]))
             .context("could not list the files that git tracks")?;
         let known: HashSet<PathBuf> = old.iter().map(|(path, _)| path.clone()).collect();
         for entry in git::names(&flagged) {
@@ -237,12 +240,12 @@ impl Before {
                 old.push((path, id.clone()));
             }
         }
-        for (path, text) in contents(top, old)? {
+        for (path, text) in contents(top, trust, old)? {
             before.changed.insert(path, Some(text));
         }
 
         // Without these, a module would be there or not depending on `git add`.
-        let new = git::output(git::command(top).args([
+        let new = git::output(git::command(top, trust).args([
             "ls-files",
             "-z",
             "--others",
@@ -265,7 +268,7 @@ impl Before {
     /// What git says has changed since, one line for each file.
     fn list_changes(&mut self, commit: &str) -> Result<Vec<u8>> {
         let list = |submodules| {
-            let mut git = git::command(&self.places.top);
+            let mut git = git::comparing(&self.places.top, self.places.trust)?;
             git.args([
                 "diff",
                 "--raw",
@@ -282,7 +285,19 @@ impl Before {
             ]);
             git::output_and_warnings(&mut git)
         };
-        let (changes, warnings) = match list("--ignore-submodules=untracked") {
+        // Looking for edits in a submodule goes through its own settings, which `comparing` does not read.
+        if self.places.trust == Trust::Untrusted && !self.submodules.is_empty() {
+            self.notes.push(
+                "edits in submodules that are not committed were not looked for, because the \
+                 repository may not be trusted"
+                    .to_string(),
+            );
+        }
+        let submodules = match self.places.trust {
+            Trust::Trusted => "--ignore-submodules=untracked",
+            Trust::Untrusted => "--ignore-submodules=dirty",
+        };
+        let (changes, warnings) = match list(submodules) {
             Ok(answer) => answer,
             // That looks into each submodule, and one of them may be damaged.
             Err(error) => {
@@ -308,9 +323,14 @@ impl Before {
 
     fn list_files(&mut self, commit: &str) -> Result<()> {
         let top = &self.places.top;
-        let listed =
-            git::output(git::command(top).args(["ls-tree", "-r", "-z", "--full-tree", commit]))
-                .context("could not list the files at the older commit")?;
+        let listed = git::output(git::command(top, self.places.trust).args([
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            commit,
+        ]))
+        .context("could not list the files at the older commit")?;
         let mut links = Vec::new();
         for entry in git::names(&listed) {
             // As in `100644 blob <id>`, a tab and the path.
@@ -327,7 +347,7 @@ impl Before {
                 self.submodules.push(path);
             }
         }
-        for (path, target) in contents(top, links)? {
+        for (path, target) in contents(top, self.places.trust, links)? {
             let folder = path.parent().unwrap_or(top);
             let target = String::from_utf8_lossy(&target);
             let target = files::absolute(folder, Path::new(&*target));
@@ -576,11 +596,15 @@ fn may_matter(path: &Path) -> bool {
 }
 
 /// Reads what git has stored for each path, given with its id.
-fn contents(top: &Path, wanted: Vec<(PathBuf, String)>) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+fn contents(
+    top: &Path,
+    trust: Trust,
+    wanted: Vec<(PathBuf, String)>,
+) -> Result<Vec<(PathBuf, Vec<u8>)>> {
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    let mut git = git::command(top)
+    let mut git = git::command(top, trust)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

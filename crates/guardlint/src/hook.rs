@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Error, Result};
 use guardlint_core::{
-    Compared, Config, Discovered, Engine, Repository, Standing, content, is_python,
+    Compared, Config, Discovered, Engine, Repository, Standing, Trust, content, is_python,
     uses_settings_in,
 };
 use serde::Deserialize;
@@ -108,7 +108,7 @@ impl Engines {
             project = project.canonicalize()?;
         }
         let had = content(&edited);
-        let around = Repository::around(edited.parent().unwrap_or(&project));
+        let around = Repository::around(edited.parent().unwrap_or(&project), Trust::Untrusted);
         let standing = |path: &Path| match &around {
             Ok(Some(_)) => Repository::standing(path).unwrap_or(Standing::Tracked),
             Ok(None) => Standing::New,
@@ -138,8 +138,14 @@ impl Engines {
     fn check_changed(&self, here: &Path) -> Result<bool> {
         let mut outcome = Outcome::default();
         let mut repositories: Vec<Repository> = Vec::new();
-        for folder in [&self.project, here] {
-            match Repository::around(folder) {
+        // The same as for its rules in Python.
+        let own = if self.no_python_plugins || self.own_roots.is_empty() {
+            Trust::Untrusted
+        } else {
+            Trust::Trusted
+        };
+        for (folder, trust) in [(&*self.project, own), (here, Trust::Untrusted)] {
+            match Repository::around(folder, trust) {
                 Ok(Some(new)) if !repositories.iter().any(|known| known.is(&new)) => {
                     repositories.push(new);
                 }
