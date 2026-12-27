@@ -332,7 +332,7 @@ def answer(request: Request) -> dict[str, object]:
         for item in request["open"]:
             # `ast` refuses the mark that some editors put at the start of a file.
             file = File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
-            # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+            # guardlint: ignore[attributes/no-dynamic-access] frozen, but only for rules
             object.__setattr__(file, "_code", item["code"])
             opened.append(file)
         return {}
