@@ -182,6 +182,7 @@ All 34 findings of the other three that are on by default looked like real cases
 - In an annotation, `Float["Any"]` is reported when `Float` is from a package that is not installed,
   because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
+- Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
 - A target reached through an attribute that renames it is missed. See decision 9.
 - A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
 - With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.

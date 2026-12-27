@@ -48,6 +48,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   such a rule that are in your record may then count as new. If so, record them again.
 - **A `*` or `/` among the parameters of a pattern counts.** `def $F($$$_, *, $X=True, **$$$_): $$$_` now finds only flags that must be given by
   name, and `$$$_` right after a `*` or before a `/` takes only such parameters. Before, both signs were ignored. An exception for code that no longer matches has to go.
+- **An exception no longer hides a second finding that it says nothing about.** At the end of a comment, as in
+  `# TODO: a  # guardlint: ignore[...] why`, it also covered the to-do in the comment or code below. For a block that a pattern finds, it also covered the
+  block around it when both end on the same line. Give the second one a reason of its own, or fix it.
+- **Fewer things pass as a reason** for an exception and for `typing/no-unexplained-ignore`: more instructions to other tools, such as
+  `# NOSONAR`, `# type: int` and `isort:skip` behind a `# noqa`, and lines of a licence notice above a `# mypy:` setting. Write the reason.
+- **The rules in `comments` find wording that goes on in the next line of a docstring**, also when that line is indented.
 
 ### Fixed
 
@@ -83,6 +89,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `namedtuple(...)` and assigned to one name. These stopped the run with "is not a class".
 - **The bound of a type parameter in a pattern no longer matches a default,** or the other way around: `class $C[$T: int]` and `class A[T = int]`.
 - **A `[[text]]` rule that finds only white space shows it,** as in "the white space `\t` is banned". The message was empty before.
+- **`# guardlint: ignore [rule] why`, with a space, is accepted.** It was refused with the message that it names no rule.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.

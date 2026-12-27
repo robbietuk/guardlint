@@ -23,7 +23,7 @@ impl Plugin for Comments {
 
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let compat = Phrases::new(
-            r"(?i)\b(?:backwards?[\s-]compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
+            r"(?i)\b(?:backwards?(?:-| )compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
             "may mean that old behaviour is being kept",
             describe(
                 "no-compat",
@@ -113,10 +113,12 @@ struct Phrases {
 }
 
 impl Phrases {
+    /// A space in `regex` also stands for the end of a line and how far the next one is indented.
     fn new(regex: &str, problem: &'static str, info: RuleInfo) -> Self {
+        let regex = regex.replace(' ', r"(?:[ \t]+|[ \t\r]*\n[ \t]*)");
         Self {
             info,
-            regex: Regex::new(regex).expect("built-in patterns are valid"),
+            regex: Regex::new(&regex).expect("built-in patterns are valid"),
             anywhere: Regex::new(&regex.replace('^', "").replace(r"\b", ""))
                 .expect("built-in patterns are valid without what they start and end at"),
             problem,
@@ -197,9 +199,10 @@ impl Rule for Phrases {
                 if is_inside(&words, &versions) {
                     continue;
                 }
+                let words: Vec<_> = text[words].split_whitespace().collect();
                 report.report(
                     range_in(place, found),
-                    format!("“{}” {}", &text[words], self.problem),
+                    format!("“{}” {}", words.join(" "), self.problem),
                 );
             }
         }

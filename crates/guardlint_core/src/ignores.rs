@@ -15,7 +15,7 @@ static ANOTHER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#\s*guardlint:\s*ignore\b").expect("the pattern is valid"));
 
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#\s*guardlint:\s*ignore(?:\[(?<rules>[^\]]*)\])?(?<reason>.*)")
+    Regex::new(r"#\s*guardlint:\s*ignore(?:\s*\[(?<rules>[^\]]*)\])?(?<reason>.*)")
         .expect("the pattern is valid")
 });
 
@@ -35,6 +35,8 @@ pub(crate) struct Ignore {
     last_line: usize,
     /// The comment right below an exception that has its own line.
     comment: Option<usize>,
+    /// Whether it has a line to itself, but stands behind something else in its comment.
+    is_behind: bool,
     /// Whether no code comes before it, so that it can speak for the whole file.
     at_top: bool,
 }
@@ -55,6 +57,21 @@ impl Ignore {
             || places.iter().any(|&line| {
                 line == self.line || line == self.span.line || Some(line) == self.comment
             })
+    }
+
+    /// Whether a finding is in the comment that the exception ends. Then it is about that comment,
+    /// and says nothing about what is below.
+    pub(crate) fn ends_comment_of(&self, span: &Span) -> bool {
+        self.is_behind && self.span.line == span.line && self.span.column <= span.column
+    }
+
+    /// Whether an exception that covers both findings is about a statement in the block `outer`, and
+    /// not about the block, which only ends on the same line. `ends` are the lines where statements end.
+    pub(crate) fn is_only_about(&self, inner: &Span, outer: &Span, ends: &[usize]) -> bool {
+        let first_end = ends[ends.partition_point(|&end| end < outer.line)..].first();
+        !(self.first_line..=self.last_line).contains(&outer.line)
+            && inner.end_line <= outer.end_line
+            && first_end.is_some_and(|&end| end < inner.line)
     }
 }
 
@@ -98,6 +115,15 @@ impl Run {
                     && start < (string.end_line, string.end_column)
             })
     }
+}
+
+/// The lines where a statement ends, or the header of one with a body.
+pub(crate) fn statement_ends(tokens: &Tokens, span_of: impl Fn(TextRange) -> Span) -> Vec<usize> {
+    tokens
+        .iter()
+        .filter(|token| token.kind() == TokenKind::Newline)
+        .map(|token| span_of(token.range()).line)
+        .collect()
 }
 
 pub(crate) fn runs(source: &str, tokens: &Tokens, span_of: impl Fn(TextRange) -> Span) -> Vec<Run> {
@@ -231,6 +257,7 @@ pub(crate) fn find(
             last_line,
             comment: below.and_then(|below| below.comment),
             span,
+            is_behind: alone && captures.get(0).is_some_and(|found| found.start() > 0),
             at_top,
         });
     }
