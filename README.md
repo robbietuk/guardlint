@@ -16,8 +16,8 @@ classes alone, even with the same name.
 
 > **Status: early.** Settings and lints may still change between versions, and
 > [Known gaps](https://github.com/robbietuk/guardlint#known-gaps) lists what guardlint misses.
-> Whether it makes agents write better code has
-> [not been tested yet](https://github.com/robbietuk/guardlint/issues/84). Much of guardlint is
+> Whether it makes agents write better code is
+> [still an open question](https://github.com/robbietuk/guardlint/issues/84). Much of guardlint is
 > written by Claude, Anthropic's AI model, for one maintainer.
 
 ## An example
@@ -124,8 +124,8 @@ method name, such as `get`, in code with few type hints.
 
 **Not yet**
 
-- Tell most calls of a common method, such as `get`, from others in code with few type hints
-  ([#106](https://github.com/robbietuk/guardlint/issues/106)). `unknown = "ignore"` leaves out the uncertain ones.
+- Tell most calls of a common method, such as `get`, from others in code with few type hints.
+  `unknown = "ignore"` leaves out the uncertain ones.
 
 It does not fix code for you, or check languages other than Python.
 
@@ -217,7 +217,7 @@ oldest Python that the project supports has what it asks for. If neither `target
 | `modern/no-os-chdir` | `os.chdir` | `contextlib.chdir` |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
-Claude judged 20 of 49 findings from the lints that are on by default to be worth a code change. That
+Claude judged 20 of 49 findings from the lints that were on by default then to be worth a code change. That
 leaves out `no-unexplained-ignore`, which made 93 more.
 
 ## Try it
@@ -285,7 +285,7 @@ remove it.
    ```yaml
    repos:
    - repo: https://github.com/robbietuk/guardlint-pre-commit
-     rev: v0.2.0
+     rev: v0.3.0
      hooks:
      - id: guardlint
    ```
@@ -348,8 +348,7 @@ the class's package is not installed.
 
 Patterns compare spelling, so they miss aliases by design. Use a ban where that matters.
 
-[More ideas for lints](https://github.com/robbietuk/guardlint/issues/13) wait until the
-[trial with agents](https://github.com/robbietuk/guardlint/issues/84) shows which are worth it.
+There are [more ideas for lints](https://github.com/robbietuk/guardlint/issues/13).
 
 ## How it is built
 

@@ -94,28 +94,14 @@ impl Repository {
         Ok(match listed.first() {
             Some(b'?') => Standing::New,
             // Git may also know it with other upper and lower case, and then lists nothing.
-            None if Self::ignores(path)? => Standing::Ignored,
+            None if ignores(path, &[])? => Standing::Ignored,
             _ => Standing::Tracked,
         })
     }
 
-    /// Whether git ignores this file or folder.
-    pub fn ignores(path: &Path) -> Result<bool> {
-        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-            return Ok(false);
-        };
-        let status = git::command(folder)
-            .args(["check-ignore", "-q", "--"])
-            // So that no name looks like a pattern with options, as `:(top)` does.
-            .arg(Path::new(".").join(name))
-            .stderr(Stdio::null())
-            .status()
-            .context("could not run git")?;
-        match status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => bail!("git could not say whether it ignores {}", path.display()),
-        }
+    /// Whether `.gitignore` lists this folder, also when git tracks something in it.
+    pub fn lists_as_ignored(folder: &Path) -> Result<bool> {
+        ignores(folder, &["--no-index"])
     }
 
     /// The top folders of all the worktrees of the repository that `folder` is in, this one too.
@@ -247,6 +233,27 @@ impl Changes {
             return Ok(());
         }
         write(&mut self.record, &self.now)
+    }
+}
+
+/// Whether git ignores this file or folder.
+fn ignores(path: &Path, options: &[&str]) -> Result<bool> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(false);
+    };
+    let status = git::command(folder)
+        .args(["check-ignore", "-q"])
+        .args(options)
+        .arg("--")
+        // So that no name looks like a pattern with options, as `:(top)` does.
+        .arg(Path::new(".").join(name))
+        .stderr(Stdio::null())
+        .status()
+        .context("could not run git")?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => bail!("git could not say whether it ignores {}", path.display()),
     }
 }
 

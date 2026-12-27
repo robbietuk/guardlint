@@ -333,7 +333,7 @@ fn is_left_out(
                 .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
         }),
         Standing::Ignored => {
-            Some(start.as_path()) == top || !Repository::ignores(&start).unwrap_or(true)
+            Some(start.as_path()) == top || !Repository::lists_as_ignored(&start).unwrap_or(true)
         }
     }
 }

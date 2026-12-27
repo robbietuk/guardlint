@@ -433,6 +433,84 @@ fn a_rule_in_a_subfolder_can_use_helpers_from_the_folder_above() {
     }
 }
 
+/// The rules `b` and `c` in `lint`, `one` or `two`, in layouts where Python could find a file twice or not at all.
+#[test]
+fn each_rule_runs_once_however_the_files_import_each_other() {
+    let (a, b, c) = (first_line("a"), first_line("b"), first_line("c"));
+    let own = |helper: &str| format!("from {helper} import WORD\n{b}").replace("'found'", "WORD");
+    let near = own("._h");
+    let plain = own("_h");
+    let layouts: [(&str, &[(&str, &str)], &[&str]); 6] = [
+        (
+            "a package that imports its rules",
+            &[
+                ("lint/a.py", &a),
+                ("lint/api/__init__.py", "from .b import b\n"),
+                ("lint/api/b.py", &b),
+            ],
+            &["a: found", "b: found"],
+        ),
+        (
+            "a file and a folder with the same name",
+            &[
+                ("lint/api.py", &a),
+                ("lint/api/_h.py", "WORD = 'near'\n"),
+                ("lint/api/b.py", &near),
+                ("lint/api/deep/c.py", &c),
+            ],
+            &["a: found", "b: near", "c: found"],
+        ),
+        (
+            "helpers with the same name in two folders",
+            &[
+                ("lint/_h.py", "WORD = 'other'\n"),
+                ("lint/a.py", &a),
+                ("two/_h.py", "WORD = 'own'\n"),
+                ("two/api/b.py", &plain),
+            ],
+            &["a: found", "b: own"],
+        ),
+        (
+            "packages with the same name in two folders",
+            &[
+                ("lint/a.py", "from api.b import b\n"),
+                ("lint/api/__init__.py", ""),
+                ("lint/api/b.py", &b),
+                ("two/a.py", "from api.b import c\n"),
+                ("two/api/__init__.py", ""),
+                ("two/api/b.py", &c),
+            ],
+            &["b: found", "c: found"],
+        ),
+        (
+            "a file with the name of a package elsewhere",
+            &[
+                ("lint/a.py", "from db.b import b\n"),
+                ("lint/db/b.py", &b),
+                ("lint/api/db.py", &c),
+            ],
+            &["b: found", "c: found"],
+        ),
+        (
+            "a file that only names others",
+            &[("lint/z.py", "from . import b\n"), ("lint/b.py", &b)],
+            &["b: found"],
+        ),
+    ];
+    for (layout, rules, expected) in layouts {
+        let paths = if rules.iter().any(|(name, _)| name.starts_with("two")) {
+            "['lint', 'two']"
+        } else if layout.contains("only names") {
+            "['lint/b.py', 'lint/z.py']"
+        } else {
+            "['lint']"
+        };
+        let mut found = reported_by(paths, rules);
+        found.sort();
+        assert_eq!(found, expected, "{layout}");
+    }
+}
+
 #[test]
 fn folders_of_rules_may_have_any_name() {
     let rules = [

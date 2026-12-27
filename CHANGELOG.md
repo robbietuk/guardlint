@@ -4,26 +4,37 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
+  whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
+  those, or put the folder in `exclude`.
+- **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
+  `paths` names and that has no rules is an error now, and one in a folder gives a warning. This runs code that did not run
+  before, such as tests in there. Start the name of what is not a rule with `_`.
+- **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
+  the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
+  agent's own repository, rules in Python run too, also when it is outside the project's folder.
+- **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+
+## 0.4.0 (2026-12-27)
+
 ### When you upgrade
 
+- **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
+  it leaves them out. That includes a git worktree outside the project's folder, and every project if `CLAUDE_PROJECT_DIR` is not set.
+  Claude Code sets it for you, but another agent or a script may not. `guardlint check` still runs them all. If you start your agent in a folder without settings, above the project that has them,
+  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
+  guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 - **Nine rules are new and on by default:** `no-either-or-assert`, `no-guarded-assert`, `no-unfailing-assert`, `no-skip-on-error` and
   `no-test-detection` in `tests`, `no-error-as-result` and `no-error-hiding-helper` in `exceptions`, and `no-unproven-import` and
   `no-cause-from-error-text` in `guesses`. To take them one at a time, put the others in `ignore`, or record what they find today with
   `guardlint baseline --allow-more`.
 - **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
   is about the code outside of tests. The other new rules also check tests.
+- **If you select `structure` or `all`,** you also get the new rules that are off by default, such as `structure/no-discarded-argument`.
+  Put the ones that you don't want in `ignore`.
 
 ### New
 
-- **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
-  whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
-  those, or put the folder in `exclude`.
-- **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
-  `paths` names and that has no rules is an error now, and one in a folder gives a warning. Start the name of what only helps the rules
-  with `_`.
-- **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
-  the worktree. Before, it used those of the folder that the agent was started in, and could miss everything.
-- **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **A plugin for tests, `tests`.** Coding agents often write tests that pass whatever the code does. All but the last are on by default:
   - `tests/no-either-or-assert` bans accepting either of two answers, as in `assert response.status_code in (200, 404)`.
   - `tests/no-guarded-assert` bans asserting something about a result only if it is there, as in `if users: assert users[0] == "Ann"`.
@@ -42,10 +53,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
-- **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
-  it leaves them out. If you start your agent in a folder without settings, above the project that has them,
-  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
-  guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 
 ## 0.3.0 (2026-12-26)
 

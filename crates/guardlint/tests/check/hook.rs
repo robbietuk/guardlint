@@ -711,6 +711,9 @@ fn a_hook_checks_hidden_and_ignored_files_that_the_settings_include() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, bad).unwrap();
     }
+    // A folder is still ignored when one file in it is not.
+    fs::write(folder.path().join("gen/.gitkeep"), "").unwrap();
+    git(folder.path(), &["add", "-f", "gen/.gitkeep"]);
     let checked = super::run(folder.path(), &["check"]);
     for name in names {
         let file = folder.path().join(name);

@@ -83,8 +83,10 @@ jobs:
           done
 
           open="$(gh issue list --label main-failure --state open --json number --jq length)"
-          today="$(gh api "repos/$GH_REPO/actions/artifacts?name=main-failure-started&per_page=100" \
-            --jq '[.artifacts[] | select(.created_at | fromdate > now - 86400)] | length')"
+          # Only what runs on main made: any workflow run can make an artifact with this name.
+          today="$(gh api --paginate "repos/$GH_REPO/actions/artifacts?name=main-failure-started&per_page=100" \
+            --jq '.artifacts[] | select((.created_at | fromdate > now - 86400) and .workflow_run.head_branch == "main"
+              and .workflow_run.head_repository_id == .workflow_run.repository_id) | .id' | wc -l)"
           skipped=""
           if [ "$HAS_CREDENTIAL" != true ]; then
             skipped="the repository has no CLAUDE_CODE_OAUTH_TOKEN secret"
