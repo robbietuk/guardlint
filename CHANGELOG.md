@@ -2,6 +2,11 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **The help of `modern/no-manual-file-digest` no longer leads to another hash.** For a hash with settings, such as
+  `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
