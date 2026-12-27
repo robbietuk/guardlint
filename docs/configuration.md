@@ -277,7 +277,8 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
   write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
-- **Blanks** stand for something whole, not for part of a name or of the text in a string.
+- **Blanks** stand for something whole, not for part of a name, of the path in an import, or of the text in a string.
+  Their own names have only capital letters, digits and `_`. So `$NAME_view()`, `import $X.testing` and `$Func()` are errors.
 
 ### Text: a regular expression
 

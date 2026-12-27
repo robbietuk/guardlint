@@ -10,6 +10,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
+- **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
+  path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
+  This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
 
 ## 0.3.0 (2026-12-26)
 

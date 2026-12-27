@@ -519,7 +519,34 @@ fn rejects_patterns_that_cannot_work() {
         "f'a{b}$X'",
         "f'a{b}' '$X'",
         "my$X()",
+        "import my.$X",
+        "from $X.internal import $Y",
+        "from .$X.internal import $Y",
+        "import $X.testing",
+        "import $X.testing as $Y",
+        "$NAME_view($$$_)",
+        "$Xé()",
+        "f($$$REST_of)",
+        "f($X_file=1)",
+        "@$NAME_view\ndef $F(): $$$_",
+        "def $NAME_view(): $$$_",
+        "$X$Y()",
+        "$_private()",
     ] {
         assert!(Pattern::parse(text).is_err(), "{text:?} was accepted");
+    }
+}
+
+#[test]
+fn a_blank_ends_where_its_name_does() {
+    for (pattern, source) in [
+        ("$X.internal", "a.b.internal"),
+        ("$X.internal()", "a.internal()"),
+        ("$X_1.internal", "a.internal"),
+        ("from $X import internal", "from a.b import internal"),
+        ("from .$X import $Y", "from .a.b import c"),
+        ("import $X as $Y", "import a.b as c"),
+    ] {
+        assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
     }
 }
