@@ -1,18 +1,24 @@
 name: CI
 
+# A pull request runs every test, but only on Linux, and builds one package. Main, a release and a run
+# started by hand do all of it on Linux, macOS and Windows. Before merging a change that could differ
+# there, start one on its branch: Actions > CI > Run workflow.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   # The release workflow runs all of this on a version tag, and publishes the packages it makes.
   workflow_call:
 
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run before it. On main every commit gets its full run, since
+# that is where macOS and Windows are tested, and it shows which commit broke them.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -64,7 +70,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # In a release, the event is the push of the tag, so it gets all of them.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       # The tests start guardlint hundreds of times, and without this ty is slow.

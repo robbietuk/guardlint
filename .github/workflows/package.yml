@@ -25,15 +25,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # A pull request builds the first of these, and everything else builds all of them.
         # `libc` is the oldest one that the wheel works with, and only Linux has it.
-        include:
-          - { name: linux-x86_64, os: ubuntu-latest, libc: "2_17" }
-          - { name: linux-aarch64, os: ubuntu-24.04-arm, libc: "2_17" }
-          - { name: alpine-x86_64, os: ubuntu-latest, libc: musllinux_1_2, target: x86_64-unknown-linux-musl }
-          - { name: alpine-aarch64, os: ubuntu-24.04-arm, libc: musllinux_1_2, target: aarch64-unknown-linux-musl }
-          - { name: macos-aarch64, os: macos-latest }
-          - { name: macos-x86_64, os: macos-15-intel }
-          - { name: windows-x86_64, os: windows-latest }
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            {"name": "linux-x86_64", "os": "ubuntu-latest", "libc": "2_17"}
+          ]' || '[
+            {"name": "linux-x86_64", "os": "ubuntu-latest", "libc": "2_17"},
+            {"name": "linux-aarch64", "os": "ubuntu-24.04-arm", "libc": "2_17"},
+            {"name": "alpine-x86_64", "os": "ubuntu-latest", "libc": "musllinux_1_2", "target": "x86_64-unknown-linux-musl"},
+            {"name": "alpine-aarch64", "os": "ubuntu-24.04-arm", "libc": "musllinux_1_2", "target": "aarch64-unknown-linux-musl"},
+            {"name": "macos-aarch64", "os": "macos-latest"},
+            {"name": "macos-x86_64", "os": "macos-15-intel"},
+            {"name": "windows-x86_64", "os": "windows-latest"}
+          ]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

@@ -66,7 +66,7 @@ jobs:
           REPORT="$RUNNER_TEMP/report" LOGS="$RUNNER_TEMP/logs"
           mkdir "$REPORT" "$LOGS"
           printf '%s\n' "REPORT=$REPORT" "LOGS=$LOGS" >> "$GITHUB_ENV"
-          # A newer push cancels this one's CI, and has its own, which reports what still fails.
+          # A newer push has a CI run of its own, which reports what still fails.
           if [ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$HEAD_SHA" ]; then
             echo "::notice::main has moved on from $HEAD_SHA"
             printf '%s\n' superseded=true "skipped=main has moved on" >> "$GITHUB_OUTPUT"
