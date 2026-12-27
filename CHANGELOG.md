@@ -20,6 +20,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **`exceptions/no-error-hiding-helper` finds more calls:** `Runner().safe(load)`, and calls of a helper whose argument has a function as its
+  default, as in `def quiet(step=lambda: None)`.
 
 ### Fixed
 
@@ -40,6 +42,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
 
 ## 0.4.0 (2026-12-27)
 

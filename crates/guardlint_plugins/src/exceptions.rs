@@ -520,9 +520,7 @@ impl Rule for HidingHelper {
         for call in calls.0 {
             let (name, owner) = match &*call.func {
                 Expr::Name(name) => (name.id.as_str(), None),
-                Expr::Attribute(method) if method.value.is_name_expr() => {
-                    (method.attr.as_str(), Some(&*method.value))
-                }
+                Expr::Attribute(method) => (method.attr.as_str(), Some(&*method.value)),
                 _ => continue,
             };
             if !helpers.0.iter().any(|each| each.name.as_str() == name)
@@ -569,7 +567,7 @@ fn hides_errors(function: &StmtFunctionDef) -> bool {
     let functions = given
         .filter(|parameter| {
             let default = parameter.default.as_deref();
-            default.is_none_or(Expr::is_none_literal_expr)
+            default.is_none_or(|value| value.is_none_literal_expr() || value.is_lambda_expr())
         })
         .map(|parameter| parameter.name().as_str())
         .filter(|name| !matches!(*name, "self" | "cls"))
@@ -833,9 +831,18 @@ impl<'a> Visitor<'a> for Reaction<'_> {
             }
             _ => self.in_value = outer,
         }
-        let acts = stmt
-            .as_expr_stmt()
-            .is_some_and(|stmt| !stmt.value.is_yield_expr() && !stmt.value.is_yield_from_expr());
+        let acts = match stmt {
+            Stmt::Expr(stmt) => !stmt.value.is_yield_expr() && !stmt.value.is_yield_from_expr(),
+            Stmt::Return(end) => {
+                let value = end.value.as_deref().map(|value| match value {
+                    Expr::Await(awaited) => &*awaited.value,
+                    _ => value,
+                });
+                let call = value.and_then(Expr::as_call_expr);
+                call.is_some_and(|call| records(&call.func))
+            }
+            _ => false,
+        };
         let outer = std::mem::replace(&mut self.in_value, !acts);
         walk_stmt(self, stmt);
         self.in_value = outer;
@@ -913,9 +920,34 @@ fn uses(lambda: &ExprLambda, name: &str) -> bool {
     finder.found && !is_own
 }
 
-/// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.
+/// `traceback.format_exc()`, `sys.exc_info()` and `sys.exception()` use the error without naming it. So
+/// does `ExceptionInfo`, a class that several packages have for the current error.
 fn reads_current_error(function: &Expr) -> bool {
-    matches!(last_name(function), Some("format_exc" | "exc_info"))
+    match last_name(function) {
+        Some("format_exc" | "exc_info" | "ExceptionInfo" | "from_current") => true,
+        // Loggers and futures have a method of that name too.
+        Some("exception") => owner_name(function) == Some("sys"),
+        _ => false,
+    }
+}
+
+/// `log.warning(...)` and `sys.exit(...)`, which say what went wrong also when they are returned.
+fn records(function: &Expr) -> bool {
+    match last_name(function) {
+        Some("debug" | "info" | "warning" | "error" | "exception" | "critical") => {
+            owner_name(function).is_some_and(|name| {
+                let name = name.trim_matches('_').to_ascii_lowercase();
+                matches!(&*name, "log" | "logging") || name.ends_with("logger")
+            })
+        }
+        Some("exit") => function.is_name_expr() || owner_name(function) == Some("sys"),
+        _ => false,
+    }
+}
+
+/// `log` in `log.warning` and `self.log.warning`.
+fn owner_name(function: &Expr) -> Option<&str> {
+    last_name(&function.as_attribute_expr()?.value)
 }
 
 fn handlers(stmt: &Stmt) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {

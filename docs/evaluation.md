@@ -163,6 +163,9 @@ All 34 findings of the other three that are on by default looked like real cases
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
+- `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
+  such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
+  `[error for error in old]` for a use of the caught error.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.

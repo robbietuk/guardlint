@@ -493,3 +493,106 @@ returned(a)
 told(a, print)
 ignored_in_tests(a)
 ```
+
+## The error is recorded without its name
+
+`sys.exception()` is the newer form of `sys.exc_info()`. Some libraries have a class for the current error.
+
+```python
+import sys
+
+def ask(call):
+    try:
+        return call()
+    except ValueError:
+        return Failure(sys.exception())
+
+def ask_too(call):
+    try:
+        return call()
+    except ValueError:
+        problem = ExceptionInfo.from_current()
+    return problem
+
+def ask_for_more(call):
+    try:
+        return call()
+    except ValueError:
+        return ExceptionInfo(internal=True)
+
+def ask_a_future(call, future):
+    try:
+        return call()
+    except ValueError:  #! exceptions/no-silent-fallback
+        return future.exception()
+
+def run(step):
+    try:
+        return step()
+    except Exception:
+        return sys.exception()
+
+run(load)
+```
+
+## The call that records the error is returned
+
+It says as much as the same call on a line of its own. Other calls that are returned only build the fallback.
+
+```python
+import sys
+
+def stop(pump):
+    try:
+        pump.stop()
+    except ProcessLookupError:
+        return log.warning("the pump had stopped already")
+
+async def stop_later(self, pump):
+    try:
+        await pump.stop()
+    except ProcessLookupError:
+        return await self.logger.warning("the pump had stopped already")
+
+def main(path):
+    try:
+        return run(path)
+    except KeyboardInterrupt:
+        return sys.exit(130)
+
+def answer(path):
+    try:
+        return run(path)
+    except KeyError:  #! exceptions/no-silent-fallback
+        return Answer.error("no such path")
+
+def last_entry(path):
+    try:
+        return run(path)
+    except KeyError:  #! exceptions/no-silent-fallback
+        return log.last()
+```
+
+## A helper that is called on an object, or that has a function as its default
+
+```python
+class Runner:
+    def safe(self, step):
+        try:
+            return step()
+        except Exception:  #! exceptions/no-silent-fallback
+            return None
+
+Runner().safe(load)  #! exceptions/no-error-hiding-helper
+runner = Runner()
+runner.safe(load)  #! exceptions/no-error-hiding-helper
+find_runner().safe(load)
+
+def quiet(step=lambda: None):
+    try:
+        return step()
+    except Exception:  #! exceptions/no-silent-fallback
+        return None
+
+quiet(load)  #! exceptions/no-error-hiding-helper
+```
