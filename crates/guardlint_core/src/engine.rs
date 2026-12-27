@@ -775,11 +775,14 @@ impl Checker {
                 SYNTAX_ERROR,
                 1,
                 format!("could not read: {error:#}"),
-                if job.path.to_str().is_some() {
-                    "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`."
-                } else {
+                if job.path.to_str().is_none() {
                     "Rename the file or folder whose name is not valid Unicode, or ask a person to list it in \
                      `exclude`, with `*` for what can't be read in the name, as in `caf*.py`."
+                } else if job.path.extension().is_some_and(|kind| kind == "ipynb") {
+                    "If Jupyter can't open the notebook either, repair it. If it is in an old format, save it \
+                     again in Jupyter. Otherwise ask a person to list it in `exclude`."
+                } else {
+                    "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`."
                 },
             ),
             Err(_) => result.problem(

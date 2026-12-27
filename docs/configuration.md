@@ -28,6 +28,12 @@ command line, as pre-commit does, is skipped when it is outside `include` or in 
 the hook and a run on the whole project agree. A folder outside `include` is checked when it is
 named, but `exclude` always applies.
 
+Jupyter notebooks (`.ipynb`) are checked when they are named, on the command line or in `include`, or edited by an agent that uses
+[the hook](#telling-an-agent-after-each-edit). One whose `language_info` or `kernelspec` gives another
+language is left out. The name of the kernel alone, such as `ir` for R, does not count. A line number
+counts through the code cells, as if they were one file. An empty cell counts as one line, and a cell in another
+language, such as `%%bash`, does not count.
+
 Files and folders whose name starts with a dot are checked once git tracks them, as in `.github/scripts`. Until then
 they are skipped, because most of them belong to tools. Symbolic links are always skipped. To check
 one of these anyway, name it on the command line. When guardlint checks the whole project, it warns about
