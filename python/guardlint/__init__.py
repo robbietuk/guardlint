@@ -101,10 +101,15 @@ class File:
     """The same file as all rules see it. It holds the syntax tree."""
     _unread: UnreadableError | None = field(default=None, init=False, repr=False, compare=False)
     """Why there is no tree. A rule may catch that, and then the file must still not look clean."""
+    _code: str | None = field(default=None, init=False, repr=False, compare=False)
+    """The source of a notebook with ``...`` for each command such as ``!ls``. `ast` can't read it."""
 
     @cached_property
     def tree(self) -> ast.Module:
-        """The file as Python's own syntax tree. All rules share it, so do not change it."""
+        """The file as Python's own syntax tree. All rules share it, so do not change it.
+
+        In a notebook, a command to IPython or the shell, such as ``!ls``, is ``...`` here.
+        """
         if self._whole is not None:
             try:
                 return self._whole.tree
@@ -121,7 +126,7 @@ class File:
                 # Python warns about text such as "\\d". No rule asked for that.
                 warnings.simplefilter("ignore", SyntaxWarning)
                 warnings.simplefilter("ignore", DeprecationWarning)
-                return ast.parse(self.source, self.path)
+                return ast.parse(self.source if self._code is None else self._code, self.path)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
             raise UnreadableError(self, error) from error
         finally:

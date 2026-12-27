@@ -36,7 +36,7 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
-use ty_python_semantic::types::{SpecialFormType, Type, TypeDefinition, TypeVarKind};
+use ty_python_semantic::types::{KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
@@ -452,6 +452,7 @@ impl Project {
             db: &self.db,
             probe: model,
             calls: self.db.model(&self.calls)?,
+            kinds: &self.kinds,
             targets,
             homes,
             sources: RefCell::default(),
@@ -459,6 +460,7 @@ impl Project {
             builtins: RefCell::default(),
             lacks: RefCell::default(),
             ancestors: RefCell::default(),
+            classes: RefCell::default(),
         })
     }
 }
@@ -522,6 +524,7 @@ pub(crate) struct Resolver<'db> {
     db: &'db Database,
     probe: SemanticModel<'db>,
     calls: SemanticModel<'db>,
+    kinds: &'db [TargetKind],
     targets: Vec<Vec<ResolvedDefinition<'db>>>,
     /// The files that define the targets. `None` when one of them has no definition of its own.
     homes: Option<HashSet<ProgramFile<'db>>>,
@@ -535,6 +538,8 @@ pub(crate) struct Resolver<'db> {
     lacks: RefCell<HashMap<(usize, &'static str), bool>>,
     /// The classes that each class looks in, once they are worked out.
     ancestors: RefCell<HashMap<Definition<'db>, Rc<[Ancestor<'db>]>>>,
+    /// The answers of [`Self::classes_of`] so far.
+    classes: RefCell<HashMap<usize, Rc<[Definition<'db>]>>>,
 }
 
 /// A class that another one gets its attributes from.
@@ -1016,12 +1021,36 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
-    /// Whether a target is a class that a `class` statement defines.
+    /// Whether a target is a class, also one with a second name or made by a call.
     pub(crate) fn is_class(&self, target: usize) -> bool {
-        self.targets[target]
+        !self.classes_of(target).is_empty()
+    }
+
+    /// The classes that a target names. After `Old = New`, that is `New` for `Old`. There are several
+    /// when its module chooses between them.
+    fn classes_of(&self, target: usize) -> Rc<[Definition<'db>]> {
+        if let Some(known) = self.classes.borrow().get(&target) {
+            return known.clone();
+        }
+        let mut found: Vec<Definition> = self.targets[target]
             .iter()
             .filter_map(ResolvedDefinition::definition)
-            .any(|definition| definition.kind(self.db).as_class().is_some())
+            .filter(|definition| definition.kind(self.db).as_class().is_some())
+            .collect();
+        if let TargetKind::Symbol { statement, .. } = self.kinds[target] {
+            let module = parsed_module(self.db, self.probe.python_file()).load(self.db);
+            let held = module.syntax().body[statement]
+                .as_expr_stmt()
+                .and_then(|stmt| stmt.value.inferred_type(&self.probe));
+            let parts = match held {
+                Some(Type::Union(union)) => union.elements(self.db).to_vec(),
+                held => held.into_iter().collect(),
+            };
+            found.extend(parts.iter().filter_map(|&part| class_of(&self.probe, part)));
+        }
+        let found: Rc<[Definition]> = found.into();
+        self.classes.borrow_mut().insert(target, found.clone());
+        found
     }
 
     /// Whether a value may be an instance of a target or of a class that inherits from it.
@@ -1030,11 +1059,10 @@ impl<'db> Resolver<'db> {
         if let Some(held) = file.known_type(expr) {
             file.add_classes(expr, held, &mut classes);
         }
+        let targets = self.classes_of(target);
         classes.into_iter().any(|class| {
             self.ancestors(class).iter().any(|ancestor| match ancestor {
-                Ancestor::Known(class) => {
-                    self.targets[target].contains(&ResolvedDefinition::Definition(*class))
-                }
+                Ancestor::Known(class) => targets.contains(class),
                 Ancestor::Unknown => false,
             })
         })
@@ -1181,12 +1209,25 @@ impl<'db> OpenFile<'db> {
             {
                 classes.extend(self.class_of_self(expr, held));
             }
-            // The value is a class itself, not an instance of it.
-            Type::ClassLiteral(_)
-            | Type::GenericAlias(_)
-            | Type::SubclassOf(_)
-            | Type::RecursiveVar(_) => {}
+            Type::RecursiveVar(_) => {}
             _ => {
+                // What Python makes of code such as a function, which ty has types of its own for.
+                let made = match held {
+                    // The value is a class itself, not an instance of it.
+                    Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {
+                        Some(KnownClass::Type)
+                    }
+                    Type::FunctionLiteral(_) => Some(KnownClass::FunctionType),
+                    Type::Callable(_) if expr.is_lambda_expr() => Some(KnownClass::FunctionType),
+                    Type::BoundMethod(_) => Some(KnownClass::MethodType),
+                    Type::ModuleLiteral(_) => Some(KnownClass::ModuleType),
+                    Type::TypedDict(_) => Some(KnownClass::Dict),
+                    _ => None,
+                };
+                if let Some(made) = made {
+                    let made = made.to_instance(db, &environment);
+                    classes.extend(class_definition(&self.model, made));
+                }
                 let class = match held.definition(db, &environment) {
                     Some(TypeDefinition::EnumMember(member)) => {
                         let index = semantic_index(db, member.program_file(db));
@@ -1194,10 +1235,10 @@ impl<'db> OpenFile<'db> {
                         let class = scope.node().as_class();
                         class.map(|class| index.expect_single_definition(db, class))
                     }
-                    Some(found) => found.definition(),
-                    None => None,
+                    _ if class_of(&self.model, held).is_some() => None,
+                    _ => class_definition(&self.model, held),
                 };
-                classes.extend(class.filter(|class| class.kind(db).as_class().is_some()));
+                classes.extend(class);
             }
         }
     }
@@ -1484,25 +1525,52 @@ fn definitions_of_name<'db>(
     )
 }
 
-/// The class that a type stands for, when a `class` statement defines it.
+/// The class that a type stands for.
 fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definition<'db>> {
-    let db = model.db();
     match held {
-        Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => held
-            .definition(db, &model.program_environment())?
-            .definition()
-            .filter(|definition| definition.kind(db).as_class().is_some()),
+        Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {
+            class_definition(model, held)
+        }
         _ => None,
     }
 }
 
+/// Where the class that a type is about was made: a `class` statement, or an assignment such as
+/// `Point = namedtuple("Point", "x y")`.
+fn class_definition<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definition<'db>> {
+    match held.definition(model.db(), &model.program_environment())? {
+        TypeDefinition::StaticClass(class) | TypeDefinition::DynamicClass(class) => Some(class),
+        _ => None,
+    }
+}
+
+fn tuple_class<'db>(model: &SemanticModel<'db>) -> Option<Ancestor<'db>> {
+    let tuple = Type::homogeneous_tuple(model.db(), &model.program_environment(), Type::unknown());
+    class_definition(model, tuple).map(Ancestor::Known)
+}
+
 /// The base classes that a class names.
 fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancestor<'db>> {
-    let Some(node) = class.kind(db).as_class() else {
-        return Vec::new();
-    };
     let model = SemanticModel::new(db, class.program_file(db));
     let module = parsed_module(db, class.python_file(db)).load(db);
+    let Some(node) = class.kind(db).as_class() else {
+        // It was made by a call. Only a named tuple says by that what it inherits from.
+        let call = class
+            .kind(db)
+            .value(&module)
+            .and_then(|value| value.as_call_expr());
+        let maker = call.and_then(|call| call.func.inferred_type(&model));
+        let is_named_tuple = match maker {
+            Some(Type::SpecialForm(form)) => form == SpecialFormType::NamedTuple,
+            Some(held @ Type::FunctionLiteral(_)) => held
+                .definition(db, &model.program_environment())
+                .and_then(|found| found.definition()?.name(db))
+                .is_some_and(|name| name == "namedtuple"),
+            _ => false,
+        };
+        let base = is_named_tuple.then(|| tuple_class(&model)).flatten();
+        return vec![base.unwrap_or(Ancestor::Unknown)];
+    };
     let mut bases = Vec::new();
     for base in node.node(&module).bases() {
         let found: Vec<Ancestor> = match base.inferred_type(&model) {
@@ -1544,6 +1612,7 @@ fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<
                 .copied()
                 .or_else(|| parts.first().copied().unwrap_or(Some(Ancestor::Unknown)))
         }
+        Type::SpecialForm(SpecialFormType::NamedTuple) => tuple_class(model),
         Type::SpecialForm(_) | Type::KnownInstance(_) => None,
         Type::Dynamic(_) if !held.is_unknown() => None,
         _ if held.is_none(model.db()) => None,

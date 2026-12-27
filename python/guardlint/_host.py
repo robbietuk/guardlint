@@ -59,6 +59,7 @@ class UseItem(TypedDict):
 class FileItem(TypedDict):
     path: str
     source: str
+    code: str | None
 
 
 class FileRequest(TypedDict):
@@ -281,11 +282,12 @@ def answer(request: Request) -> dict[str, object]:
         opened.clear()
         gc.unfreeze()
         gc.collect()
-        # `ast` refuses the mark that some editors put at the start of a file.
-        opened[:] = [
-            File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
-            for item in request["open"]
-        ]
+        for item in request["open"]:
+            # `ast` refuses the mark that some editors put at the start of a file.
+            file = File(path=item["path"], source=item["source"].removeprefix("\ufeff"))
+            # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+            object.__setattr__(file, "_code", item["code"])
+            opened.append(file)
         return {}
     rule = next(rule for rule in registered if rule.name == request["run"])
     return {"found": list(run(rule, request))}

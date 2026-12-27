@@ -39,6 +39,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 - **A file that the project's Python can't read no longer passes** when a rule in Python only looks around uses, with `file.node`
   or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
+- **Rules in Python check notebooks with commands such as `%time` or `!pip`**, which gave `guardlint/not-checked`. In `file.tree`, each
+  is `...`.
+- **`classes` of a rule in Python** also takes a second name of a class, such as `IOError` or `Old` after `Old = New`, and a class made by
+  `namedtuple(...)`. Those stopped the run. And `argument.classes` now knows that a named tuple is a `tuple` and a `TypedDict` a `dict`, and finds
+  functions, lambdas, methods, modules and classes as `types.FunctionType` and so on, where it stayed empty.
 
 ## 0.3.0 (2026-12-26)
 
