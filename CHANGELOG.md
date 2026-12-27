@@ -62,6 +62,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `object.__setattr__(self, "name", 1)` and `super().__setattr__("name", 1)`, which frozen classes need. On 26 packages it adds 2%
   to what the rule finds. `attributes/no-dict-access` no longer reports these places when both rules are on, so rename their
   exceptions.
+- **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
+  project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
 
 ## 0.4.0 (2026-12-27)
 
