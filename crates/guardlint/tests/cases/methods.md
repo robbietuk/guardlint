@@ -881,3 +881,98 @@ def count(words: list[str]) -> None:
         total = total + len(word)
     total.commit()
 ```
+
+## The setter of a banned property is part of its definition
+
+The class can't do without it. In a subclass, the property is named through its class, and that is a use.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-area"
+names = ["a.Shape.area"]
+message = "Use `measure`."
+```
+
+```python
+class Shape:
+    @property
+    def area(self) -> int: ...
+    @area.setter
+    def area(self, value: int) -> None: ...
+    @area.deleter
+    def area(self) -> None: ...
+
+class Square(Shape):
+    @Shape.area.setter  #! local/no-area
+    def area(self, value: int) -> None: ...
+
+def grow(shape: Shape) -> None:
+    shape.area = 2  #! local/no-area
+```
+
+## A module has no methods of a class
+
+Not even one that is not installed, or after `hasattr`. What comes out of a module, or may be something else, can still have them.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-close"
+names = ["socket.socket.close", "subprocess.Popen.stdout"]
+message = "Use `with`."
+```
+
+```python
+import sys
+import charts
+import plots as p
+from charts import window
+try:
+    import maybe
+except ImportError:
+    maybe = None
+
+if hasattr(sys, "frozen"):
+    print("frozen", file=sys.stdout)
+charts.close()
+p.close()
+window.close()  #! local/no-close possible
+maybe.close()  #! local/no-close possible
+charts.figure().close()  #! local/no-close possible
+def end(charts): charts.close()  #! local/no-close possible
+```
+
+## An object with the type `object` after hasattr
+
+`hasattr` makes the call right for a type checker, and says nothing about the class. A type that says more is taken at its word.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+```
+
+```python
+from typing import Protocol
+
+class Repo: ...
+class Commits(Protocol):
+    def commit(self) -> None: ...
+
+def save(thing: object, maybe: object | None, repo: Repo, own: Commits) -> None:
+    if hasattr(thing, "commit"):
+        thing.commit()  #! local/no-commit possible
+    if not isinstance(thing, str) and hasattr(thing, "commit"):
+        thing.commit()  #! local/no-commit possible
+    if hasattr(maybe, "commit"):
+        maybe.commit()  #! local/no-commit possible
+    if hasattr(repo, "commit"):
+        repo.commit()
+    own.commit()
+```

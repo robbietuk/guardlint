@@ -26,6 +26,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
+- **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
+  - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
+  - `@area.setter` and the like on the function `area`, which is part of defining a banned property.
 
 ### Fixed
 
@@ -46,6 +49,15 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **Bans find uses that they missed without a word:**
+  - Relative imports in a package that is itself called `src`.
+  - A function of a submodule that the file does not import itself, as in `import unittest` and then `unittest.mock.patch(...)`.
+  - Uses inside a module that has a stub, such as `tool.py` beside `tool.pyi`.
+  - Imports of a banned module under another name, such as `src.shop.db` for `shop.db`, or `db` in a script beside it. If you banned both
+    names for that reason, each import now gives two findings, so delete one ban.
+  - A method on an object with the type `object`, after `hasattr`. This is reported as possible.
+- **A ban on a name that a package imports only when needed**, with `__getattr__`, gives a warning and matches by import name.
+  Before, guardlint stopped and said that the name does not exist.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.

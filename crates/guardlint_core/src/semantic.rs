@@ -41,7 +41,7 @@ use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
     default_lint_registry, definitions_for_attribute, definitions_for_imported_symbol,
-    definitions_for_name,
+    definitions_for_name, map_stub_definition,
 };
 
 use crate::ast::name::Name;
@@ -52,7 +52,7 @@ use crate::ast::{
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
-use crate::imports::{Source, Sources, words_in_imports};
+use crate::imports::{Source, Sources, words, words_in_imports};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange, standard_library};
 
@@ -220,6 +220,9 @@ pub(crate) struct Project {
     /// Targets for which there is only a folder without a module, such as `docker/` with a
     /// Dockerfile in it. They are compared by import name, as if nothing was installed.
     pub only_folders: Vec<String>,
+    /// Targets that their module may make with a `__getattr__` of its own. They are compared by import
+    /// name.
+    pub on_demand: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -259,6 +262,16 @@ impl Project {
             if system.is_directory(&path) && !roots.contains(&path) {
                 roots.push(path);
             }
+        }
+        // In a package that is itself called `src`, `src/web/page.py` is `src.web.page`. ty names a
+        // file after the first folder that holds it, and as `web.page` its `from ..db import x`
+        // would lead nowhere.
+        let package = root.join("src");
+        if config.src.is_empty()
+            && (package.join("__init__.py").as_std_path().is_file()
+                || names.iter().any(|name| name.starts_with("src.")))
+        {
+            roots.sort_by_key(|path| *path == package);
         }
         let mut search = SearchPathSettings::new(roots);
         let mut version = PythonVersionWithSource::default();
@@ -308,6 +321,7 @@ impl Project {
             kinds: Vec::new(),
             hidden: Vec::new(),
             only_folders: Vec::new(),
+            on_demand: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names, is_old)?;
@@ -385,6 +399,7 @@ impl Project {
         let resolver = self.resolver()?;
         let mut hidden = Vec::new();
         let mut only_folders = Vec::new();
+        let mut on_demand = Vec::new();
         for (index, (name, (kind, definitions))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
@@ -397,6 +412,10 @@ impl Project {
                 }
                 if is_old || self.db.is_only_a_folder(&model, name) {
                     only_folders.push(index);
+                    continue;
+                }
+                if self.db.may_make_on_demand(&model, name) {
+                    on_demand.push(index);
                     continue;
                 }
                 bail!(
@@ -413,6 +432,10 @@ impl Project {
             self.kinds[index] = TargetKind::ImportName;
             self.only_folders.push(names[index].to_string());
         }
+        for index in on_demand {
+            self.kinds[index] = TargetKind::ImportName;
+            self.on_demand.push(names[index].to_string());
+        }
         Ok(())
     }
 
@@ -425,6 +448,7 @@ impl Project {
             kinds: self.kinds.clone(),
             hidden: self.hidden.clone(),
             only_folders: self.only_folders.clone(),
+            on_demand: self.on_demand.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }
@@ -437,9 +461,13 @@ impl Project {
             .kinds
             .iter()
             .map(|kind| match kind {
-                TargetKind::Symbol { statement, .. } => body[*statement]
-                    .as_expr_stmt()
-                    .map_or_else(Vec::new, |stmt| definitions(&model, &stmt.value)),
+                TargetKind::Symbol { statement, .. } => {
+                    let mut found = body[*statement]
+                        .as_expr_stmt()
+                        .map_or_else(Vec::new, |stmt| definitions(&model, &stmt.value));
+                    self.db.add_beside_stubs(&mut found);
+                    found
+                }
                 _ => Vec::new(),
             })
             .collect();
@@ -504,6 +532,54 @@ impl Database {
         ends.rev()
             .find_map(|end| model.resolve_module(Some(&name[..end]), 0))
             .is_some_and(|module| module.file(self).is_none())
+    }
+
+    /// Adds what the module beside a stub defines under the same name. An import leads to the stub,
+    /// and code in the module itself to that.
+    fn add_beside_stubs<'db>(&'db self, found: &mut Vec<ResolvedDefinition<'db>>) {
+        let file_of = |resolved: &ResolvedDefinition<'db>| {
+            let file = resolved.definition()?.program_file(self).file(self);
+            Some(file.path(self).as_system_path()?.to_path_buf())
+        };
+        let mut beside = Vec::new();
+        for resolved in &*found {
+            let Some(stub) = file_of(resolved).filter(|path| path.extension() == Some("pyi"))
+            else {
+                continue;
+            };
+            let module = stub.with_extension("py");
+            let same = map_stub_definition(self, resolved, None).unwrap_or_default();
+            beside.extend(
+                same.into_iter()
+                    .filter(|other| file_of(other).as_ref() == Some(&module)),
+            );
+        }
+        found.extend(beside);
+    }
+
+    /// Whether the module that would hold `name` has a `__getattr__` and mentions the name. Python
+    /// calls that function for a name that is not there, so a package can import it only when needed.
+    fn may_make_on_demand(&self, model: &SemanticModel, name: &str) -> bool {
+        let ends = name.match_indices('.').map(|(end, _)| end);
+        let Some((file, rest)) = ends.rev().find_map(|end| {
+            let module = model.resolve_module(Some(&name[..end]), 0)?;
+            Some((module.file(self)?, &name[end + 1..]))
+        }) else {
+            return false;
+        };
+        let first = rest.split('.').next().unwrap_or(rest);
+        let source = source_text(self, file);
+        if !source.contains("__getattr__") || !words(&source).any(|word| word == first) {
+            return false;
+        }
+        let file = self.program_file(file);
+        let index = semantic_index(self, file);
+        let table = index.place_table(FileScopeId::global());
+        let is_bound = |name: &str| {
+            let symbol = table.symbol_id(name);
+            symbol.is_some_and(|symbol| table.symbol(symbol).is_bound())
+        };
+        is_bound("__getattr__") && !is_bound(first)
     }
 
     /// Goes by the text of the stub, since ty can't open a module that the project hides.
@@ -592,6 +668,8 @@ pub(crate) enum Bindings {
         in_functions: bool,
         /// Whether these are at the top level of the module.
         at_top_level: bool,
+        /// Whether all of them are imports of a module, as in `import plots as p`.
+        only_modules: bool,
     },
 }
 
@@ -1050,6 +1128,25 @@ impl<'db> Resolver<'db> {
         Some(found.name(self.db).to_string())
     }
 
+    /// Whether importing `module` in this file imports the banned module `banned`, or one inside it,
+    /// under another name, such as `db` for the `shop/db.py` beside the file.
+    pub(crate) fn is_other_name(&self, file: &OpenFile<'db>, module: &str, banned: &str) -> bool {
+        let file_of = |name: &str| file.model.resolve_module(Some(name), 0)?.file(self.db);
+        // Both names end like the path of the file.
+        let last = banned.rsplit('.').next().unwrap_or(banned);
+        let mut end = 0;
+        module.split('.').any(|part| {
+            end += part.len() + 1;
+            part == last
+                && file_of(&module[..end - 1])
+                    .is_some_and(|found| Some(found) == self.file_of_module(banned))
+        })
+    }
+
+    fn file_of_module(&self, name: &str) -> Option<File> {
+        self.probe.resolve_module(Some(name), 0)?.file(self.db)
+    }
+
     pub(crate) fn import_is(
         &self,
         file: &OpenFile<'db>,
@@ -1166,6 +1263,22 @@ impl<'db> OpenFile<'db> {
             .filter_map(ResolvedDefinition::definition)
             .any(|definition| !definition.kind(db).is_import())
             .then_some(false)
+    }
+
+    /// Whether all that is known about an object is that `hasattr` found something in it, as for one
+    /// with the type `object`.
+    pub(crate) fn is_known_by_hasattr(&self, expr: &Expr) -> bool {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        // A Protocol that someone wrote has a definition.
+        let is_made = |held: Type<'db>| {
+            matches!(held, Type::ProtocolInstance(_)) && held.definition(db, &environment).is_none()
+        };
+        match expr.inferred_type(&self.model) {
+            Some(Type::Intersection(both)) => both.iter_positive(db).all(is_made),
+            Some(held) => is_made(held),
+            None => false,
+        }
     }
 
     /// Whether a plain name holds the module called `module`.
@@ -1384,6 +1497,7 @@ impl<'db> OpenFile<'db> {
         let mut imports = Vec::new();
         let mut others = Vec::new();
         let mut in_functions = false;
+        let mut only_modules = true;
         let mut only_global = false;
         for (id, scope) in index.visible_ancestor_scopes(start) {
             let table = index.place_table(id);
@@ -1404,6 +1518,7 @@ impl<'db> OpenFile<'db> {
                 .collect();
             for definition in &found {
                 let kind = definition.kind(db);
+                only_modules &= matches!(kind, DefinitionKind::Import(_));
                 if matches!(kind, DefinitionKind::NestedBindings(_)) {
                     in_functions = true;
                 } else if kind.is_import() {
@@ -1423,6 +1538,7 @@ impl<'db> OpenFile<'db> {
                     others,
                     in_functions,
                     at_top_level: id.is_global(),
+                    only_modules,
                 };
             }
         }
@@ -1436,6 +1552,7 @@ impl<'db> OpenFile<'db> {
             others,
             in_functions,
             at_top_level: true,
+            only_modules,
         }
     }
 
