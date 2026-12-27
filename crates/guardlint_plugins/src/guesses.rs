@@ -1,6 +1,7 @@
 //! Guesses that the code presents as facts.
 
 use std::collections::HashSet;
+use std::slice;
 
 use anyhow::Result;
 use guardlint_core::ast::visitor::{
@@ -49,7 +50,13 @@ impl Plugin for Guesses {
                         "def f(m):\n    if m.__file__ is not None:\n        print('from', m.__file__)\n    print('it works')\n    return True",
                         "def f(m, v):\n    if v:\n        if m.__file__ is None:\n            raise ImportError\n    return m.__file__",
                         "def f(m):\n    return m.__file__ is not None and m.__file__",
-                        "def f(m, n):\n    return n.__file__ is not None and m.__file__.startswith('/a')",
+                        "def f(m, n):\n    return n.__file__ is not None and g(m.__file__)",
+                        "def f(m):\n    return getattr(m, '__file__', '').rsplit('/', 1)[0]",
+                        "def f(m):\n    return (m.__file__ or '').rsplit('/', 1)[0]",
+                        "def f(m):\n    return str(m.__file__)[:-3]",
+                        "def f(m):\n    return 'from %s' % m.__file__",
+                        "def f(m):\n    return m.__file__.__str__()",
+                        "def f(m, names):\n    return names[m.__file__]",
                         "def f(m):\n    if m.__file__ is None:\n        print('it works')\n        return True\n    return m.__file__",
                     ],
                     &[
@@ -79,6 +86,12 @@ impl Plugin for Guesses {
                         "import os\nimport x\nwith open(x.__file__) as file:\n    print(os.path.join(x.__file__, 'a'))",
                         "import dataclasses\nprint(dataclasses.__file__)",
                         "def f(m, root):\n    return m.__file__ is not None and m.__file__.startswith(root)",
+                        "def f(m, root):\n    return m.__file__ is not None and g(m.__file__)",
+                        "import x\nROOT = x.__file__.rsplit('/', 1)[0]",
+                        "import x\nNAME = x.__file__[:-3]",
+                        "import x\nprint('from ' + x.__file__ + 'c')",
+                        "def f(m, text):\n    text += m.__file__\n    return text",
+                        "def f(m):\n    return getattr(m, '__file__', None).lower()",
                     ],
                 ),
             }),
@@ -156,6 +169,14 @@ impl Plugin for Guesses {
                         "x = g()\ny = x if x is not None else 0",
                         "def f(x):\n    if x is not None:\n        return x\n    else:\n        return 0",
                         "x: int = g() or 1",
+                        "x = g()\ny = x if x else 0",
+                        "x = g()\ny = 0 if not x else x",
+                        "y = x.size if x.size and x.size > 0 else 0",
+                        "y = x if (x := g()) else 0",
+                        "def f(x):\n    if not x:\n        return 0\n    return x",
+                        "def f(x):\n    if x:\n        return x\n    else:\n        return 0",
+                        "x = g()\nif not x:\n    x = 0",
+                        "if x:\n    y = x\nelse:\n    y = 0",
                     ],
                     &[
                         "def f(x: int | None):\n    if x is None:\n        return None\n    return x + 1",
@@ -166,6 +187,15 @@ impl Plugin for Guesses {
                         "x = g() or True",
                         "x = g() or 'unknown'",
                         "x = a > b or 0",
+                        "def f(width: int | None = None):\n    return width if width else 80",
+                        "x = 'unknown' if not x else x",
+                        // Nothing says here that the value is missing.
+                        "y = 1 if x else 0",
+                        "y = a > b if a > b else 0",
+                        "y = sum(x) / len(x) if x else 0",
+                        "def f(x):\n    if not x:\n        return 0\n    return sum(x) / len(x)",
+                        "if not x:\n    y = 0\ny = x",
+                        "if x:\n    y = x\n    z = 1\nelse:\n    y = None\n    z = 0",
                         "if x is None:\n    count = f(1)",
                         "x = {}.get('a', 0)",
                         // These calls always give None, so nothing is missing.
@@ -409,6 +439,14 @@ impl<'f> FileReads<'_, 'f> {
         !names.is_empty() && names.iter().all(is_known)
     }
 
+    /// Reads a value whose use raises for `None`, so that a `__file__` there is no mistake.
+    fn visit_operand(&mut self, value: &'f Expr) {
+        match module_of(value) {
+            Some(module) if !has_other_default(value) => self.visit_expr(module),
+            _ => self.visit_expr(value),
+        }
+    }
+
     fn note_name(&mut self, target: &Expr, value: &Expr) {
         if target.is_name_expr() && module_of(value).is_some() {
             self.names.push((self.file.text(target), self.key(value)));
@@ -468,6 +506,11 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                 self.visit_expr(&assert.test);
                 return;
             }
+            Stmt::AugAssign(sum) if sum.op == Operator::Add => {
+                self.visit_expr(&sum.target);
+                self.visit_operand(&sum.value);
+                return;
+            }
             Stmt::Expr(stmt) => {
                 if let Expr::Call(call) = &*stmt.value
                     && last_name(&call.func) == Some("assertIsNotNone")
@@ -520,6 +563,21 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                 self.handled = outside;
                 return;
             }
+            // `None` has no attributes but those that every value has, such as `__class__`.
+            Expr::Attribute(attribute) if !attribute.attr.starts_with("__") => {
+                self.visit_operand(&attribute.value);
+                return;
+            }
+            Expr::Subscript(part) => {
+                self.visit_operand(&part.value);
+                self.visit_expr(&part.slice);
+                return;
+            }
+            Expr::BinOp(sum) if sum.op == Operator::Add => {
+                self.visit_operand(&sum.left);
+                self.visit_operand(&sum.right);
+                return;
+            }
             Expr::Call(call) if fails_for_none(&call.func) => {
                 self.visit_expr(&call.func);
                 let others = call.arguments.args.iter();
@@ -553,6 +611,13 @@ fn module_of(expr: &Expr) -> Option<&Expr> {
         }
         _ => None,
     }
+}
+
+/// Whether this is `getattr(module, "__file__", "")`, which can hide that there is no file.
+fn has_other_default(expr: &Expr) -> bool {
+    expr.as_call_expr()
+        .and_then(|call| call.arguments.args.get(2))
+        .is_some_and(|default| !default.is_none_literal_expr())
 }
 
 /// `Path(None)` and its relatives raise, so nothing goes on as if the import had worked.
@@ -1069,17 +1134,23 @@ impl Rule for NumberForUnknown {
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         for scope in scopes(file.module()) {
-            MadeUpNumbers { scope, report }.visit_body(scope.body);
+            MadeUpNumbers {
+                file,
+                scope,
+                report,
+            }
+            .visit_body(scope.body);
         }
     }
 }
 
 struct MadeUpNumbers<'a, 'r> {
+    file: &'r FileContext<'a>,
     scope: Scope<'a>,
     report: &'r mut Reporter,
 }
 
-impl MadeUpNumbers<'_, '_> {
+impl<'a> MadeUpNumbers<'a, '_> {
     /// Whether `None` says that the caller left this out: `def f(width=None)`.
     fn is_left_out(&self, expr: &Expr) -> bool {
         let parameter = expr
@@ -1090,6 +1161,11 @@ impl MadeUpNumbers<'_, '_> {
             .is_some_and(Expr::is_none_literal_expr)
     }
 
+    /// Whether the value may be `None` because something is missing.
+    fn may_be_missing(&self, value: &Expr) -> bool {
+        !is_condition(value) && !is_change(value) && !self.is_left_out(value)
+    }
+
     fn tests_unknown(&self, test: &Expr, for_none: bool) -> bool {
         conditions(test)
             .into_iter()
@@ -1097,71 +1173,152 @@ impl MadeUpNumbers<'_, '_> {
             .any(|(value, is_none)| is_none == for_none && !self.is_left_out(value))
     }
 
+    /// The text of what a condition tests by truth alone: `x` in `if x` and, for what is missing,
+    /// in `if not x`. An empty value may be fine, so this counts only where the value itself is
+    /// what the code goes on with otherwise, which makes it another way to write `x or 0`.
+    fn tested_by_truth(&self, test: &Expr, for_missing: bool) -> Vec<&'a str> {
+        conditions(test)
+            .into_iter()
+            .filter_map(|condition| {
+                let (value, is_missing) = match condition {
+                    Expr::UnaryOp(not) if not.op == UnaryOp::Not => (&*not.operand, true),
+                    _ => (condition, false),
+                };
+                let name = value.as_named_expr().map_or(value, |named| &named.target);
+                (is_missing == for_missing && self.may_be_missing(value))
+                    .then(|| self.file.text(name))
+            })
+            .collect()
+    }
+
     fn report_in(&mut self, value: &Expr) {
-        // A choice that tests for `None` itself is read where it stands.
-        if is_number(value) && !self.is_read_as_choice(value) {
+        // A choice that tests for a missing value itself is read where it stands.
+        let is_read_as_choice = value
+            .as_if_expr()
+            .is_some_and(|choice| self.for_missing(choice).is_some());
+        if is_number(value) && !is_read_as_choice {
             self.report
                 .report(value, "a missing value becomes a number that looks real");
         }
     }
 
-    fn is_read_as_choice(&self, value: &Expr) -> bool {
-        value.as_if_expr().is_some_and(|choice| {
-            self.tests_unknown(&choice.test, true) || self.tests_unknown(&choice.test, false)
-        })
-    }
-
-    fn read_branch(&mut self, body: &[Stmt]) {
-        for stmt in body {
-            let value = match stmt {
-                Stmt::Return(end) => end.value.as_deref(),
-                Stmt::Assign(assign) => Some(&*assign.value),
-                Stmt::AnnAssign(assign) => assign.value.as_deref(),
-                _ => None,
-            };
-            if let Some(value) = value {
-                self.report_in(value);
-            }
+    /// What a choice gives for a missing value: `0` in `0 if x is None else x`.
+    fn for_missing<'e>(&self, choice: &'e ExprIf) -> Option<&'e Expr> {
+        let is_for_missing = |for_missing, other: &Expr| {
+            self.tests_unknown(&choice.test, for_missing)
+                || self
+                    .tested_by_truth(&choice.test, for_missing)
+                    .contains(&self.file.text(other))
+        };
+        if is_for_missing(true, &choice.orelse) {
+            Some(&choice.body)
+        } else if is_for_missing(false, &choice.body) {
+            Some(&choice.orelse)
+        } else {
+            None
         }
     }
 
-    fn read_choice(&mut self, choice: &ExprIf) {
-        if self.tests_unknown(&choice.test, true) {
-            self.report_in(&choice.body);
-        } else if self.tests_unknown(&choice.test, false) {
-            self.report_in(&choice.orelse);
+    /// What a statement returns, or puts into its targets.
+    fn outcome(stmt: &Stmt) -> Option<(&[Expr], &Expr)> {
+        match stmt {
+            Stmt::Return(end) => Some((&[], end.value.as_deref()?)),
+            Stmt::Assign(assign) => Some((&assign.targets, &assign.value)),
+            Stmt::AnnAssign(assign) => {
+                Some((slice::from_ref(&*assign.target), assign.value.as_deref()?))
+            }
+            _ => None,
+        }
+    }
+
+    /// Reads the branch of an `if` that runs when something is missing. `next` is the statement
+    /// after the whole `if`.
+    fn read_branch(
+        &mut self,
+        branches: &StmtIf,
+        for_missing: bool,
+        body: &[Stmt],
+        next: Option<&Stmt>,
+    ) {
+        if self.tests_unknown(&branches.test, for_missing) {
+            for (_, value) in body.iter().filter_map(Self::outcome) {
+                self.report_in(value);
+            }
+            return;
+        }
+        let file = self.file;
+        let tested = self.tested_by_truth(&branches.test, for_missing);
+        if tested.is_empty() {
+            return;
+        }
+        let other = match &*branches.elif_else_clauses {
+            // `if not x: return 0`, and then `return x`
+            [] => next
+                .filter(|next| next.is_return_stmt())
+                .map(slice::from_ref),
+            [_] if !for_missing => Some(&*branches.body),
+            [clause] if clause.test.is_none() => Some(&*clause.body),
+            _ => None,
+        };
+        // Where the tested value goes when it is there.
+        let mut is_returned = false;
+        let mut kept = HashSet::new();
+        for (targets, value) in other.into_iter().flatten().filter_map(Self::outcome) {
+            if tested.contains(&file.text(value)) {
+                is_returned |= targets.is_empty();
+                kept.extend(targets.iter().map(|target| file.text(target)));
+            }
+        }
+        if branches.elif_else_clauses.is_empty() {
+            // `if not x: x = 0`
+            kept.extend(tested);
+        }
+        for (targets, value) in body.iter().filter_map(Self::outcome) {
+            let is_stand_in = if targets.is_empty() {
+                is_returned
+            } else {
+                targets
+                    .iter()
+                    .any(|target| kept.contains(file.text(target)))
+            };
+            if is_stand_in {
+                self.report_in(value);
+            }
         }
     }
 }
 
 impl<'a> Visitor<'a> for MadeUpNumbers<'a, '_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::FunctionDef(_) => return,
-            Stmt::If(branches) => {
-                if self.tests_unknown(&branches.test, true) {
-                    self.read_branch(&branches.body);
-                }
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        for (index, stmt) in body.iter().enumerate() {
+            if let Stmt::If(branches) = stmt {
+                self.read_branch(branches, true, &branches.body, body.get(index + 1));
                 if let [clause] = &*branches.elif_else_clauses
                     && clause.test.is_none()
-                    && self.tests_unknown(&branches.test, false)
                 {
-                    self.read_branch(&clause.body);
+                    self.read_branch(branches, false, &clause.body, None);
                 }
             }
-            _ => {}
+            self.visit_stmt(stmt);
         }
-        walk_stmt(self, stmt);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if !stmt.is_function_def_stmt() {
+            walk_stmt(self, stmt);
+        }
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::If(choice) => self.read_choice(choice),
+            Expr::If(choice) => {
+                if let Some(value) = self.for_missing(choice) {
+                    self.report_in(value);
+                }
+            }
             Expr::BoolOp(either) if either.op == BoolOp::Or => {
                 if let [values @ .., last] = &*either.values
-                    && values.iter().all(|value| {
-                        !is_condition(value) && !is_change(value) && !self.is_left_out(value)
-                    })
+                    && values.iter().all(|value| self.may_be_missing(value))
                 {
                     self.report_in(last);
                 }
