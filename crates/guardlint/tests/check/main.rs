@@ -14,6 +14,7 @@ mod output;
 mod patterns;
 mod python_plugins;
 mod quoted_types;
+mod real_projects;
 mod since;
 
 use std::fs;

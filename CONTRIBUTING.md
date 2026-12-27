@@ -48,6 +48,10 @@ in the file that matches what would be broken if it failed. To run one group:
 cargo test --test check bans::
 ```
 
+Most behaviour is easier to show than to describe. For that, add an example to a Markdown file in
+[`crates/guardlint/tests/cases/`](crates/guardlint/tests/cases/README.md): Python code with a mark on
+each line that guardlint must report. No Rust is needed, and `cargo test --test check cases::` runs them.
+
 ## Adding a rule
 
 First see whether [configuration](docs/configuration.md) can express it. If not, add it to a

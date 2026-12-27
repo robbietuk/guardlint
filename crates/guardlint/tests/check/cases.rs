@@ -1,5 +1,6 @@
 //! Runs the examples in `tests/cases`, which are small versions of code found in real projects. `README.md`
 //! there says how to write one.
+#![allow(clippy::panic, reason = "a broken case should stop at once")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,10 +60,7 @@ impl Expected {
             && finding["line"] == self.line
             && finding["rule"] == self.rule.as_str()
             && finding["certain"] == !self.is_possible
-            && finding["message"]
-                .as_str()
-                .unwrap()
-                .contains(&self.message)
+            && finding["message"].as_str().unwrap().contains(&self.message)
     }
 }
 
