@@ -158,9 +158,11 @@ All 34 findings of the other three that are on by default looked like real cases
 - `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`.
   It also leaves out plain text from functions that otherwise return nothing, because there the text is the result. It misses
   an error put into a dictionary that was there already, as in `result["error"] = str(error)`.
-- `no-error-hiding-helper` finds a helper only when it is in the same file as the call. It misses decorators that
-  hide errors, helpers that are given several functions, and those with any `raise` in the loop around the call, because that
-  is often the last of several attempts.
+- `no-error-hiding-helper` finds a helper only when it is in the same file as the call, and leaves out calls that may run
+  something else, as when an `import` in the same scope sets the name too. It still blames the helper when a function replaces it
+  through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
+  installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
+  functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.

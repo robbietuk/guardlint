@@ -454,16 +454,13 @@ Named().start()
 threading.Timer(5, print).start()  #! local/no-start
 ```
 
-## A mixin that borrows the method, and the class that has it
-
-The mixin alone doesn't say where `commit` comes from, and ty knows that it has none. The class that joins both has it.
+## A class that joins a mixin with the class that has the method
 
 ```python
 import sqlite3
 
 class Audited:
-    def note(self) -> None:
-        self.commit()
+    def note(self) -> None: ...
 
 class AuditedDb(Audited, sqlite3.Connection):
     def finish(self) -> None:

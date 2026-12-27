@@ -72,8 +72,9 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                 "no-manual-file-digest",
                 "Bans hashing a file piece by piece, which hashlib.file_digest does.",
                 "Use `with path.open(\"rb\") as file: digest = hashlib.file_digest(file, \"sha256\")`. It \
-                 needs a real file, a socket or a BytesIO. It hashes a file from where it is, but a BytesIO from the start. To add to a hash that has other data in it, pass \
-                 `lambda: digest` instead of the name. Keep the loop for anything else.",
+                 needs a real file, a socket or a BytesIO. It hashes a file from where it is, but a BytesIO from the start. For a hash that has settings, \
+                 such as `digest_size=8` or `usedforsecurity=False`, or other data in it, pass \
+                 `lambda: digest` instead of the name, which leaves them out. Keep the loop for anything else.",
                 &[
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)",
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.new('md5')\n    for chunk in iter(lambda: file.read(4096), b''):\n        digest.update(chunk)",

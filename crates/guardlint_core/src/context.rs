@@ -154,6 +154,12 @@ impl<'a> FileContext<'a> {
         }
     }
 
+    /// Where this file defines what a name or attribute may refer to: the whole `def` for a function,
+    /// and `None` for each definition in another file. Empty when nothing is known.
+    pub fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>> {
+        self.types.of_file.defined_at(expr)
+    }
+
     /// Whether `import module`, or `from module import name`, works in every Python from `oldest` on,
     /// on every system, because it is in the standard library. `false` when that is not sure.
     pub fn always_in_standard_library(

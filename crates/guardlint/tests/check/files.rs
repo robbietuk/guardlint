@@ -298,28 +298,64 @@ fn what_is_neither_a_file_nor_a_folder_is_an_error() {
 }
 
 #[test]
-fn a_hidden_file_that_git_tracks_although_it_is_ignored_is_skipped() {
+fn hidden_files_that_git_tracks_are_part_of_the_project() {
+    let bad = "getattr(1, 'a')\n";
+    let script = format!("#!/usr/bin/env python3\n{bad}");
+    let settings = format!("exclude = ['src/.gen']\n{BAN}");
     let folder = project(&[
-        (".gitignore", "*.py\n"),
-        (".hidden/a.py", "getattr(a, 'b')\n"),
-        ("b.py", "getattr(a, 'b')\n"),
+        ("guardlint.toml", settings.as_str()),
+        (".gitignore", ".listed\n"),
+        (".github/scripts/release.py", bad),
+        (".github/run", &script),
+        (".listed/a.py", bad),
+        ("src/.gen/b.py", bad),
+        ("src/.hidden.py", bad),
+        ("src/c.py", bad),
     ]);
-    for arguments in [
-        vec!["init", "-q"],
-        vec!["add", "-f", ".hidden/a.py", "b.py"],
-    ] {
-        let done = std::process::Command::new("git")
-            .args(arguments)
-            .current_dir(folder.path())
-            .status()
-            .unwrap();
-        assert!(done.success());
-    }
-    let outcome = run(folder.path(), &["check"]);
-    assert!(
-        outcome.out.contains("1 problem in 1 file"),
-        "{}{}",
-        outcome.out,
-        outcome.err
-    );
+    git(folder.path(), &["init", "-q"]);
+    git(folder.path(), &["add", "-f", "."]);
+    // Not tracked, like most of what tools keep in hidden folders.
+    fs::create_dir(folder.path().join(".tox")).unwrap();
+    fs::write(folder.path().join(".tox/d.py"), bad).unwrap();
+
+    let whole = run(folder.path(), &["check"]);
+    let tracked = [
+        ".github/run",
+        ".github/scripts/release.py",
+        ".listed/a.py",
+        "src/.hidden.py",
+        "src/c.py",
+    ];
+    let found: Vec<&str> = whole
+        .out
+        .lines()
+        .filter(|line| line.contains(": local/dynamic: `"))
+        .filter_map(|line| line.split(':').next())
+        .collect();
+    assert_eq!(found, tracked, "{}{}", whole.out, whole.err);
+
+    // As pre-commit does.
+    let mut arguments = vec!["check", "src/.gen/b.py"];
+    arguments.extend(tracked);
+    assert_eq!(run(folder.path(), &arguments).out, whole.out);
+    // From another folder, and below a hidden one.
+    let src = run(folder.path(), &["check", "src"]).out;
+    assert!(src.ends_with("2 problems in 2 files\n"), "{src}");
+    let hidden = run(folder.path(), &["check", ".github"]).out;
+    assert!(hidden.ends_with("2 problems in 2 files\n"), "{hidden}");
+}
+
+#[test]
+fn old_violations_in_hidden_files_can_be_recorded() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        (".github/a.py", "getattr(1, 'a')\n"),
+    ]);
+    git(folder.path(), &["init", "-q"]);
+    git(folder.path(), &["add", "."]);
+    let outcome = run(folder.path(), &["baseline", "--allow-more"]);
+    assert!(outcome.out.contains("recorded 1"), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["check", ".github/a.py"]).code, 0);
+    let exact = run(folder.path(), &["check", "--exact-baseline"]);
+    assert_eq!(exact.code, 0, "{}", exact.out);
 }

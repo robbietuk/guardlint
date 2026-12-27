@@ -28,8 +28,9 @@ command line, as pre-commit does, is skipped when it is outside `include` or in 
 the hook and a run on the whole project agree. A folder outside `include` is checked when it is
 named, but `exclude` always applies.
 
-Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
-one anyway, name it on the command line. When guardlint checks the whole project, it warns about
+Files and folders whose name starts with a dot are checked once git tracks them, as in `.github/scripts`. Until then
+they are skipped, because most of them belong to tools. Symbolic links are always skipped. To check
+one of these anyway, name it on the command line. When guardlint checks the whole project, it warns about
 patterns in `exclude`, `only-in` and `allow-in` that match nothing. A rule that `only-in` leaves
 without any checked file is an error, because it would never run.
 
@@ -138,6 +139,9 @@ Some of these need more than a glance:
   report an object with no known type as possible.
 - **`no-future-annotations`** and **`no-type-checking-imports`** ban what Ruff's `FA` and `TC` rules ask for
   on older versions. Give Ruff the same `target-version`, so that the two agree.
+- **`no-future-annotations`** says so when the file also has imports under `if TYPE_CHECKING:`. Without the
+  `__future__` import, `inspect.signature` fails on those names unless it gets
+  `annotation_format=annotationlib.Format.FORWARDREF`.
 
 `no-old-generics` reports where a type variable is made, and each use of `AnyStr`. A type variable with a
 `default` is reported from Python 3.13 on, because a type parameter can't have one before. Ruff reports other
@@ -170,6 +174,9 @@ inline-exceptions = false                               # see "Rules that take n
 
 In `exclude`, `only-in` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
 `pkg/deep/b.py`, but `pkg/**/*.py` does. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
+`{a,b}` matches `a` or `b`, and `[ab]` one of the letters. Both also match a name that is written that way, so
+`{{cookiecutter.slug}}` covers the folder with that name. If a name is refused as a bad pattern, as `[my-app]` is, write
+each bracket between brackets: `[[]my-app[]]`.
 
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
 
@@ -253,6 +260,11 @@ and deleting it are uses too. Some details:
   installed, its uses are reported too, but `from package import module` alone is not.
 - **Files beside a script.** `import helpers` in a script leads to the `helpers.py` beside it, but not when the folder
   has an `__init__.py`. Then add the folder to `src`, and list the default folders there too.
+- **Names in `typing` that have a newer home.** `typing.Callable` and `collections.abc.Callable` are two names,
+  and a ban on one leaves the other alone. The same goes for the rest of `collections.abc`, for
+  `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
+  `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
+  covers both.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
@@ -516,12 +528,17 @@ does. A command doesn't say what it changed, so guardlint asks git:
 
 For all changes:
 
+- It leaves out what a run on the project would: files that git ignores, and hidden ones that git does not track,
+  unless `include` names their folder.
+- In a worktree, or another repository inside the project, it uses the settings and
+  the record there, if there are any. It names the settings file, because the same paths exist twice.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
   that folder, which Claude Code names in `CLAUDE_PROJECT_DIR`. When that folder
-  is reached through a link, the projects at both ends count. For files of any other project they are left out, and its other rules still
-  run. That also goes for a git worktree outside the project, and for a project in a subfolder when the folder that the agent was started in
+  is reached through a link, the projects at both ends count. In the other
+  [worktrees](https://git-scm.com/docs/git-worktree) of its repository they run too, unless that is a submodule. For files of any other project they are left out, and its other rules still
+  run. That also goes for a project in a subfolder when the folder that the agent was started in
   has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
@@ -545,6 +562,10 @@ guardlint runs the rules in Python that the settings name, and so code of the pr
 `exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are
 only left out when `ignore` has `python`, or when `--select` names no rule in Python. `--select` goes before `ignore`,
 and `test` selects every rule unless told otherwise. `baseline` always needs them.
+
+With `--no-python-plugins`, git also starts no programs that the repository's own settings name, and fetches nothing. `hook`
+treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
+Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
 
 In JSON, `certain` is false for a finding that may be something else, because a type is not known.
 
