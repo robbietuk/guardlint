@@ -45,6 +45,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   what `x or 0` does, which it found already.
 - **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
   that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
+- **`modern/no-object-sentinel` says to rename a variable that is called `sentinel`.** Its advice led to `sentinel = sentinel("sentinel")`,
+  which raises `UnboundLocalError` in a function.
 
 ## 0.4.0 (2026-12-27)
 
