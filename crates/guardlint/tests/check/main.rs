@@ -5,6 +5,7 @@
 mod bans;
 mod baseline;
 mod built_in_rules;
+mod cases;
 mod configuration;
 mod exceptions;
 mod files;
@@ -13,6 +14,7 @@ mod output;
 mod patterns;
 mod python_plugins;
 mod quoted_types;
+mod real_projects;
 mod since;
 mod systems;
 

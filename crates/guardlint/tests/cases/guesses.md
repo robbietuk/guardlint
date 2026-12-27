@@ -1,0 +1,364 @@
+# Guesses that look like facts
+
+```toml
+select = ["guesses/no-cause-from-error-text", "guesses/no-unproven-import", "guesses/no-number-for-unknown"]
+```
+
+## Database errors that are told apart by their words
+
+Database drivers raise one class for many causes, so code looks at the text. Each test is a finding.
+
+```python
+import re
+
+CODE = re.compile(r"E(\d+)")
+
+def is_gone(error: Exception) -> bool:
+    text = str(error).lower()
+    return (
+        "not connected" in text  #! guesses/no-cause-from-error-text "by the words of an error"
+        or text.startswith("closed")  #! guesses/no-cause-from-error-text
+        or CODE.search(str(error.args)) is not None  #! guesses/no-cause-from-error-text
+    )
+
+def is_gone_by_code(error: Exception) -> bool:
+    return isinstance(error, ConnectionError) or error.code in (7, 9)
+```
+
+## Any of several phrases
+
+A longer list of phrases is still a guess, also when it is a constant.
+
+```python
+PHRASES = ("too long", "too many tokens")
+
+def is_too_long(error: ValueError) -> bool:
+    return any(phrase in str(error) for phrase in PHRASES)  #! guesses/no-cause-from-error-text
+
+def read(name):
+    try:
+        return load(name)
+    except OSError as error:
+        if all(word in repr(error) for word in ["disk", "full"]):  #! guesses/no-cause-from-error-text
+            free_space()
+        raise
+```
+
+## Trying again only for some messages
+
+The words decide whether to go on, so a new wording in the next version ends the loop.
+
+```python
+def store(table, row):
+    for attempt in range(3):
+        try:
+            return table.add(row)
+        except RuntimeError as error:
+            if "locked" not in str(error) or attempt == 2:  #! guesses/no-cause-from-error-text
+                raise
+```
+
+## The first argument of an error
+
+Code checks that there is a text before it looks for words in it.
+
+```python
+def check(shape):
+    try:
+        shape.draw()
+    except RuntimeError as error:
+        if error.args and "deleted" in error.args[0]:  #! guesses/no-cause-from-error-text
+            return
+        if (error.args[0] if error.args else "") == "hidden":  #! guesses/no-cause-from-error-text
+            return
+        if error.args and error.args[0] == 5:
+            return
+        raise
+```
+
+## Facts that an error carries
+
+Codes, names and types are what the rule asks for. The name of a missing package is one of them.
+
+```python
+def explain(call):
+    try:
+        call()
+    except ImportError as error:
+        if error.name and error.name.startswith("numpy."):
+            return "numpy"
+    except LookupError as error:
+        if error.response["Error"]["Code"] == "404":
+            return "missing"
+    except Exception as error:
+        if type(error).__module__.startswith("driver"):
+            return "driver"
+        if getattr(error, "code", None) == "busy":
+            return "busy"
+    return "?"
+```
+
+## Text of an error that is only shown
+
+Shortening, splitting and showing decide nothing.
+
+```python
+def show(call):
+    try:
+        call()
+    except ValueError as error:
+        text = str(error)
+        if len(text) > 80:
+            text = text[:80] + "..."
+        if text.strip() == "":
+            text = type(error).__name__
+        for line in text.splitlines():
+            print("|", line.replace("\t", " "))
+        name = text.split("'")[-1]
+        print(name)
+```
+
+## A program that says no on stderr
+
+Wrappers around `git` and the like read the message of a program.
+
+```python
+import subprocess
+
+def push(folder):
+    result = subprocess.run(["git", "push"], cwd=folder, capture_output=True, text=True)
+    if result.returncode != 0 and result.stderr:
+        if "no upstream" in result.stderr:  #! guesses/no-cause-from-error-text
+            return "set an upstream"
+        print(result.stderr.strip())
+    return result.stdout.startswith("Everything")
+
+def pull():
+    try:
+        subprocess.run(["git", "pull"], check=True, capture_output=True)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 128:
+            return "no repository"
+        if b"conflict" in error.stderr:  #! guesses/no-cause-from-error-text
+            return "conflict"
+        raise
+```
+
+## Reading stderr while a program runs
+
+```python
+async def watch(process):
+    first = await process.stderr.readline()
+    if b"ready" not in first:  #! guesses/no-cause-from-error-text
+        return
+    while line := (await process.stderr.readline()).decode():
+        if line.startswith("frame"):  #! guesses/no-cause-from-error-text
+            print(line)
+
+def watch_thread(process):
+    for line in process.stderr:
+        if line.endswith("done"):  #! guesses/no-cause-from-error-text
+            break
+
+def watch_output(process):
+    for line in process.stdout:
+        if line.endswith("done"):
+            break
+```
+
+## Tests that look at what an error says
+
+An assertion is a test. An `if` in a test decides something, so it is reported.
+
+```python
+def test_refuses_text(self):
+    try:
+        parse("x")
+    except ValueError as error:
+        assert "number" in str(error), str(error)
+        assert not str(error).endswith("x")
+        self.assertIn("number", str(error))
+        self.assertRegex(str(error), "number|digit")
+
+def test_oracle():
+    try:
+        parse("x")
+    except ValueError as error:
+        if "not supported" in str(error):  #! guesses/no-cause-from-error-text
+            return
+        raise
+```
+
+## The word error in ordinary names
+
+A key, a column or a log line with "error" in its name is not the text of an error.
+
+```python
+def summary(rows: list[dict[str, str]], errors: list[str], message: str) -> int:
+    if "error" in rows[0] or "message" in rows[0]:
+        return 1
+    if "late" in errors:
+        return 2
+    if message.startswith("error:"):
+        return 3
+    return len([row for row in rows if row["error"] == "late"])
+```
+
+## Showing where a package is
+
+A diagnosis prints the folder of a package as a sign that it works.
+
+```python
+import sys
+
+import engine
+
+print(f"engine {engine.version} from {engine.__file__}")  #! guesses/no-unproven-import
+print("core:", sys.modules["engine.core"].__file__)  #! guesses/no-unproven-import "only found an empty folder"
+```
+
+## Folders next to a package
+
+A path made from `None` raises, so the import is proven. `getattr` with an empty text is not.
+
+```python
+import os
+from pathlib import Path
+
+import engine
+
+DATA = Path(engine.__file__).resolve().parent / "data"
+ICONS = os.path.join(os.path.dirname(engine.__file__), "icons")
+IS_OURS = Path(engine.__file__).parent == Path.cwd()
+
+def folder(module):
+    return Path(getattr(module, "__file__", "") or "").parent  #! guesses/no-unproven-import
+```
+
+## Modules that a watcher goes through
+
+Built-in modules have no file, so a watcher skips them.
+
+```python
+import sys
+
+def files():
+    for module in list(sys.modules.values()):
+        path = getattr(module, "__file__", None)
+        if not path:
+            continue
+        yield path
+
+def all_files():
+    for module in list(sys.modules.values()):
+        yield getattr(module, "__file__", None)  #! guesses/no-unproven-import
+```
+
+## The file of a module that may lack one
+
+`hasattr` and `AttributeError` do not help, because the attribute is there and is `None`.
+
+```python
+def source(module):
+    if hasattr(module, "__file__"):
+        return module.__file__  #! guesses/no-unproven-import
+    return "built in"
+
+def source_or_error(module):
+    try:
+        return module.__file__  #! guesses/no-unproven-import
+    except AttributeError:
+        raise ImportError(module) from None
+```
+
+## Own files and the standard library
+
+`__file__` of the module itself is always a path, and the standard library is always there.
+
+```python
+import json
+import os.path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+print(__file__, json.__file__, os.path.__file__)
+
+def test_warning(record):
+    assert record[0].filename == __file__
+```
+
+## Counts of tokens that a service leaves out
+
+A missing count becomes 0, and the bill looks lower than it is.
+
+```python
+def cost(usage):
+    read = usage.get("read") or usage.get("cached") or 0  #! guesses/no-number-for-unknown "looks real"
+    written = usage.get("written", 0)
+    limit = usage.limit if usage.limit is not None else 4096  #! guesses/no-number-for-unknown
+    return read + written, limit
+```
+
+## Sizes that nobody knows yet
+
+A window without a size, or a table that is not open, is measured as 0.
+
+```python
+class View:
+    def width(self) -> float:
+        if (box := self.box()) is None:
+            return 0.0  #! guesses/no-number-for-unknown
+        return box.width
+
+    def count(self) -> int:
+        if self.table is None or self.table.closed:
+            return 0  #! guesses/no-number-for-unknown
+        return self.table.count()
+
+    def reset(self):
+        if self.speed is None:
+            self.speed = 1  #! guesses/no-number-for-unknown
+        if self.name is None:
+            self.name = "view"
+        self.clicks = 0
+```
+
+## Two numbers that are both missing
+
+```python
+def limits(layer):
+    low, high = layer.limits()
+    if low is None or high is None:
+        low = 0.0  #! guesses/no-number-for-unknown
+        high = 1.0  #! guesses/no-number-for-unknown
+    return low, high
+```
+
+## A setting that the caller may leave out
+
+`None` as the default says "not given". Without a default, `None` can mean unknown.
+
+```python
+def connect(host: str, port: int | None = None, *, wait: float | None = None, size: int | None):
+    port = port or 5432
+    wait = 30.0 if wait is None else wait
+    if size is None:
+        size = 10  #! guesses/no-number-for-unknown
+    sizes = [size or 1 for _ in range(3)]  #! guesses/no-number-for-unknown
+    return host, port, wait, sizes
+```
+
+## Tests for None that give no number
+
+```python
+START = 1
+
+def position(match, rows):
+    if match is None:
+        return None
+    if rows is None:
+        raise ValueError("no rows")
+    first = match.start if match.start is not None else START
+    seen = {} if match.names is None else match.names
+    is_last = match.end is None or match.end == 0
+    return first, seen, is_last, rows.get(first, 0)
+```
