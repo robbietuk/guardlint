@@ -545,7 +545,9 @@ For all changes:
 - The agent also hears about code that is only half finished. That costs it some attention.
 - When guardlint can't run, for example because of a mistake in the settings, it exits with 1. Claude
   Code then tells you, and the agent carries on. It does the same for a file outside `include` when something
-  that `include` names does not exist. So keep the check in pre-commit and in CI.
+  that `include` names does not exist, unless `exclude` covers the file or git ignores it. After shell commands it
+  says so each time, as long as the file differs from the last commit. So put a folder that is generated later in `include` only
+  once it exists. Keep the check in pre-commit and in CI.
 
 ## Commands
 

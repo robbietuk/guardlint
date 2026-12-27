@@ -946,6 +946,29 @@ fn a_hook_tells_the_person_when_include_leads_nowhere() {
 }
 
 #[test]
+fn an_include_that_leads_nowhere_does_not_matter_for_what_is_left_out_anyway() {
+    let settings = format!("include = [\"src\", \"generated\"]\nexclude = [\"tests\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[
+        ("guardlint.toml", &settings),
+        (".gitignore", "scratch\nsandbox\n"),
+        ("src/a.py", ""),
+    ]);
+    let at = |name: &str| folder.path().join(name);
+    for name in ["tests/t.py", "scratch/x.py"] {
+        let answers = both_ways(folder.path(), folder.path(), &at(name), bad);
+        assert_eq!(answers, [NOTHING, NOTHING], "{name}");
+    }
+    // Here, git ignores the project itself, and a run on it checks the file.
+    fs::create_dir(at("sandbox")).unwrap();
+    fs::write(at("sandbox/guardlint.toml"), &settings).unwrap();
+    fs::write(at("sandbox/a.py"), bad).unwrap();
+    let (code, err) = hook(&at("sandbox"), None, &edit(&at("sandbox/a.py")));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("`include` names"), "{err}");
+}
+
+#[test]
 fn an_include_that_leads_nowhere_does_not_hide_what_is_in_the_others() {
     let settings = format!("include = [\"src\", \"tset\"]\n{BAN}");
     let bad = "getattr(1, 'a')\n";

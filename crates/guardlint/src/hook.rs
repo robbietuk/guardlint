@@ -277,8 +277,12 @@ impl Engines {
         for path in paths {
             match Self::settings_for(project, top, path) {
                 Ok(found) if path.starts_with(&found.config.root) => {
-                    // A run on the project fails then. Here, the file would only seem to be clean.
-                    if let Err(error) = found.config.check_left_out(path) {
+                    // A run on the project fails then. Here, the file would only seem to be clean. What
+                    // git ignores is seldom meant, unless it ignores the whole project.
+                    if let Err(error) = found.config.check_left_out(path)
+                        && !(matches!(standing(path), Standing::Ignored)
+                            && is_left_out(path, &found.config, top, &standing))
+                    {
                         outcome.unchecked.push(path.clone());
                         outcome.problem = Some(error);
                         continue;

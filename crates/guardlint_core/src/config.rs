@@ -274,7 +274,7 @@ impl Config {
     }
 
     /// Fails when `include` leaves `path` out and has an entry that does not exist, which may be the one
-    /// that was meant for it.
+    /// that was meant for it. What `exclude` covers is left out whatever `include` says.
     pub fn check_left_out(&self, path: &Path) -> Result<()> {
         let include = self.include.iter();
         let include: Vec<PathBuf> = include
@@ -283,15 +283,19 @@ impl Config {
         if include.iter().any(|entry| path.starts_with(entry)) {
             return Ok(());
         }
-        if let Some(missing) = include.iter().find(|entry| !entry.exists()) {
-            bail!(
-                "`include` names something that does not exist: {}. So nobody can tell whether \
-                 it should cover {}. It takes files and folders, not patterns.",
-                missing.display(),
-                path.display()
-            );
+        let Some(missing) = include.iter().find(|entry| !entry.exists()) else {
+            return Ok(());
+        };
+        let exclude = crate::files::PathMatcher::new(&self.exclude).context("in `exclude`")?;
+        if exclude.matches(&crate::files::display_path(&self.root, path)) {
+            return Ok(());
         }
-        Ok(())
+        bail!(
+            "`include` names something that does not exist: {}. So nobody can tell whether \
+             it should cover {}. It takes files and folders, not patterns.",
+            missing.display(),
+            path.display()
+        );
     }
 
     /// Folders that imports start from, as absolute paths that exist, which `is_dir` tells.
