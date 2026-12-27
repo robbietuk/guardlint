@@ -1,0 +1,1936 @@
+What each built-in rule says about its own bad snippets. A test writes this file: see CONTRIBUTING.md.
+
+attributes/no-dynamic-access
+============================
+
+    getattr(user, 'name')
+1:1 to 1:8 `getattr` hides which attribute is used from the type checker
+
+    getattr(user, 'name', None)
+1:1 to 1:8 `getattr` hides which attribute is used from the type checker
+
+    setattr(user, 'name', 'x')
+1:1 to 1:8 `setattr` hides which attribute is used from the type checker
+
+    if hasattr(user, 'name'): ...
+1:4 to 1:11 `hasattr` hides which attribute is used from the type checker
+
+    delattr(user, 'name')
+1:1 to 1:8 `delattr` hides which attribute is used from the type checker
+
+    import builtins
+    builtins.getattr(user, 'name')
+2:1 to 2:17 `getattr` hides which attribute is used from the type checker
+
+    from builtins import getattr as g
+    g(user, 'name')
+2:1 to 2:2 `getattr` hides which attribute is used from the type checker
+
+    read = getattr
+1:8 to 1:15 `getattr` hides which attribute is used from the type checker
+
+    names = map(getattr, users, names)
+1:13 to 1:20 `getattr` hides which attribute is used from the type checker
+
+    from operator import attrgetter
+    sorted(users, key=attrgetter('name'))
+2:19 to 2:29 `operator.attrgetter` hides which attribute is used from the type checker
+
+    import operator as op
+    op.methodcaller('save')(user)
+2:1 to 2:16 `operator.methodcaller` hides which attribute is used from the type checker
+
+    import inspect
+    inspect.getattr_static(user, 'name')
+2:1 to 2:23 `inspect.getattr_static` hides which attribute is used from the type checker
+
+    vars(user)['name']
+1:1 to 1:5 `vars` hides which attribute is used from the type checker
+
+    vars(user).get(name, '')
+1:1 to 1:5 `vars` uses an attribute whose name is not a plain string
+
+    user.__dict__['name'] = 'x'
+1:1 to 1:14 `__dict__` hides which attribute is used from the type checker
+
+    del user.__dict__[name]
+1:5 to 1:18 `__dict__` uses an attribute whose name is not a plain string
+
+    user.__dict__.pop('name')
+1:1 to 1:14 `__dict__` hides which attribute is used from the type checker
+
+    user.__getattribute__('name')
+1:1 to 1:22 `__getattribute__` hides which attribute is used from the type checker
+
+attributes/no-dict-access
+=========================
+
+    vars(user)['name']
+1:1 to 1:5 `vars` reaches attributes by name
+
+    user.__dict__['name']
+1:1 to 1:14 `__dict__` reaches attributes by name
+
+    user.__dict__.update(values)
+1:1 to 1:14 `__dict__` reaches attributes by name
+
+    object.__setattr__(user, 'name', 'x')
+1:1 to 1:19 `__setattr__` reaches attributes by name
+
+    user.__getattribute__('name')
+1:1 to 1:22 `__getattribute__` reaches attributes by name
+
+    user.__getattr__('name')
+1:1 to 1:17 `__getattr__` reaches attributes by name
+
+attributes/no-defined-outside-init
+==================================
+
+    class A:
+        def load(self):
+            self.data = 1
+3:9 to 3:18 `data` is created in `load`, not in `__init__`
+
+    class A:
+        def __init__(self):
+            self.a = 1
+        def load(self):
+            self.a = self.b = 2
+5:18 to 5:24 `b` is created in `load`, not in `__init__`
+
+    class A:
+        def load(self):
+            self.a, (self.b, *self.c) = 1, (2, 3)
+3:9 to 3:15 `a` is created in `load`, not in `__init__`
+3:18 to 3:24 `b` is created in `load`, not in `__init__`
+3:27 to 3:33 `c` is created in `load`, not in `__init__`
+
+    class A:
+        def load(self):
+            with open('x') as self.file: ...
+3:27 to 3:36 `file` is created in `load`, not in `__init__`
+
+    class A:
+        def load(this):
+            if this:
+                this.data: int = 1
+4:13 to 4:22 `data` is created in `load`, not in `__init__`
+
+    class Base: ...
+    class A(Base):
+        def load(self):
+            self.data = 1
+4:9 to 4:18 `data` is created in `load`, not in `__init__`
+
+exceptions/no-swallowed-errors
+==============================
+
+    try:
+        a()
+    except Exception:
+        pass
+3:1 to 3:17 `Exception` is caught and ignored
+
+    try:
+        a()
+    except ValueError:
+        ...
+3:1 to 3:18 `ValueError` is caught and ignored
+
+    for x in y:
+        try:
+            a()
+        except (OSError, ValueError) as error:
+            continue
+4:5 to 4:42 `(OSError, ValueError)` is caught and ignored
+
+    try:
+        a()
+    except* ValueError:
+        'why not'
+3:1 to 3:19 `ValueError` is caught and ignored
+
+    from contextlib import suppress
+    with suppress(OSError):
+        a()
+2:6 to 2:14 `contextlib.suppress` hides the error
+
+exceptions/no-silent-fallback
+=============================
+
+    def f():
+        try:
+            return a()
+        except Exception:
+            return None
+4:5 to 4:21 `Exception` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except KeyError:
+            return
+4:5 to 4:20 `KeyError` may be replaced by a fallback, and nothing records it
+
+    try:
+        x = a()
+    except Exception:
+        x = []
+3:1 to 3:17 `Exception` may be replaced by a fallback, and nothing records it
+
+    try:
+        x = a()
+    except Exception as error:
+        x = {}
+        ok = False
+3:1 to 3:26 `Exception` may be replaced by a fallback, and nothing records it
+
+    try:
+        x = a()
+    except:
+        x = []
+3:1 to 3:7 every error may be replaced by a fallback, and nothing records it
+
+    while True:
+        try:
+            a()
+        except OSError:
+            break
+4:5 to 4:19 `OSError` ends the loop, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except KeyError:
+            return dict()
+4:5 to 4:20 `KeyError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError:
+            if ready(1):
+                return None
+            return []
+4:5 to 4:19 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError:
+            for x in range(1):
+                return x
+4:5 to 4:19 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError:
+            with lock():
+                return None
+4:5 to 4:19 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            yield a()
+        except OSError:
+            yield dict()
+4:5 to 4:19 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            _ = error
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            error
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except KeyError as error:
+            return lambda: error
+4:5 to 4:29 `KeyError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except KeyError as error:
+            return g(lambda error: error)
+4:5 to 4:29 `KeyError` may be replaced by a fallback, and nothing records it
+
+    def f(strict):
+        try:
+            return a()
+        except OSError:
+            if strict:
+                raise
+            return None
+4:5 to 4:19 `OSError` may be replaced by a fallback, and nothing records it
+
+    try:
+        a()
+    except OSError:
+        if strict:
+            pass
+3:1 to 3:15 `OSError` may be replaced by a fallback, and nothing records it
+
+exceptions/no-error-hiding-helper
+=================================
+
+    def _try(fn):
+        try:
+            return fn()
+        except Exception:
+            return None
+    x = _try(lambda: a.b())
+6:5 to 6:24 `_try` hides errors in here that nobody expected, even a typing mistake
+
+    def _try(fn, default=None):
+        try:
+            return fn()
+        except:
+            return default
+    x = _try(a.b)
+6:5 to 6:14 `_try` hides errors in here that nobody expected, even a typing mistake
+
+    def quiet(fn, *args):
+        try:
+            fn(*args)
+        except BaseException:
+            pass
+    quiet(a, 1)
+6:1 to 6:12 `quiet` hides errors in here that nobody expected, even a typing mistake
+
+    async def quiet(fn):
+        result = None
+        try:
+            result = await fn()
+        except (ValueError, Exception):
+            result = 0
+        return result
+    async def f():
+        await quiet(a)
+9:11 to 9:19 `quiet` hides errors in here that nobody expected, even a typing mistake
+
+    class A:
+        def _try(self, fn):
+            try:
+                return fn()
+            except Exception:
+                return None
+        def f(self):
+            return self._try(a.b)
+8:16 to 8:30 `_try` hides errors in here that nobody expected, even a typing mistake
+
+    from contextlib import suppress
+    def quiet(fn):
+        with suppress(Exception):
+            fn()
+    quiet(a)
+5:1 to 5:9 `quiet` hides errors in here that nobody expected, even a typing mistake
+
+    class A:
+        @staticmethod
+        def _try(fn):
+            try:
+                return fn()
+            except Exception:
+                return dict()
+    x = A._try(a)
+8:5 to 8:14 `_try` hides errors in here that nobody expected, even a typing mistake
+
+    def quiet(fn, name):
+        try:
+            value = fn()
+        except Exception:
+            value = None
+        if name == 'x':
+            raise ValueError(name)
+        return value
+    quiet(a, 'b')
+9:1 to 9:14 `quiet` hides errors in here that nobody expected, even a typing mistake
+
+    def run(fn):
+        try:
+            value = fn()
+        except Exception:
+            return None
+        if not isinstance(value, str):
+            raise TypeError
+        return value
+    run(a)
+9:1 to 9:7 `run` hides errors in here that nobody expected, even a typing mistake
+
+    def two(fn, other):
+        try:
+            x = fn()
+        except Exception:
+            x = None
+        try:
+            y = other()
+        except Exception:
+            raise RuntimeError
+        return x, y
+    two(a, b)
+11:1 to 11:10 `two` hides errors in here that nobody expected, even a typing mistake
+
+exceptions/no-error-as-result
+=============================
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return f'Error: {error}'
+5:16 to 5:33 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return str(error)
+5:16 to 5:26 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return 'Error: ' + str(error)
+5:16 to 5:38 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return 'Error: %s' % error
+5:16 to 5:35 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return 'Error: {}'.format(error)
+5:16 to 5:41 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return {'ok': True, 'data': a()}
+        except Exception as error:
+            log(error)
+            return {'ok': False, 'error': str(error)}
+6:16 to 6:50 `error` is returned as if it were a result
+
+    async def f():
+        try:
+            return a(), None
+        except OSError as error:
+            return None, f'failed: {error}'
+5:16 to 5:40 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            text = f'Error: {error}'
+            log(text)
+            return text
+7:16 to 7:20 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return dict(ok=False, error=str(error))
+5:16 to 5:48 `error` is returned as if it were a result
+
+    import json
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            return json.dumps({'error': str(error)})
+6:16 to 6:49 `error` is returned as if it were a result
+
+    import functools
+    def d(fn):
+        @functools.wraps(fn)
+        def g():
+            try:
+                return fn()
+            except OSError as error:
+                return f'{error}'
+        return g
+8:20 to 8:30 `error` is returned as if it were a result
+
+    class A:
+        @staticmethod
+        def f():
+            try:
+                return a()
+            except OSError as error:
+                if b:
+                    return {'errors': [repr(error)]}
+                raise
+8:24 to 8:49 `error` is returned as if it were a result
+
+guesses/no-unproven-import
+==========================
+
+    import importlib
+    m = importlib.import_module('x')
+    print(m.__file__)
+3:7 to 3:17 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return getattr(m, '__file__', None)
+2:12 to 2:40 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return m.__file__ or '(not found)'
+2:12 to 2:22 `__file__` is None when the import only found an empty folder
+
+    import os
+    def f(m):
+        return os.path.abspath(m.__file__) if m.__file__ else None
+3:43 to 3:53 `__file__` is None when the import only found an empty folder
+
+    from pathlib import Path
+    def f(m):
+        return Path(m.__file__ or '')
+3:17 to 3:27 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        path = m.__file__
+        if path is None:
+            path = '?'
+        return path
+2:12 to 2:22 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        if m.__file__ is None:
+            return '(not found)'
+        return m.__file__
+4:12 to 4:22 `__file__` is None when the import only found an empty folder
+
+    def f(m, n):
+        if n.__file__ is None:
+            raise ImportError
+        return m.__file__
+4:12 to 4:22 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        def g():
+            if m.__file__ is None:
+                raise ImportError
+        return m.__file__
+5:12 to 5:22 `__file__` is None when the import only found an empty folder
+
+    def f(m, x):
+        assert x or m.__file__
+        return m.__file__
+2:17 to 2:27 `__file__` is None when the import only found an empty folder
+3:12 to 3:22 `__file__` is None when the import only found an empty folder
+
+    def f(m, x):
+        if x:
+            g()
+        elif m.__file__ is None:
+            raise ImportError
+        return m.__file__
+6:12 to 6:22 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        if m.__file__ is not None:
+            return m.__file__
+        return '(not found)'
+3:16 to 3:26 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return m.__file__ if m.__file__ is not None else None
+2:12 to 2:22 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        if m.__file__ is not None:
+            print('from', m.__file__)
+        print('it works')
+        return True
+3:23 to 3:33 `__file__` is None when the import only found an empty folder
+
+    def f(m, v):
+        if v:
+            if m.__file__ is None:
+                raise ImportError
+        return m.__file__
+5:12 to 5:22 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return m.__file__ is not None and m.__file__
+2:39 to 2:49 `__file__` is None when the import only found an empty folder
+
+    def f(m, n):
+        return n.__file__ is not None and g(m.__file__)
+2:41 to 2:51 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return getattr(m, '__file__', '').rsplit('/', 1)[0]
+2:12 to 2:38 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return (m.__file__ or '').rsplit('/', 1)[0]
+2:13 to 2:23 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return str(m.__file__)[:-3]
+2:16 to 2:26 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return 'from %s' % m.__file__
+2:24 to 2:34 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        return m.__file__.__str__()
+2:12 to 2:22 `__file__` is None when the import only found an empty folder
+
+    def f(m, names):
+        return names[m.__file__]
+2:18 to 2:28 `__file__` is None when the import only found an empty folder
+
+    def f(m):
+        if m.__file__ is None:
+            print('it works')
+            return True
+        return m.__file__
+5:12 to 5:22 `__file__` is None when the import only found an empty folder
+
+guesses/no-cause-from-error-text
+================================
+
+    try:
+        f()
+    except Exception as e:
+        if 'numpy' in str(e):
+            g()
+4:8 to 4:25 this decides by the words of an error, or of what a program wrote to stderr
+
+    try:
+        f()
+    except OSError as e:
+        if 'busy' in e.args[0].lower():
+            g()
+4:8 to 4:35 this decides by the words of an error, or of what a program wrote to stderr
+
+    HINTS = ('a',)
+    def f(exc: BaseException):
+        text = f'{type(exc).__name__}: {exc}'.lower()
+        return any(hint in text for hint in HINTS)
+4:16 to 4:28 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(exc: OSError | None):
+        cause = exc.__cause__ or exc
+        return str(cause).startswith('x')
+3:12 to 3:38 this decides by the words of an error, or of what a program wrote to stderr
+
+    import re
+    def f(p):
+        line = p.stderr.splitlines()[-1]
+        return re.search('x', line)
+4:12 to 4:32 this decides by the words of an error, or of what a program wrote to stderr
+
+    import re
+    MISSING = re.compile('x')
+    def f(p):
+        return MISSING.search(p.stderr)
+4:12 to 4:36 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        for line in p.stderr.decode().splitlines():
+            if 'denied' in line:
+                return 1
+3:12 to 3:28 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return [line for line in p.stderr.splitlines() if 'denied' not in line]
+2:55 to 2:75 this decides by the words of an error, or of what a program wrote to stderr
+
+    try:
+        f()
+    except ValueError as e:
+        if str(e) == 'empty':
+            g()
+4:8 to 4:25 this decides by the words of an error, or of what a program wrote to stderr
+
+    try:
+        f()
+    except ValueError as e:
+        if str(e) in ('empty', 'missing'):
+            g()
+4:8 to 4:38 this decides by the words of an error, or of what a program wrote to stderr
+
+    try:
+        f()
+    except ValueError as e:
+        if str(e).find('empty') >= 0:
+            g()
+4:8 to 4:28 this decides by the words of an error, or of what a program wrote to stderr
+
+    import traceback
+    try:
+        f()
+    except ValueError:
+        if 'numpy' in traceback.format_exc():
+            g()
+5:8 to 5:41 this decides by the words of an error, or of what a program wrote to stderr
+
+    async def f(p):
+        out, stderr = await p.communicate()
+        return b'denied' in stderr
+3:12 to 3:31 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        out, err = p.communicate()
+        return 'denied' in err
+3:12 to 3:27 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(stderr: str):
+        return 'denied' in stderr
+2:12 to 2:30 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(e: OSError):
+        match str(e):
+            case 'busy':
+                g()
+2:11 to 2:17 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(e: OSError):
+        kind, text = 'x', str(e)
+        return 'denied' in text
+3:12 to 3:28 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(e: OSError):
+        return 'denied' in '{}'.format(e)
+2:12 to 2:38 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(e: OSError):
+        return 'denied' in '%s' % e
+2:12 to 2:32 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        lines = [line for line in p.stderr.splitlines() if line.strip()]
+        return 'x' in lines[-1]
+3:12 to 3:28 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(e: Exception):
+        text = describe(e).lower()
+        return 'x' in text
+3:12 to 3:23 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(report):
+        return 'x' in report.error.lower()
+2:12 to 2:39 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean(p.stderr or '').lower()
+2:12 to 2:48 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(e: OSError):
+        match str(e):
+            case text if 'x' in text:
+                g()
+3:22 to 3:33 this decides by the words of an error, or of what a program wrote to stderr
+
+guesses/no-number-for-unknown
+=============================
+
+    def f(x: int | None) -> int:
+        return x or 0
+2:17 to 2:18 a missing value becomes a number that looks real
+
+    def f(n):
+        factor = g()
+        if factor is None or factor < 0:
+            return 1 if n > 1 else 0
+        return factor
+4:16 to 4:33 a missing value becomes a number that looks real
+
+    x = g()
+    if x is None:
+        x = -1.0
+3:9 to 3:13 a missing value becomes a number that looks real
+
+    x = g()
+    y = 1 if x is None else x
+2:5 to 2:6 a missing value becomes a number that looks real
+
+    x = g()
+    y = x if x is not None else 0
+2:29 to 2:30 a missing value becomes a number that looks real
+
+    def f(x):
+        if x is not None:
+            return x
+        else:
+            return 0
+5:16 to 5:17 a missing value becomes a number that looks real
+
+    x: int = g() or 1
+1:17 to 1:18 a missing value becomes a number that looks real
+
+    x = g()
+    y = x if x else 0
+2:17 to 2:18 a missing value becomes a number that looks real
+
+    x = g()
+    y = 0 if not x else x
+2:5 to 2:6 a missing value becomes a number that looks real
+
+    y = x.size if x.size and x.size > 0 else 0
+1:42 to 1:43 a missing value becomes a number that looks real
+
+    y = x if (x := g()) else 0
+1:26 to 1:27 a missing value becomes a number that looks real
+
+    def f(x):
+        if not x:
+            return 0
+        return x
+3:16 to 3:17 a missing value becomes a number that looks real
+
+    def f(x):
+        if x:
+            return x
+        else:
+            return 0
+5:16 to 5:17 a missing value becomes a number that looks real
+
+    x = g()
+    if not x:
+        x = 0
+3:9 to 3:10 a missing value becomes a number that looks real
+
+    if x:
+        y = x
+    else:
+        y = 0
+4:9 to 4:10 a missing value becomes a number that looks real
+
+guesses/no-get-chain
+====================
+
+    x = d.get('a', {}).get('b')
+1:5 to 1:28 a missing dictionary, a missing key and a misspelt one all look the same here
+
+    x = d.get('a', {}).get('b', {}).get('c', '')
+1:5 to 1:32 a missing dictionary, a missing key and a misspelt one all look the same here
+
+    x = (d.get('a') or {}).get('b', 0)
+1:5 to 1:35 a missing dictionary, a missing key and a misspelt one all look the same here
+
+    x = d.get('a', dict()).get('b')
+1:5 to 1:32 a missing dictionary, a missing key and a misspelt one all look the same here
+
+    x = f().get('a', default={}).get('b')
+1:5 to 1:38 a missing dictionary, a missing key and a misspelt one all look the same here
+
+tests/no-either-or-assert
+=========================
+
+    def test_f():
+        out = f()
+        assert 'busy' in out or 'locked' in out
+3:12 to 3:44 this passes for more than one answer in `out`
+
+    def test_f():
+        x = f()
+        assert x == 1 or x == 2, 'one of them'
+3:12 to 3:28 this passes for more than one answer in `x`
+
+    def test_f():
+        x = f()
+        assert x is None or x.name == 'a'
+3:12 to 3:38 this passes for more than one answer in `x`
+
+    def test_f():
+        x = f()
+        assert x == [] or any(y == 1 for y in x)
+3:12 to 3:45 this passes for more than one answer in `x`
+
+    class TestF:
+        async def test_f(self):
+            r = await f()
+            assert 'a' in r.out.lower() or 'b' in r.out.lower()
+4:16 to 4:60 this passes for more than one answer in `r`
+
+    class T(TestCase):
+        def test_f(self):
+            x = f()
+            self.assertTrue(x == 1 or x == 2)
+4:25 to 4:41 this passes for more than one answer in `x`
+
+    def test_f():
+        with f() as x:
+            assert x.a == 1 or x.a == 2
+3:16 to 3:36 this passes for more than one answer in `x`
+
+    def test_f():
+        x = f()
+        assert x.code in (200, 404)
+3:12 to 3:32 this passes for more than one answer in `x`
+
+    def test_f():
+        x = f()
+        assert any(word in x for word in ('busy', 'locked'))
+3:12 to 3:57 this passes for more than one answer in `x`
+
+    def test_f():
+        x = f()
+        assert any(['busy' in x, 'locked' in x])
+3:12 to 3:45 this passes for more than one answer in `x`
+
+    class T(TestCase):
+        def test_f(self):
+            x = f()
+            self.assertIn(x, (1, 2))
+4:9 to 4:33 this passes for more than one answer in `x`
+
+    def test_f():
+        x = f()
+        assert x.ok and (x.a == 1 or x.a == 2)
+3:22 to 3:42 this passes for more than one answer in `x`
+
+    def test_f(client):
+        assert client.get('/').status_code in (200, 404)
+2:12 to 2:53 this passes for more than one answer
+
+    def test_f():
+        x = CLIENT.get('/')
+        assert x.status_code in (200, 404)
+3:12 to 3:39 this passes for more than one answer in `x`
+
+    import os
+    def test_f():
+        x = os.popen('f').read()
+        assert 'busy' in x or 'locked' in x
+4:12 to 4:40 this passes for more than one answer in `x`
+
+tests/no-guarded-assert
+=======================
+
+    def test_f():
+        x = f()
+        if x:
+            assert x[0] == 1
+3:8 to 3:9 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if x is not None:
+            assert x.a == 1
+3:8 to 3:21 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if len(x) > 0:
+            y = x[0]
+            assert y.a == x.a
+3:8 to 3:18 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if 'a' in x:
+            for y in x['a']:
+                assert y in x
+3:8 to 3:16 when this is false, the assertion about `x` is skipped and the test passes
+
+    class T(TestCase):
+        def test_f(self):
+            x = f()
+            if x:
+                self.assertEqual(x[0], 1)
+4:12 to 4:13 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if isinstance(x, dict):
+            assert x['a'] == 1
+3:8 to 3:27 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if x and x.a:
+            assert x.a[0] == 1
+3:8 to 3:17 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        if x := f():
+            assert x[0] == 1
+2:8 to 2:16 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if x:
+            assert x[0] == 1
+        else:
+            print('nothing')
+3:8 to 3:9 when this is false, the assertion about `x` is skipped and the test passes
+
+    def test_f():
+        x = f()
+        if not x:
+            return
+        assert x[0] == 1
+3:8 to 3:13 when this is true, the test passes before the assertion about `x`
+
+    def test_f():
+        x = f()
+        if x.score < 0.7:
+            assert x.is_right is False
+3:8 to 3:21 when this is false, the assertion about `x` is skipped and the test passes
+
+    import os
+    def test_f(out):
+        x = os.listdir(out)
+        if x:
+            assert x[0] == 'a'
+4:8 to 4:9 when this is false, the assertion about `x` is skipped and the test passes
+
+tests/no-unfailing-assert
+=========================
+
+    def test_f():
+        f()
+        assert True
+3:12 to 3:16 this holds whatever the code does
+
+    def test_f():
+        x = f()
+        assert len(x) >= 0
+3:12 to 3:23 this holds whatever the code does
+
+    def test_f():
+        x = f()
+        assert 0 <= len(x)
+3:12 to 3:23 this holds whatever the code does
+
+    def test_f():
+        x = f()
+        assert len(x) > -1, 'has some'
+3:12 to 3:23 this holds whatever the code does
+
+    class T(TestCase):
+        def test_f(self):
+            self.assertTrue(True)
+3:25 to 3:29 this holds whatever the code does
+
+    class T(TestCase):
+        def test_f(self):
+            x = f()
+            self.assertGreaterEqual(len(x), 0)
+4:9 to 4:43 this holds whatever the code does
+
+    def test_f():
+        try:
+            assert f() == 1
+        except Exception:
+            pass
+4:5 to 4:21 this also catches the assertion above it, so the test passes when that fails
+
+    def test_f():
+        try:
+            x = f()
+            assert x == 1
+        except Exception as e:
+            print(f'failed: {e}')
+5:5 to 5:26 this also catches the assertion above it, so the test passes when that fails
+
+    def test_f():
+        try:
+            with g():
+                assert f() == 1
+        except (AssertionError, ValueError):
+            return False
+5:5 to 5:40 this also catches the assertion above it, so the test passes when that fails
+
+    def test_f():
+        try:
+            assert f() == 1
+        except:
+            log.warning('no')
+4:5 to 4:11 this also catches the assertion above it, so the test passes when that fails
+
+    def test_f():
+        for _ in range(3):
+            try:
+                assert f() == 1
+                break
+            except AssertionError:
+                pass
+6:9 to 6:30 this also catches the assertion above it, so the test passes when that fails
+
+tests/no-skip-on-error
+======================
+
+    import pytest
+    def test_f():
+        try:
+            x = f()
+        except Exception as e:
+            pytest.skip(f'not available: {e}')
+5:5 to 5:26 any error skips the test, also one in the code that it tests
+
+    import pytest
+    @pytest.fixture
+    def x():
+        try:
+            return f()
+        except:
+            pytest.skip('no')
+6:5 to 6:11 any error skips the test, also one in the code that it tests
+
+    from pytest import skip
+    def test_f():
+        try:
+            x = f()
+        except (OSError, Exception):
+            skip('no')
+5:5 to 5:32 any error skips the test, also one in the code that it tests
+
+    class T(TestCase):
+        def test_f(self):
+            try:
+                f()
+            except Exception:
+                self.skipTest('no')
+5:9 to 5:25 any error skips the test, also one in the code that it tests
+
+    import unittest
+    def setUpModule():
+        try:
+            f()
+        except Exception as e:
+            raise unittest.SkipTest('no') from e
+5:5 to 5:26 any error skips the test, also one in the code that it tests
+
+tests/no-existence-test
+=======================
+
+    def test_f():
+        assert f() is not None
+1:5 to 1:11 `test_f` passes for any value that is there, right or wrong
+
+    def test_f():
+        x = f()
+        assert x is not None
+        assert x.a is not None
+1:5 to 1:11 `test_f` passes for any value that is there, right or wrong
+
+    def test_f():
+        from a import f
+        assert callable(f)
+1:5 to 1:11 `test_f` passes for any value that is there, right or wrong
+
+    def test_f():
+        assert hasattr(a, 'b') and hasattr(a, 'c')
+1:5 to 1:11 `test_f` passes for any value that is there, right or wrong
+
+    class T(TestCase):
+        def test_f(self):
+            self.assertIsNotNone(f())
+2:9 to 2:15 `test_f` passes for any value that is there, right or wrong
+
+tests/no-test-detection
+=======================
+
+    import os
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        x = 1
+2:4 to 2:41 this makes the code do something else in a test
+
+    import os
+    if 'PYTEST_CURRENT_TEST' in os.environ:
+        x = 1
+2:4 to 2:39 this makes the code do something else in a test
+
+    import os
+    x = os.getenv('PYTEST_CURRENT_TEST') is not None
+2:5 to 2:37 this makes the code do something else in a test
+
+    import sys
+    if 'pytest' in sys.modules:
+        x = 1
+2:4 to 2:27 this makes the code do something else in a test
+
+    import sys
+    x = 1 if 'unittest' not in sys.modules else 2
+2:10 to 2:39 this makes the code do something else in a test
+
+    import os
+    x = os.environ['PYTEST_CURRENT_TEST']
+2:5 to 2:38 this makes the code do something else in a test
+
+    import sys
+    if sys.modules.get('pytest'):
+        x = 1
+2:4 to 2:29 this makes the code do something else in a test
+
+typing/no-any
+=============
+
+    from typing import Any
+    x: Any = 1
+2:4 to 2:7 `Any` switches off type checking for everything it touches
+
+    import typing as t
+    def f(x: dict[str, t.Any]) -> None: ...
+2:20 to 2:25 `Any` switches off type checking for everything it touches
+
+    from typing import Any as Whatever
+    def f() -> Whatever: ...
+2:12 to 2:20 `Any` switches off type checking for everything it touches
+
+    from typing_extensions import Any
+    x: Any = 1
+2:4 to 2:7 `Any` switches off type checking for everything it touches
+
+typing/no-cast
+==============
+
+    from typing import cast
+    x = cast(int, y)
+2:5 to 2:9 `cast` tells the type checker something that nothing verifies
+
+    import typing
+    x = typing.cast('int', y)
+2:5 to 2:16 `cast` tells the type checker something that nothing verifies
+
+typing/no-unexplained-ignore
+============================
+
+    x = 1  # type: ignore
+1:8 to 1:22 `type: ignore` gives no reason
+
+    x = 1  # type: ignore[arg-type]
+1:8 to 1:32 `type: ignore[arg-type]` gives no reason
+
+    x = 1  # noqa
+1:8 to 1:14 `noqa` gives no reason
+
+    x = 1  # noqa: BLE001, E501
+1:8 to 1:28 `noqa: BLE001, E501` gives no reason
+
+    x = 1  # pyright: ignore[reportGeneralTypeIssues]
+1:8 to 1:50 `pyright: ignore[reportGeneralTypeIssues]` gives no reason
+
+    x = 1  # pyrefly: ignore
+1:8 to 1:25 `pyrefly: ignore` gives no reason
+
+    # ruff: noqa: E501
+1:1 to 1:19 `ruff: noqa: E501` gives no reason
+
+    # mypy: ignore-errors
+1:1 to 1:22 `mypy: ignore-errors` gives no reason on the line above, where mypy does not read it
+
+    # mypy: Ignore_Errors = "True"
+1:1 to 1:31 `mypy: Ignore_Errors = "True"` gives no reason on the line above, where mypy does not read it
+
+    # mypy: ignore
+1:1 to 1:15 `mypy: ignore` gives no reason
+
+    x = 1  # mypy: ignore[assignment]
+1:8 to 1:34 `mypy: ignore[assignment]` gives no reason
+
+    x = 1  # mypy: ignore[assignment] the stub is out of date
+1:8 to 1:58 `ignore` needs a `#` before the reason, or mypy does not read it
+
+    # pylint: disable=no-member
+1:1 to 1:28 `pylint: disable=no-member` gives no reason
+
+    x = 1  # type: ignore[arg-type]  # noqa: F401
+1:8 to 1:46 `type: ignore[arg-type]` gives no reason
+
+    x = 1  # noqa: ALL
+1:8 to 1:19 `noqa: ALL` gives no reason
+
+    # mypy: disable-error-code="misc"
+1:1 to 1:34 `mypy: disable-error-code="misc"` gives no reason on the line above, where mypy does not read it
+
+    # pyright: reportMissingImports=false
+1:1 to 1:38 `pyright: reportMissingImports=false` gives no reason
+
+    x = 1  # type: ignore [arg-type]
+1:8 to 1:33 `type: ignore [arg-type]` gives no reason
+
+    x = 1  # pyright: ignore [reportReturnType]
+1:8 to 1:44 `pyright: ignore [reportReturnType]` gives no reason
+
+    # mypy: ignore-errors=True
+1:1 to 1:27 `mypy: ignore-errors=True` gives no reason on the line above, where mypy does not read it
+
+    # pylint: disable = no-member , no-name-in-module
+1:1 to 1:50 `pylint: disable = no-member , no-name-in-module` gives no reason
+
+    x = 1  # noqa E501
+1:8 to 1:19 `noqa E501` gives no reason
+
+    # pyright: basic
+1:1 to 1:17 `pyright: basic` gives no reason
+
+    # pyre-ignore-all-errors
+1:1 to 1:25 `pyre-ignore-all-errors` gives no reason
+
+    x = 1  # type: ignore[arg-type]  # x
+1:8 to 1:37 `type: ignore[arg-type]` gives no reason
+
+    x = 1  # type: ignore[arg-type] the stub is out of date
+1:8 to 1:56 `ignore` needs a `#` before the reason, or mypy does not read it
+
+    x = 1  # nosec
+1:8 to 1:15 `nosec` gives no reason
+
+    x = 1  # nosec B602
+1:8 to 1:20 `nosec B602` gives no reason
+
+    # mypy: allow-untyped-defs
+1:1 to 1:27 `mypy: allow-untyped-defs` gives no reason on the line above, where mypy does not read it
+
+    # mypy: disallow-untyped-defs=False
+1:1 to 1:36 `mypy: disallow-untyped-defs=False` gives no reason on the line above, where mypy does not read it
+
+    # mypy: no-strict-optional
+1:1 to 1:27 `mypy: no-strict-optional` gives no reason on the line above, where mypy does not read it
+
+    # mypy: allow-untyped-defs  # the code is older than its types
+1:1 to 1:63 mypy takes the text after `allow-untyped-defs` for a setting. Put it on the line above
+
+    # mypy: warn-unused-ignores, disallow_untyped_defs = False
+1:1 to 1:59 `mypy: disallow_untyped_defs = False` gives no reason on the line above, where mypy does not read it
+
+    # Copyright 2026 Somebody
+    # mypy: ignore-errors
+2:1 to 2:22 `mypy: ignore-errors` gives no reason on the line above, where mypy does not read it
+
+    # old code
+
+    # mypy: ignore-errors
+3:1 to 3:22 `mypy: ignore-errors` gives no reason on the line above, where mypy does not read it
+
+    x = 1  # old code
+    # a
+    # mypy: ignore-errors
+3:1 to 3:22 `mypy: ignore-errors` gives no reason on the line above, where mypy does not read it
+
+    x = 1  # nosec assert_used
+1:8 to 1:27 `nosec assert_used` gives no reason
+
+    x = 1  # type: ignore: the stub is out of date
+1:8 to 1:47 `ignore` needs a `#` before the reason, or mypy does not read it
+
+    x = 1  # noqa: E501  # type: ignore[arg-type] the stub is out of date
+1:8 to 1:70 `ignore` needs a `#` before the reason, or mypy does not read it
+
+comments/no-compat
+==================
+
+    # kept for backwards compatibility
+    x = 1
+1:12 to 1:35 “backwards compatibility” may mean that old behaviour is being kept
+
+    x = 1  # legacy name
+1:10 to 1:16 “legacy” may mean that old behaviour is being kept
+
+    def f():
+        """Old entry point, for existing callers."""
+2:25 to 2:45 “for existing callers” may mean that old behaviour is being kept
+
+comments/no-unfinished
+======================
+
+    # TODO: handle errors
+    x = 1
+1:3 to 1:7 “TODO” may mean that this is not finished
+
+    x = 1  # hard-coded for now
+1:21 to 1:28 “for now” may mean that this is not finished
+
+    # In a real implementation this would call the API
+    x = 1
+1:3 to 1:27 “In a real implementation” may mean that this is not finished
+
+    def f():
+        """Placeholder."""
+2:8 to 2:19 “Placeholder” may mean that this is not finished
+
+comments/no-change-notes
+========================
+
+    # Now uses the cache
+    x = 1
+1:1 to 1:11 “Now uses” may describe a change, not the code
+
+    # Changed: use a set
+    x = 1
+1:1 to 1:11 “Changed” may describe a change, not the code
+
+    x = 1  # previously 2
+1:10 to 1:20 “previously” may describe a change, not the code
+
+    # This is no longer needed
+    x = 1
+1:11 to 1:20 “no longer” may describe a change, not the code
+
+    # .. versionchanged:: 2.0 no longer sorts
+    x = 1
+1:27 to 1:36 “no longer” may describe a change, not the code
+
+structure/max-file-lines
+========================
+
+    x = 1  (1001 times)
+1:1 to 1:1 this file has 1001 lines, and the limit is 1000
+
+structure/max-instance-attributes
+=================================
+
+    class A:
+        def __init__(self):
+            self.a0 = 1
+            self.a1 = 1
+            self.a2 = 1
+            self.a3 = 1
+            self.a4 = 1
+            self.a5 = 1
+            self.a6 = 1
+            self.a7 = 1
+            self.a0 = 2
+1:7 to 1:8 `A` has 8 attributes, and the limit is 7
+
+    from dataclasses import dataclass
+    from typing import ClassVar
+    @dataclass
+    class A:
+        a0: int
+        a1: int
+        a2: int
+        a3: int
+        a4: int
+        a5: int
+        a6: int
+        a7: int
+        shared: ClassVar[int] = 1
+4:7 to 4:8 `A` has 8 attributes, and the limit is 7
+
+    from dataclasses import dataclass as dc
+    from typing import ClassVar
+    @dc
+    class A:
+        a0: int
+        a1: int
+        a2: int
+        a3: int
+        a4: int
+        a5: int
+        a6: int
+        a7: int
+        shared: ClassVar[int] = 1
+4:7 to 4:8 `A` has 8 attributes, and the limit is 7
+
+    import attrs
+    from typing import ClassVar
+    @attrs.define
+    class A:
+        a0: int
+        a1: int
+        a2: int
+        a3: int
+        a4: int
+        a5: int
+        a6: int
+        a7: int
+        shared: ClassVar[int] = 1
+4:7 to 4:8 `A` has 8 attributes, and the limit is 7
+
+    import attr
+    from typing import ClassVar
+    @attr.s(auto_attribs=True)
+    class A:
+        a0: int
+        a1: int
+        a2: int
+        a3: int
+        a4: int
+        a5: int
+        a6: int
+        a7: int
+        shared: ClassVar[int] = 1
+4:7 to 4:8 `A` has 8 attributes, and the limit is 7
+
+    import attr
+    from typing import ClassVar
+    @attr.s
+    class A:
+        a0 = attr.ib()
+        a1 = attr.ib()
+        a2 = attr.ib()
+        a3 = attr.ib()
+        a4 = attr.ib()
+        a5 = attr.ib()
+        a6 = attr.ib()
+        a7 = attr.ib()
+        shared: ClassVar[int] = 1
+4:7 to 4:8 `A` has 8 attributes, and the limit is 7
+
+    class A:
+        if True:
+            def __init__(self):
+                self.a0 = 1
+                self.a1 = 1
+                self.a2 = 1
+                self.a3 = 1
+                self.a4 = 1
+                self.a5 = 1
+                self.a6 = 1
+                self.a7 = 1
+                self.a0 = 2
+
+1:7 to 1:8 `A` has 8 attributes, and the limit is 7
+
+structure/no-discarded-argument
+===============================
+
+    def f(a, b):
+        del b
+        return a
+2:9 to 2:10 `b` is thrown away, so passing it has no effect
+
+    def f(a, b):
+        _ = b
+        return a
+2:9 to 2:10 `b` is thrown away, so passing it has no effect
+
+    def f(a, b, *, c):
+        del b, c
+        return a
+2:9 to 2:10 `b` is thrown away, so passing it has no effect
+2:12 to 2:13 `c` is thrown away, so passing it has no effect
+
+    def f(a, b, c):
+        """Text."""
+        _ = (b, c)
+        return a
+3:10 to 3:11 `b` is thrown away, so passing it has no effect
+3:13 to 3:14 `c` is thrown away, so passing it has no effect
+
+    class A:
+        async def f(self, *args, **kwargs):
+            del args, kwargs
+            return 1
+3:13 to 3:17 `args` is thrown away, so passing it has no effect
+3:19 to 3:25 `kwargs` is thrown away, so passing it has no effect
+
+    def f(a, b):
+        _ = a, b
+2:9 to 2:10 `a` is thrown away, so passing it has no effect
+2:12 to 2:13 `b` is thrown away, so passing it has no effect
+
+modern/no-old-generics
+======================
+
+    from typing import TypeVar
+    T = TypeVar('T')
+2:5 to 2:12 `T` is declared with `TypeVar`, as before Python 3.12
+
+    import typing as t
+    T_co = t.TypeVar('T_co', bound=int, covariant=True)
+2:8 to 2:17 `T_co` is declared with `TypeVar`, as before Python 3.12
+
+    from typing_extensions import TypeVar as Var
+    T = Var('T', default=int)
+2:5 to 2:8 `T` is declared with `TypeVar`, as before Python 3.12
+
+    from typing import ParamSpec
+    P = ParamSpec('P')
+2:5 to 2:14 `P` is declared with `ParamSpec`, as before Python 3.12
+
+    from typing_extensions import TypeVarTuple
+    Ts = TypeVarTuple('Ts')
+2:6 to 2:18 `Ts` is declared with `TypeVarTuple`, as before Python 3.12
+
+    from typing import AnyStr
+    def join(a: AnyStr, b: AnyStr) -> AnyStr: ...
+2:13 to 2:19 `AnyStr` is a type variable from before Python 3.12
+2:24 to 2:30 `AnyStr` is a type variable from before Python 3.12
+2:35 to 2:41 `AnyStr` is a type variable from before Python 3.12
+
+modern/no-backports
+===================
+
+    import tomli as tomllib
+1:8 to 1:24 `tomli` is not needed since Python 3.11: use tomllib
+
+    from importlib_metadata import version
+1:1 to 1:39 `importlib_metadata` is not needed since Python 3.10: use importlib.metadata
+
+    from backports.zoneinfo import ZoneInfo
+1:1 to 1:40 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows
+
+    def f() -> None:
+        import pkg_resources
+2:12 to 2:25 `pkg_resources` is not needed since Python 3.10: use importlib.metadata, importlib.resources or the package packaging
+
+    import async_timeout
+1:8 to 1:21 `async_timeout` is not needed since Python 3.11: use asyncio.timeout
+
+    from backports.asyncio import runner
+1:31 to 1:37 `backports.asyncio.runner` is not needed since Python 3.11: use asyncio.Runner
+
+    from backports.cached_property import cached_property
+1:39 to 1:54 `backports.cached_property.cached_property` is not needed since Python 3.8: use functools.cached_property
+
+    from backports import datetime_fromisoformat
+1:23 to 1:45 `backports.datetime_fromisoformat` is not needed since Python 3.11: use datetime.fromisoformat
+
+    from backports.strenum import StrEnum
+1:31 to 1:38 `backports.strenum.StrEnum` is not needed since Python 3.11: use enum.StrEnum
+
+    from backports import tarfile
+1:23 to 1:30 `backports.tarfile` is not needed since Python 3.12: use tarfile
+
+    from backports import zoneinfo
+1:23 to 1:31 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows
+
+    from backports import zstd
+1:23 to 1:27 `backports.zstd` is not needed since Python 3.14: use compression.zstd, tarfile or zipfile
+
+    from cached_property import cached_property
+1:29 to 1:44 `cached_property.cached_property` is not needed since Python 3.8: use functools.cached_property
+
+    import exceptiongroup
+1:8 to 1:22 `exceptiongroup` is not needed since Python 3.11: use the built-in ExceptionGroup
+
+    import importlib_metadata
+1:8 to 1:26 `importlib_metadata` is not needed since Python 3.10: use importlib.metadata
+
+    import importlib_resources
+1:8 to 1:27 `importlib_resources` is not needed since Python 3.10: use importlib.resources
+
+    import pkg_resources
+1:8 to 1:21 `pkg_resources` is not needed since Python 3.10: use importlib.metadata, importlib.resources or the package packaging
+
+    import pytz
+1:8 to 1:12 `pytz` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows
+
+    from strenum import StrEnum
+1:21 to 1:28 `strenum.StrEnum` is not needed since Python 3.11: use enum.StrEnum, where auto() gives the name in lower case
+
+    import taskgroup
+1:8 to 1:17 `taskgroup` is not needed since Python 3.11: use asyncio.TaskGroup
+
+    import toml
+1:8 to 1:12 `toml` is not needed since Python 3.11: use tomllib to read, and the package tomli-w to write
+
+    import tomli
+1:8 to 1:13 `tomli` is not needed since Python 3.11: use tomllib
+
+modern/no-import-fallback
+=========================
+
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+2:5 to 2:19 `tomllib` is in the standard library, so it can be imported without a fallback
+
+    try:
+        from typing import override
+    except ImportError:
+        from typing_extensions import override
+2:5 to 2:32 `typing.override` is in the standard library, so it can be imported without a fallback
+
+    try:
+        import zoneinfo
+        HAS_ZONES = True
+    except ModuleNotFoundError:
+        HAS_ZONES = False
+2:5 to 2:20 `zoneinfo` is in the standard library, so it can be imported without a fallback
+
+    try:
+        from collections.abc import Mapping, Sequence
+    except (ImportError, AttributeError):
+        from collections import Mapping, Sequence
+2:5 to 2:50 `collections.abc.Mapping`, `collections.abc.Sequence` are in the standard library, so they can be imported without a fallback
+
+modern/no-future-annotations
+============================
+
+    from __future__ import annotations
+1:24 to 1:35 Python 3.14 no longer needs this import
+
+    from __future__ import annotations, generator_stop
+1:24 to 1:35 Python 3.14 no longer needs this import
+
+    from __future__ import annotations
+    from typing import TYPE_CHECKING
+    if TYPE_CHECKING:
+        from app import User
+1:24 to 1:35 Python 3.14 no longer needs this import, but without it, reading an annotation fails if it has a name that is only imported under `if TYPE_CHECKING:`
+
+modern/no-type-checking-imports
+===============================
+
+    from typing import TYPE_CHECKING
+    if TYPE_CHECKING:
+        from shapes import Circle
+2:4 to 2:17 these imports are missing when the code runs, which `lazy` imports are not
+
+    import typing
+    if typing.TYPE_CHECKING:
+        import shapes
+        Circle = shapes.Circle
+2:4 to 2:24 these imports are missing when the code runs, which `lazy` imports are not
+
+modern/no-manual-event-loop
+===========================
+
+    import asyncio
+    loop = asyncio.get_event_loop()
+2:8 to 2:30 `get_event_loop` handles the event loop by hand
+
+    from asyncio import new_event_loop as make
+    loop = make()
+2:8 to 2:12 `new_event_loop` handles the event loop by hand
+
+    import asyncio
+    def f(loop: asyncio.AbstractEventLoop) -> None:
+        loop.run_until_complete(g())
+3:5 to 3:28 `run_until_complete` handles the event loop by hand
+
+    def f(loop):
+        loop.run_until_complete(g())
+2:5 to 2:28 possible: `run_until_complete` handles the event loop by hand, if this is asyncio's: the object has no known type
+
+    import asyncio
+    def loop() -> asyncio.AbstractEventLoop: ...
+    loop().run_until_complete(g())
+3:1 to 3:26 `run_until_complete` handles the event loop by hand
+
+modern/no-gather
+================
+
+    import asyncio
+    async def f() -> None:
+        await asyncio.gather(a(), b())
+3:11 to 3:25 `gather` starts work that nothing cancels when other work fails, unlike `asyncio.TaskGroup`
+
+    from asyncio import gather
+    async def f() -> None:
+        await gather(*jobs, return_exceptions=False)
+3:11 to 3:17 `gather` starts work that nothing cancels when other work fails, unlike `asyncio.TaskGroup`
+
+    import asyncio
+    async def f() -> None:
+        task = asyncio.ensure_future(a())
+3:12 to 3:33 `ensure_future` starts work that nothing cancels when other work fails, unlike `asyncio.TaskGroup`
+
+modern/no-default-executor
+==========================
+
+    import asyncio
+    async def f() -> None:
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, work, 1)
+4:11 to 4:31 `run_in_executor` with `None` is `asyncio.to_thread` in more words
+
+    import asyncio
+    async def f() -> None:
+        await asyncio.get_running_loop().run_in_executor(executor=None, func=work)
+3:11 to 3:53 `run_in_executor` with `None` is `asyncio.to_thread` in more words
+
+    async def f(loop):
+        await loop.run_in_executor(None, work)
+2:11 to 2:31 possible: `run_in_executor` with `None` is `asyncio.to_thread` in more words, if this is asyncio's: the object has no known type
+
+modern/no-typeguard
+===================
+
+    from typing import TypeGuard
+    def is_name(x: object) -> TypeGuard[str]: ...
+2:27 to 2:36 `TypeGuard` narrows only when the function returns True, unlike `TypeIs`
+
+    import typing_extensions as t
+    def is_name(x: object) -> t.TypeGuard[str]: ...
+2:27 to 2:38 `TypeGuard` narrows only when the function returns True, unlike `TypeIs`
+
+modern/no-os-walk
+=================
+
+    import os
+    for root, dirs, files in os.walk('.'): ...
+2:26 to 2:33 `walk` gives names as text, where `Path.walk` gives paths
+
+    from os import walk
+    found = list(walk('.', topdown=False))
+2:14 to 2:18 `walk` gives names as text, where `Path.walk` gives paths
+
+modern/no-os-chdir
+==================
+
+    import os
+    os.chdir('build')
+2:1 to 2:9 `chdir` changes the folder for the whole program, and does not change it back by itself
+
+    from os import chdir as cd
+    cd('build')
+2:1 to 2:3 `chdir` changes the folder for the whole program, and does not change it back by itself
+
+modern/no-manual-deprecation
+============================
+
+    import warnings
+    def old() -> None:
+        """Old."""
+        warnings.warn('use new', DeprecationWarning, stacklevel=2)
+        new()
+4:5 to 4:63 only running the code shows that `old` is deprecated
+
+    from warnings import warn
+    def old() -> None:
+        warn('use new', category=PendingDeprecationWarning)
+3:5 to 3:56 only running the code shows that `old` is deprecated
+
+    import warnings
+    class Old:
+        def __init__(self) -> None:
+            message = 'use New'
+            warnings.warn(message, DeprecationWarning)
+5:9 to 5:51 only running the code shows that this class is deprecated
+
+    import warnings
+    def old() -> None:
+        message: str = f'{__name__}.old does nothing'
+        warnings.warn(message, DeprecationWarning, stacklevel=2)
+4:5 to 4:61 only running the code shows that `old` is deprecated
+
+    import warnings
+    @warnings.deprecated('use new', category=None)
+    def old() -> None:
+        warnings.warn('use new', DeprecationWarning, stacklevel=2)
+4:5 to 4:63 `old` has `@deprecated` and warns by hand too: remove `category=None` and this call
+
+    import warnings
+    @warnings.deprecated('use new')
+    def old() -> None:
+        warnings.warn('use new', DeprecationWarning, stacklevel=2)
+4:5 to 4:63 `old` has `@deprecated`, which warns already: remove this call
+
+modern/no-object-sentinel
+=========================
+
+    _MISSING = object()
+1:12 to 1:20 `_MISSING` is a bare `object()`, which no type can name and whose copy is another object
+
+    class Settings:
+        UNSET: object = object()
+2:21 to 2:29 `UNSET` is a bare `object()`, which no type can name and whose copy is another object
+
+    from typing import Final
+    MISSING: Final = object()
+2:18 to 2:26 `MISSING` is a bare `object()`, which no type can name and whose copy is another object
+
+modern/no-manual-file-digest
+============================
+
+    import hashlib
+    def f(file) -> None:
+        digest = hashlib.sha256()
+        while chunk := file.read(8192):
+            digest.update(chunk)
+4:11 to 4:35 this reads and hashes a file piece by piece
+
+    import hashlib
+    def f(file) -> None:
+        digest = hashlib.new('md5')
+        for chunk in iter(lambda: file.read(4096), b''):
+            digest.update(chunk)
+4:18 to 4:52 this reads and hashes a file piece by piece
+
+    import hashlib
+    from functools import partial
+    def f(file) -> None:
+        digest = hashlib.md5()
+        for chunk in iter(partial(file.read, 4096), b''):
+            digest.update(chunk)
+5:18 to 5:53 this reads and hashes a file piece by piece
+
+    def f(file, digest) -> None:
+        while True:
+            chunk = file.read(4096)
+            if not chunk:
+                break
+            digest.update(chunk)
+2:11 to 2:15 possible: this reads and hashes a file piece by piece, if this is a hash: the object has no known type
+
+modern/no-dict-unpack-merge
+===========================
+
+    a = {1: 2}
+    b = {3: 4}
+    c = {**a, **b}
+3:5 to 3:15 this merges dictionaries by unpacking them
+
+    def f(a: dict[str, int], b: dict[str, int], c: dict[str, int]):
+        return {**a, **b, **c}
+2:12 to 2:27 this merges dictionaries by unpacking them
+
+    def f(a, b):
+        return {**a, **b}
+2:12 to 2:22 possible: this merges dictionaries by unpacking them, if they are all plain dictionaries: the types do not say so
+
+    def f(a: dict[str, int], b=None):
+        if b:
+            a = {**a, **b}
+3:13 to 3:23 possible: this merges dictionaries by unpacking them, if they are all plain dictionaries: the types do not say so
+
+modern/no-manual-cached-property
+================================
+
+    class A:
+        def __init__(self) -> None:
+            self._x = None
+        @property
+        def x(self):
+            '''X.'''
+            if self._x is None:
+                self._x = work()
+            return self._x
+5:9 to 5:10 `x` keeps its value in `_x` by hand
+
+    class A:
+        _x: int | None = None
+        @property
+        def x(self) -> int:
+            if self._x is not None:
+                return self._x
+            self._x = work()
+            return self._x
+4:9 to 4:10 `x` keeps its value in `_x` by hand
+
+    class A:
+        class B:
+            def __init__(self):
+                self._x = None
+        _x = None
+        @property
+        def x(self):
+            if self._x is None:
+                self._x = work()
+            return self._x
+7:9 to 7:10 `x` keeps its value in `_x` by hand
+

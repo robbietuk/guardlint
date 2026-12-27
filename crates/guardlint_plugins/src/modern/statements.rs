@@ -30,6 +30,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import warnings\nclass Old:\n    def __init__(self) -> None:\n        message = 'use New'\n        warnings.warn(message, DeprecationWarning)",
                     "import warnings\ndef old() -> None:\n    message: str = f'{__name__}.old does nothing'\n    warnings.warn(message, DeprecationWarning, stacklevel=2)",
                     "import warnings\n@warnings.deprecated('use new', category=None)\ndef old() -> None:\n    warnings.warn('use new', DeprecationWarning, stacklevel=2)",
+                    "import warnings\n@warnings.deprecated('use new')\ndef old() -> None:\n    warnings.warn('use new', DeprecationWarning, stacklevel=2)",
                 ],
                 &[
                     "import warnings\n@warnings.deprecated('use new')\ndef old() -> None: ...",
