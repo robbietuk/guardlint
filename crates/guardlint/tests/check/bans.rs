@@ -1456,3 +1456,9 @@ fn a_ban_on_equality_alone_warns_about_the_opposite() {
         );
     }
 }
+
+#[test]
+#[should_panic(expected = "threading.Thread.nam")]
+fn a_misspelled_ban_fails_a_test_that_expects_no_finding() {
+    check_marks("threading.Thread.nam", "", "x = 1\n");
+}

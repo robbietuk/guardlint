@@ -174,6 +174,7 @@ fn check_marks_among(name: &str, others: &[(&str, &str)], source: &str) {
     files.extend(others);
     let folder = project(&files);
     let outcome = run(folder.path(), &["check", "a.py"]);
+    assert_ne!(outcome.code, 2, "{name}\n{}", outcome.err);
     let found: Vec<String> = outcome
         .out
         .lines()
