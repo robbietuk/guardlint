@@ -130,7 +130,7 @@ two groups do different things, so this shows where to look, not what agents do.
 | --- | --- | --- | --- |
 | `exceptions/no-error-as-result` | 340 | 2 | 236 |
 | `tests/no-either-or-assert` | 376 | 19 | 115 |
-| `tests/no-guarded-assert` | 49 | 1 | 39 |
+| `tests/no-guarded-assert` | 49 | 1 | 38 |
 | `tests/no-unfailing-assert` | 16 | 2 | 8 |
 | `tests/no-test-detection` | 10 | 2 | 8 |
 | `tests/no-skip-on-error` | 8 | 0 | 4 |
