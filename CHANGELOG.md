@@ -29,6 +29,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   callback. With `cached_property`, that reset would do nothing and the old value would stay.
 - **A path with braces or brackets matches itself** in `exclude`, `only-in` and `allow-in`, such as the folder `{{cookiecutter.slug}}` of
   a template. It was only read as a pattern, so it did not match the folder.
+- **`exceptions/no-error-hiding-helper` blames only calls that run the helper itself.** It took an imported function, a parameter or
+  a method of another class for the helper when the names were the same. It also finds calls that it missed for that reason.
 
 ## 0.4.0 (2026-12-27)
 
