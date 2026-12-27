@@ -160,9 +160,8 @@ impl<'a> After<'a> {
             Way::GoesOn | Way::Continues => {}
             way => return way,
         }
-        // The next rounds may set something else, or return before anything looks at it. When the
-        // `try` itself returns, it worked at last.
-        let effects = self.read(body, Some(self.attempt.range()));
+        // The next rounds may set something else, or return before anything looks at it.
+        let effects = self.read(body);
         self.forget_changed(&effects);
         if effects.returns {
             Way::Leaves
@@ -196,7 +195,7 @@ impl<'a> After<'a> {
                 Stmt::Continue(_) => return Way::Continues,
                 _ => {}
             }
-            let effects = self.read(std::slice::from_ref(stmt), None);
+            let effects = self.read(std::slice::from_ref(stmt));
             if effects.returns || effects.jumps {
                 return Way::Leaves;
             }
@@ -289,7 +288,7 @@ impl<'a> After<'a> {
 
     /// Goes past statements without following what happens inside.
     fn pass(&mut self, stmts: &'a [Stmt]) -> Way {
-        let effects = self.read(stmts, None);
+        let effects = self.read(stmts);
         self.forget_changed(&effects);
         if effects.returns || effects.jumps {
             Way::Leaves
@@ -298,9 +297,8 @@ impl<'a> After<'a> {
         }
     }
 
-    fn read(&mut self, stmts: &'a [Stmt], attempt: Option<TextRange>) -> Effects<'a> {
+    fn read(&mut self, stmts: &'a [Stmt]) -> Effects<'a> {
         let mut effects = Effects {
-            attempt,
             left: self.left,
             ..Effects::default()
         };
@@ -402,8 +400,6 @@ struct Effects<'a> {
     loops: usize,
     /// How many statements may still be read. After that, anything may happen.
     left: usize,
-    /// A `try` whose own ways out don't count.
-    attempt: Option<TextRange>,
 }
 
 impl<'a> Effects<'a> {
@@ -443,11 +439,6 @@ impl<'a> Visitor<'a> for Effects<'a> {
             Stmt::Break(_) | Stmt::Continue(_) => self.jumps |= self.loops == 0,
             Stmt::For(each) => self.visit_loop(&each.body, &each.orelse),
             Stmt::While(each) => self.visit_loop(&each.body, &each.orelse),
-            Stmt::Try(attempt) if self.attempt == Some(attempt.range()) => {
-                let (returns, jumps) = (self.returns, self.jumps);
-                walk_stmt(self, stmt);
-                (self.returns, self.jumps) = (returns || self.left == 0, jumps);
-            }
             _ => walk_stmt(self, stmt),
         }
     }
@@ -472,6 +463,7 @@ fn assigned(stmt: &Stmt) -> Option<(&[Expr], Option<&Expr>)> {
 /// `def`, a `for`, `:=` or `nonlocal`, to name a few. Whatever is not known to leave the name alone is in
 /// here, so that no way to set it can be forgotten.
 pub(crate) struct OtherUses<'a> {
+    /// By name, with those that have more than ASCII letters under `""`.
     places: HashMap<&'a str, Vec<TextSize>>,
     /// `from x import *` may set any name.
     has_star_import: bool,
@@ -486,8 +478,12 @@ impl<'a> OtherUses<'a> {
             // `match` and `type` may be names too.
             let is_name = token.kind() == TokenKind::Identifier || token.kind().is_soft_keyword();
             if is_name && !plain.places.contains(&token.start()) {
-                let name = file.text(token.range());
-                places.entry(name).or_default().push(token.start());
+                // Python takes some other letters for these, such as `ﬁ` for `fi`.
+                let name = Some(file.text(token.range())).filter(|name| name.is_ascii());
+                places
+                    .entry(name.unwrap_or_default())
+                    .or_default()
+                    .push(token.start());
             }
         }
         Self {
@@ -498,10 +494,12 @@ impl<'a> OtherUses<'a> {
 
     /// Whether there is one in a scope, or in a function in it.
     fn has(&self, name: &str, scope: TextRange) -> bool {
-        let places = self.places.get(name).map_or(&[][..], Vec::as_slice);
-        let first = places.partition_point(|place| *place < scope.start());
-        let is_in = places.get(first).is_some_and(|place| *place < scope.end());
-        self.has_star_import || is_in
+        let is_in = |name: &str| {
+            let places = self.places.get(name).map_or(&[][..], Vec::as_slice);
+            let first = places.partition_point(|place| *place < scope.start());
+            places.get(first).is_some_and(|place| *place < scope.end())
+        };
+        self.has_star_import || is_in(name) || is_in("")
     }
 }
 

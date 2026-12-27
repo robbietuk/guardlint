@@ -439,6 +439,38 @@ fn a_flag_is_followed_out_of_blocks_and_loops() {
         let source = run(before, end, after);
         assert_eq!(lines(&source), 1, "{source}");
     }
+    // The `try` itself may stop the loop, in a later round.
+    let attempt = |tried: &str, more: &str, after: &str| {
+        format!(
+            "def f():\n    for each in b:\n        try:\n            {tried}\n            a()\n        except KeyError:\n            \
+             failed = True\n{more}{after}"
+        )
+    };
+    let in_else = "    else:\n        if failed:\n            raise RuntimeError\n";
+    for (tried, more, after) in [
+        ("if each == 'end': return 1", "", raise),
+        ("if each == 'end': break", "", in_else),
+        (
+            "print(each)",
+            "        except OSError as error:\n            log(error)\n            return 1\n",
+            raise,
+        ),
+        (
+            "print(each)",
+            "        else:\n            if c: return 1\n",
+            raise,
+        ),
+        (
+            "print(each)",
+            "        finally:\n            if c: return 1\n",
+            raise,
+        ),
+    ] {
+        let source = attempt(tried, more, after);
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+    let source = attempt("if each == 'end': break", "", raise);
+    assert_eq!(lines(&source), 0, "{source}");
     // The `else` of the inner loop goes on with the next row, before anything looks at `x`.
     let source = "for row in b:\n    try:\n        x = a()\n    except KeyError:\n        x = None\n    \
                   for check in c:\n        if check(row): break\n    else:\n        continue\n    \
@@ -475,6 +507,7 @@ fn a_flag_that_is_set_in_an_unusual_way_is_not_followed() {
         "x += 1",
         "del x",
         "type x = int",
+        "for ｘ in b: pass",
     ];
     for set in sets {
         for source in [run(set, "print(1)"), run("print(1)", set)] {
