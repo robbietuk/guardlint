@@ -4,12 +4,35 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+### When you upgrade
+
+- **Nine rules are new and on by default:** `no-either-or-assert`, `no-guarded-assert`, `no-unfailing-assert`, `no-skip-on-error` and
+  `no-test-detection` in `tests`, `no-error-as-result` and `no-error-hiding-helper` in `exceptions`, and `no-unproven-import` and
+  `no-cause-from-error-text` in `guesses`. To take them one at a time, put the others in `ignore`, or record what they find today with
+  `guardlint baseline --allow-more`.
+- **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
+  is about the code outside of tests. The other new rules also check tests.
+
+### New
+
 - **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
   whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
   those, or put the folder in `exclude`.
 - **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
   `paths` names and that has no rules is an error now, and one in a folder gives a warning. Start the name of what only helps the rules
   with `_`.
+- **A plugin for tests, `tests`.** Coding agents often write tests that pass whatever the code does. All but the last are on by default:
+  - `tests/no-either-or-assert` bans accepting either of two answers, as in `assert response.status_code in (200, 404)`.
+  - `tests/no-guarded-assert` bans asserting something about a result only if it is there, as in `if users: assert users[0] == "Ann"`.
+  - `tests/no-unfailing-assert` bans assertions that can't fail the test, such as `assert len(x) >= 0`, or any inside
+    `try` with `except Exception: pass`.
+  - `tests/no-skip-on-error` bans skipping a test because anything at all went wrong.
+  - `tests/no-test-detection` bans code outside of tests that asks whether a test is running.
+  - `tests/no-existence-test` bans tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()`.
+- **`exceptions/no-error-as-result`** bans returning the text of an error where a result is expected, as in
+  `return f"Error: {error}"`. It is on by default.
+- **`guesses/no-get-chain`** bans `.get("a", {}).get("b")`, and **`structure/no-discarded-argument`** bans `del x` and `_ = x` for
+  an argument that is never used. Both are off by default.
 - **Four new rules**, from mistakes that coding agents made in a trial. The first three are on by default:
   - `guesses/no-unproven-import` bans reading a module's `__file__` without treating `None` as a failed import.
     An empty folder imports without an error.
