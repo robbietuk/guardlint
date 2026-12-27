@@ -20,6 +20,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **Bans on methods find more.** These were missed without a word:
+  - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
+  - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
+  - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
+    rules in `modern`.
 
 ### Fixed
 

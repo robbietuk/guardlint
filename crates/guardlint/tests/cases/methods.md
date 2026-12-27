@@ -729,3 +729,155 @@ def render(store: Store, basket: Basket) -> None:
     store.save().save()  #! local/no-save #! local/no-save
     basket.save()
 ```
+
+## The result of a regular expression, and other classes that can't have subclasses
+
+`re.Match`, `re.Pattern`, `ContextVar` and the entries of `os.scandir` are generic and final. They come from calls, loops and
+annotations.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-group"
+names = ["re.Match.group", "re.Match.__getitem__", "re.Pattern.sub", "contextvars.ContextVar.set", "os.DirEntry.is_dir"]
+unknown = "ignore"
+message = "Use the parser."
+```
+
+```python
+import os
+import re
+from contextvars import ContextVar
+
+LINE = re.compile(r"(\w+)=(\w+)")
+user: ContextVar[str] = ContextVar("user")
+
+class Team:
+    def group(self) -> str: ...
+    def set(self, name: str) -> None: ...
+
+def key(text: str, team: Team) -> str:
+    found = LINE.match(text)
+    if found is None:
+        return team.group()
+    user.set(found["name"])  #! local/no-group #! local/no-group
+    team.set(user.get())
+    return found.group(1) + LINE.sub("", text)  #! local/no-group #! local/no-group
+
+def either(value: re.Match[str] | Team | None) -> str:
+    return value.group() if value else ""  #! local/no-group
+
+words = [found.group() for found in LINE.finditer("a=1 b=2")]  #! local/no-group
+folders = [entry for entry in os.scandir(".") if entry.is_dir()]  #! local/no-group
+```
+
+## A final generic class of the project itself
+
+Its attributes, properties and operators count too, and so does a class method called on `Box[int]`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-box"
+names = ["a.Box.value", "a.Box.empty", "a.Box.full", "a.Box.__add__"]
+message = "Use `Crate`."
+```
+
+```python
+from typing import final
+
+@final
+class Box[T]:
+    def __init__(self, value: T) -> None:
+        self.value = value
+
+    @classmethod
+    def empty(cls) -> "Box[T]": ...
+    @property
+    def full(self) -> bool: ...
+    def __add__(self, other: "Box[T]") -> "Box[T]": ...
+    def shake(self) -> None: ...
+
+@final
+class Crate[T]:
+    value: T
+    @classmethod
+    def empty(cls) -> "Crate[T]": ...
+
+def pack(box: Box[int], crate: Crate[int]) -> None:
+    box.value = 3  #! local/no-box
+    print(box.full, crate.value)  #! local/no-box
+    (box + box).shake()  #! local/no-box
+    Box.empty()  #! local/no-box
+    Box[int].empty()  #! local/no-box
+    Crate[int].empty()
+```
+
+## A class method of a class with its types in brackets
+
+`dict[str, int].fromkeys` is the same method as `dict.fromkeys`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-fromkeys"
+names = ["builtins.dict.fromkeys"]
+message = "Use a comprehension."
+```
+
+```python
+from collections import OrderedDict
+
+names = ["ann", "bob"]
+dict[str, int].fromkeys(names)  #! local/no-fromkeys
+OrderedDict[str, int].fromkeys(names)
+list[str].copy(names)
+```
+
+## A type alias that holds a union
+
+Settings and results often have such an alias. A part of it may be another alias, or from a package that is not installed.
+
+```python
+import sqlite3
+from missing_package import Remote
+
+type MaybeDb = sqlite3.Connection | None
+type Store = MaybeDb | str
+type Kind = type[sqlite3.Connection] | None
+type Elsewhere = Remote | None
+type Json = dict[str, Json] | list[Json] | str | None
+
+def close(db: MaybeDb, stores: list[Store], kind: Kind, value: Json) -> None:
+    db.commit()  #! local/no-commit
+    for store in stores:
+        store.commit()  #! local/no-commit
+    print(kind.commit)  #! local/no-commit
+    value.commit()
+
+def send(remote: Elsewhere) -> None:
+    remote.commit()  #! local/no-commit possible
+```
+
+## A value that is worked out from itself
+
+A loop builds up a dictionary from what is already in it. Nothing says what its values are.
+
+```python
+def collect(parts) -> None:
+    tables = {}
+    for name, part in parts:
+        if name not in tables:
+            tables[name] = part
+        else:
+            tables[name] = tables[name].commit()  #! local/no-commit possible
+
+def count(words: list[str]) -> None:
+    total = 0
+    for word in words:
+        total = total + len(word)
+    total.commit()
+```
