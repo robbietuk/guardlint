@@ -1,5 +1,9 @@
 //! The rules that ship with guardlint, and their options.
 
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use super::{built_in, findings, project, run};
 
 #[test]
@@ -277,6 +281,61 @@ def passed_on():
             "14 exceptions/no-silent-fallback"
         ]
     );
+}
+
+#[test]
+fn deeply_nested_branches_in_a_handler_are_read_quickly() {
+    let nested = |levels: &[&str], innermost: &str| {
+        let mut source = "try:\n    a()\nexcept KeyError:\n".to_string();
+        let mut indent = 4;
+        for line in levels.iter().cycle().take(60 * levels.len()) {
+            // What has its body on the same line, such as `if x: raise`, holds nothing deeper.
+            source += &format!("{:indent$}{line}\n", "");
+            if line.ends_with(':') {
+                indent += 4;
+            }
+        }
+        source + &format!("{:indent$}{innermost}\n", "")
+    };
+    for levels in [
+        &["if x:"][..],
+        &["if x: raise", "elif y:"],
+        &["if x: raise", "else:"],
+        &["match x:", "case 1:"],
+    ] {
+        for (innermost, expected) in [("raise", 0), ("b = 1", 1)] {
+            let folder = project(&[
+                (
+                    "guardlint.toml",
+                    "select = [\"exceptions/no-silent-fallback\"]\n",
+                ),
+                ("a.py", &nested(levels, innermost)),
+            ]);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+                .arg("check")
+                .current_dir(folder.path())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            let status = loop {
+                if let Some(status) = command.try_wait().unwrap() {
+                    break status;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    command.kill().unwrap();
+                    command.wait().unwrap();
+                    panic!("{levels:?} with `{innermost}` takes too long");
+                }
+                sleep(Duration::from_millis(10));
+            };
+            assert_eq!(
+                status.code(),
+                Some(expected),
+                "{levels:?} with `{innermost}`"
+            );
+        }
+    }
 }
 
 #[test]
@@ -645,6 +704,26 @@ def run(loop):
 }
 
 #[test]
+fn changing_the_folder_back_by_hand_is_not_said_to_be_missing() {
+    let source = "\
+import os
+
+old = os.getcwd()
+os.chdir('build')
+try:
+    run()
+finally:
+    os.chdir(old)
+";
+    let message =
+        "`chdir` changes the folder for the whole program, and does not change it back by itself";
+    assert_eq!(
+        modern("no-os-chdir", "py311", source),
+        [format!("4 {message}"), format!("8 {message}")]
+    );
+}
+
+#[test]
 fn the_help_for_a_hash_with_settings_keeps_them() {
     let source = "\
 import hashlib
@@ -695,6 +774,63 @@ fn removing_the_future_import_warns_of_names_that_only_the_type_checker_has() {
     ] {
         assert_eq!(message(there), [plain], "{there}");
     }
+}
+
+#[test]
+fn a_function_that_has_deprecated_and_warns_by_hand_is_told_what_to_remove() {
+    let source = "\
+import warnings
+import typing_extensions as te
+from warnings import deprecated as old
+
+@old('use new', category=None)
+def silent() -> None:
+    warnings.warn('use new', DeprecationWarning, stacklevel=2)
+
+class Some:
+    @property
+    @te.deprecated('use new')
+    def twice(self) -> int:
+        warnings.warn('use new', DeprecationWarning, stacklevel=2)
+        return 1
+
+@warnings.deprecated('use New', category=None)
+class Old:
+    if True:
+        def __init__(self) -> None:
+            warnings.warn('use New', DeprecationWarning, stacklevel=2)
+
+    class Inner:
+        def __init__(self) -> None:
+            warnings.warn('use New', DeprecationWarning, stacklevel=2)
+
+    def make(self) -> None:
+        def __init__() -> None:
+            warnings.warn('use New', DeprecationWarning, stacklevel=2)
+
+class Made:
+    @warnings.deprecated('use make()')
+    def __init__(self) -> None:
+        warnings.warn('use make()', DeprecationWarning, stacklevel=2)
+
+@other.deprecated('use new')
+def unknown() -> None:
+    warnings.warn('use new', DeprecationWarning, stacklevel=2)
+";
+    let silent = "has `@deprecated` and warns by hand too: remove `category=None` and this call";
+    let running = "only running the code shows that";
+    assert_eq!(
+        modern("no-manual-deprecation", "py313", source),
+        [
+            format!("7 `silent` {silent}"),
+            "13 `twice` has `@deprecated`, which warns already: remove this call".to_string(),
+            format!("20 this class {silent}"),
+            format!("24 {running} this class is deprecated"),
+            format!("28 {running} this class is deprecated"),
+            "33 `__init__` has `@deprecated`, which warns already: remove this call".to_string(),
+            format!("37 {running} `unknown` is deprecated"),
+        ]
+    );
 }
 
 #[test]
@@ -927,6 +1063,33 @@ fn a_number_for_none_is_reported_once() {
     assert_eq!(
         messages("guesses/no-number-for-unknown", "", source),
         ["3 a missing value becomes a number that looks real"]
+    );
+}
+
+#[test]
+fn a_number_for_what_is_tested_by_truth_is_reported_once() {
+    let source = "def f(size, area, name):
+    a = size if size else 0
+    if not size:
+        size = 0 if not area else area
+    if not area:
+        area = 1
+        name = 2
+    b = size or (area if area else 3)
+    if size and area.real:
+        c, d = 1, 2
+        e = area.real
+    else:
+        c = 4
+        e = 5
+    if not name:
+        return -1
+    return name
+";
+    let message = "a missing value becomes a number that looks real";
+    assert_eq!(
+        messages("guesses/no-number-for-unknown", "", source),
+        [2, 4, 6, 8, 14, 16].map(|line| format!("{line} {message}"))
     );
 }
 
