@@ -1033,7 +1033,7 @@ impl Checker {
             .iter()
             .map(|ignore| {
                 let own = result.found.iter();
-                own.filter(|found| ignore.ends_comment_of(&found.span))
+                own.filter(|found| ignore.is_about(&found.span))
                     .map(|found| found.rule)
                     .collect()
             })
@@ -1045,7 +1045,7 @@ impl Checker {
                 if covers(ignore, found, lines)
                     && !is_about_inner(ignore, found)
                     && (!is_about_comment[index].contains(&found.rule)
-                        || ignore.ends_comment_of(&found.span))
+                        || ignore.is_in_comment(&found.span))
                 {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
