@@ -443,6 +443,21 @@ impl Project {
                 _ => Vec::new(),
             })
             .collect();
+        let twins = self
+            .kinds
+            .iter()
+            .zip(&targets)
+            .map(|(kind, found)| match kind {
+                // `typing.Mapping.get` is the same function as `collections.abc.Mapping.get`.
+                TargetKind::Symbol {
+                    statement,
+                    in_class: false,
+                } if may_have_twin(&*self.db, found) => body[*statement]
+                    .as_expr_stmt()
+                    .map_or_else(Vec::new, |stmt| twins_of(&model, &stmt.value)),
+                _ => Vec::new(),
+            })
+            .collect();
         let homes = targets
             .iter()
             .flatten()
@@ -453,6 +468,7 @@ impl Project {
             probe: model,
             calls: self.db.model(&self.calls)?,
             targets,
+            twins,
             homes,
             sources: RefCell::default(),
             imported: RefCell::default(),
@@ -523,6 +539,8 @@ pub(crate) struct Resolver<'db> {
     probe: SemanticModel<'db>,
     calls: SemanticModel<'db>,
     targets: Vec<Vec<ResolvedDefinition<'db>>>,
+    /// Which of two objects with one definition each target is. Empty when that makes no difference.
+    twins: Vec<Vec<Twin>>,
     /// The files that define the targets. `None` when one of them has no definition of its own.
     homes: Option<HashSet<ProgramFile<'db>>>,
     /// The imports of each file that was asked about.
@@ -543,6 +561,14 @@ enum Ancestor<'db> {
     Known(Definition<'db>),
     /// A base class with no known type.
     Unknown,
+}
+
+/// Python makes `typing.Mapping` out of `collections.abc.Mapping`, so they are two objects, but the
+/// type stubs define them once. The same goes for a few names in `re` and `contextlib`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Twin {
+    InTyping,
+    Original,
 }
 
 /// What an attribute turned out to be.
@@ -637,11 +663,13 @@ impl<'db> Resolver<'db> {
         }
         let mut found = definitions_of_name(&file.model, name);
         let matched = self.matching(&found, targets);
+        let without_twins =
+            |matched| self.without_twins(matched, || twins_of_name(&file.model, name, name.into()));
         // Once a file assigns to `print`, that lookup gives only the assignment. The type still
         // tells what the name holds here, such as the builtin in `print = partial(print)`. Working
         // it out is slow, and has nothing to add when every target matched already.
         if matched.len() == targets.len() {
-            return matched;
+            return without_twins(matched);
         }
         if let Some(held) = name.inferred_type(&file.model) {
             if held == Type::Never {
@@ -649,7 +677,7 @@ impl<'db> Resolver<'db> {
             }
             add_definitions_of_value(&file.model, held, &mut found);
         }
-        self.matching(&found, targets)
+        without_twins(self.matching(&found, targets))
     }
 
     /// Like [`Self::name_is`], for a name inside a string that ty did not read as a type.
@@ -667,7 +695,9 @@ impl<'db> Resolver<'db> {
             AnyNodeRef::ExprStringLiteral(string),
             ImportAliasResolution::ResolveAliases,
         );
-        self.matching(&found, targets)
+        self.without_twins(self.matching(&found, targets), || {
+            twins_of_name(&file.model, name, string.into())
+        })
     }
 
     /// Adds what the names in `found` were assigned. ty gives code that never runs no type, so
@@ -823,7 +853,7 @@ impl<'db> Resolver<'db> {
             return AttributeUse::default();
         }
         AttributeUse {
-            targets: targets_here,
+            targets: self.without_twins(targets_here, || twins_of_attribute(model, attribute)),
             may_be_inherited: false,
         }
     }
@@ -1078,6 +1108,25 @@ impl<'db> Resolver<'db> {
                     .any(|definition| found.contains(definition))
             })
             .collect()
+    }
+
+    /// Leaves out the targets that share only their definition with what the code names. `named`
+    /// says what that is, or nothing when the imports don't tell.
+    fn without_twins(
+        &self,
+        mut matched: Vec<usize>,
+        named: impl FnOnce() -> Vec<Twin>,
+    ) -> Vec<usize> {
+        if matched.iter().any(|&id| !self.twins[id].is_empty()) {
+            let named = named();
+            matched.retain(|&id| {
+                let wanted = &self.twins[id];
+                wanted.is_empty()
+                    || named.is_empty()
+                    || wanted.iter().any(|twin| named.contains(twin))
+            });
+        }
+        matched
     }
 }
 
@@ -1454,6 +1503,8 @@ pub(crate) trait FileTypeSource {
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
     /// The full names of what a name or attribute refers to, where it is defined.
     fn full_names(&self, expr: &Expr) -> Vec<String>;
+    /// Where this file defines what a name or attribute refers to, with `None` for another file.
+    fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>>;
 }
 
 pub(crate) type FileTypes<'a> = &'a dyn FileTypeSource;
@@ -1497,6 +1548,28 @@ impl FileTypeSource for OpenFile<'_> {
             .filter_map(|definition| {
                 let module = file_to_module(db, definition.program_file(db).resolver_file(db))?;
                 Some(format!("{}.{}", module.name(db), definition.name(db)?))
+            })
+            .collect()
+    }
+
+    fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>> {
+        let db = self.model.db();
+        definitions(&self.model, expr)
+            .iter()
+            .filter_map(|found| {
+                let definition = found.definition();
+                let Some(definition) = definition.filter(|it| it.file(db) == self.model.file())
+                else {
+                    return Some(None);
+                };
+                let module = parsed_module(db, definition.python_file(db)).load(db);
+                // `name: int` alone gives it no value.
+                if let DefinitionKind::AnnotatedAssignment(assign) = definition.kind(db)
+                    && !assign.has_value()
+                {
+                    return None;
+                }
+                Some(Some(definition.full_range(db, &module).range()))
             })
             .collect()
     }
@@ -1558,6 +1631,150 @@ fn definitions_of_name<'db>(
         AnyNodeRef::ExprName(name),
         ImportAliasResolution::ResolveAliases,
     )
+}
+
+/// Whether these are defined where one definition can stand for a [`Twin`] each. What
+/// `_collections_abc` defines itself, such as `Buffer`, is one object everywhere.
+fn may_have_twin<'db>(db: &'db dyn SemanticDb, found: &[ResolvedDefinition<'db>]) -> bool {
+    found
+        .iter()
+        .filter_map(ResolvedDefinition::definition)
+        .filter_map(|definition| standard_module(db, definition.program_file(db)))
+        .any(|module| ["typing", "re", "contextlib"].contains(&module))
+}
+
+/// The name of the module in ty's copy of the type stubs that this file holds.
+fn standard_module<'db>(db: &'db dyn SemanticDb, file: ProgramFile<'db>) -> Option<&'db str> {
+    if !file.file(db).path(db).is_vendored_path() {
+        return None;
+    }
+    let module = file_to_module(db, file.resolver_file(db))?;
+    Some(module.name(db).as_str())
+}
+
+/// Which one of the two a module of the standard library has.
+fn twin_in<'db>(db: &'db dyn SemanticDb, file: ProgramFile<'db>) -> Option<Twin> {
+    match standard_module(db, file)? {
+        "typing" | "typing_extensions" => Some(Twin::InTyping),
+        "collections.abc" | "_collections_abc" | "re" | "contextlib" => Some(Twin::Original),
+        _ => None,
+    }
+}
+
+/// Which of the two `expr` may be, going by the imports that lead to it. Empty when they don't tell.
+fn twins_of(model: &SemanticModel, expr: &Expr) -> Vec<Twin> {
+    match expr {
+        Expr::Name(name) => twins_of_name(model, name, name.into()),
+        Expr::Attribute(attribute) => twins_of_attribute(model, attribute),
+        _ => Vec::new(),
+    }
+}
+
+/// `at` is where to look the name up from.
+fn twins_of_name(model: &SemanticModel, name: &ExprName, at: AnyNodeRef) -> Vec<Twin> {
+    let mut search = TwinSearch::new(model.db());
+    search.add_name(model, name, at);
+    search.found
+}
+
+fn twins_of_attribute(model: &SemanticModel, attribute: &ExprAttribute) -> Vec<Twin> {
+    let mut search = TwinSearch::new(model.db());
+    search.add_attribute(model, attribute);
+    search.found
+}
+
+/// Follows imports one at a time, up to the first module that says which [`Twin`] it is. ty follows
+/// them to the definition, which both share.
+struct TwinSearch<'db> {
+    db: &'db dyn SemanticDb,
+    found: Vec<Twin>,
+    seen: HashSet<Definition<'db>>,
+}
+
+impl<'db> TwinSearch<'db> {
+    fn new(db: &'db dyn SemanticDb) -> Self {
+        Self {
+            db,
+            found: Vec::new(),
+            seen: HashSet::new(),
+        }
+    }
+
+    fn add_name(&mut self, model: &SemanticModel<'db>, name: &ExprName, at: AnyNodeRef) {
+        let file = model.program_file();
+        let index = semantic_index(self.db, file);
+        let scope = model.scope(at).and_then(|scope| {
+            index
+                .visible_ancestor_scopes(scope)
+                .map(|(id, _)| id)
+                .find(|&id| {
+                    let table = index.place_table(id);
+                    let symbol = table.symbol_id(name.id.as_str());
+                    symbol.is_some_and(|symbol| table.symbol(symbol).is_bound())
+                })
+        });
+        if let Some(scope) = scope {
+            self.add_symbol(file, scope, &name.id);
+        }
+    }
+
+    fn add_attribute(&mut self, model: &SemanticModel<'db>, attribute: &ExprAttribute) {
+        let Some(held @ Type::ModuleLiteral(_)) = attribute.value.inferred_type(model) else {
+            return;
+        };
+        if let Some(TypeDefinition::Module(module)) =
+            held.definition(self.db, &model.program_environment())
+            && let Some(file) = module.file(self.db)
+        {
+            self.add_from_module(self.db.program_file(file), &attribute.attr.id);
+        }
+    }
+
+    fn add_from_module(&mut self, file: ProgramFile<'db>, name: &Name) {
+        match twin_in(self.db, file) {
+            Some(twin) => self.found.push(twin),
+            None => self.add_symbol(file, FileScopeId::global(), name),
+        }
+    }
+
+    /// Adds everything that `name` is bound to in a scope.
+    fn add_symbol(&mut self, file: ProgramFile<'db>, scope: FileScopeId, name: &Name) {
+        let db = self.db;
+        let index = semantic_index(db, file);
+        let Some(symbol) = index.place_table(scope).symbol_id(name.as_str()) else {
+            return;
+        };
+        let model = SemanticModel::new(db, file);
+        let parsed = parsed_module(db, file.python_file(db)).load(db);
+        let bindings = index
+            .use_def_map(db, scope)
+            .reachable_symbol_bindings(symbol);
+        for definition in bindings.filter_map(|binding| binding.binding.definition()) {
+            if !self.seen.insert(definition) {
+                continue;
+            }
+            let kind = definition.kind(db);
+            let (import, name) = match kind {
+                DefinitionKind::ImportFrom(import) => {
+                    (import.import(&parsed), &import.alias(&parsed).name.id)
+                }
+                DefinitionKind::StarImport(import) => (import.import(&parsed), name),
+                _ => {
+                    // As in `Mapping = collections.abc.Mapping`.
+                    match kind.value(&parsed) {
+                        Some(Expr::Name(name)) => self.add_name(&model, name, name.into()),
+                        Some(Expr::Attribute(attribute)) => self.add_attribute(&model, attribute),
+                        _ => {}
+                    }
+                    continue;
+                }
+            };
+            let module = model.resolve_module(import.module.as_deref(), import.level);
+            if let Some(file) = module.and_then(|module| module.file(db)) {
+                self.add_from_module(db.program_file(file), name);
+            }
+        }
+    }
 }
 
 /// The class that a type stands for, when a `class` statement defines it.

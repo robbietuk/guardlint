@@ -36,7 +36,7 @@ def read(row, name):
 
 ## Exceptions written as another tool would want them
 
-A whole group, no brackets, or the word of another tool: each is refused, and the finding stays.
+A whole group, no brackets, or the word of another tool: the finding stays each time. All but the last also say what is wrong with the comment.
 
 ```python
 def read(row, name):

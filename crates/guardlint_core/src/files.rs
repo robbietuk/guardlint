@@ -11,11 +11,14 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use crate::git;
 
 /// A set of glob patterns, relative to the project root. A folder also matches what is inside it.
-/// `*` stays within one folder, as in a shell, and `**` does not.
+/// `*` stays within one folder, as in a shell, and `**` does not. Braces and brackets have their
+/// meaning in a pattern, and also stand for themselves, as in the folder of a cookiecutter template.
 #[derive(Debug, Clone, Default)]
 pub struct PathMatcher {
-    /// Two for each pattern: itself, and what is inside it.
+    /// Each pattern and what is inside it, also with its braces and brackets as plain text.
     globs: GlobSet,
+    /// For each of `globs`, the index of its pattern.
+    pattern_of: Arc<[usize]>,
     /// Each pattern, and whether it matched anything yet. Copies share this.
     patterns: Arc<[(String, AtomicBool)]>,
 }
@@ -23,6 +26,7 @@ pub struct PathMatcher {
 impl PathMatcher {
     pub fn new(patterns: &[String]) -> Result<Self> {
         let mut set = GlobSetBuilder::new();
+        let mut pattern_of = Vec::new();
         let mut seen = Vec::new();
         for pattern in patterns {
             let given = pattern;
@@ -34,25 +38,39 @@ impl PathMatcher {
                      configuration, without `.` or `..`, such as `src/app`."
                 );
             }
-            for glob in [pattern.to_string(), format!("{pattern}/**")] {
+            let mut globs = vec![pattern.to_string(), format!("{pattern}/**")];
+            let plain = with_plain_brackets(pattern);
+            if plain != pattern {
+                globs.extend([format!("{plain}/**"), plain]);
+            }
+            for glob in globs {
                 let glob = GlobBuilder::new(&glob)
                     .literal_separator(true)
                     .build()
-                    .with_context(|| format!("bad path pattern `{pattern}`"))?;
+                    .with_context(|| {
+                        format!(
+                            "bad path pattern `{pattern}`. For a brace or bracket in a name, \
+                             write `[{{]`, `[}}]`, `[[]` or `[]]`"
+                        )
+                    })?;
                 set.add(glob);
+                pattern_of.push(seen.len());
             }
             seen.push((pattern.to_string(), AtomicBool::new(false)));
         }
         Ok(Self {
             globs: set.build()?,
+            pattern_of: pattern_of.into(),
             patterns: seen.into(),
         })
     }
 
     pub fn matches(&self, path: &str) -> bool {
         let found = self.globs.matches(path);
-        for index in &found {
-            self.patterns[index / 2].1.store(true, Ordering::Relaxed);
+        for &index in &found {
+            self.patterns[self.pattern_of[index]]
+                .1
+                .store(true, Ordering::Relaxed);
         }
         !found.is_empty()
     }
@@ -72,6 +90,24 @@ impl PathMatcher {
     }
 }
 
+/// The pattern with its braces and brackets as plain text. `*` and `?` keep their meaning, and so
+/// does a backslash, which already makes the next character plain, except on Windows.
+fn with_plain_brackets(pattern: &str) -> String {
+    let mut plain = String::with_capacity(pattern.len());
+    let mut letters = pattern.chars();
+    while let Some(letter) = letters.next() {
+        if letter == '\\' && !std::path::is_separator('\\') {
+            plain.push(letter);
+            plain.extend(letters.next());
+        } else if ['{', '}', '[', ']'].contains(&letter) {
+            plain.extend(['[', letter, ']']);
+        } else {
+            plain.push(letter);
+        }
+    }
+    plain
+}
+
 /// The path as it is shown and matched: relative to the root, with forward slashes.
 pub(crate) fn display_path(root: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
@@ -89,7 +125,7 @@ pub(crate) struct Found {
     pub notes: Vec<String>,
 }
 
-/// Finds Python files under `paths`, honouring `.gitignore`.
+/// Finds Python files under `paths`, honouring `.gitignore`. Hidden files count once git tracks them.
 ///
 /// `include` is the setting. A file that is named must be in it, so that pre-commit, which names
 /// files, and a run on the project agree. A folder is a choice to look there.
@@ -141,15 +177,15 @@ pub(crate) fn find(
             }
         }
         if in_repository(&path) {
-            match tracked_but_ignored(&path) {
+            match tracked_but_skipped(&path) {
                 Ok(tracked) => found.files.extend(tracked.into_iter().filter(|file| {
                     file.symlink_metadata().is_ok_and(|kind| kind.is_file())
                         && is_python(file)
                         && !exclude.matches(&display_path(root, file))
                 })),
                 Err(error) => found.notes.push(format!(
-                    "files that git tracks although .gitignore lists them are not checked, because \
-                     git could not list them: {error:#}"
+                    "files that git tracks although they are hidden or .gitignore lists them are not \
+                     checked, because git could not list them: {error:#}"
                 )),
             }
         }
@@ -206,25 +242,24 @@ pub(crate) fn runs_python(text: &[u8]) -> bool {
             .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv")
 }
 
-/// Files that are in the repository although `.gitignore` lists them. Git checks them in, and
-/// pre-commit names them, so they are part of the project.
-fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
-    let output = git::output(
-        git::command(folder)
-            .args([
-                "ls-files",
-                "-z",
-                "--cached",
-                "--ignored",
-                "--exclude-standard",
-            ])
-            .env("GIT_NO_LAZY_FETCH", "1"),
-    )?;
-    Ok(git::names(&output)
-        // Hidden files are skipped, tracked or not.
-        .filter(|name| !name.split('/').any(|part| part.starts_with('.')))
-        .map(|name| folder.join(name))
-        .collect())
+/// Files that are in the repository although they are hidden or `.gitignore` lists them. Git checks
+/// them in, and pre-commit names them, so they are part of the project.
+fn tracked_but_skipped(folder: &Path) -> Result<Vec<PathBuf>> {
+    let ignored: &[&str] = &["--ignored", "--exclude-standard"];
+    let hidden = &["--", ":(glob)**/.*", ":(glob)**/.*/**"];
+    let mut found = Vec::new();
+    for which in [ignored, hidden] {
+        let output = git::output(
+            // This compares nothing, so the only programs to keep out are those that fetch.
+            git::command(folder, git::Trust::Trusted)
+                .args(["ls-files", "-z", "--cached"])
+                .args(which)
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "none"),
+        )?;
+        found.extend(git::names(&output).map(|name| folder.join(name)));
+    }
+    Ok(found)
 }
 
 pub(crate) fn in_repository(path: &Path) -> bool {
@@ -327,4 +362,30 @@ pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
         }
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_brackets_as_plain_text_refuses_no_valid_pattern() {
+        let parts = [
+            "\\", "\\[", "\\]", "\\{", "\\}", "[", "]", "{", "}", "y-a", "!", ",", "*",
+        ];
+        let mut patterns = vec![String::new()];
+        for _ in 0..4 {
+            patterns = patterns
+                .iter()
+                .flat_map(|start| parts.map(|part| format!("{start}{part}")))
+                .collect();
+            for pattern in &patterns {
+                let glob = |text: &str| GlobBuilder::new(text).literal_separator(true).build();
+                if glob(pattern).is_ok() {
+                    let plain = with_plain_brackets(pattern);
+                    assert!(glob(&plain).is_ok(), "{pattern} became {plain}");
+                }
+            }
+        }
+    }
 }
