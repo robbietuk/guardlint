@@ -101,8 +101,8 @@ def propose(patch: Path, issue: str) -> str:
     body = (
         f"Fixes #{issue}, which explains the failure and this change. Claude wrote both, "
         "and nobody has reviewed them.\n\n"
-        "CI starts here once someone presses **Approve workflows to run**. It covers only Linux. If "
-        "something else failed, also start CI by hand on this branch, which covers every system."
+        "CI starts here once someone presses **Approve workflows to run**. It covers only Linux. "
+        "If something else failed, also start CI by hand on this branch, which covers every system."
     )
     try:
         run(
