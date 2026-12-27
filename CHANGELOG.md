@@ -4,6 +4,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+### When you upgrade
+
+- **Security: with `--no-python-plugins`, git starts no programs that the project's git settings name,** such as filters and hooks, and
+  fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
+  changes, such as those in Git LFS, may then count as changed. Nothing is different for a project that may run its rules in Python.
 - **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
   whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
   those, or put the folder in `exclude`.

@@ -214,10 +214,12 @@ fn tracked_but_skipped(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for which in [ignored, hidden] {
         let output = git::output(
-            git::command(folder)
+            // This compares nothing, so the only programs to keep out are those that fetch.
+            git::command(folder, git::Trust::Trusted)
                 .args(["ls-files", "-z", "--cached"])
                 .args(which)
-                .env("GIT_NO_LAZY_FETCH", "1"),
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "none"),
         )?;
         found.extend(git::names(&output).map(|name| folder.join(name)));
     }

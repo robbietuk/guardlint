@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 
 use crate::before::Places;
 use crate::files;
-use crate::git;
+use crate::git::{self, Trust};
 
 /// In git's folder for this worktree, where git does not look at it.
 const RECORD: &str = "guardlint-hook.json";
@@ -39,20 +39,21 @@ pub struct Changes {
 
 impl Repository {
     /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
-    pub fn around(folder: &Path) -> Result<Option<Self>> {
+    pub fn around(folder: &Path, trust: Trust) -> Result<Option<Self>> {
         // Without asking git, since that also fails when something is wrong.
         if !files::in_repository(&folder.canonicalize()?) {
             return Ok(None);
         }
         let asked = ["rev-parse", "--is-inside-work-tree", "--git-path", RECORD];
-        let answer = git::output(git::command(folder).args(asked))
+        // This starts no program, and `Untrusted` would make it fail in `.git`.
+        let answer = git::output(git::command(folder, Trust::Trusted).args(asked))
             .context("could not ask git about the repository")?;
         let answer = String::from_utf8_lossy(&answer);
         let Some(record) = answer.strip_prefix("true").map(str::trim_start) else {
             return Ok(None);
         };
         let record = folder.join(record.trim_end_matches(['\n', '\r']));
-        let places = Places::find(folder)?;
+        let places = Places::find(folder, trust)?;
         Ok(Some(Self { places, record }))
     }
 
@@ -66,7 +67,7 @@ impl Repository {
         // First, so that of two hooks at once, the second one sees what the first remembered.
         let mut record = self.open()?;
         let seen = read(&mut record)?;
-        let status = git::output(git::command(&self.places.top).args([
+        let status = git::output(git::comparing(&self.places.top, self.places.trust)?.args([
             "status",
             "--porcelain",
             "-z",
