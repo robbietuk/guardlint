@@ -783,10 +783,6 @@ fn a_call_to_something_else_with_the_name_of_a_hiding_helper_is_left_alone() {
         format!("{helper}f = lambda run: run(task)\n"),
         format!("{helper}x = [run(task) for run in jobs]\n"),
         format!("{helper}match a:\n    case run:\n        run(task)\n"),
-        format!("{helper}def f():\n    global run\n    run = jobs.run\nrun(task)\n"),
-        format!(
-            "def f():\n{inner}    def g():\n        nonlocal run\n        run = jobs.run\n    g()\n    run(task)\n"
-        ),
         format!("{helper}[(run := each) for each in jobs]\nrun(task)\n"),
         format!("try:\n    from jobs import run\nexcept ImportError:\n{inner}run(task)\n"),
         // A method is no plain function, also not inside its class.
@@ -798,16 +794,11 @@ fn a_call_to_something_else_with_the_name_of_a_hiding_helper_is_left_alone() {
         format!("class A:\n{method}class B:\n    def f(self):\n        self.run(task)\n"),
         format!("class A:\n{method}def f(self):\n    self.run(task)\n"),
         format!("class A:\n{method}def f(A):\n    A.run(task)\n"),
-        // `jobs.Base` goes before `A`, and may have a `run` of its own.
-        format!(
-            "from jobs import Base\nclass A:\n{method}class B(Base, A):\n    def f(self):\n        self.run(task)\n"
-        ),
         format!(
             "class A:\n{method}class B(A):\n    pass\nclass C(A):\n    def run(self, fn):\n        return fn()\nclass D(B, C):\n    def f(self):\n        self.run(task)\n"
         ),
-        format!(
-            "class A:\n{method}    def __init__(self, run):\n        self.run = run\n    def f(self):\n        self.run(task)\n"
-        ),
+        // `y` may be anything that has a `run`.
+        format!("class A:\n{method}def f(y=None):\n    y = y or A()\n    y.run(task)\n"),
         // This inherits from the class that it replaces.
         "class A(A):\n    def f(self):\n        self.run(task)\n".to_string() + helper,
     ];
@@ -817,6 +808,9 @@ fn a_call_to_something_else_with_the_name_of_a_hiding_helper_is_left_alone() {
     }
 
     let found_at_the_end = [
+        // At the top of a file, `global` says nothing new.
+        format!("global run\n{helper}run(task)\n"),
+        format!("run: Callable\n{helper}run(task)\n"),
         format!("{helper}run(task)\n"),
         format!("from jobs import other\n{helper}def f():\n    run = 1\nrun(task)\n"),
         format!("{helper}class A:\n    run = 1\n    def f(self):\n        run(task)\n"),

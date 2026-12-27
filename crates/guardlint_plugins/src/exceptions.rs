@@ -12,7 +12,6 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::calls::Calls;
 use crate::{describe, last_name, off_by_default, size};
 
 pub(crate) struct Exceptions;
@@ -516,21 +515,31 @@ impl Rule for HidingHelper {
         if helpers.0.is_empty() {
             return;
         }
-        let hides =
-            |function: &StmtFunctionDef| helpers.0.iter().any(|each| std::ptr::eq(*each, function));
-        let calls = Calls::of(&file.module().body);
-        for call in &calls.all {
-            if !helpers.0.iter().any(|each| each.name.as_str() == call.name) {
+        let mut calls = Calls(Vec::new());
+        calls.visit_body(&file.module().body);
+        for call in calls.0 {
+            let (name, owner) = match &*call.func {
+                Expr::Name(name) => (name.id.as_str(), None),
+                Expr::Attribute(method) if method.value.is_name_expr() => {
+                    (method.attr.as_str(), Some(&*method.value))
+                }
+                _ => continue,
+            };
+            if !helpers.0.iter().any(|each| each.name.as_str() == name)
+                || owner.is_some_and(|owner| file.may_be_unknown(owner))
+            {
                 continue;
             }
             // When only some of what this may run hides errors, it is not clear which one it is.
-            let functions = calls.functions(file, call);
-            if !functions.is_empty() && functions.iter().all(|each| each.is_some_and(hides)) {
+            let hides = |at: &Option<TextRange>| {
+                at.is_some_and(|at| helpers.0.iter().any(|each| each.range() == at))
+            };
+            let defined = file.defined_at(&call.func);
+            if !defined.is_empty() && defined.iter().all(hides) {
                 report.report(
-                    call.expr,
+                    call,
                     format!(
-                        "`{}` hides errors in here that nobody expected, even a typing mistake",
-                        call.name
+                        "`{name}` hides errors in here that nobody expected, even a typing mistake"
                     ),
                 );
             }
@@ -626,7 +635,7 @@ impl Runner<'_> {
     }
 
     fn runs_one(&self, body: &[Stmt]) -> bool {
-        let mut calls = CallExprs(Vec::new());
+        let mut calls = Calls(Vec::new());
         calls.visit_body(body);
         calls.0.iter().any(|call| {
             let name = call.func.as_name_expr();
@@ -701,9 +710,9 @@ impl<'a> Visitor<'a> for Names<'a> {
     }
 }
 
-struct CallExprs<'a>(Vec<&'a ExprCall>);
+struct Calls<'a>(Vec<&'a ExprCall>);
 
-impl<'a> Visitor<'a> for CallExprs<'a> {
+impl<'a> Visitor<'a> for Calls<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.0.extend(expr.as_call_expr());
         walk_expr(self, expr);
@@ -717,7 +726,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
         Some(Expr::Tuple(kinds)) => kinds.iter().any(is_every_error),
         Some(kind) => is_every_error(kind),
     };
-    let mut calls = CallExprs(Vec::new());
+    let mut calls = Calls(Vec::new());
     calls.visit_body(&handler.body);
     let mut reader = Reaction::to(handler);
     reader.visit_body(&handler.body);

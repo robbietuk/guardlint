@@ -2,6 +2,11 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **`exceptions/no-error-hiding-helper` blames only calls that run the helper itself.** It took an imported function, a parameter or
+  a method of another class for the helper when the names were the same. It also finds calls that it missed for that reason.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade

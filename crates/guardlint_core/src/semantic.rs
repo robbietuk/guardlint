@@ -1380,6 +1380,8 @@ pub(crate) trait FileTypeSource {
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
     /// The full names of what a name or attribute refers to, where it is defined.
     fn full_names(&self, expr: &Expr) -> Vec<String>;
+    /// Where this file defines what a name or attribute refers to, with `None` for another file.
+    fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>>;
 }
 
 pub(crate) type FileTypes<'a> = &'a dyn FileTypeSource;
@@ -1423,6 +1425,28 @@ impl FileTypeSource for OpenFile<'_> {
             .filter_map(|definition| {
                 let module = file_to_module(db, definition.program_file(db).resolver_file(db))?;
                 Some(format!("{}.{}", module.name(db), definition.name(db)?))
+            })
+            .collect()
+    }
+
+    fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>> {
+        let db = self.model.db();
+        definitions(&self.model, expr)
+            .iter()
+            .filter_map(|found| {
+                let definition = found.definition();
+                let Some(definition) = definition.filter(|it| it.file(db) == self.model.file())
+                else {
+                    return Some(None);
+                };
+                let module = parsed_module(db, definition.python_file(db)).load(db);
+                // `name: int` alone gives it no value.
+                if let DefinitionKind::AnnotatedAssignment(assign) = definition.kind(db)
+                    && !assign.has_value()
+                {
+                    return None;
+                }
+                Some(Some(definition.full_range(db, &module).range()))
             })
             .collect()
     }
