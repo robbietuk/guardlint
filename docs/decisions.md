@@ -354,7 +354,8 @@ now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
 not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
 a run.
-**What this still misses:** nesting inside a string annotation is not counted.
+**What this still misses:** nesting inside a string annotation is not counted. Broken code can hide deep code after it, such as,
+in a notebook, a bracket that is never closed followed by a command with a quote, as in `!echo '''`.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible
@@ -737,8 +738,8 @@ messages that lead to something better.
 
 - **A plugin of its own, `guesses`,** holds what the code states as a fact without knowing it: that an import worked, why
   something failed, how large a missing value is. The helper that hides errors belongs with `exceptions`.
-- **They leave out code where the mistake can't happen.** `Path(module.__file__)` raises for `None`, so nothing goes on as if the
-  import had worked. A helper that raises in the end, such as one that tries three times, hides nothing. An `assert` about an error's text is a test. `def f(width=None)` says that the caller may leave
+- **They leave out code where the mistake can't happen.** `Path(module.__file__)` raises for `None`, and so do
+  `module.__file__.lower()`, `module.__file__[:-3]` and `+`, so nothing goes on as if the import had worked. A helper that raises in the end, such as one that tries three times, hides nothing. An `assert` about an error's text is a test. `def f(width=None)` says that the caller may leave
   it out, not that something is unknown.
 - **`no-number-for-unknown` is off by default.** It had 57 findings in six packages, and many are fine, such as `width or 80`.
 - **`no-error-hiding-helper` looks in one file.** Following imports to the body of a function needs more from the core.
