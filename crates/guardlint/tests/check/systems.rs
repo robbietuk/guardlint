@@ -1,0 +1,237 @@
+//! What Linux, macOS and Windows do differently: line endings, names of files, and links.
+
+use std::fs;
+
+use super::hook::{COMMAND, commit, edit, hook};
+use super::{BAN, PLUGIN, git, project, run};
+
+const SETTINGS: &str = r#"
+include = ["src"]
+select = ["exceptions/no-silent-fallback", "comments"]
+[[ban]]
+id = "dynamic"
+names = ["builtins.getattr"]
+message = "Use the attribute."
+[[pattern]]
+id = "empty"
+match = """
+if $X:
+    pass
+"""
+message = "Write it."
+[[text]]
+id = "end"
+regex = "end$"
+message = "No."
+[python-plugins]
+paths = ["lint"]
+"#;
+
+const SOURCE: &str = r#""""About this.
+
+This was changed to be faster.
+"""
+x = getattr(
+    1,
+    "a",
+)
+y = getattr(1, "a")  # guardlint: ignore[local/dynamic] a reason
+# guardlint: ignore[local/dynamic] another reason
+z = getattr(
+    1, "a"
+)
+if x:
+    pass
+try:
+    x = 1
+except ValueError:
+    x = None
+text = """
+the end
+"""
+"#;
+
+fn with_windows_line_endings(text: &str) -> String {
+    text.replace('\n', "\r\n")
+}
+
+#[test]
+fn windows_line_endings_change_nothing() {
+    let rule = PLUGIN.replace(
+        "CODE",
+        "yield from ((n, repr(line)) for n, line in enumerate(file.lines, 1) if 'x' in line)",
+    );
+    let unix = project(&[
+        ("guardlint.toml", SETTINGS),
+        ("lint/a.py", &rule),
+        ("src/a.py", SOURCE),
+    ]);
+    let windows = project(&[
+        ("guardlint.toml", &with_windows_line_endings(SETTINGS)),
+        ("lint/a.py", &with_windows_line_endings(&rule)),
+        ("src/a.py", &with_windows_line_endings(SOURCE)),
+    ]);
+    let expected = run(unix.path(), &["check"]);
+    for rule in [
+        "src/a.py:5:5: local/dynamic",
+        "src/a.py:14:1: local/empty",
+        "src/a.py:18:1: exceptions/no-silent-fallback",
+        "src/a.py:21:5: local/end",
+        "comments/",
+        "python/noisy",
+    ] {
+        assert!(expected.out.contains(rule), "{rule}: {}", expected.out);
+    }
+    let found = run(windows.path(), &["check"]);
+    assert_eq!(found.out, expected.out);
+    assert_eq!(found.err, expected.err);
+
+    // Git can change the line endings when it checks files out, so a record has to hold for both.
+    let record = "guardlint-baseline.json";
+    for (from, to) in [(&unix, &windows), (&windows, &unix)] {
+        let outcome = run(from.path(), &["baseline", "--allow-more"]);
+        assert_eq!(outcome.code, 0, "{}", outcome.err);
+        let text = fs::read_to_string(from.path().join(record)).unwrap();
+        fs::write(to.path().join(record), with_windows_line_endings(&text)).unwrap();
+        let outcome = run(to.path(), &["check", "--exact-baseline"]);
+        assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+        fs::remove_file(from.path().join(record)).unwrap();
+        fs::remove_file(to.path().join(record)).unwrap();
+    }
+}
+
+#[test]
+fn line_endings_that_git_changes_are_not_new_code() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "x = 1\ngetattr(\n    1, 'a'\n)\n"),
+    ]);
+    commit(folder.path());
+    git(folder.path(), &["config", "core.autocrlf", "true"]);
+    fs::remove_file(folder.path().join("a.py")).unwrap();
+    git(folder.path(), &["checkout", "a.py"]);
+    let text = fs::read_to_string(folder.path().join("a.py")).unwrap();
+    assert!(text.contains("\r\n"), "{text:?}");
+    let outcome = run(folder.path(), &["check", "--since", "HEAD"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    assert_eq!(hook(folder.path(), None, COMMAND), (0, String::new()));
+
+    let text = text + "getattr(1, 'new')\r\n";
+    fs::write(folder.path().join("a.py"), text).unwrap();
+    let outcome = run(folder.path(), &["check", "--since", "HEAD"]);
+    assert!(outcome.out.contains("a.py:5:1"), "{}", outcome.out);
+    assert!(outcome.out.contains("1 problem in"), "{}", outcome.out);
+}
+
+#[test]
+fn folders_and_files_may_have_spaces_and_accents() {
+    let folder = project(&[]);
+    // The last one has the accent as a letter of its own, as macOS used to write it.
+    for name in ["my project", "projet été", "projet e\u{301}te\u{301}"] {
+        let inside = folder.path().join(name);
+        let file = format!("{name}.py");
+        for (path, text) in [
+            (
+                "guardlint.toml",
+                format!("{BAN}[python-plugins]\npaths = ['my lint']\n"),
+            ),
+            ("my lint/a rule.py", PLUGIN.replace("CODE", "yield 1, 'x'")),
+            (&file, "x = 1\n".to_string()),
+        ] {
+            let path = inside.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        commit(&inside);
+        let path = inside.join(&file);
+        fs::write(&path, "getattr(1, 'a')\n").unwrap();
+        let expected = format!("{file}:1:1: local/dynamic");
+        let checked = run(&inside, &["check"]);
+        assert!(checked.out.contains(&expected), "{}", checked.err);
+        assert!(checked.out.contains(&format!("{file}:1:1: python/noisy")));
+        let since = run(&inside, &["check", "--since", "HEAD", "--select", "local"]);
+        assert!(since.out.contains(&expected), "{}", since.err);
+        for input in [COMMAND, &edit(&path)] {
+            let (code, err) = hook(&inside, Some(&inside), input);
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains(&expected), "{err}");
+        }
+    }
+}
+
+/// On most Macs and on Windows, `Src` and `src` are the same folder.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_hook_finds_the_project_however_its_name_is_written() {
+    let folder = project(&[
+        ("Project/guardlint.toml", BAN),
+        ("Project/Src/a.py", "getattr(1, 'a')\n"),
+    ]);
+    let (one, other) = (folder.path().join("Project"), folder.path().join("project"));
+    for (project, file) in [(&one, &other), (&other, &one)] {
+        let (code, err) = hook(&one, Some(project), &edit(&file.join("src/a.py")));
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("local/dynamic"), "{err}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn paths_may_be_written_with_either_slash() {
+    let settings = format!("exclude = ['src/old']\n{BAN}");
+    let folder = project(&[
+        ("guardlint.toml", &settings),
+        ("src/a.py", "getattr(1, 'a')\n"),
+        ("src/old/b.py", "getattr(1, 'a')\n"),
+    ]);
+    for path in ["src/a.py", r"src\a.py", r".\src", r"src\old\..\a.py"] {
+        let outcome = run(folder.path(), &["check", path]);
+        assert!(
+            outcome.out.starts_with("src/a.py:1:1: ")
+                && outcome.out.contains("1 problem in 1 file"),
+            "{path}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+    let outcome = run(folder.path(), &["check", r"src\old\b.py"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+
+    // Git Bash and some tools write whole paths like this too.
+    let slashes = folder.path().to_str().unwrap().replace('\\', "/");
+    let slashes = std::path::Path::new(&slashes);
+    for project in [folder.path(), slashes] {
+        for start in [folder.path(), slashes] {
+            let input = edit(&start.join("src/a.py"));
+            let (code, err) = hook(folder.path(), Some(project), &input);
+            assert_eq!(code, 2, "{err}");
+            assert!(err.starts_with("src/a.py:1:1: local/dynamic"), "{err}");
+        }
+    }
+}
+
+/// Windows lets everyone make these, unlike symbolic links.
+#[cfg(windows)]
+#[test]
+fn a_junction_is_skipped_like_any_link() {
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("sub/b.py", "x = 1\n"),
+    ]);
+    // Back to the project, so that following it would never end.
+    let done = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J", r"sub\back"])
+        .arg(folder.path())
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.ends_with("1 problem in 2 files\n"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+}

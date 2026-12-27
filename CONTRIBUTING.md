@@ -48,6 +48,9 @@ in the file that matches what would be broken if it failed. To run one group:
 cargo test --test check bans::
 ```
 
+Put what depends on the system, such as line endings, links and how paths are written, in `systems.rs`. Tests marked
+`#[cfg(windows)]` or `macos` don't run on a pull request, so [start the full run by hand](#merging) for those.
+
 ## Adding a rule
 
 First see whether [configuration](docs/configuration.md) can express it. If not, add it to a

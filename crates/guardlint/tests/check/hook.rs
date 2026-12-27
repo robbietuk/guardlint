@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::{BAN, git, project};
 
 /// The exit code, and what is on standard error. Nothing may be on standard output.
-fn hook(folder: &Path, project: Option<&Path>, input: &str) -> (i32, String) {
+pub(super) fn hook(folder: &Path, project: Option<&Path>, input: &str) -> (i32, String) {
     hook_with(folder, project, input, &[])
 }
 
@@ -49,7 +49,7 @@ fn hook_with(
     )
 }
 
-fn edit(path: &Path) -> String {
+pub(super) fn edit(path: &Path) -> String {
     serde_json::json!({
         "hook_event_name": "PostToolUse",
         "tool_name": "Edit",
@@ -274,7 +274,8 @@ fn a_hook_without_python_rules_names_the_option() {
 }
 
 /// What a hook gets after a shell command, which does not say what the command changed.
-const COMMAND: &str = r#"{"tool_name": "Bash", "tool_input": {"command": "\ud83d ..."}}"#;
+pub(super) const COMMAND: &str =
+    r#"{"tool_name": "Bash", "tool_input": {"command": "\ud83d ..."}}"#;
 const NOTHING: (i32, String) = (0, String::new());
 
 /// A project with everything committed.
@@ -284,7 +285,7 @@ fn repository(files: &[(&str, &str)]) -> TempDir {
     folder
 }
 
-fn commit(folder: &Path) {
+pub(super) fn commit(folder: &Path) {
     git(folder, &["init", "-q"]);
     git(folder, &["add", "--all"]);
     let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
