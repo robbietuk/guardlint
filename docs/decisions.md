@@ -626,7 +626,8 @@ those. It is off by default, because most rules are meant to be judged by whoeve
 them out with a warning, so that such a run can't look complete. `baseline` does not have it, because it
 would drop their records. guardlint doesn't ask before it runs them, since pre-commit and CI can't answer.
 **Programs that git's settings name** are treated the same, because git starts them as whoever runs it. In a project
-that may run its rules they stay on, or files in Git LFS would all count as changed.
+that may run its rules they stay on, or files in Git LFS would all count as changed. Only the hook keeps them off in the
+other worktrees of the agent's project.
 **To change:** easy.
 
 ## 54. The project's own typed rules come first, and Ruff could make guardlint unnecessary
