@@ -20,6 +20,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **`structure/max-instance-attributes` counts the fields of a `NamedTuple`,** so it can report classes that it missed. This rule is off
+  by default.
+- **`attributes/no-defined-outside-init` reports where an attribute is really created,** not where it is counted up, as in `self.x += 1`.
+  A recorded finding or an exception on the other line has to move. This rule is off by default.
 
 ### Fixed
 
@@ -40,6 +44,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **`attributes/no-defined-outside-init` has fewer false alarms.** It leaves out what a property's setter creates when `__init__` sets that
+  property, what `__set_name__`, `__attrs_post_init__`, `model_post_init` and pytest fixtures with `autouse=True` create, and functions
+  inside a method that have their own `self`. When a base class is from a package that is not installed, the finding is only possible.
+- **`structure/max-instance-attributes` counts a property and the attribute behind it once,** and leaves out what functions inside a
+  method set on their own `self`.
+- **`attributes/no-dict-access` no longer reports `vars()` without an argument,** which has the variables of the function.
 
 ## 0.4.0 (2026-12-27)
 
