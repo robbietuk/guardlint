@@ -57,6 +57,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   such as `caf*.py`. The advice was about the content of the file.
 - **`modern/no-object-sentinel` says to rename a variable that is called `sentinel`.** Its advice led to `sentinel = sentinel("sentinel")`,
   which raises `UnboundLocalError` in a function.
+- **`attributes/no-dynamic-access` finds more ways around it:** `"name" in vars(x)`, `name in x.__dict__`, `x.__setattr__("name", 1)`,
+  `x.__delattr__("name")`, and the same through `object`, as in `object.__getattribute__(x, "name")`. Not reported are
+  `object.__setattr__(self, "name", 1)` and `super().__setattr__("name", 1)`, which frozen classes need. On 26 packages it adds 2%
+  to what the rule finds. `attributes/no-dict-access` no longer reports these places when both rules are on, so rename their
+  exceptions.
 
 ## 0.4.0 (2026-12-27)
 
