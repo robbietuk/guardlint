@@ -278,12 +278,14 @@ message = "Handle the error, or let it propagate."
 ```
 
 `$X` stands for one expression, statement or name, and `$$$X` for any number. A blank used
-twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
+twice must hold the same text both times, except `$_` and `$$$_`. Spaces, line breaks and brackets count in that
+text: `[$X for $X in $Y]` finds `[(k, v) for (k, v) in pairs]`, but not `[(k, v) for k, v in pairs]`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
 
 A pattern says what must be there. More decorators, bases, handlers of a `try`, an
-`as` name, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
-`if $X: $$$_` does not match an `if` with an `else`.
+`as` name of an `except` or a `with`, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
+`if $X: $$$_` does not match an `if` with an `else`. An `elif` counts as an `if`, together with the branches after it.
+The `as` name of an import or a `case` has to be in the pattern: `import numpy` does not match `import numpy as np`.
 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the
@@ -292,6 +294,8 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
   write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
+  A `*` or `/` in the pattern makes it count how a parameter can be given: `def $F($$$_, *, $X=True, **$$$_): $$$_` is about flags
+  that can only be given by name. Before the `*` are those that can be given by position.
 - **Blanks** stand for something whole, not for part of a name or of the text in a string.
 
 ### Text: a regular expression
@@ -303,6 +307,12 @@ regex = "^#\\s*[-=]{5,}"
 in = "comments"           # or "strings", or "file", the default
 message = "Remove the banner. Split the module if it needs sections."
 ```
+
+- **`^` and `$`** are the ends of each line. Inside the expression, write `\r?\n` for the end of a line, or it finds nothing
+  in files with Windows line ends. `^\s*` also takes empty lines, and the finding is where the text after them starts.
+- **`in = "strings"`** searches a string as it is written, with its quotes and prefix. So `^SELECT` does not find `"SELECT 1"`,
+  but `^([A-Za-z]*["']+)?SELECT` does. An f-string is searched in the parts between its brackets, which have no quotes, and
+  strings joined by standing side by side are searched one by one. For text around a value, as in `f"SELECT {x} FROM y"`, search the file.
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
 

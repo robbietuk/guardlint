@@ -859,3 +859,144 @@ def run(log, step):
     log.print(step)
     return pprint.PrettyPrinter
 ```
+
+## A flag that can only be given by name
+
+A `*` in the pattern makes the way a parameter is given count. Before it, a parameter may also be given by position.
+
+```toml
+select = []
+
+[[pattern]]
+id = "no-named-only-flag"
+match = "def $F($$$_, *, $X=True, **$$$_): $$$_"
+message = "Write two functions."
+
+[[pattern]]
+id = "no-flag-by-position"
+match = "def $F($$$_, $X=True, *, $$$_): $$$_"
+message = "Put a `*` before it."
+```
+
+```python
+def draw(shape, filled=True): ...  #! local/no-flag-by-position
+
+
+def paint(shape, *, filled=True): ...  #! local/no-named-only-flag
+
+
+def trace(*shapes, filled=True, width=1): ...  #! local/no-named-only-flag
+
+
+def fill(shape, filled=True, /, *, width=1): ...  #! local/no-flag-by-position
+
+
+def erase(shape, filled, *, width=1): ...
+```
+
+## Code that fits two patterns of one rule
+
+It is one finding, whatever else is in the file.
+
+```toml
+select = []
+
+[[pattern]]
+id = "no-debug"
+match = ['print($$$_)', '$F("debug", $$$_)']
+message = "Use the log."
+```
+
+```python
+print("debug", 1)  #! local/no-debug
+print(2)  #! local/no-debug
+```
+
+## A with item whose value has a name
+
+The pattern has no `as`, so there may be one.
+
+```toml
+select = []
+
+[[pattern]]
+id = "no-broad-raises"
+match = '''
+with pytest.raises(Exception):
+    $$$_
+'''
+message = "Name the error."
+```
+
+```python
+import pytest
+
+
+def test_load(load):
+    with pytest.raises(Exception):  #! local/no-broad-raises
+        load("a")
+    with pytest.raises(Exception) as caught:  #! local/no-broad-raises
+        load("b")
+    with pytest.raises(ValueError) as caught, pytest.raises(Exception):
+        load("c")
+    assert caught
+```
+
+## An elif is an if in the else before it
+
+The branches after the `elif` belong to it.
+
+```toml
+select = []
+
+[[pattern]]
+id = "no-boolean-return"
+match = '''
+if $X:
+    return True
+else:
+    return False
+'''
+message = "Return the condition."
+```
+
+```python
+def is_open(door):
+    if door.locked:
+        return None
+    elif door.handle:  #! local/no-boolean-return
+        return True
+    else:
+        return False
+
+
+def is_shut(door):
+    if door.locked:
+        return None
+    elif door.handle:
+        return True
+    elif door.glass:  #! local/no-boolean-return
+        return True
+    else:
+        return False
+```
+
+## The bound of a type parameter and its default
+
+A `:` in the pattern is not a `=` in the code.
+
+```toml
+select = []
+
+[[pattern]]
+id = "no-int-bound"
+match = "class $C[$T: int]: $$$_"
+message = "Use `int` itself."
+```
+
+```python
+class Box[T: int]: ...  #! local/no-int-bound
+
+
+class Crate[T = int]: ...
+```

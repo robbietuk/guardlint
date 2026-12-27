@@ -20,6 +20,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **Patterns find more.** `with open($$$_): $$$_` now also matches a `with` that has an `as` name, as the guide said, and a pattern for an `if`
+  also matches an `elif` with the branches after it. Name the `as` in the pattern to match only those that have one.
+- **Code that fits several patterns of one rule is one finding.** It could be two that were the same. If your record has both,
+  run `guardlint baseline`, or `check --exact-baseline` fails.
+- **A `[[text]]` rule reports where the text starts,** not the empty line above it, for a regex such as `^\s*print`. A recorded violation of
+  such a rule in a statement of several lines counts as new, so record it again.
+- **A `*` or `/` among the parameters of a pattern counts.** `def $F($$$_, *, $X=True, **$$$_): $$$_` now finds only flags that must be given by
+  name. Before, the `*` was ignored. An exception for code that no longer matches has to go.
 
 ### Fixed
 
@@ -40,6 +48,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **The bound of a type parameter in a pattern no longer matches a default,** or the other way around: `class $C[$T: int]` and `class A[T = int]`.
+- **A `[[text]]` rule that finds only white space shows it,** as in "the white space `\t` is banned". The message was empty before.
 
 ## 0.4.0 (2026-12-27)
 

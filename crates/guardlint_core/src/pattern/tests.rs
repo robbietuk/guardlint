@@ -181,6 +181,59 @@ fn a_type_parameter_can_leave_its_bound_open() {
 }
 
 #[test]
+fn a_bound_is_not_a_default() {
+    let given = ["T", "T: int", "T = int", "T: int = int"];
+    for one in given {
+        for other in given {
+            let pattern = format!("class $C[{one}]: pass");
+            let found = matches(&pattern, &format!("class A[{other}]: pass"));
+            assert_eq!(found.len(), usize::from(one == other), "{one}: {other}");
+        }
+    }
+}
+
+#[test]
+fn how_a_parameter_is_given_counts_when_the_pattern_says_it() {
+    let sources = [
+        "lambda x, /: 1",
+        "lambda x: 1",
+        "lambda *, x: 1",
+        "lambda x, /, *, y: 1",
+    ];
+    for (pattern, expected) in [
+        ("lambda $$$_, $X, **$$$_: 1", [true, true, true, true]),
+        ("lambda $X, /, $$$_: 1", [true, false, false, true]),
+        ("lambda $$$_, /, $X: 1", [false, true, true, true]),
+        ("lambda $$$_, *, $X: 1", [false, false, true, true]),
+        ("lambda $X, *, $$$_: 1", [true, true, false, true]),
+        (
+            "lambda $$$_, /, $X, *, $$$_: 1",
+            [false, true, false, false],
+        ),
+    ] {
+        for (source, expected) in sources.into_iter().zip(expected) {
+            assert_eq!(
+                !matches(pattern, source).is_empty(),
+                expected,
+                "{pattern}: {source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_elif_is_found_like_an_if() {
+    let source = "if a: x\nelif b: y\nelif c: y\nelse: z";
+    assert_eq!(matches("if $X: y\nelse: z", source), ["elif c: y\nelse: z"]);
+    assert_eq!(
+        matches("if $X: $_\nelif $Y: $_\nelse: $_", source),
+        ["elif b: y\nelif c: y\nelse: z"]
+    );
+    assert!(matches("if $X: y", source).is_empty());
+    assert_eq!(matches("if $X: $_", "if a: x\nelif b: y"), ["elif b: y"]);
+}
+
+#[test]
 fn matches_function_definitions() {
     assert_eq!(
         matches(
