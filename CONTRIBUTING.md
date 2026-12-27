@@ -146,6 +146,7 @@ says what it found. If Claude has a fix, a pull request proposes it. Nothing is 
   There are at most two in 24 hours, and none while a `main-failure` issue is open. Then a new
   failure only adds a comment to that issue, so close it once main passes.
 - **The pull request:** GitHub runs CI on it only after someone presses *Approve workflows to run*.
+  That covers only Linux. If something else failed, also start CI by hand on its branch.
   For Claude to open it, *Allow GitHub Actions to create and approve pull requests* must be on in
   Settings › Actions › General. Otherwise the issue links to the branch with the fix. A fix to a
   workflow is always a diff in the issue, because GitHub doesn't let a workflow change one.
