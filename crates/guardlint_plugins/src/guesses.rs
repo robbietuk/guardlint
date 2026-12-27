@@ -295,28 +295,70 @@ fn is_empty_dict(expr: &Expr) -> bool {
 /// The body of a module or a function. What reads one leaves out the functions in it, which are
 /// scopes of their own.
 struct Scope<'a> {
-    /// Those of the functions around it, from the outside in, and last its own. None for a module.
-    parameters: Vec<&'a Parameters>,
+    /// The functions around it, from the outside in, and last itself. None for a module.
+    functions: Vec<Function<'a>>,
     body: &'a [Stmt],
+}
+
+/// A function or a lambda, whose `body` has no statements.
+#[derive(Clone, Copy)]
+struct Function<'a> {
+    parameters: &'a Parameters,
+    body: &'a [Stmt],
+}
+
+impl Function<'_> {
+    /// Whether the body gives a name a value of its own, so that it is not the one from outside.
+    fn sets(&self, name: &str) -> bool {
+        struct Finder<'n> {
+            name: &'n str,
+            found: bool,
+        }
+        impl<'a> Visitor<'a> for Finder<'_> {
+            fn visit_stmt(&mut self, stmt: &'a Stmt) {
+                if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+                    walk_stmt(self, stmt);
+                }
+            }
+
+            fn visit_expr(&mut self, expr: &'a Expr) {
+                let name = expr.as_name_expr();
+                self.found |=
+                    name.is_some_and(|name| name.ctx.is_store() && name.id.as_str() == self.name);
+                walk_expr(self, expr);
+            }
+
+            // The names in a comprehension stay in there.
+            fn visit_comprehension(&mut self, each: &'a Comprehension) {
+                self.visit_expr(&each.iter);
+            }
+        }
+        let mut finder = Finder { name, found: false };
+        finder.visit_body(self.body);
+        finder.found
+    }
 }
 
 fn scopes(module: &ModModule) -> Vec<Scope<'_>> {
     struct Finder<'a> {
         found: Vec<Scope<'a>>,
-        parameters: Vec<&'a Parameters>,
+        functions: Vec<Function<'a>>,
     }
     impl<'a> Visitor<'a> for Finder<'a> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            let outside = self.parameters.len();
+            let outside = self.functions.len();
             if let Stmt::FunctionDef(function) = stmt {
-                self.parameters.push(&function.parameters);
+                self.functions.push(Function {
+                    parameters: &function.parameters,
+                    body: &function.body,
+                });
                 self.found.push(Scope {
-                    parameters: self.parameters.clone(),
+                    functions: self.functions.clone(),
                     body: &function.body,
                 });
             }
             walk_stmt(self, stmt);
-            self.parameters.truncate(outside);
+            self.functions.truncate(outside);
         }
 
         // No statement is inside an expression.
@@ -324,10 +366,10 @@ fn scopes(module: &ModModule) -> Vec<Scope<'_>> {
     }
     let mut finder = Finder {
         found: vec![Scope {
-            parameters: Vec::new(),
+            functions: Vec::new(),
             body: &module.body,
         }],
-        parameters: Vec::new(),
+        functions: Vec::new(),
     };
     finder.visit_body(&module.body);
     finder.found
@@ -379,6 +421,7 @@ impl Rule for UnprovenImport {
                 names: Vec::new(),
                 handled: HashSet::new(),
                 stops_after: false,
+                unsure: Vec::new(),
             };
             reads.visit_body(scope.body);
             reads.drop_handled(0);
@@ -402,6 +445,8 @@ struct FileReads<'a, 'f> {
     handled: HashSet<String>,
     /// Whether what comes after the `if` around this code stops.
     stops_after: bool,
+    /// Names that may hold `None` when the import only found an empty folder.
+    unsure: Vec<&'a str>,
 }
 
 impl<'f> FileReads<'_, 'f> {
@@ -460,21 +505,32 @@ impl<'f> FileReads<'_, 'f> {
     }
 
     fn note_name(&mut self, target: &Expr, value: &Expr) {
+        if target.is_name_expr() && self.may_be_none(value) {
+            self.unsure.push(self.file.text(target));
+        }
         if target.is_name_expr() && module_of(value).is_some() {
             self.names.push((self.file.text(target), self.key(value)));
         }
     }
 
+    /// Whether this may be `None` too when the import only found an empty folder. The `origin` of a
+    /// module's `__spec__` is.
+    fn may_be_none(&self, value: &Expr) -> bool {
+        match value {
+            Expr::NoneLiteral(_) => true,
+            Expr::Name(_) => self.unsure.contains(&self.file.text(value)),
+            Expr::Attribute(part) if part.attr.as_str() == "origin" => true,
+            Expr::BoolOp(all) => all.values.iter().any(|value| self.may_be_none(value)),
+            Expr::If(either) => self.may_be_none(&either.body) || self.may_be_none(&either.orelse),
+            _ => module_of(value).is_some(),
+        }
+    }
+
     /// `m.__file__` in a test that it is some path, which fails for `None`. It proves nothing when the other
-    /// side is a `__file__` as well.
+    /// side may be `None` as well.
     fn note_expected(&mut self, left: &Expr, right: &Expr) {
         for (value, other) in [(left, right), (right, left)] {
-            let other_name = self.file.text(other);
-            if module_of(value).is_some()
-                && module_of(other).is_none()
-                && !other.is_none_literal_expr()
-                && !self.names.iter().any(|(name, _)| *name == other_name)
-            {
+            if module_of(value).is_some() && !self.may_be_none(other) {
                 self.note_handled([value]);
             }
         }
@@ -800,10 +856,10 @@ impl<'a> ErrorNames<'a> {
     fn of(scope: &Scope<'a>) -> Self {
         let mut names = Self::default();
         for parameter in scope
-            .parameters
+            .functions
             .last()
             .into_iter()
-            .flat_map(|own| own.iter())
+            .flat_map(|own| own.parameters.iter())
         {
             if parameter.annotation().is_some_and(is_error_type) {
                 names.errors.insert(parameter.name().as_str());
@@ -966,8 +1022,11 @@ fn is_error_type(annotation: &Expr) -> bool {
         Expr::Subscript(generic) => {
             last_name(&generic.value) == Some("Optional") && is_error_type(&generic.slice)
         }
-        // `"OSError | None"`
-        Expr::StringLiteral(quoted) => quoted.value.to_str().split('|').any(names_error),
+        // `"OSError | None"`, but not `"Result[int, OSError | None]"`
+        Expr::StringLiteral(quoted) => {
+            let text = quoted.value.to_str();
+            !text.contains('[') && text.split('|').any(names_error)
+        }
         _ => last_name(annotation).is_some_and(names_error),
     }
 }
@@ -1229,13 +1288,19 @@ struct MadeUpNumbers<'a, 'r> {
 impl<'a> MadeUpNumbers<'a, '_> {
     /// Whether `None` says that the caller left this out: `def f(width=None)`.
     fn is_left_out(&self, expr: &Expr) -> bool {
-        let parameter = expr.as_name_expr().and_then(|name| {
-            let mut nearest_first = self.scope.parameters.iter().rev();
-            nearest_first.find_map(|each| each.find(&name.id))
-        });
-        parameter
-            .and_then(|parameter| parameter.default.as_deref())
-            .is_some_and(Expr::is_none_literal_expr)
+        let Some(name) = expr.as_name_expr() else {
+            return false;
+        };
+        for function in self.scope.functions.iter().rev() {
+            if let Some(parameter) = function.parameters.find(&name.id) {
+                let default = parameter.default.as_deref();
+                return default.is_some_and(Expr::is_none_literal_expr);
+            }
+            if function.sets(&name.id) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether the value may be `None` because something is missing.
@@ -1401,10 +1466,16 @@ impl<'a> Visitor<'a> for MadeUpNumbers<'a, '_> {
                 }
             }
             Expr::Lambda(lambda) => {
-                let outside = self.scope.parameters.len();
-                self.scope.parameters.extend(lambda.parameters.as_deref());
+                let outside = self.scope.functions.len();
+                let parameters = lambda.parameters.as_deref();
+                self.scope
+                    .functions
+                    .extend(parameters.map(|parameters| Function {
+                        parameters,
+                        body: &[],
+                    }));
                 walk_expr(self, expr);
-                self.scope.parameters.truncate(outside);
+                self.scope.functions.truncate(outside);
                 return;
             }
             _ => {}

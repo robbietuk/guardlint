@@ -393,6 +393,17 @@ def retry(limit=None, wait=None):
 
 pad = lambda width=None: width or 80
 cut = lambda width: width or 80  #! guesses/no-number-for-unknown
+
+def measure(size=None):
+    def one(box):
+        size = box.read()
+        return size or 0  #! guesses/no-number-for-unknown
+    def each(boxes):
+        for size in boxes:
+            yield size or 0  #! guesses/no-number-for-unknown
+    def all_of(boxes):
+        return [box.read(size or 1) for box in boxes]
+    return one, each, all_of
 ```
 
 ## Comparing `__file__` with the path that is expected
@@ -419,6 +430,15 @@ def test_same_as_before(module):
     before = module.__file__  #! guesses/no-unproven-import
     reload(module)
     assert module.__file__ == before  #! guesses/no-unproven-import
+
+def test_same_as_its_spec(module, spec):
+    assert module.__file__ == module.__spec__.origin  #! guesses/no-unproven-import
+    origin = spec.origin
+    assert module.__file__ == origin  #! guesses/no-unproven-import
+
+def test_nothing_expected(module, is_built_in, path):
+    expected = None if is_built_in else str(path)
+    assert module.__file__ == expected  #! guesses/no-unproven-import
 ```
 
 ## The error is raised after the block around the check
@@ -494,6 +514,9 @@ def bad_certificate(call):
 
 def late(error: "TimeoutError | None"):
     return "read" in str(error)  #! guesses/no-cause-from-error-text
+
+def kept(answer: "Result[int, TimeoutError | None]"):
+    return "read" in str(answer)
 
 def failed(future: Future):
     error = future.exception()

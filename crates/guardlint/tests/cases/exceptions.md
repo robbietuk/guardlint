@@ -533,6 +533,30 @@ def run(step):
         return sys.exception()
 
 run(load)
+
+def current_user(call):
+    try:
+        return call()
+    except ValueError:  #! exceptions/no-silent-fallback
+        return Session.from_current()
+```
+
+## The error is recorded with an import from sys
+
+```python
+from sys import exception
+
+def ask(call):
+    try:
+        return call()
+    except ValueError:
+        return Failure(exception())
+
+def ask_too(call):
+    try:
+        return call()
+    except ValueError:  #! exceptions/no-silent-fallback
+        return exception("no answer")
 ```
 
 ## The call that records the error is returned
@@ -553,6 +577,18 @@ async def stop_later(self, pump):
         await pump.stop()
     except ProcessLookupError:
         return await self.logger.warning("the pump had stopped already")
+
+def stop_quietly(pump):
+    try:
+        pump.stop()
+    except ProcessLookupError:
+        return logging.getLogger("pumps").info("the pump had stopped already")
+
+def stop_at(pump, level):
+    try:
+        pump.stop()
+    except ProcessLookupError:
+        return log.log(level, "the pump had stopped already")
 
 def main(path):
     try:
@@ -595,4 +631,31 @@ def quiet(step=lambda: None):
         return None
 
 quiet(load)  #! exceptions/no-error-hiding-helper
+quiet()
+```
+
+## A helper that has a function of its own as the default
+
+Only a call that gives another function has errors of its own to hide.
+
+```python
+def first(rows, key=lambda row: row.name):
+    try:
+        return key(rows[0])
+    except Exception:  #! exceptions/no-silent-fallback
+        return None
+
+first([])
+first([], load)  #! exceptions/no-error-hiding-helper
+first([], key=load)  #! exceptions/no-error-hiding-helper
+
+class Table:
+    def first(self, rows, key=lambda row: row.name):
+        try:
+            return key(rows[0])
+        except Exception:  #! exceptions/no-silent-fallback
+            return None
+
+    def name(self, rows):
+        return self.first(rows) or self.first(rows, load)  #! exceptions/no-error-hiding-helper
 ```

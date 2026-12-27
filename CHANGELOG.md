@@ -20,8 +20,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
-- **`exceptions/no-error-hiding-helper` finds more calls:** `Runner().safe(load)`, and calls of a helper whose argument has a function as its
-  default, as in `def quiet(step=lambda: None)`.
+- **`exceptions/no-error-hiding-helper` finds more calls:** `Runner().safe(load)`, and calls that give a function to an argument with a
+  lambda as its default, as in `quiet(load)` after `def quiet(step=lambda: None)`.
 - **`guesses/no-cause-from-error-text` knows more places where the text of an error comes from:** `process.communicate()[1]`, `error.output`,
   `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
 
@@ -62,7 +62,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
   and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
   lambda inside.
-- **`guesses/no-unproven-import`** accepts `assert module.__file__ == path`, which fails for `None`, and a `raise` after the block
+- **`guesses/no-unproven-import`** accepts `assert module.__file__ == path`, unless `path` may be `None` too, and a `raise` after the block
   around the check.
 - **`guesses/no-cause-from-error-text`** no longer takes punctuation for words, as in `message.endswith(".")`.
 
