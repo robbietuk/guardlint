@@ -512,12 +512,17 @@ does. A command doesn't say what it changed, so guardlint asks git:
 
 For all changes:
 
+- It leaves out what a run on the project would: files that git ignores, and hidden ones that git does not track,
+  unless `include` names their folder.
+- In a worktree, or another repository inside the project, it uses the settings and
+  the record there, if there are any. It names the settings file, because the same paths exist twice.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
   that folder, which Claude Code names in `CLAUDE_PROJECT_DIR`. When that folder
-  is reached through a link, the projects at both ends count. For files of any other project they are left out, and its other rules still
-  run. That also goes for a git worktree outside the project, and for a project in a subfolder when the folder that the agent was started in
+  is reached through a link, the projects at both ends count. In the other
+  [worktrees](https://git-scm.com/docs/git-worktree) of its repository they run too, unless that is a submodule. For files of any other project they are left out, and its other rules still
+  run. That also goes for a project in a subfolder when the folder that the agent was started in
   has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise

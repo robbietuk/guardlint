@@ -8,13 +8,18 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **Security: with `--no-python-plugins`, git starts no programs that the project's git settings name,** such as filters and hooks, and
   fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
-  changes, such as those in Git LFS, may then count as changed. Nothing is different for a project that may run its rules in Python.
+  changes, such as those in Git LFS, may then count as changed. Nothing is different for `guardlint check` without that
+  option, or for the project that the agent was started in. In the other worktrees of that project, the hook keeps these programs off too.
 - **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
   whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
   those, or put the folder in `exclude`.
 - **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
   `paths` names and that has no rules is an error now, and one in a folder gives a warning. This runs code that did not run
   before, such as tests in there. Start the name of what is not a rule with `_`.
+- **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
+  the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
+  agent's own repository, rules in Python run too, also when it is outside the project's folder.
+- **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 
 ## 0.4.0 (2026-12-27)
 

@@ -14,6 +14,7 @@ mod patterns;
 mod python_plugins;
 mod quoted_types;
 mod since;
+mod systems;
 
 use std::fs;
 use std::path::{Path, PathBuf};
