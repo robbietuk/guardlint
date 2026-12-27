@@ -59,6 +59,10 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
 /// and what to use there. With a name behind the package, only that name has a counterpart.
 type Backport = (&'static str, PythonVersion, &'static str);
 
+/// `zoneinfo` reads the time zones of the system, or else those of the package `tzdata`.
+const ZONEINFO: &str =
+    "zoneinfo, and add the package tzdata for systems without time zones, such as Windows";
+
 const BACKPORTS: &[Backport] = &[
     ("async_timeout", PythonVersion::PY311, "asyncio.timeout"),
     (
@@ -82,7 +86,7 @@ const BACKPORTS: &[Backport] = &[
         "enum.StrEnum",
     ),
     ("backports.tarfile", PythonVersion::PY312, "tarfile"),
-    ("backports.zoneinfo", PythonVersion::PY39, "zoneinfo"),
+    ("backports.zoneinfo", PythonVersion::PY39, ZONEINFO),
     (
         "backports.zstd",
         PythonVersion::PY314,
@@ -113,7 +117,7 @@ const BACKPORTS: &[Backport] = &[
         PythonVersion::PY310,
         "importlib.metadata, importlib.resources or the package packaging",
     ),
-    ("pytz", PythonVersion::PY39, "zoneinfo"),
+    ("pytz", PythonVersion::PY39, ZONEINFO),
     (
         "strenum.StrEnum",
         PythonVersion::PY311,
