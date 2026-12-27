@@ -990,6 +990,33 @@ fn a_number_for_none_is_reported_once() {
 }
 
 #[test]
+fn a_number_for_what_is_tested_by_truth_is_reported_once() {
+    let source = "def f(size, area, name):
+    a = size if size else 0
+    if not size:
+        size = 0 if not area else area
+    if not area:
+        area = 1
+        name = 2
+    b = size or (area if area else 3)
+    if size and area.real:
+        c, d = 1, 2
+        e = area.real
+    else:
+        c = 4
+        e = 5
+    if not name:
+        return -1
+    return name
+";
+    let message = "a missing value becomes a number that looks real";
+    assert_eq!(
+        messages("guesses/no-number-for-unknown", "", source),
+        [2, 4, 6, 8, 14, 16].map(|line| format!("{line} {message}"))
+    );
+}
+
+#[test]
 fn a_test_that_accepts_anything_is_told_which_name_it_is_about() {
     let source = "def test_f():
     code, out = f()
