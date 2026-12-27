@@ -208,8 +208,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             if compared.gone > 0 {
                 let verb = if compared.gone == 1 { "is" } else { "are" };
+                // What is not recorded yet has to go first, or the command refuses.
+                let is_refused = compared.older.as_ref().is_some_and(|older| older.count > 0)
+                    || compared
+                        .new
+                        .iter()
+                        .any(|finding| !finding.rule.starts_with("guardlint/"));
+                let advice = if is_refused {
+                    "The record can't shrink while there are new ones. After fixing those, run \
+                     `guardlint baseline` and commit the record. If code was only moved or renamed, a \
+                     person can record it at its new place with `guardlint baseline --allow-more`."
+                } else {
+                    "Run `guardlint baseline` and commit the record."
+                };
                 let gone = format!(
-                    "{} {verb} gone. Run `guardlint baseline` and commit the record.",
+                    "{} {verb} gone. {advice}",
                     output::count(compared.gone, "recorded violation")
                 );
                 if exact_baseline {

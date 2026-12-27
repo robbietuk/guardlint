@@ -164,7 +164,16 @@ fn a_renamed_file_has_to_be_recorded_again() {
     git(folder, &["mv", "a.py", "b.py"]);
     let outcome = run(folder, &["check"]);
     assert_eq!(places(&outcome), ["b.py:2"]);
-    assert!(outcome.err.contains("1 recorded"), "{}", outcome.err);
+    assert!(
+        outcome.err.contains("1 recorded violation is gone"),
+        "{}",
+        outcome.err
+    );
+    assert!(outcome.err.contains("--allow-more"), "{}", outcome.err);
+    // Those that were there before the change are not recorded either.
+    let outcome = run(folder, &["check", "--since", "main"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(outcome.err.contains("--allow-more"), "{}", outcome.err);
 
     let refused = run(folder, &["baseline"]);
     assert_eq!(refused.code, 2, "{}", refused.out);
@@ -467,5 +476,55 @@ fn bytes_that_are_no_code_are_reported_for_that_file_only() {
     assert_eq!(places(&outcome), ["good.py:2", "wide.py:1", "zero.py:1"]);
     for line in ["wide.py:1:1: guardlint/", "zero.py:1:1: guardlint/"] {
         assert!(outcome.out.contains(line), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn a_notebook_that_does_not_say_its_language_is_for_python() {
+    let folder = repository(&[]);
+    let folder = folder.path();
+    let check = |details: &Value| {
+        let text = notebook(&["getattr(x, 'real')"], "");
+        let mut content: Value = serde_json::from_str(&text).unwrap();
+        content["metadata"] = details.clone();
+        write(folder, "n.ipynb", content.to_string());
+        run(folder, &["check", "n.ipynb"])
+    };
+    for details in [
+        json!({}),
+        json!({"kernelspec": {"name": "python3", "display_name": "Python 3"}}),
+        json!({"kernelspec": {"name": "x", "display_name": "x", "language": ""}}),
+        json!({"language_info": {"name": "ipython"}}),
+        json!({"language_info": {"name": "pyspark"}}),
+        json!({"kernelspec": {"name": "x", "display_name": "x", "language": "R"},
+               "language_info": {"name": "python"}}),
+    ] {
+        let outcome = check(&details);
+        assert_eq!(places(&outcome), ["n.ipynb:1"], "{details}");
+        assert_eq!(outcome.err, "", "{details}");
+    }
+    let outcome = check(&json!({"language_info": {"name": "julia"}}));
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("n.ipynb was not checked") && outcome.err.contains("julia"),
+        "{}",
+        outcome.err
+    );
+    let input = json!({"tool_input": {"notebook_path": "n.ipynb"}});
+    assert_eq!(hook(folder, &input), (0, String::new()));
+}
+
+#[test]
+fn a_notebook_that_cannot_be_read_gets_advice_for_a_notebook() {
+    let old = json!({"nbformat": 3, "nbformat_minor": 0, "metadata": {}, "worksheets": []});
+    let folder = repository(&[
+        ("old.ipynb", &old.to_string()),
+        ("cut.ipynb", "{\"cells\": ["),
+    ]);
+    for name in ["old.ipynb", "cut.ipynb"] {
+        let outcome = run(folder.path(), &["check", name]);
+        assert_eq!(places(&outcome), [format!("{name}:1")]);
+        assert!(outcome.out.contains("in Jupyter"), "{}", outcome.out);
+        assert!(!outcome.out.contains("UTF-8"), "{}", outcome.out);
     }
 }

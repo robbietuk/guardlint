@@ -170,6 +170,8 @@ All 34 findings of the other three that are on by default looked like real cases
   reports code that only records the failure, as in `problems.append(name)`, because that looks the same as printing success.
   It also takes a check that some way through the code skips, such as in a loop, as done.
 - No rule sees into a program that is kept in a string.
+- In a notebook, code on the line of a magic command is not checked, as in `%time load(path)`, and neither is a cell that starts
+  with `%%python`. The lines below `%%time`, `%%timeit` and `%%capture` are checked.
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
 - In a decorator on a function, a generic type alias hides a type in quotes: `Maybe["Any"]` after

@@ -40,6 +40,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **A notebook for another language, such as R or Julia, is left out.** It was read as Python, and an agent that edited it was told to
+  correct the syntax. `guardlint check` says so when it leaves one out.
+- **A notebook that can't be read gets advice about notebooks**, not about UTF-8.
+- **After a file is renamed, `check` no longer advises a command that then refuses.** `guardlint baseline` can't take out recorded violations
+  while there are new ones, so the note now says to fix those first, and what a person can do when code only moved.
 
 ## 0.4.0 (2026-12-27)
 
