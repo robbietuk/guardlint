@@ -30,6 +30,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
   names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
 - **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
+- **`modern/no-manual-cached-property`** no longer reports a property whose value a function defined inside `__init__` resets, such as a
+  callback. With `cached_property`, that reset would do nothing and the old value would stay.
 
 ## 0.4.0 (2026-12-27)
 
