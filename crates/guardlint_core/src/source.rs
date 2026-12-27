@@ -231,8 +231,8 @@ fn short(name: &str) -> String {
 /// Whether text that looks like ASCII, or like UTF-8, can be other code in this encoding, and
 /// guardlint can't decode it. In UTF-7, `+AAo-` in a comment ends the line.
 ///
-/// These are all such encodings of Python 3.14 with their aliases, except `cp864`: there only `%`
-/// is another character, and that can't hide code.
+/// These are the ones known among Python's own encodings, with their aliases. In `cp864` too, `%` is
+/// another character, but that can't hide code. `mbcs` and `oem` depend on the Windows machine.
 fn has_other_ascii(name: &str) -> bool {
     matches!(
         short(name).as_str(),
@@ -247,6 +247,8 @@ fn has_other_ascii(name: &str) -> bool {
             | "johab" | "cp1361" | "ms1361"
             // These have a second set of quotes, above 127.
             | "macarabic" | "macfarsi"
+            // These insert characters, such as one after a backslash, which then escapes nothing.
+            | "idna" | "punycode"
             // EBCDIC.
             | "cp037" | "037" | "csibm037" | "ebcdiccpca" | "ebcdiccpnl" | "ebcdiccpus" | "ebcdiccpwt"
             | "ibm037" | "ibm039" | "cp273" | "273" | "csibm273" | "ibm273" | "cp424" | "424"
@@ -315,7 +317,11 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
             return encoding
                 .decode_without_bom_handling_and_without_replacement(&bytes)
                 .map(std::borrow::Cow::into_owned)
-                .ok_or_else(|| invalid(format!("it is not valid {name}, which it declares")));
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "it declares the encoding {name}, and can't be read as that"
+                    ))
+                });
         }
     }
     // Python may know an encoding that guardlint does not. Most code reads the same in both.
@@ -662,11 +668,17 @@ mod tests {
             "hz",
             "iso2022_kr",
             "johab",
+            "idna",
+            "punycode",
             "cp037",
         ] {
             let error = decode(format!("# coding: {name}\nx = 1\n").into_bytes()).unwrap_err();
             assert!(error.to_string().contains(name), "{error}");
         }
+        // Python can read this one, so the message must not say that it is invalid.
+        let korean = b"# coding: iso2022_jp_2\n# \x1b$(C0!\x1b(B\n".to_vec();
+        let error = decode(korean).unwrap_err().to_string();
+        assert!(error.contains("can't be read as that"), "{error}");
         // Nothing is hidden in these, and Python may know more of them.
         for name in ["utf-8", "utf8-unix", "ascii", "cp437", "cp864", "klingon"] {
             let source = format!("# coding: {name}\nx = 1\n");

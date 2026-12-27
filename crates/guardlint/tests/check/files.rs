@@ -147,6 +147,15 @@ fn an_encoding_hides_no_code() {
         "d.py",
         b"# coding: mac_arabic\nx = '\xc3\xa7; getattr(1, \"a\") #'\n",
     );
+    // These two insert a character, here between the backslash and the quote.
+    write(
+        "g.py",
+        b"# coding: idna\nx='.xn--\\';print(getattr(1,\"real\"))#'-buc.real\n",
+    );
+    write(
+        "h.py",
+        b"# coding: punycode\nx = '\\'; print(getattr(1,\"real\")) #'\n# -hsd",
+    );
     // These can be read.
     write(
         "e.py",
@@ -157,12 +166,15 @@ fn an_encoding_hides_no_code() {
         b"# coding: iso2022_jp_2\nx = '\x1b$B!'%\"\x1b(B'; getattr(1, 'a') #\"\n",
     );
     let outcome = run(folder.path(), &["check"]);
-    let lines: Vec<&str> = outcome.out.lines().take(6).collect();
-    for (line, (file, encoding)) in lines.iter().zip([
+    let lines: Vec<&str> = outcome.out.lines().take(8).collect();
+    let unread = [lines[0], lines[1], lines[2], lines[3], lines[6], lines[7]];
+    for (line, (file, encoding)) in unread.iter().zip([
         ("a.py", "utf-7"),
         ("b.py", "unicode_escape"),
         ("c.py", "shift_jis_2004"),
         ("d.py", "mac_arabic"),
+        ("g.py", "idna"),
+        ("h.py", "punycode"),
     ]) {
         assert!(
             line.starts_with(&format!("{file}:1:1: guardlint/syntax-error"))
