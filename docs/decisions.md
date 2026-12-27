@@ -352,7 +352,8 @@ now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
 not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
 a run.
-**What this still misses:** nesting inside a string annotation is not counted.
+**What this still misses:** nesting inside a string annotation is not counted. Broken code can hide deep code after it, such as,
+in a notebook, a bracket that is never closed followed by a command with a quote, as in `!echo '''`.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible
