@@ -448,7 +448,7 @@ impl Shared {
     }
 }
 
-/// The commands to IPython or the shell in a notebook, such as `%time`, `x = !ls` and `size?`.
+/// The special commands in a notebook, for the shell and the like, such as `%time`, `x = !ls` and `size?`.
 #[derive(Default)]
 struct Commands {
     ranges: Vec<TextRange>,

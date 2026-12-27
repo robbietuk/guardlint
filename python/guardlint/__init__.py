@@ -102,7 +102,7 @@ class File:
     _unread: UnreadableError | None = field(default=None, init=False, repr=False, compare=False)
     """Why there is no tree. A rule may catch that, and then the file must still not look clean."""
     _code: str | None = field(default=None, init=False, repr=False, compare=False)
-    """The source of a notebook with ``...`` for each command such as ``!ls``. `ast` can't read it."""
+    """What `ast` can read of a notebook, with ``...`` for each command such as ``!ls``."""
 
     @cached_property
     def tree(self) -> ast.Module:
