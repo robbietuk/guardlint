@@ -729,3 +729,41 @@ def render(store: Store, basket: Basket) -> None:
     store.save().save()  #! local/no-save #! local/no-save
     basket.save()
 ```
+
+## A subclass of a named tuple that calls `super().__new__`
+
+A class that inherits from a named tuple often checks its values in `__new__`. The method it calls is that of `tuple`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-new"
+names = ["builtins.tuple.__new__"]
+message = "Check the values in a function that makes the tuple."
+```
+
+```python
+from collections import namedtuple
+from typing import NamedTuple
+
+
+class Pair(NamedTuple):
+    low: int
+    high: int
+
+
+class Range(Pair):
+    def __new__(cls, low, high):
+        return super().__new__(cls, low, high)  #! local/no-new
+
+
+class Step(namedtuple("Step", "size")):
+    def __new__(cls, size):
+        return super().__new__(cls, size)  #! local/no-new
+
+
+class Other(dict):
+    def __new__(cls, size):
+        return super().__new__(cls)
+```

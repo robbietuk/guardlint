@@ -19,8 +19,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use guardlint_core::ast::token::TokenKind;
-use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use guardlint_core::ast::{Expr, Stmt};
 use guardlint_core::{
     Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Ranged, Reporter,
     Resolution, Rule, RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
@@ -528,47 +526,28 @@ impl Shared {
     }
 }
 
-/// The special commands in a notebook, for the shell and the like, such as `%time`, `x = !ls` and `size?`.
-#[derive(Default)]
-struct Commands {
-    ranges: Vec<TextRange>,
-}
-
-impl<'a> Visitor<'a> for Commands {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if let Stmt::IpyEscapeCommand(command) = stmt {
-            self.ranges.push(command.range());
-        }
-        walk_stmt(self, stmt);
-    }
-
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::IpyEscapeCommand(command) = expr {
-            self.ranges.push(command.range());
-        }
-        walk_expr(self, expr);
-    }
-}
-
-/// The source with `...` for each of those commands, because Python has no syntax for them. `None`
-/// when there are none, which is always so outside of notebooks.
+/// The source of a notebook as Python can read it, or `None` if it has no special commands. Python has
+/// no syntax for those. `%time` and the `!ls` in `x = !ls` become `...`, and `size?` becomes `size`.
 ///
-/// Every line stays where it is, and so does all code on it: a command takes the rest of its line.
+/// Every line stays where it is, and so does all code on it: a command takes the rest of its line,
+/// and a question mark becomes a space.
 fn without_commands(file: &FileContext) -> Option<String> {
-    let mut tokens = file.tokens().iter();
-    if !tokens.any(|token| token.kind() == TokenKind::IpyEscapeCommand) {
-        return None;
-    }
-    let mut commands = Commands::default();
-    commands.visit_body(&file.module().body);
     let mut code = String::new();
     let mut end = file.text_range().start();
-    for command in commands.ranges {
-        code += file.text(TextRange::new(end, command.start()));
-        code += "...";
-        // One that goes on after a backslash has several lines.
-        code.extend(file.text(command).matches('\n'));
-        end = command.end();
+    for token in file.tokens() {
+        let is_question = token.kind() == TokenKind::Question;
+        if !is_question && token.kind() != TokenKind::IpyEscapeCommand {
+            continue;
+        }
+        code += file.text(TextRange::new(end, token.start()));
+        code += if is_question { " " } else { "..." };
+        // A command that goes on after a backslash has several lines.
+        let ends = |letter: &char| matches!(letter, '\n' | '\r');
+        code.extend(file.text(token.range()).chars().filter(ends));
+        end = token.end();
+    }
+    if code.is_empty() {
+        return None;
     }
     code += file.text(TextRange::new(end, file.text_range().end()));
     Some(code)

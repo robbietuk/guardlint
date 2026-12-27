@@ -1118,6 +1118,15 @@ class Spot(NamedTuple):
 class Near(Spot): ...
 
 
+class Corner(namedtuple("Corner", "x y")): ...
+
+
+class Edge(NamedTuple("Edge", [("x", int)])): ...
+
+
+class Other(type("Made", (), {})): ...
+
+
 class Row(TypedDict):
     x: int
 
@@ -1130,6 +1139,9 @@ def draw(then: Callable[[], int], row: Row, kind: type[Spot]):
 
 print(Spot(1))  #! python/shows "Spot(1): builtins.tuple."
 print(Near(1))  #! python/shows "Near(1): builtins.tuple."
+print(Corner(1, 2))  #! python/shows "Corner(1, 2): builtins.tuple."
+print(Edge(1))  #! python/shows "Edge(1): builtins.tuple."
+print(Other())  #! python/shows "Other(): ."
 print(Size(1, 2))  #! python/shows "Size(1, 2): builtins.tuple."
 print(Spot(1)._asdict)  #! python/shows "Spot(1)._asdict: types.MethodType."
 print(draw)  #! python/shows "draw: types.FunctionType."
@@ -1143,8 +1155,8 @@ print(1)  #! python/shows "1: ."
 
 ## A notebook with lines for the shell and for IPython
 
-Python can't read `!ls` or `%matplotlib inline`, but the rest of the notebook is still checked. Each such command is `...` in the tree, and
-`file.source` keeps it.
+Python can't read `!ls` or `%matplotlib inline`, but the rest of the notebook is still checked. Each such command is `...` in the tree,
+`size?` is `size`, and `file.source` keeps them as they are.
 
 ```toml
 select = []
@@ -1186,6 +1198,78 @@ report.ipynb:1 python/no-lambda "%matplotlib inline"
 report.ipynb:4 python/no-lambda "names = !ls"
 report.ipynb:6 python/no-lambda "!é"
 report.ipynb:7 python/no-lambda "a print in 9 lines"
-report.ipynb:8 python/no-lambda "size?"
 report.ipynb:9 python/no-lambda "a lambda"
+```
+
+## A notebook whose only special lines ask for help
+
+`size?` shows what `size` is. The question mark is all that Python can't read, also after brackets on several lines and with more code behind it.
+
+```toml
+select = []
+include = ["help.ipynb"]
+
+[python-plugins]
+paths = ["rules.py"]
+```
+
+```python rules.py
+import ast
+
+from guardlint import file_rule
+
+
+@file_rule(uses=["builtins.print"], help="End the cell with the value.")
+def no_print(file):
+    """Bans printing."""
+    for use in file.uses:
+        yield file.node(use), ast.unparse(file.node(use))
+```
+
+```json help.ipynb
+{"cells": [
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["x = [1]\n", "x?; print(1), print(2)"]},
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["x.copy??\n", "x[\n", "  0\n", "]?; print(3)\n", "print(4)"]}
+], "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+```
+
+```expected
+help.ipynb:2 python/no-print "print(1)"
+help.ipynb:2 python/no-print "print(2)"
+help.ipynb:6 python/no-print "print(3)"
+help.ipynb:7 python/no-print "print(4)"
+```
+
+## A notebook with a command that goes on after an old line end
+
+Some files end lines with a lone `\r`. It counts as a line for Python too, so what follows stays on its line.
+
+```toml
+select = []
+include = ["old.ipynb"]
+
+[python-plugins]
+paths = ["rules.py"]
+```
+
+```python rules.py
+from guardlint import file_rule
+
+
+@file_rule(uses=["builtins.print"], help="End the cell with the value.")
+def no_print(file):
+    """Bans printing."""
+    for use in file.uses:
+        yield file.node(use), f"line {file.node(use).lineno} of {len(file.lines)}"
+```
+
+```json old.ipynb
+{"cells": [
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["!ls \\\r  -a\r", "print(1)\n", "print(2)"]}
+], "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+```
+
+```expected
+old.ipynb:3 python/no-print "line 3 of 4"
+old.ipynb:4 python/no-print "line 4 of 4"
 ```

@@ -287,7 +287,9 @@ impl Engine {
             let resolver = project.resolver()?;
             for (name, &id) in &names.classes {
                 if project.kinds[id] != TargetKind::ImportName && !resolver.is_class(id) {
-                    bail!("`{name}` is not a class, so no value would be an instance of it.");
+                    bail!(
+                        "`{name}` is not a class that guardlint can recognize, so a rule would never find it."
+                    );
                 }
             }
         }

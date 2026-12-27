@@ -25,6 +25,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Rules in Python: `argument.classes` finds more.** A named tuple is a `builtins.tuple` and a `TypedDict` a `builtins.dict`. Functions,
   lambdas, methods, modules and classes are found as `types.FunctionType`, `types.MethodType`, `types.ModuleType` and
   `builtins.type`. Before, it stayed empty for these, so a rule that names one of those classes can report more.
+- **A ban on a method of `tuple`, such as `builtins.tuple.__new__`,** also finds `super().__new__(...)` in a class that inherits from
+  a named tuple.
 
 ### Fixed
 
@@ -46,9 +48,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
 - **Rules in Python check notebooks with commands such as `%time` or `!pip`**, instead of giving `guardlint/not-checked`. In
-  `file.tree`, each command is `...`.
+  `file.tree`, each command is `...`, and `size?` is `size`.
 - **Rules in Python: `classes` takes a second name of a class**, such as `IOError`, or `Old` after `Old = New`, and a class made by
-  `namedtuple(...)`. These stopped the run with "is not a class".
+  `namedtuple(...)` and assigned to one name. These stopped the run with "is not a class".
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.

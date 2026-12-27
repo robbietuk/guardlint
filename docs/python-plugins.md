@@ -42,12 +42,15 @@ with `_` or a dot, virtual environments, and links to folders. So start the name
 - **`classes`** names the classes a rule looks for, and `argument.classes` has those that the
   argument may be an instance of. A subclass counts, and so does a part of a union such as
   `Patient | None`. Another class with the same name does not, and a name that does not exist is an error.
-  A class with a second name, as after `Old = New`, can be given by either. A named tuple is a `builtins.tuple`, a function, a method
+  A class with a second name, as after `Old = New`, can be given by either,
+  and one made by `namedtuple(...)` by the name it is assigned to. Classes made in other ways, such as by `make_dataclass(...)`,
+  are refused. A named tuple is a `builtins.tuple`, a function, a method
   or a lambda is a `types.FunctionType` or `types.MethodType`, a module is a `types.ModuleType` and a class is a `builtins.type`.
   A function of `builtins`, such as `len`, is a `types.BuiltinFunctionType`.
   It is empty when the type is not known, for what is inside a container such as `list[Patient]`,
   for a type variable with a bound, and for an alias that refers to itself without a `type` statement.
-  It is also empty for a value that is only known as a `Callable`, and nothing is found for `builtins.object`.
+  It is also empty for a value that is only known as a `Callable`, so a lambda counts only where it stands and not
+  as `f` after `f = lambda: 1`. Nothing is found for `builtins.object`.
   What a class inherits from a package that is not installed is not seen either. `argument.type` is text for messages. Don't compare it:
   for `Patient | None` it is not `Patient`, and for `0.1` it is `float*`.
 - **`@file_rule`** calls the function with each whole file. Yield a use, a line number, or
@@ -56,7 +59,7 @@ with `_` or a dot, virtual environments, and links to folders. So start the name
   node took 1.3 s and ten took 5 s. The rules share `file.tree`, so do not change it.
   `file.lines` has the lines as Python counts them. `file.source.splitlines()` also splits at
   form feeds and a few other characters. In a notebook, a command such as `%time` or `!ls` is `...` in `file.tree`,
-  because Python can't read it. `file.source` and `file.lines` keep it.
+  and `size?` is `size`, because Python can't read them. `file.source` and `file.lines` keep them.
 - **`@file_rule(uses=[...])`** also gives the uses of those names, for a rule about the code around
   them. See [below](#rules-about-the-code-around-a-use).
 - **`bad` and `good`** are lists of examples for `guardlint test`. One string is one example.

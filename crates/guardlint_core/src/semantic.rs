@@ -1781,20 +1781,8 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
     let module = parsed_module(db, class.python_file(db)).load(db);
     let Some(node) = class.kind(db).as_class() else {
         // It was made by a call. Only a named tuple says by that what it inherits from.
-        let call = class
-            .kind(db)
-            .value(&module)
-            .and_then(|value| value.as_call_expr());
-        let maker = call.and_then(|call| call.func.inferred_type(&model));
-        let is_named_tuple = match maker {
-            Some(Type::SpecialForm(form)) => form == SpecialFormType::NamedTuple,
-            Some(held @ Type::FunctionLiteral(_)) => held
-                .definition(db, &model.program_environment())
-                .and_then(|found| found.definition()?.name(db))
-                .is_some_and(|name| name == "namedtuple"),
-            _ => false,
-        };
-        let base = is_named_tuple.then(|| tuple_class(&model)).flatten();
+        let value = class.kind(db).value(&module);
+        let base = value.and_then(|value| base_of_named_tuple(&model, value));
         return vec![base.unwrap_or(Ancestor::Unknown)];
     };
     let mut bases = Vec::new();
@@ -1807,7 +1795,11 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
                 .collect(),
             // ty gives code that never runs here no type, such as code for another platform.
             None | Some(Type::Never) => base_by_name(&model, base).into_iter().collect(),
-            Some(held) => base_of(&model, held).into_iter().collect(),
+            // ty has no place for the class in `class Size(namedtuple("Size", "width")): ...`.
+            Some(held) => base_of_named_tuple(&model, base)
+                .or_else(|| base_of(&model, held))
+                .into_iter()
+                .collect(),
         };
         for base in found {
             if !bases.contains(&base) {
@@ -1816,6 +1808,21 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
         }
     }
     bases
+}
+
+/// What a class inherits from when `made` makes it, as in `namedtuple("Size", "width")`. `None` for
+/// everything else.
+fn base_of_named_tuple<'db>(model: &SemanticModel<'db>, made: &Expr) -> Option<Ancestor<'db>> {
+    let maker = made.as_call_expr()?.func.inferred_type(model)?;
+    let is_named_tuple = match maker {
+        Type::SpecialForm(form) => form == SpecialFormType::NamedTuple,
+        Type::FunctionLiteral(_) => maker
+            .definition(model.db(), &model.program_environment())
+            .and_then(|found| found.definition()?.name(model.db()))
+            .is_some_and(|name| name == "namedtuple"),
+        _ => false,
+    };
+    is_named_tuple.then(|| tuple_class(model)).flatten()
 }
 
 /// What a base class of this type is. `None` for one that has nothing to inherit, such as

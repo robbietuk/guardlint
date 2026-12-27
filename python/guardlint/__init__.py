@@ -108,7 +108,8 @@ class File:
     def tree(self) -> ast.Module:
         """The file as Python's own syntax tree. All rules share it, so do not change it.
 
-        In a notebook, a command to IPython or the shell, such as ``!ls``, is ``...`` here.
+        In a notebook, a command to IPython or the shell, such as ``!ls``, is ``...`` here,
+        and ``size?`` is ``size``.
         """
         if self._whole is not None:
             try:
