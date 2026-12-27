@@ -2,9 +2,10 @@
 
 use anyhow::{Result, bail};
 use guardlint_core::ast::name::UnqualifiedName;
-use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprLambda, Stmt, StmtFunctionDef,
+    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprLambda,
+    InterpolatedStringElement, Operator, Stmt, StmtFunctionDef, StmtTry,
 };
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
@@ -25,6 +26,7 @@ impl Plugin for Exceptions {
             Box::new(Swallowed::new()),
             Box::new(SilentFallback::new(allow.unwrap_or_default())?),
             Box::new(HidingHelper::new()),
+            Box::new(ErrorAsResult::new()),
         ])
     }
 }
@@ -214,6 +216,172 @@ impl Rule for SilentFallback {
     }
 }
 
+/// Handlers that return what the error says, in the place of a result.
+struct ErrorAsResult {
+    info: RuleInfo,
+}
+
+impl ErrorAsResult {
+    fn new() -> Self {
+        Self {
+            info: describe(
+                "no-error-as-result",
+                "Bans returning the text of an error where a result is expected.",
+                "Let the error propagate, or raise one of your own `from` it, and catch it where \
+                 the user is told. Every caller has to notice this value, and nothing reminds it \
+                 to. If callers must get a value, return a class of its own for a failure, so \
+                 that a type checker asks them to handle it. Another key or a flag beside the \
+                 text is no fix.",
+                &[
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return f'Error: {error}'",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return str(error)",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return 'Error: ' + str(error)",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return 'Error: %s' % error",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return 'Error: {}'.format(error)",
+                    "def f():\n    try:\n        return {'ok': True, 'data': a()}\n    except Exception as error:\n        log(error)\n        return {'ok': False, 'error': str(error)}",
+                    "async def f():\n    try:\n        return a(), None\n    except OSError as error:\n        return None, f'failed: {error}'",
+                    "class A:\n    @staticmethod\n    def f():\n        try:\n            return a()\n        except OSError as error:\n            if b:\n                return {'errors': [repr(error)]}\n            raise",
+                ],
+                &[
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        raise ValueError(f'Error: {error}') from error",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return Failure(str(error))",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        log(f'failed: {error}')\n        return None",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return error.errno",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return error, None",
+                    // What a framework calls has to answer in the way that it wants.
+                    "@app.get('/')\ndef f():\n    try:\n        return a()\n    except OSError as error:\n        return {'error': str(error)}",
+                    "class A:\n    def __repr__(self):\n        try:\n            return a()\n        except Exception as error:\n            return f'<A: {error}>'",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        def g():\n            return str(error)\n        raise",
+                ],
+            ),
+        }
+    }
+}
+
+impl Rule for ErrorAsResult {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn wants_stmts(&self) -> bool {
+        true
+    }
+
+    fn on_stmt(&self, _: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let Stmt::FunctionDef(function) = stmt else {
+            return;
+        };
+        let is_plain = |decorator: &Expr| {
+            matches!(
+                last_name(decorator),
+                Some("staticmethod" | "classmethod" | "property" | "override")
+            )
+        };
+        let mut decorators = function.decorator_list.iter();
+        if matches!(function.name.as_str(), "__repr__" | "__str__")
+            || !decorators.all(|decorator| is_plain(&decorator.expression))
+        {
+            return;
+        }
+        let mut returns = ErrorReturns {
+            error: None,
+            found: Vec::new(),
+        };
+        returns.visit_body(&function.body);
+        for (value, error) in returns.found {
+            report.report(
+                value,
+                format!("`{error}` is returned as if it were a result"),
+            );
+        }
+    }
+}
+
+/// Where a function returns the text of the error that it is handling.
+struct ErrorReturns<'a> {
+    error: Option<&'a str>,
+    found: Vec<(&'a Expr, &'a str)>,
+}
+
+impl<'a> Visitor<'a> for ErrorReturns<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
+            Stmt::Return(end) => {
+                if let (Some(error), Some(value)) = (self.error, end.value.as_deref())
+                    && holds_text_of(value, error)
+                {
+                    self.found.push((value, error));
+                }
+            }
+            _ => {}
+        }
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(inner) = handler;
+        let outer = self.error;
+        self.error = inner.name.as_deref().or(outer);
+        walk_except_handler(self, handler);
+        self.error = outer;
+    }
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// Whether a value is the text of an error, or a plain container with it. A call makes something of
+/// its own from the text, such as an answer to a request.
+fn holds_text_of(value: &Expr, error: &str) -> bool {
+    let holds = |value: &Expr| holds_text_of(value, error);
+    let is_error = |value: &Expr| {
+        value
+            .as_name_expr()
+            .is_some_and(|name| name.id.as_str() == error)
+    };
+    match value {
+        Expr::Dict(dict) => dict.items.iter().any(|item| holds(&item.value)),
+        Expr::Tuple(tuple) => tuple.iter().any(holds),
+        Expr::List(list) => list.iter().any(holds),
+        Expr::FString(text) => text.value.elements().any(|element| match element {
+            InterpolatedStringElement::Interpolation(part) => {
+                is_error(&part.expression) || holds(&part.expression)
+            }
+            InterpolatedStringElement::Literal(_) => false,
+        }),
+        Expr::BinOp(joined) => match joined.op {
+            Operator::Add => holds(&joined.left) || holds(&joined.right),
+            Operator::Mod => {
+                joined.left.is_string_literal_expr()
+                    && (is_error(&joined.right)
+                        || holds(&joined.right)
+                        || joined
+                            .right
+                            .as_tuple_expr()
+                            .is_some_and(|parts| parts.iter().any(is_error)))
+            }
+            _ => false,
+        },
+        Expr::Call(call) => match &*call.func {
+            Expr::Name(name) if matches!(name.id.as_str(), "str" | "repr") => {
+                call.arguments.args.iter().any(is_error)
+            }
+            Expr::Attribute(method) => {
+                method.attr.as_str() == "format"
+                    && method.value.is_string_literal_expr()
+                    && call
+                        .arguments
+                        .args
+                        .iter()
+                        .any(|part| is_error(part) || holds(part))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Calls to a helper that takes a function, runs it, and hides whatever goes wrong in it.
 struct HidingHelper {
     info: RuleInfo,
@@ -237,6 +405,7 @@ impl HidingHelper {
                     "from contextlib import suppress\ndef quiet(fn):\n    with suppress(Exception):\n        fn()\nquiet(a)",
                     "class A:\n    @staticmethod\n    def _try(fn):\n        try:\n            return fn()\n        except Exception:\n            return dict()\nx = A._try(a)",
                     "def quiet(fn, name):\n    try:\n        value = fn()\n    except Exception:\n        value = None\n    if name == 'x':\n        raise ValueError(name)\n    return value\nquiet(a, 'b')",
+                    "def run(fn):\n    try:\n        value = fn()\n    except Exception:\n        return None\n    if not isinstance(value, str):\n        raise TypeError\n    return value\nrun(a)",
                     "def two(fn, other):\n    try:\n        x = fn()\n    except Exception:\n        x = None\n    try:\n        y = other()\n    except Exception:\n        raise RuntimeError\n    return x, y\ntwo(a, b)",
                 ],
                 &[
@@ -254,6 +423,7 @@ impl HidingHelper {
                     "def retry(fn):\n    for _ in range(2):\n        try:\n            return fn()\n        except Exception:\n            pass\n    return fn()\nretry(a)",
                     "def check(fn):\n    failed = False\n    try:\n        fn()\n    except Exception:\n        failed = True\n    if failed:\n        raise RuntimeError\ncheck(a)",
                     "def run(fn):\n    result = None\n    try:\n        result = fn()\n    except Exception:\n        pass\n    if result is None:\n        raise RuntimeError\n    return result\nrun(a)",
+                    "def run(fn):\n    result = None\n    try:\n        with lock:\n            result = fn()\n    except Exception:\n        pass\n    if result is None:\n        raise RuntimeError\n    return result\nrun(a)",
                     "def run(all, fn):\n    errors = 0\n    for each in all:\n        try:\n            fn(each)\n        except Exception:\n            errors += 1\n    if errors:\n        raise RuntimeError\nrun(a, b)",
                     "def raises(fn):\n    try:\n        fn()\n    except Exception:\n        pass\n    else:\n        raise AssertionError\nraises(a)",
                     "class A:\n    @classmethod\n    def parse(cls, text):\n        try:\n            return cls(text)\n        except Exception:\n            return None\nA.parse('x')",
@@ -386,11 +556,14 @@ impl Runner<'_> {
             let hides_in = |body: &[Stmt]| self.hides_in(body, &after, is_retried);
             match stmt {
                 Stmt::Try(attempt) => {
-                    let is_hidden = |handler| {
+                    let is_hidden = |handler: &ExceptHandlerExceptHandler| {
+                        // What comes after sees nothing of the `try` when the handler returns.
+                        let returns = handler.body.last().is_some_and(Stmt::is_return_stmt);
+                        let tried = if returns { &[][..] } else { &*attempt.body };
                         hides_everything(handler)
                             && !is_retried
                             && !raises(&attempt.orelse)
-                            && !self.fails_in(&after, &[&attempt.body, &handler.body])
+                            && !self.fails_in(&after, &[tried, &handler.body])
                     };
                     (self.runs_one(&attempt.body) && handlers(stmt).any(is_hidden))
                         || hides_in(&attempt.body)
@@ -437,16 +610,7 @@ impl Runner<'_> {
     /// Whether a failure still gets out in what comes after a `try`: it raises, runs the function
     /// once more, or raises depending on what the `try` or its handler set, as in `if failed: raise`.
     fn fails_in(&self, after: &[&[Stmt]], attempt: &[&[Stmt]]) -> bool {
-        let targets = attempt
-            .iter()
-            .copied()
-            .flatten()
-            .flat_map(|stmt| match stmt {
-                Stmt::Assign(assign) => assign.targets.iter().collect(),
-                Stmt::AnnAssign(assign) => vec![&*assign.target],
-                Stmt::AugAssign(assign) => vec![&*assign.target],
-                _ => Vec::new(),
-            });
+        let targets = attempt.iter().copied().flatten().flat_map(targets_of);
         let set: Vec<&str> = targets
             .filter_map(|target| Some(target.as_name_expr()?.id.as_str()))
             .collect();
@@ -462,6 +626,17 @@ impl Runner<'_> {
             }
             _ => false,
         })
+    }
+}
+
+/// What a statement sets, also inside a `with`.
+fn targets_of(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Assign(assign) => assign.targets.iter().collect(),
+        Stmt::AnnAssign(assign) => vec![&*assign.target],
+        Stmt::AugAssign(assign) => vec![&*assign.target],
+        Stmt::With(block) => block.body.iter().flat_map(targets_of).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -517,7 +692,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
         && calls.0.iter().all(|call| makes_empty(call))
 }
 
-fn is_every_error(kind: &Expr) -> bool {
+pub(crate) fn is_every_error(kind: &Expr) -> bool {
     matches!(last_name(kind), Some("Exception" | "BaseException"))
 }
 
@@ -700,13 +875,16 @@ fn reads_current_error(function: &Expr) -> bool {
 }
 
 fn handlers(stmt: &Stmt) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {
-    stmt.as_try_stmt()
-        .into_iter()
-        .flat_map(|stmt| &stmt.handlers)
+    stmt.as_try_stmt().into_iter().flat_map(handlers_of)
+}
+
+pub(crate) fn handlers_of(stmt: &StmtTry) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {
+    stmt.handlers
+        .iter()
         .map(|ExceptHandler::ExceptHandler(handler)| handler)
 }
 
-fn does_nothing(body: &[Stmt]) -> bool {
+pub(crate) fn does_nothing(body: &[Stmt]) -> bool {
     body.iter().all(|stmt| match stmt {
         Stmt::Pass(_) | Stmt::Continue(_) => true,
         Stmt::Expr(expr) => expr.value.is_literal_expr(),
@@ -756,7 +934,7 @@ fn caught(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> String {
 }
 
 /// The `except` line, so that a long body does not move the finding.
-fn header(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> TextRange {
+pub(crate) fn header(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> TextRange {
     let named_end = handler
         .name
         .as_ref()

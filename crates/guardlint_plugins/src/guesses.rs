@@ -48,6 +48,8 @@ impl Plugin for Guesses {
                         "def f(m):\n    return m.__file__ if m.__file__ is not None else None",
                         "def f(m):\n    if m.__file__ is not None:\n        print('from', m.__file__)\n    print('it works')\n    return True",
                         "def f(m, v):\n    if v:\n        if m.__file__ is None:\n            raise ImportError\n    return m.__file__",
+                        "def f(m):\n    return m.__file__ is not None and m.__file__",
+                        "def f(m, n):\n    return n.__file__ is not None and m.__file__.startswith('/a')",
                         "def f(m):\n    if m.__file__ is None:\n        print('it works')\n        return True\n    return m.__file__",
                     ],
                     &[
@@ -76,6 +78,7 @@ impl Plugin for Guesses {
                         "def f(m):\n    if m is None:\n        raise ValueError\n    elif m.__file__ is None:\n        raise ImportError\n    return m.__file__",
                         "import os\nimport x\nwith open(x.__file__) as file:\n    print(os.path.join(x.__file__, 'a'))",
                         "import dataclasses\nprint(dataclasses.__file__)",
+                        "def f(m, root):\n    return m.__file__ is not None and m.__file__.startswith(root)",
                     ],
                 ),
             }),
@@ -110,6 +113,8 @@ impl Plugin for Guesses {
                         "def f(p):\n    lines = [line for line in p.stderr.splitlines() if line.strip()]\n    return 'x' in lines[-1]",
                         "def f(e: Exception):\n    text = describe(e).lower()\n    return 'x' in text",
                         "def f(report):\n    return 'x' in report.error.lower()",
+                        "def f(p):\n    return 'x' in clean(p.stderr or '').lower()",
+                        "def f(e: OSError):\n    match str(e):\n        case text if 'x' in text:\n            g()",
                     ],
                     &[
                         "try:\n    f()\nexcept ImportError as e:\n    if e.name == 'numpy':\n        g()",
@@ -168,7 +173,92 @@ impl Plugin for Guesses {
                     ],
                 )),
             }),
+            Box::new(GetChain {
+                info: off_by_default(describe(
+                    "no-get-chain",
+                    "Bans .get() on the empty stand-in for a missing dictionary.",
+                    "Read the data once, where it comes in, into a class with a field for each \
+                     value, and use its fields from there on. Until then, write `d[\"a\"][\"b\"]` \
+                     for what must be there, so that a missing or misspelt key raises. A helper \
+                     that takes a path of keys is no fix.",
+                    &[
+                        "x = d.get('a', {}).get('b')",
+                        "x = d.get('a', {}).get('b', {}).get('c', '')",
+                        "x = (d.get('a') or {}).get('b', 0)",
+                        "x = d.get('a', dict()).get('b')",
+                        "x = f().get('a', default={}).get('b')",
+                    ],
+                    &[
+                        "x = d.get('a', {})",
+                        "x = d['a'].get('b')",
+                        "x = d.get('a', DEFAULTS).get('b')",
+                        "x = d.get('a', {'b': 1}).get('b')",
+                        "x = d.get('a', {}).items()",
+                        "x = (a or {}).get('b')",
+                    ],
+                )),
+            }),
         ])
+    }
+}
+
+struct GetChain {
+    info: RuleInfo,
+}
+
+impl Rule for GetChain {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn wants_exprs(&self) -> bool {
+        true
+    }
+
+    fn on_expr(&self, _: &FileContext, expr: &Expr, report: &mut Reporter) {
+        // A longer chain is one finding, at its first two steps.
+        if let Some(before) = got_from(expr)
+            && let Some(first) = got_with_stand_in(before)
+            && got_with_stand_in(first).is_none()
+        {
+            report.report(
+                expr,
+                "a missing dictionary, a missing key and a misspelt one all look the same here",
+            );
+        }
+    }
+}
+
+/// `d` in `d.get(...)`.
+fn got_from(expr: &Expr) -> Option<&Expr> {
+    let method = expr.as_call_expr()?.func.as_attribute_expr()?;
+    (method.attr.as_str() == "get").then_some(&*method.value)
+}
+
+/// `d` in `d.get("a", {})` and `d.get("a") or {}`.
+fn got_with_stand_in(expr: &Expr) -> Option<&Expr> {
+    if let Expr::BoolOp(either) = expr
+        && either.op == BoolOp::Or
+        && let [value, last] = &*either.values
+    {
+        return got_from(value).filter(|_| is_empty_dict(last));
+    }
+    let default = expr
+        .as_call_expr()?
+        .arguments
+        .find_argument_value("default", 1)?;
+    got_from(expr).filter(|_| is_empty_dict(default))
+}
+
+fn is_empty_dict(expr: &Expr) -> bool {
+    match expr {
+        Expr::Dict(dict) => dict.items.is_empty(),
+        Expr::Call(call) => {
+            call.arguments.is_empty()
+                && call.func.is_name_expr()
+                && last_name(&call.func) == Some("dict")
+        }
+        _ => false,
     }
 }
 
@@ -412,6 +502,23 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                     self.visit_expr(module);
                     return;
                 }
+            }
+            // In `m.__file__ is not None and f(m.__file__)`, the second part only runs for a real file.
+            Expr::BoolOp(all) if all.op == BoolOp::And => {
+                let outside = self.handled.clone();
+                for value in &all.values {
+                    let start = self.found.len();
+                    self.visit_expr(value);
+                    // The value itself becomes the result, which is false for `None`.
+                    if module_of(value).is_none() {
+                        self.drop_handled(start);
+                    }
+                    if compared_with_none(value).is_some() {
+                        self.note_handled(proven(value));
+                    }
+                }
+                self.handled = outside;
+                return;
             }
             Expr::Call(call) if fails_for_none(&call.func) => {
                 self.visit_expr(&call.func);
@@ -670,6 +777,10 @@ impl<'a> ErrorNames<'a> {
         match expr {
             Expr::Call(call) => {
                 let mut arguments = call.arguments.args.iter();
+                let is_known = |value: &Expr| {
+                    (value.is_name_expr() || value.is_attribute_expr())
+                        && (self.is_error(value) || self.is_text(value))
+                };
                 // One level is enough. Going deeper takes twice as long with each level.
                 arguments.any(|value| match value {
                     Expr::Call(inner) => inner
@@ -677,10 +788,9 @@ impl<'a> ErrorNames<'a> {
                         .args
                         .iter()
                         .any(|value| self.is_error(value)),
-                    Expr::Name(_) | Expr::Attribute(_) => {
-                        self.is_error(value) || self.is_text(value)
-                    }
-                    _ => false,
+                    // `clean(p.stderr or "")`
+                    Expr::BoolOp(either) => either.values.iter().any(is_known),
+                    _ => is_known(value),
                 })
             }
             Expr::Attribute(attribute) => attribute.attr.as_str() == "error",
@@ -792,6 +902,16 @@ impl<'a> Visitor<'a> for Assigned<'a> {
             }
             Stmt::AugAssign(assign) => self.add(&assign.target, &assign.value),
             Stmt::For(each) => self.add(&each.target, &each.iter),
+            // `case text if "busy" in text:` gives the subject another name.
+            Stmt::Match(choice) => {
+                for case in &choice.cases {
+                    if let Pattern::MatchAs(named) = &case.pattern
+                        && let Some(name) = &named.name
+                    {
+                        self.values.push((name.as_str(), &choice.subject));
+                    }
+                }
+            }
             _ => {}
         }
         walk_stmt(self, stmt);
