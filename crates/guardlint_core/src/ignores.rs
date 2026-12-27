@@ -31,7 +31,8 @@ pub(crate) struct Ignore {
     pub line: usize,
     /// The first line that it covers: where the brackets opened that its own line closes.
     first_line: usize,
-    /// The last line of the statement below an exception that has a line to itself.
+    /// The last line of the statement below an exception that has a line to itself, apart from
+    /// the comments of other tools.
     last_line: usize,
     /// The comment right below an exception that has its own line.
     comment: Option<usize>,
@@ -55,6 +56,15 @@ impl Ignore {
             || places.iter().any(|&line| {
                 line == self.line || line == self.span.line || Some(line) == self.comment
             })
+    }
+
+    /// Whether an exception that covers both findings is about a statement in the block `outer`, and
+    /// not about the block, which only ends on the same line. `ends` are the lines where statements end.
+    pub(crate) fn is_only_about(&self, inner: &Span, outer: &Span, ends: &[usize]) -> bool {
+        let first_end = ends[ends.partition_point(|&end| end < outer.line)..].first();
+        !(self.first_line..=self.last_line).contains(&outer.line)
+            && inner.end_line <= outer.end_line
+            && first_end.is_some_and(|&end| end < inner.line)
     }
 }
 
@@ -98,6 +108,15 @@ impl Run {
                     && start < (string.end_line, string.end_column)
             })
     }
+}
+
+/// The lines where a statement ends, or the header of one with a body.
+pub(crate) fn statement_ends(tokens: &Tokens, span_of: impl Fn(TextRange) -> Span) -> Vec<usize> {
+    tokens
+        .iter()
+        .filter(|token| token.kind() == TokenKind::Newline)
+        .map(|token| span_of(token.range()).line)
+        .collect()
 }
 
 pub(crate) fn runs(source: &str, tokens: &Tokens, span_of: impl Fn(TextRange) -> Span) -> Vec<Run> {
@@ -203,7 +222,12 @@ pub(crate) fn find(
         let start = usize::from(token.range().start());
         let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
         let before = &source[line_start..start];
-        let alone = before.trim_start_matches('\u{feff}').trim().is_empty();
+        // At the end of a comment with words of its own, an exception is about that comment.
+        let own_words = captures
+            .get(0)
+            .map_or("", |found| &source[start..start + found.start()]);
+        let alone = before.trim_start_matches('\u{feff}').trim().is_empty()
+            && !directives::says_more(own_words);
         let below = alone.then(|| below_each_line[span.line]);
         let own_line = (span.line, span.line);
         let (line, last_line) = match below {

@@ -142,16 +142,24 @@ pub fn is_reason_for_below(comment: &str) -> bool {
     switched_off(comment).is_none() && !HEADER.is_match(comment) && gives_reason(comment)
 }
 
-/// Whether a comment says anything to a person, besides its instructions to tools. Four letters
+/// Whether a comment gives a reason to a person, besides its instructions to tools. Four letters
 /// is as little as a reason can have, or two where one can be a whole word, as in Chinese.
 pub fn gives_reason(comment: &str) -> bool {
     let own = comment.find("guardlint:").unwrap_or(comment.len());
-    let rest = CHECKER.replace_all(&comment[..own], "");
-    let letters: usize = OTHER
-        .replace_all(&rest, "")
+    let letters: usize = without_instructions(&comment[..own])
         .chars()
         .filter(|&letter| letter.is_alphabetic() && !BLANK_LETTERS.contains(&letter))
         .map(|letter| if letter.is_ascii() { 1 } else { 2 })
         .sum();
     letters >= 4
+}
+
+/// Whether a comment holds anything besides instructions to tools, also if that is no reason.
+pub(crate) fn says_more(comment: &str) -> bool {
+    without_instructions(comment).contains(|c: char| !c.is_whitespace() && c != '#')
+}
+
+fn without_instructions(comment: &str) -> String {
+    let rest = CHECKER.replace_all(comment, "");
+    OTHER.replace_all(&rest, "").into_owned()
 }

@@ -863,6 +863,8 @@ impl Checker {
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
             result.runs = ignores::runs(source, file.tokens(), |range| file.span(range));
+            result.statement_ends =
+                ignores::statement_ends(file.tokens(), |range| file.span(range));
         }
         if !found.is_empty() || !result.deferred.is_empty() || !result.ignores.is_empty() {
             let mut places = Places::of(&file);
@@ -984,12 +986,30 @@ impl Checker {
     ) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
         let mut findings = result.problems;
-        for found in result.found {
+        let lines: Vec<_> = result
+            .found
+            .iter()
+            .map(|found| ignores::places(&found.span, &result.runs))
+            .collect();
+        let covers = |ignore: &Ignore, found: &Found, lines: &[usize]| {
             let entry = &self.rules[found.rule];
-            let lines = ignores::places(&found.span, &result.runs);
+            entry.can_except && ignore.covers(&entry.id, &found.span, lines)
+        };
+        // The findings whose exceptions are about a statement in them.
+        let is_about_inner = |ignore: &Ignore, outer: &Found| {
+            let mut all = result.found.iter().zip(&lines);
+            outer.span.line != outer.span.end_line
+                && all.any(|(inner, lines)| {
+                    inner.rule == outer.rule
+                        && ignore.is_only_about(&inner.span, &outer.span, &result.statement_ends)
+                        && covers(ignore, inner, lines)
+                })
+        };
+        for (found, lines) in result.found.iter().zip(&lines) {
+            let entry = &self.rules[found.rule];
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if entry.can_except && ignore.covers(&entry.id, &found.span, &lines) {
+                if covers(ignore, found, lines) && !is_about_inner(ignore, found) {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -999,10 +1019,10 @@ impl Checker {
                     path: result.path.clone(),
                     span: found.span,
                     rule: entry.id.clone(),
-                    message: found.message,
+                    message: found.message.clone(),
                     certain: found.certain,
                     help: entry.help(),
-                    place: found.place,
+                    place: found.place.clone(),
                     can_except: entry.can_except,
                 });
             }
@@ -1100,6 +1120,8 @@ struct FileResult {
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
     runs: Vec<Run>,
+    /// Only when there are exceptions, as with `runs`.
+    statement_ends: Vec<usize>,
     /// Only when a rule found or set aside something.
     places: Option<Places>,
     problems: Vec<Finding>,

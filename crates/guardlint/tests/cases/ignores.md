@@ -377,3 +377,75 @@ def ship(order):
     # TODO: print the label
     # TODO: print the bill  #! comments/no-unfinished
 ```
+
+## A list of to-dos, each on a line of its own
+
+An exception at the end of a comment is about that comment. The next to-do, and the code below, need their own.
+
+```toml
+select = ["comments/no-unfinished", "comments/no-compat"]
+```
+
+```python
+# TODO: weigh the box  # guardlint: ignore[comments/no-unfinished] planned in issue 12
+# TODO: print the bill  #! comments/no-unfinished
+box = 1
+
+# A legacy box  # guardlint: ignore[comments/no-compat] the name of a product
+lid = 1  # legacy  #! comments/no-compat
+
+# noqa: ERA001  # guardlint: ignore[comments/no-compat] the name of a product
+tape = 1  # legacy
+```
+
+## A loop that ends with another loop
+
+Both end on the same line, and the exception gives a reason for the inner one only.
+
+```toml
+select = []
+[[pattern]]
+id = "no-loop"
+match = "for $X in $Y:\n    $$$_"
+message = "Use an array."
+```
+
+```python
+def paint(board):
+    for row in board:  #! local/no-loop
+        # guardlint: ignore[local/no-loop] a row has three cells
+        for cell in row: cell.fill()
+
+
+def wipe(board):
+    for row in board:  #! local/no-loop
+        for cell in row: cell.wipe()  # guardlint: ignore[local/no-loop] a row has three cells
+
+
+def frame(board):
+    for row in board:  #! local/no-loop
+        for cell in row:
+            cell.frame()  # guardlint: ignore[local/no-loop] a row has three cells
+
+
+def clear(row):
+    for cell in row:
+        cell.clear()  # guardlint: ignore[local/no-loop] a row has three cells
+```
+
+## A call around another call
+
+They are parts of one statement, so one exception at its end covers both.
+
+```toml
+select = []
+[[pattern]]
+id = "no-round"
+match = "round($$$_)"
+message = "Keep the digits."
+```
+
+```python
+total = round(
+    1 + round(2.5))  # guardlint: ignore[local/no-round] the till has no cents
+```
