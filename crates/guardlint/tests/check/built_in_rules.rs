@@ -568,8 +568,8 @@ import pytz, tomli
 from backports import zoneinfo, zstd
 from importlib_metadata import version
 ";
-    let zones = "1 `pytz` is not needed since Python 3.9: use zoneinfo";
-    let zones_too = "2 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo";
+    let zones = "1 `pytz` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows";
+    let zones_too = "2 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows";
     let metadata = "3 `importlib_metadata` is not needed since Python 3.10: use importlib.metadata";
     let toml = "1 `tomli` is not needed since Python 3.11: use tomllib";
     let zstd = "2 `backports.zstd` is not needed since Python 3.14: use compression.zstd, tarfile or zipfile";

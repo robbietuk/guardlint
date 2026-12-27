@@ -2,6 +2,11 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
+  which finds no time zones on Windows without it.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
