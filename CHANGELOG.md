@@ -2,7 +2,7 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
-## Unreleased
+## 0.4.0 (2026-12-27)
 
 ### When you upgrade
 

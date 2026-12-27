@@ -16,8 +16,8 @@ classes alone, even with the same name.
 
 > **Status: early.** Settings and lints may still change between versions, and
 > [Known gaps](https://github.com/robbietuk/guardlint#known-gaps) lists what guardlint misses.
-> Whether it makes agents write better code has
-> [not been tested yet](https://github.com/robbietuk/guardlint/issues/84). Much of guardlint is
+> A [first trial](https://github.com/robbietuk/guardlint/issues/84) was too small to show whether it makes
+> agents write better code. Much of guardlint is
 > written by Claude, Anthropic's AI model, for one maintainer.
 
 ## An example
@@ -217,7 +217,7 @@ oldest Python that the project supports has what it asks for. If neither `target
 | `modern/no-os-chdir` | `os.chdir` | `contextlib.chdir` |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
-Claude judged 20 of 49 findings from the lints that are on by default to be worth a code change. That
+Claude judged 20 of 49 findings from the lints that were on by default then to be worth a code change. That
 leaves out `no-unexplained-ignore`, which made 93 more.
 
 ## Try it
@@ -285,7 +285,7 @@ remove it.
    ```yaml
    repos:
    - repo: https://github.com/robbietuk/guardlint-pre-commit
-     rev: v0.2.0
+     rev: v0.3.0
      hooks:
      - id: guardlint
    ```
