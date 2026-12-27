@@ -40,7 +40,7 @@ pub struct Config {
     pub rules: BTreeMap<String, RuleOptions>,
     /// Why the rules in Python are left out, so that nothing in the project is run. `None` runs them.
     #[serde(skip)]
-    pub no_python_plugins: Option<&'static str>,
+    pub no_python_plugins: Option<String>,
     /// Everything else belongs to a plugin, such as `[[ban]]`.
     #[serde(skip)]
     pub sections: BTreeMap<String, toml::Value>,

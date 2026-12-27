@@ -194,6 +194,20 @@ fn a_hook_runs_python_rules_only_for_its_own_project() {
         }
     }
 
+    // Without a folder that it was started in, where the agent is now does not count.
+    for project in [
+        None,
+        Some(Path::new("")),
+        Some(Path::new(".")),
+        Some(&own.join("gone")),
+    ] {
+        let (code, err) = hook(&own, project, &edit(&own.join("sub/a.py")));
+        assert_eq!(code, 2, "{err}");
+        assert!(!err.contains("python/no-code"), "{err}");
+        assert!(err.contains("local/dynamic"), "{err}");
+        assert!(err.contains("`CLAUDE_PROJECT_DIR` has to name"), "{err}");
+    }
+
     // A folder above both, without settings, makes neither of them its own.
     let above = folder.path();
     let (_, err) = hook(above, Some(above), &edit(&own.join("sub/a.py")));
@@ -229,10 +243,23 @@ fn a_link_to_the_settings_does_not_make_a_project_its_own() {
     // A link to the project itself does.
     let link = folder.path().join("link");
     std::os::unix::fs::symlink(&own, &link).unwrap();
-    for (project, file) in [(&own, &link), (&link, &own), (&link, &link)] {
+    let sub = folder.path().join("sub");
+    std::os::unix::fs::symlink(own.join("sub"), &sub).unwrap();
+    for (project, file) in [(&own, &link), (&link, &own), (&link, &link), (&sub, &own)] {
         let (_, err) = hook(project, Some(project), &edit(&file.join("sub/a.py")));
         assert!(err.contains("python/no-code"), "{err}");
     }
+}
+
+#[test]
+fn a_project_with_only_python_rules_is_not_blamed_for_its_settings() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    let settings = "select = []\n[python-plugins]\npaths = ['lint']\n";
+    fs::write(other.join("guardlint.toml"), settings).unwrap();
+    let (code, err) = hook(&own, Some(&own), &edit(&other.join("sub/a.py")));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("were left out and no other rule"), "{err}");
 }
 
 #[test]

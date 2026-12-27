@@ -262,10 +262,11 @@ impl Engine {
     pub fn new(mut config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
         let left_out = config
             .no_python_plugins
+            .as_ref()
             .filter(|_| config.sections.contains_key("python-plugins"))
             .map(|why| format!("the project's rules in Python did not run, because {why}"));
         if !config.wants_python_plugins(select) {
-            config.no_python_plugins = Some("none of them is selected");
+            config.no_python_plugins = Some("none of them is selected".to_string());
         }
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
@@ -434,6 +435,12 @@ impl Engine {
     pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
         // Without this, one line of settings would make every check pass.
         if self.checker.rules.is_empty() {
+            if self.config.is_left_out(PYTHON) {
+                bail!(
+                    "nothing was checked, because the project's rules in Python were left out and no \
+                     other rule is running."
+                );
+            }
             bail!(
                 "no rule is running, so nothing would be found. Look at `select` and `ignore` in \
                  the configuration, and at `guardlint rules`."

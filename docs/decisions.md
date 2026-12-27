@@ -711,7 +711,8 @@ scripts.
 - **Two hooks at once wait for each other**, so that a finding is said once.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
   another project brings. Its bans and patterns still run. Asking git whether both are in one repository was the alternative, but an
-  unpacked archive has no repository of its own. So a project below a starting folder without settings loses its Python rules in the hook, with a note.
+  unpacked archive has no repository of its own. So a project below a starting folder without settings loses its Python rules in the hook, and so does every
+  project when `CLAUDE_PROJECT_DIR` is missing. The folder where the agent is now may be anywhere.
 - **Checking when the agent wants to finish** was the alternative. It needs no record, but the findings come late,
   and an agent that doesn't fix them must not be kept going for ever.
 
