@@ -57,7 +57,7 @@ with `_` or a dot, virtual environments, and links to folders. So start the name
 - **`run(*args, **options)`** gives a rule two arguments without a `keyword`, whose `text` is
   `*args` and `**options`, with the stars.
 - **Code that several files need** goes in a file whose name starts with `_`, next to the rules:
-  `from ._helpers import WORD`. Without the dot, Python takes a `_helpers` of the project's
+  `from ._helpers import WORD`, or `from .._helpers import WORD` from a folder inside. Without the dot, Python takes a `_helpers` of the project's
   environment first, and inside a function it can find the one of another folder with rules.
 
 A rule must decide about each file, or each use, on its own. guardlint does not promise which files a rule sees or

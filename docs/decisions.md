@@ -790,5 +790,7 @@ that `.gitignore` lists. What git does not track, such as `.tox`, mostly belongs
 **Why:** `paths = ["lint"]` looked at one level only, so a rule in `lint/api` never ran, and nothing said so. A file without a rule is
 probably a forgotten `@rule`, so it is an error when `paths` names it. In a folder it can also be a helper, so it
 is a warning, and a name that starts with `_` says that it is one.
+A file in a folder inside is loaded as a part of the folder that `paths` names, so it can use helpers from above, and a rule that a
+file further up imports from it runs once.
 **What this can break:** tests or examples kept in a folder of rules are loaded now. Start the name of their folder with `_`.
 **To change:** easy.
