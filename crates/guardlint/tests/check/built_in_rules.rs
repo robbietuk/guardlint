@@ -311,6 +311,10 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
         ("x = 'none'", "if x == 'none':\n    raise RuntimeError\n"),
         ("ok = False", "if not ok:\n    raise RuntimeError\n"),
         (
+            "x = None",
+            "with lock:\n    if x is None:\n        raise RuntimeError\n",
+        ),
+        (
             "failed = True",
             "finally:\n    if failed:\n        raise RuntimeError\n",
         ),
@@ -356,6 +360,10 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
             "if x == 'quit':\n    done()\nelse:\n    raise Redirect(x)\n",
         ),
         ("x = 1", "done = True\nif done:\n    raise Redirect(x)\n"),
+        (
+            "x = None",
+            "with lock:\n    raise Redirect(x)\nif x is None:\n    raise RuntimeError\n",
+        ),
         ("x = 1", "if True:\n    raise Redirect(x)\n"),
         // The flag no longer says anything there.
         (
@@ -436,6 +444,73 @@ fn a_flag_is_followed_out_of_blocks_and_loops() {
                   for check in c:\n        if check(row): break\n    else:\n        continue\n    \
                   if x is None:\n        raise RuntimeError\n";
     assert_eq!(lines(source), 1, "{source}");
+}
+
+#[test]
+fn a_flag_that_is_set_in_an_unusual_way_is_not_followed() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    // What is before the `try`, and after it. In a function, `x` is its own.
+    let run = |before: &str, after: &str| {
+        format!(
+            "def f(x=1, *, y=2):\n    {before}\n    try:\n        x = a(x=1).x\n    except KeyError:\n        \
+             x = None\n    {after}\n    if x is None:\n        raise RuntimeError\ndef x(): pass\n"
+        )
+    };
+    // A name elsewhere, an attribute or an argument called `x` is something else.
+    for (before, after) in [("x = 1", "b(x=x).x = x"), ("x: int", "def g(): x = 1")] {
+        let source = run(before, after);
+        assert_eq!(lines(&source), 0, "{source}");
+    }
+    let sets = [
+        "import x",
+        "import m as x",
+        "from m import x",
+        "def x(): pass",
+        "class x: pass",
+        "if (x := b()): pass",
+        "c = [(x := each) for each in b]",
+        "for x in b: pass",
+        "with b as x: pass",
+        "x, y = b",
+        "x += 1",
+        "del x",
+        "type x = int",
+    ];
+    for set in sets {
+        for source in [run(set, "print(1)"), run("print(1)", set)] {
+            assert_eq!(lines(&source), 1, "{source}");
+        }
+    }
+    let shared =
+        |word: &str, call: &str| run(&format!("def g():\n        {word} x\n        x = 1"), call);
+    for source in [
+        shared("nonlocal", "g()"),
+        shared("global", "g()"),
+        "from m import *\n".to_string() + &run("print(1)", "print(2)"),
+        "def g():\n    global x\n    x = 1\ntry:\n    a()\nexcept KeyError:\n    x = None\ng()\n\
+         if x is None:\n    raise RuntimeError\n"
+            .to_string(),
+        "for x in b:\n    try:\n        a(x)\n    except KeyError:\n        x = None\n\
+         if x is None:\n    raise RuntimeError\n"
+            .to_string(),
+    ] {
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_raise_that_something_around_it_drops_does_not_count() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    let inner = "    try:\n        a()\n    except KeyError:\n        x = None\n    if x is None:\n        raise RuntimeError\n";
+    for (around, after, expected) in [
+        ("with lock:\n", "", 0),
+        ("try:\n", "finally:\n    print(1)\n", 0),
+        ("with suppress(RuntimeError):\n", "", 1),
+        ("while b:\n  try:\n", "  finally:\n    break\n", 1),
+    ] {
+        let source = format!("{around}{inner}{after}");
+        assert_eq!(lines(&source), expected, "{source}");
+    }
 }
 
 #[test]

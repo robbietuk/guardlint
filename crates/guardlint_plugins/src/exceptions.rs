@@ -1,5 +1,7 @@
 //! Errors that are caught and then hidden.
 
+use std::cell::OnceCell;
+
 use anyhow::{Result, bail};
 use guardlint_core::ast::helpers::map_callable;
 use guardlint_core::ast::name::UnqualifiedName;
@@ -189,15 +191,18 @@ impl Rule for SilentFallback {
         &self.info
     }
 
-    fn wants_stmts(&self) -> bool {
-        true
-    }
-
-    fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
-        let Stmt::Try(attempt) = stmt else {
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if !file.mentions("except") {
             return;
-        };
-        for handler in handlers_of(attempt) {
+        }
+        let mut attempts = Attempts(Vec::new());
+        attempts.visit_body(&file.module().body);
+        let names = OnceCell::new();
+        let handlers = attempts.0.iter().flat_map(|attempt| {
+            let handlers = handlers_of(attempt);
+            handlers.map(move |handler| (*attempt, handler))
+        });
+        for (attempt, handler) in handlers {
             // Doing nothing at all is the other rule.
             if does_nothing(&handler.body)
                 || only_raises(&handler.body)
@@ -210,10 +215,7 @@ impl Rule for SilentFallback {
             }
             let mut reader = Reaction::to(handler);
             reader.visit_body(&handler.body);
-            if !reader.found
-                && !reader.raises
-                && !leads_to_raise(&file.module().body, attempt, handler)
-            {
+            if !reader.found && !reader.raises && !leads_to_raise(file, attempt, handler, &names) {
                 let caught = caught(file, handler);
                 let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
                     "ends the loop"
@@ -227,6 +229,19 @@ impl Rule for SilentFallback {
             }
         }
     }
+}
+
+/// Every `try` of a file.
+struct Attempts<'a>(Vec<&'a StmtTry>);
+
+impl<'a> Visitor<'a> for Attempts<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        self.0.extend(stmt.as_try_stmt());
+        walk_stmt(self, stmt);
+    }
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
 /// Handlers that return what the error says, in the place of a result.

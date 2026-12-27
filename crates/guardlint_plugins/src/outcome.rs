@@ -1,15 +1,18 @@
 //! What happens after an `except` block, when it ends without raising.
 
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+
 use guardlint_core::ast::comparable::ComparableExpr;
 use guardlint_core::ast::helpers::Truthiness;
-use guardlint_core::ast::visitor::{
-    Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt,
-};
+use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_keyword, walk_stmt};
 use guardlint_core::ast::{
-    BoolOp, CmpOp, ExceptHandler, ExceptHandlerExceptHandler, Expr, Identifier, Pattern, Stmt,
-    StmtIf, StmtTry, UnaryOp,
+    BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, Keyword, Stmt, StmtIf, StmtTry, StmtWith,
+    UnaryOp,
 };
-use guardlint_core::{Ranged, TextRange};
+use guardlint_core::{FileContext, Ranged, TextRange, TextSize, TokenKind};
+
+use crate::last_name;
 
 /// How many statements to read for one handler. A flag is looked at long before that, and without a
 /// limit, a file with thousands of handlers would take minutes.
@@ -18,18 +21,23 @@ const MAX_READ: usize = 1000;
 /// Whether what a handler sets always leads to a raise after its `try`, as in `failed = True` there and
 /// `if failed: raise` later. A raise that would come anyway, or that depends on something else too, says
 /// nothing about this error: `port = 80` stays a fallback when `if port > 65535: raise` follows.
-pub(crate) fn leads_to_raise(
-    module: &[Stmt],
-    attempt: &StmtTry,
-    handler: &ExceptHandlerExceptHandler,
+/// `names` holds what was found out about the file, for the next handler in it.
+pub(crate) fn leads_to_raise<'a>(
+    file: &'a FileContext,
+    attempt: &'a StmtTry,
+    handler: &'a ExceptHandlerExceptHandler,
+    names: &'a OnceCell<OtherUses<'a>>,
 ) -> bool {
     let mut after = After {
+        file,
         attempt,
         handler,
+        names,
+        scope: file.text_range(),
         known: Vec::new(),
         left: MAX_READ,
     };
-    after.leave(module) == Way::Fails
+    after.leave(&file.module().body) == Way::Fails
 }
 
 /// Whether a statement can do nothing but raise. `assert False` counts, as people write it for `raise`.
@@ -55,8 +63,12 @@ enum Way {
 }
 
 struct After<'a> {
+    file: &'a FileContext<'a>,
     attempt: &'a StmtTry,
     handler: &'a ExceptHandlerExceptHandler,
+    names: &'a OnceCell<OtherUses<'a>>,
+    /// The body of the function or class with the `try`, or the whole file.
+    scope: TextRange,
     /// The names that the handler set to a constant, as far as nothing changed them since.
     known: Vec<(&'a str, &'a Expr)>,
     /// How many statements may still be read.
@@ -79,6 +91,7 @@ impl<'a> After<'a> {
     }
 
     fn leave_stmt(&mut self, stmt: &'a Stmt) -> Way {
+        let start = self.attempt.start();
         match stmt {
             Stmt::Try(attempt) if attempt.range() == self.attempt.range() => {
                 let way = self.follow_handler();
@@ -103,27 +116,35 @@ impl<'a> After<'a> {
                 self.finish(way, &attempt.finalbody)
             }
             Stmt::If(branches) => {
-                let others = branches.elif_else_clauses.iter();
-                let mut bodies =
-                    std::iter::once(&branches.body).chain(others.map(|clause| &clause.body));
-                let around = bodies.find(|body| self.is_in(body));
-                around.map_or(Way::Leaves, |body| self.leave(body))
+                let others = &branches.elif_else_clauses;
+                let index = others.partition_point(|clause| clause.end() <= start);
+                if self.is_in(&branches.body) {
+                    self.leave(&branches.body)
+                } else {
+                    let around = others.get(index);
+                    around.map_or(Way::Leaves, |clause| self.leave(&clause.body))
+                }
             }
             Stmt::Match(choice) => {
-                let around = choice.cases.iter().find(|case| self.is_in(&case.body));
+                let index = choice.cases.partition_point(|case| case.end() <= start);
+                let around = choice.cases.get(index);
                 around.map_or(Way::Leaves, |case| self.leave(&case.body))
             }
-            Stmt::With(block) => self.leave(&block.body),
+            Stmt::With(block) => match self.leave(&block.body) {
+                Way::Fails if suppresses(block) => Way::Leaves,
+                way => way,
+            },
             Stmt::For(each) => self.leave_loop(&each.body, &each.orelse),
             Stmt::While(each) => self.leave_loop(&each.body, &each.orelse),
-            // What comes after these doesn't run after the handler.
             Stmt::FunctionDef(function) => self.leave_scope(&function.body),
             Stmt::ClassDef(class) => self.leave_scope(&class.body),
             _ => Way::Leaves,
         }
     }
 
+    /// What comes after a function doesn't run after a handler in it.
     fn leave_scope(&mut self, body: &'a [Stmt]) -> Way {
+        self.scope = range_of(body);
         match self.leave(body) {
             Way::Fails => Way::Fails,
             _ => Way::Leaves,
@@ -154,20 +175,17 @@ impl<'a> After<'a> {
 
     /// `finally` runs however the block before it ends.
     fn finish(&mut self, way: Way, finalbody: &'a [Stmt]) -> Way {
-        if matches!(way, Way::Fails | Way::Leaves) {
-            return way;
-        }
-        match self.follow(finalbody, false) {
-            Way::GoesOn => way,
-            other => other,
-        }
+        let last = match way {
+            Way::Leaves => return way,
+            // It is decided, unless a `return` in here drops the error that was raised.
+            Way::Fails => self.pass(finalbody),
+            _ => self.follow(finalbody, false),
+        };
+        if last == Way::GoesOn { way } else { last }
     }
 
     fn is_in(&self, body: &[Stmt]) -> bool {
-        let (Some(first), Some(last)) = (body.first(), body.last()) else {
-            return false;
-        };
-        TextRange::new(first.start(), last.end()).contains_range(self.attempt.range())
+        range_of(body).contains_range(self.attempt.range())
     }
 
     /// Finds out what the handler sets, and how it ends.
@@ -185,8 +203,14 @@ impl<'a> After<'a> {
             let is_sure = matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_));
             for (name, value) in effects.sets {
                 self.known.retain(|(known, _)| *known != name);
-                let value = value.filter(|_| is_sure);
-                self.known.extend(value.map(|value| (name, value)));
+                if let Some(value) = value.filter(|_| is_sure)
+                    && !self
+                        .names
+                        .get_or_init(|| OtherUses::of(self.file))
+                        .has(name, self.scope)
+                {
+                    self.known.push((name, value));
+                }
             }
         }
         Way::GoesOn
@@ -202,6 +226,7 @@ impl<'a> After<'a> {
                 Stmt::Break(_) => Way::Breaks,
                 Stmt::Continue(_) => Way::Continues,
                 Stmt::If(branches) => self.choose(branches, is_chosen),
+                Stmt::With(block) if !suppresses(block) => self.follow(&block.body, is_chosen),
                 _ => self.pass(std::slice::from_ref(stmt)),
             };
             if way != Way::GoesOn {
@@ -285,17 +310,30 @@ impl<'a> After<'a> {
     }
 
     fn forget_changed(&mut self, effects: &Effects) {
-        self.known.retain(|one| {
-            let mut sets = effects.sets.iter();
-            sets.all(|(name, value)| {
-                *name != one.0 || value.is_some_and(|value| is_same(one, &(name, value)))
+        self.known.retain(|(name, value)| {
+            effects.sets.iter().all(|(other, theirs)| {
+                name != other
+                    || theirs.is_some_and(|theirs| {
+                        ComparableExpr::from(*value) == ComparableExpr::from(theirs)
+                    })
             })
         });
     }
 }
 
-fn is_same(one: &(&str, &Expr), other: &(&str, &Expr)) -> bool {
-    one.0 == other.0 && ComparableExpr::from(one.1) == ComparableExpr::from(other.1)
+fn range_of(body: &[Stmt]) -> TextRange {
+    match (body.first(), body.last()) {
+        (Some(first), Some(last)) => TextRange::new(first.start(), last.end()),
+        _ => TextRange::default(),
+    }
+}
+
+/// `with suppress(...)`, which may drop the error that is raised in it.
+fn suppresses(block: &StmtWith) -> bool {
+    block.items.iter().any(|item| {
+        let call = item.context_expr.as_call_expr();
+        call.is_some_and(|call| last_name(&call.func) == Some("suppress"))
+    })
 }
 
 /// Whether a condition is true, or `None` when that is not clear.
@@ -358,10 +396,9 @@ struct Effects<'a> {
     returns: bool,
     /// Whether a `break` or `continue` gets out of these statements.
     jumps: bool,
-    /// The names that they set, each with its value if that is a constant.
+    /// The names in plain assignments, each with its value if that is a constant. A name that is set in any
+    /// other way is not followed at all: see [`OtherUses`].
     sets: Vec<(&'a str, Option<&'a Expr>)>,
-    /// What functions in them declare as `nonlocal` or `global`.
-    shared: Vec<&'a str>,
     loops: usize,
     /// How many statements may still be read. After that, anything may happen.
     left: usize,
@@ -376,16 +413,6 @@ impl<'a> Effects<'a> {
         self.loops -= 1;
         // A `break` in here is for the loop around this one.
         self.visit_body(orelse);
-    }
-
-    fn set(&mut self, target: &'a Expr, value: &'a Expr) {
-        match target {
-            Expr::Name(name) => {
-                let value = value.is_literal_expr().then_some(value);
-                self.sets.push((name.id.as_str(), value));
-            }
-            _ => self.visit_expr(target),
-        }
     }
 }
 
@@ -402,46 +429,20 @@ impl<'a> Visitor<'a> for Effects<'a> {
     }
 
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Some((targets, value)) = assigned(stmt) {
+            let value = value.filter(|value| value.is_literal_expr());
+            let names = targets.iter().filter_map(Expr::as_name_expr);
+            self.sets
+                .extend(names.map(|name| (name.id.as_str(), value)));
+            return;
+        }
         match stmt {
-            // It may be called later, and then it sets only what it declares as `nonlocal` or `global`.
-            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {
-                let (returns, jumps) = (self.returns, self.jumps);
-                let known = self.sets.len();
-                walk_stmt(self, stmt);
-                self.sets.truncate(known);
-                self.sets
-                    .extend(self.shared.iter().map(|name| (*name, None)));
-                (self.returns, self.jumps) = (returns || self.left == 0, jumps);
-            }
-            Stmt::Nonlocal(shared) => self
-                .shared
-                .extend(shared.names.iter().map(Identifier::as_str)),
-            Stmt::Global(shared) => self
-                .shared
-                .extend(shared.names.iter().map(Identifier::as_str)),
+            // What these assign to is their own.
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
             Stmt::Return(_) => self.returns = true,
             Stmt::Break(_) | Stmt::Continue(_) => self.jumps |= self.loops == 0,
-            Stmt::Assign(assign) => {
-                self.visit_expr(&assign.value);
-                for target in &assign.targets {
-                    self.set(target, &assign.value);
-                }
-            }
-            Stmt::AnnAssign(assign) => {
-                if let Some(value) = &assign.value {
-                    self.visit_expr(value);
-                    self.set(&assign.target, value);
-                }
-            }
-            Stmt::For(each) => {
-                self.visit_expr(&each.iter);
-                self.visit_expr(&each.target);
-                self.visit_loop(&each.body, &each.orelse);
-            }
-            Stmt::While(each) => {
-                self.visit_expr(&each.test);
-                self.visit_loop(&each.body, &each.orelse);
-            }
+            Stmt::For(each) => self.visit_loop(&each.body, &each.orelse),
+            Stmt::While(each) => self.visit_loop(&each.body, &each.orelse),
             Stmt::Try(attempt) if self.attempt == Some(attempt.range()) => {
                 let (returns, jumps) = (self.returns, self.jumps);
                 walk_stmt(self, stmt);
@@ -451,30 +452,93 @@ impl<'a> Visitor<'a> for Effects<'a> {
         }
     }
 
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// The targets of `a = b = value` or `a: int = value`, and the value.
+fn assigned(stmt: &Stmt) -> Option<(&[Expr], Option<&Expr>)> {
+    match stmt {
+        Stmt::Assign(assign) => Some((&assign.targets, Some(&assign.value))),
+        Stmt::AnnAssign(assign) => Some((
+            std::slice::from_ref(&*assign.target),
+            assign.value.as_deref(),
+        )),
+        _ => None,
+    }
+}
+
+/// Where a file has a name for anything but to read it or for a plain assignment. That may be an `import`, a
+/// `def`, a `for`, `:=` or `nonlocal`, to name a few. Whatever is not known to leave the name alone is in
+/// here, so that no way to set it can be forgotten.
+pub(crate) struct OtherUses<'a> {
+    places: HashMap<&'a str, Vec<TextSize>>,
+    /// `from x import *` may set any name.
+    has_star_import: bool,
+}
+
+impl<'a> OtherUses<'a> {
+    fn of(file: &'a FileContext) -> Self {
+        let mut plain = PlainUses::default();
+        plain.visit_body(&file.module().body);
+        let mut places: HashMap<_, Vec<_>> = HashMap::new();
+        for token in file.tokens() {
+            // `match` and `type` may be names too.
+            let is_name = token.kind() == TokenKind::Identifier || token.kind().is_soft_keyword();
+            if is_name && !plain.places.contains(&token.start()) {
+                let name = file.text(token.range());
+                places.entry(name).or_default().push(token.start());
+            }
+        }
+        Self {
+            places,
+            has_star_import: plain.has_star_import,
+        }
+    }
+
+    /// Whether there is one in a scope, or in a function in it.
+    fn has(&self, name: &str, scope: TextRange) -> bool {
+        let places = self.places.get(name).map_or(&[][..], Vec::as_slice);
+        let first = places.partition_point(|place| *place < scope.start());
+        let is_in = places.get(first).is_some_and(|place| *place < scope.end());
+        self.has_star_import || is_in
+    }
+}
+
+/// Where names are read or plainly assigned to. Attributes and named arguments only look like names.
+#[derive(Default)]
+struct PlainUses {
+    places: HashSet<TextSize>,
+    has_star_import: bool,
+}
+
+impl<'a> Visitor<'a> for PlainUses {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Some((targets, _)) = assigned(stmt) {
+            let names = targets.iter().filter(|target| target.is_name_expr());
+            self.places.extend(names.map(Ranged::start));
+        }
+        if let Stmt::ImportFrom(import) = stmt {
+            self.has_star_import |= import.names.iter().any(|name| name.name.as_str() == "*");
+        }
+        walk_stmt(self, stmt);
+    }
+
     fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Name(name) = expr
-            && !name.ctx.is_load()
-        {
-            self.sets.push((name.id.as_str(), None));
+        match expr {
+            Expr::Name(name) if name.ctx.is_load() => {
+                self.places.insert(name.start());
+            }
+            Expr::Attribute(attribute) => {
+                self.places.insert(attribute.attr.start());
+            }
+            _ => {}
         }
         walk_expr(self, expr);
     }
 
-    fn visit_pattern(&mut self, pattern: &'a Pattern) {
-        let name = match pattern {
-            Pattern::MatchAs(found) => found.name.as_ref(),
-            Pattern::MatchStar(found) => found.name.as_ref(),
-            Pattern::MatchMapping(found) => found.rest(),
-            _ => None,
-        };
-        self.sets.extend(name.map(|name| (name.as_str(), None)));
-        walk_pattern(self, pattern);
-    }
-
-    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
-        let ExceptHandler::ExceptHandler(inner) = handler;
-        self.sets
-            .extend(inner.name.as_ref().map(|name| (name.as_str(), None)));
-        walk_except_handler(self, handler);
+    fn visit_keyword(&mut self, keyword: &'a Keyword) {
+        self.places.extend(keyword.arg.as_ref().map(Ranged::start));
+        walk_keyword(self, keyword);
     }
 }
