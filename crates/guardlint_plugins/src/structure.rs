@@ -1,10 +1,11 @@
-//! Limits on size that Pylint has and Ruff does not.
+//! How files, classes and functions are put together.
 
 use std::collections::BTreeSet;
 
 use anyhow::Result;
 use guardlint_core::ast::helpers::{map_callable, map_subscript};
-use guardlint_core::ast::{Expr, Stmt, StmtClassDef};
+use guardlint_core::ast::visitor::{Visitor, walk_expr};
+use guardlint_core::ast::{Expr, ExprName, Stmt, StmtClassDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
     TokenKind,
@@ -32,6 +33,7 @@ impl Plugin for Structure {
         Ok(vec![
             Box::new(MaxFileLines::new(lines, count.unwrap_or_default())),
             Box::new(MaxInstanceAttributes::new(attributes)),
+            Box::new(DiscardedArgument::new()),
         ])
     }
 }
@@ -132,6 +134,115 @@ impl Rule for MaxFileLines {
                 ),
             );
         }
+    }
+}
+
+struct DiscardedArgument {
+    info: RuleInfo,
+}
+
+impl DiscardedArgument {
+    fn new() -> Self {
+        Self {
+            info: off_by_default(describe(
+                "no-discarded-argument",
+                "Bans del x or _ = x for an argument that the function never uses.",
+                "Remove the parameter, and what callers pass for it. If the argument should have \
+                 an effect, use it. If something else fixes the signature, say so instead of this \
+                 line: mark a method with `@override`, which Ruff accepts, and for a callback \
+                 switch off the linter's check with the reason. A test that only needs a fixture \
+                 to run can name it in `@pytest.mark.usefixtures`. Another line that only \
+                 mentions the name is no fix.",
+                &[
+                    "def f(a, b):\n    del b\n    return a",
+                    "def f(a, b):\n    _ = b\n    return a",
+                    "def f(a, b, *, c):\n    del b, c\n    return a",
+                    "def f(a, b, c):\n    \"\"\"Text.\"\"\"\n    _ = (b, c)\n    return a",
+                    "class A:\n    async def f(self, *args, **kwargs):\n        del args, kwargs\n        return 1",
+                    "def f(a, b):\n    _ = a, b",
+                ],
+                &[
+                    "def f(a, b):\n    x = g(b)\n    del b\n    return x",
+                    "def f(a):\n    x = a\n    del x",
+                    "def f(a):\n    _ = g(a)",
+                    "def f(a):\n    del a.b",
+                    "def f(a):\n    del a[0]",
+                    "def f(a):\n    b = a\n    _ = a",
+                    "def f(a):\n    return a",
+                ],
+            )),
+        }
+    }
+}
+
+impl Rule for DiscardedArgument {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn wants_stmts(&self) -> bool {
+        true
+    }
+
+    fn on_stmt(&self, _: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let Stmt::FunctionDef(function) = stmt else {
+            return;
+        };
+        let mut names = None;
+        for stmt in &function.body {
+            for name in discarded(stmt) {
+                if !function.parameters.includes(&name.id)
+                    || matches!(name.id.as_str(), "self" | "cls")
+                {
+                    continue;
+                }
+                let names = names.get_or_insert_with(|| {
+                    let mut names = Names(Vec::new());
+                    names.visit_body(&function.body);
+                    names.0
+                });
+                if names
+                    .iter()
+                    .filter(|other| **other == name.id.as_str())
+                    .count()
+                    == 1
+                {
+                    report.report(
+                        name,
+                        format!("`{}` is thrown away, so passing it has no effect", name.id),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The names in `del a, b` and `_ = a, b`.
+fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
+    fn names<'a>(values: impl IntoIterator<Item = &'a Expr>) -> Vec<&'a ExprName> {
+        let values = values.into_iter().flat_map(|value| match value {
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            _ => vec![value],
+        });
+        values.filter_map(Expr::as_name_expr).collect()
+    }
+    match stmt {
+        Stmt::Delete(delete) => names(&delete.targets),
+        Stmt::Assign(assign) if matches!(&*assign.targets, [Expr::Name(target)] if target.id == "_") => {
+            names([&*assign.value])
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Every mention of a name.
+struct Names<'a>(Vec<&'a str>);
+
+impl<'a> Visitor<'a> for Names<'a> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        self.0
+            .extend(expr.as_name_expr().map(|name| name.id.as_str()));
+        walk_expr(self, expr);
     }
 }
 

@@ -784,3 +784,108 @@ fn a_number_for_none_is_reported_once() {
         ["3 a missing value becomes a number that looks real"]
     );
 }
+
+#[test]
+fn a_test_that_accepts_anything_is_told_which_name_it_is_about() {
+    let source = "def test_f():
+    code, out = f()
+    assert code in (0, 1)
+    assert 'busy' in out or 'locked' in out
+    if out:
+        assert out[0] == 'x'
+    try:
+        assert len(out) >= 0
+    except Exception:
+        pass
+";
+    assert_eq!(
+        messages("tests/no-either-or-assert", "", source),
+        [
+            "3 this passes for more than one answer in `code`",
+            "4 this passes for more than one answer in `out`",
+        ]
+    );
+    assert_eq!(
+        messages("tests/no-guarded-assert", "", source),
+        [] as [&str; 0],
+        "an assertion before the `if` is about the same name"
+    );
+    assert_eq!(
+        messages("tests/no-unfailing-assert", "", source),
+        [
+            "8 this holds whatever the code does",
+            "9 this also catches the assertion above it, so the test passes when that fails",
+        ]
+    );
+}
+
+#[test]
+fn only_code_outside_of_tests_must_not_ask_for_pytest() {
+    let source = "import os\nx = os.environ.get('PYTEST_CURRENT_TEST')\n";
+    let folder = project(&[
+        ("guardlint.toml", "select = [\"tests/no-test-detection\"]\n"),
+        ("app/latest.py", source),
+        ("app/conftest.py", source),
+        ("app/test_a.py", source),
+        ("app/a_test.py", source),
+        ("tests/helpers.py", source),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    let found: Vec<&str> = outcome
+        .out
+        .lines()
+        .filter(|line| line.contains(".py:"))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "app/latest.py:2:5: tests/no-test-detection: this makes the code do something else in a test"
+        ]
+    );
+}
+
+#[test]
+fn each_way_to_return_an_error_is_one_finding() {
+    let source = "def f():
+    try:
+        return a()
+    except KeyError as error:
+        return {'ok': False, 'error': str(error), 'text': f'{error}'}
+    except OSError as error:
+        try:
+            return b()
+        except ValueError:
+            return f'{error}'
+";
+    assert_eq!(
+        messages("exceptions/no-error-as-result", "", source),
+        [
+            "5 `error` is returned as if it were a result",
+            "10 `error` is returned as if it were a result",
+        ]
+    );
+}
+
+#[test]
+fn a_long_chain_of_gets_is_one_finding() {
+    let source =
+        "x = d.get('a', {}).get('b', {}).get('c', {}).get('e')\ny = (d.get('a') or {}).get('b')\n";
+    let message = "a missing dictionary, a missing key and a misspelt one all look the same here";
+    assert_eq!(
+        messages("guesses/no-get-chain", "", source),
+        [format!("1 {message}"), format!("2 {message}")]
+    );
+}
+
+#[test]
+fn only_the_unused_ones_of_several_arguments_are_thrown_away() {
+    let source = "def f(a, b, c):\n    del a, b\n    _ = c\n    return g(b)\n";
+    assert_eq!(
+        messages("structure/no-discarded-argument", "", source),
+        [
+            "2 `a` is thrown away, so passing it has no effect",
+            "3 `c` is thrown away, so passing it has no effect",
+        ]
+    );
+}
