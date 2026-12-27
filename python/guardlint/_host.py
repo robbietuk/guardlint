@@ -88,6 +88,9 @@ class Found(TypedDict):
 packages: dict[str, str] = {}
 """The name of the package that stands for each folder with rules."""
 
+replaced: list[types.ModuleType] = []
+"""Modules that made room for others with the same name. What they registered is still there."""
+
 opened: list[File] = []
 """The files that rules are checking now."""
 
@@ -100,9 +103,11 @@ def load(path: str, top: str) -> dict[str, object]:
     checks = [check for rule in registered for check in (rule.check_use, rule.check_file) if check]
     # guardlint: ignore[attributes/no-dict-access] looks at everything, whatever its name
     values = list(vars(module).values())
+    homes = {check.__module__ for check in checks}
+    modules = [module, *(value for value in values if isinstance(value, types.ModuleType))]
     return {
         "has_rules": len(registered) > before
-        or any(check.__module__ == module.__name__ for check in checks)
+        or any(value.__name__ in homes for value in modules)
         or any(value is check for value in values for check in checks),
         "rules": [
             {
@@ -122,7 +127,7 @@ def load(path: str, top: str) -> dict[str, object]:
 
 
 def imported_from(file: Path) -> types.ModuleType | None:
-    for module in list(sys.modules.values()):
+    for module in [*sys.modules.values(), *replaced]:
         # A package may put something else there.
         spec = module.__spec__ if isinstance(module, types.ModuleType) else None
         if spec is not None and spec.origin is not None and Path(spec.origin) == file:
@@ -135,14 +140,23 @@ def import_from(file: Path, top: Path) -> types.ModuleType:
     package = package_of(str(top))
     folders = file.parent.relative_to(top).parts
     if folders:
-        # Its own folder goes before `top` in the search for `import helpers`.
+        # In the search for `import helpers`, its own folder comes first and then `top`.
         own = package_of(str(file.parent))
+        sys.path.remove(str(top))
+        sys.path.insert(sys.path.index(str(file.parent)) + 1, str(top))
         if any("." in folder for folder in folders):
             package = own
         else:
             for folder in folders:
                 package = f"{package}.{folder}"
-                importlib.import_module(package)
+                spec = importlib.import_module(package).__spec__
+                if spec is None or spec.submodule_search_locations is None:
+                    # A file beside the folder has its name, and Python takes that one.
+                    package = own
+                    break
+            # Importing a package runs its `__init__.py`, which may import this file.
+            if (module := imported_from(file)) is not None:
+                return module
     name = f"{package}.{file.stem}"
     spec = importlib.util.spec_from_file_location(name, file)
     if spec is None or spec.loader is None:
@@ -170,7 +184,7 @@ def package_of(folder: str) -> str:
             # The rules that use the other one have it already.
             for loaded in list(sys.modules):
                 if loaded == name or loaded.startswith(f"{name}."):
-                    del sys.modules[loaded]
+                    replaced.append(sys.modules.pop(loaded))
     return packages[folder]
 
 
