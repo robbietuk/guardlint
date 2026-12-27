@@ -58,6 +58,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   lambda as its default, as in `quiet(load)` after `def quiet(step=lambda: None)`.
 - **`guesses/no-cause-from-error-text` knows more places where the text of an error comes from:** `process.communicate()[1]`, `error.output`,
   `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
+- **`modern/no-manual-file-digest` finds two more loops:** one that reads once before it starts, and one that ends with `return`.
+- **`modern/no-manual-deprecation` also finds a message that is a constant of a class,** such as `Messages.OLD`.
 
 ### Fixed
 
@@ -94,6 +96,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **The bound of a type parameter in a pattern no longer matches a default,** or the other way around: `class $C[$T: int]` and `class A[T = int]`.
 - **A `[[text]]` rule that finds only white space shows it,** as in "the white space `\t` is banned". The message was empty before.
 - **`# guardlint: ignore [rule] why`, with a space, is accepted.** It was refused with the message that it names no rule.
+- **`modern/no-manual-deprecation` leaves out tests and helpers such as `_warn_about_color()`,** which only warn about something else.
+  It said that they are deprecated themselves.
+- **`modern/no-type-checking-imports` leaves out imports from `_typeshed`.** That module does not exist when the code runs, so a lazy
+  import of it would fail.
+- **The help of `modern/no-import-fallback` says to keep what is in `else` or `finally`,** and `modern/no-os-walk` no longer says that
+  `Path.walk` gives a path for each file.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
