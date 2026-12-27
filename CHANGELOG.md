@@ -43,6 +43,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
+- **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
+  that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
 
 ## 0.4.0 (2026-12-27)
 
