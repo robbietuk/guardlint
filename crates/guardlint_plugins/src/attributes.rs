@@ -11,7 +11,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::{describe, off_by_default};
+use crate::{describe, last_name, off_by_default};
 
 pub(crate) struct Attributes;
 
@@ -346,6 +346,7 @@ impl DictAccess {
                     "class A:\n    def __setattr__(self, name, value): ...",
                     "import dataclasses\ndataclasses.asdict(user)",
                     "def vars(x): ...\nvars(1)",
+                    "def f(name): return '%(name)s' % vars()",
                 ],
             )),
             targets: vec![Target::new("builtins.vars")],
@@ -363,7 +364,9 @@ impl Rule for DictAccess {
     }
 
     fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
-        if !is_reported(file, found.range) {
+        // Without an argument, it has the variables of the function.
+        let is_about_variables = found.call.is_some_and(|call| call.arguments.is_empty());
+        if !is_about_variables && !is_reported(file, found.range) {
             report.report(found.range, "`vars` reaches attributes by name");
         }
     }
@@ -389,11 +392,14 @@ struct OutsideInit {
 }
 
 /// Methods that run before anyone can use the object.
-const SETUP: [&str; 7] = [
+const SETUP: [&str; 10] = [
     "__init__",
     "__new__",
     "__post_init__",
+    "__attrs_post_init__",
+    "model_post_init",
     "__setstate__",
+    "__set_name__",
     "setUp",
     "asyncSetUp",
     "setup_method",
@@ -448,34 +454,57 @@ impl Rule for OutsideInit {
         };
         let methods: Vec<Method> = methods(class);
         let mut known = class_level_names(class);
-        let mut ready: Vec<&str> = SETUP.to_vec();
+        // Names of methods, and whether each is the setter of a property.
+        let mut ready: Vec<(&str, bool)> = SETUP.map(|name| (name, false)).to_vec();
+        ready.extend(
+            methods
+                .iter()
+                .filter(|method| method.runs_before_each_test)
+                .map(|method| (method.name, false)),
+        );
+        let setters: BTreeSet<&str> = methods
+            .iter()
+            .filter(|method| method.is_setter)
+            .map(|method| method.name)
+            .collect();
         let mut index = 0;
-        // Methods called while the object is being set up count as part of it.
-        while let Some(name) = ready.get(index).copied() {
-            for method in methods.iter().filter(|method| method.name == name) {
-                known.extend(method.sets.iter().map(|(name, _)| name));
-                for called in &method.calls {
-                    if !ready.contains(called) {
+        // Methods called while the object is being set up count as part of it, and so do the
+        // setters of the properties that are set there.
+        while let Some(next) = ready.get(index).copied() {
+            for method in methods.iter().filter(|method| method.key() == next) {
+                let sets = method.sets.iter().map(|(name, _)| *name);
+                known.extend(sets.clone().chain(method.mentions.iter().copied()));
+                let calls = method.calls.iter().map(|name| (*name, false));
+                let set_properties = sets
+                    .filter(|name| setters.contains(name))
+                    .map(|name| (name, true));
+                for called in calls.chain(set_properties) {
+                    if !ready.contains(&called) {
                         ready.push(called);
                     }
                 }
             }
             index += 1;
         }
-        for method in methods.iter().filter(|m| !ready.contains(&m.name)) {
+        for method in methods.iter().filter(|m| !ready.contains(&m.key())) {
             for (name, range) in &method.sets {
-                let inherited = class
+                let inherited: Vec<Option<bool>> = class
                     .bases()
                     .iter()
-                    .any(|base| file.has_attribute(base, name) == Some(true));
-                if !inherited && known.insert(name) {
-                    report.report(
-                        *range,
-                        format!(
-                            "`{name}` is created in `{}`, not in `__init__`",
-                            method.name
-                        ),
-                    );
+                    .map(|base| file.has_attribute(base, name))
+                    .collect();
+                if inherited.contains(&Some(true)) || !known.insert(name) {
+                    continue;
+                }
+                let message = format!(
+                    "`{name}` is created in `{}`, not in `__init__`",
+                    method.name
+                );
+                // A base from a package that is not installed may set it.
+                if inherited.contains(&None) {
+                    report.report_possible(*range, message);
+                } else {
+                    report.report(*range, message);
                 }
             }
         }
@@ -485,10 +514,24 @@ impl Rule for OutsideInit {
 /// What one method does to its own object.
 pub(crate) struct Method<'a> {
     pub name: &'a str,
+    /// Whether it is the setter of a property.
+    pub is_setter: bool,
     /// The attributes it sets, in order.
     pub sets: Vec<(&'a str, TextRange)>,
+    /// Those it counts up, as in `self.x += 1`, or only gives a type, as in `self.x: int`. Neither
+    /// creates one.
+    pub mentions: Vec<&'a str>,
     /// The methods of the same object it calls.
     calls: Vec<&'a str>,
+    /// Whether it is a pytest fixture with `autouse=True`.
+    runs_before_each_test: bool,
+}
+
+impl<'a> Method<'a> {
+    /// Tells a method apart from the others in its class. A property and its setter share a name.
+    fn key(&self) -> (&'a str, bool) {
+        (self.name, self.is_setter)
+    }
 }
 
 /// The statements of a class, also those inside an `if` or a `try`.
@@ -539,13 +582,35 @@ fn method(function: &StmtFunctionDef) -> Option<Method<'_>> {
     let mut reader = SelfReader {
         this,
         sets: Vec::new(),
+        mentions: Vec::new(),
         calls: Vec::new(),
     };
     reader.visit_body(&function.body);
     Some(Method {
         name: function.name.as_str(),
+        is_setter: function.decorator_list.iter().any(|decorator| {
+            matches!(&decorator.expression, Expr::Attribute(attribute)
+                if attribute.attr.as_str() == "setter")
+        }),
         sets: reader.sets,
+        mentions: reader.mentions,
         calls: reader.calls,
+        runs_before_each_test: function
+            .decorator_list
+            .iter()
+            .any(|decorator| is_automatic_fixture(&decorator.expression)),
+    })
+}
+
+/// Whether this is `pytest.fixture(autouse=True)`.
+fn is_automatic_fixture(decorator: &Expr) -> bool {
+    decorator.as_call_expr().is_some_and(|call| {
+        last_name(&call.func) == Some("fixture")
+            && call
+                .arguments
+                .find_keyword("autouse")
+                .and_then(|keyword| keyword.value.as_boolean_literal_expr())
+                .is_some_and(|given| given.value)
     })
 }
 
@@ -562,6 +627,7 @@ fn made_object(body: &[Stmt]) -> Option<&str> {
 struct SelfReader<'a> {
     this: &'a str,
     sets: Vec<(&'a str, TextRange)>,
+    mentions: Vec<&'a str>,
     calls: Vec<&'a str>,
 }
 
@@ -575,10 +641,33 @@ impl<'a> SelfReader<'a> {
 
 impl<'a> Visitor<'a> for SelfReader<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        // In a class inside the method, `self` is another object.
-        if !stmt.is_class_def_stmt() {
-            walk_stmt(self, stmt);
+        match stmt {
+            // In a class inside the method, `self` is another object.
+            Stmt::ClassDef(_) => return,
+            // And so it is in a function that has a `self` of its own.
+            Stmt::FunctionDef(function) if function.parameters.includes(self.this) => {
+                for decorator in &function.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                self.visit_parameters(&function.parameters);
+                return;
+            }
+            Stmt::AugAssign(assign) => {
+                if let Some((name, _)) = self.own(&assign.target) {
+                    self.mentions.push(name);
+                    self.visit_expr(&assign.value);
+                    return;
+                }
+            }
+            Stmt::AnnAssign(assign) if assign.value.is_none() => {
+                if let Some((name, _)) = self.own(&assign.target) {
+                    self.mentions.push(name);
+                    return;
+                }
+            }
+            _ => {}
         }
+        walk_stmt(self, stmt);
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {

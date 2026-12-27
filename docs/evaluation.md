@@ -171,6 +171,8 @@ All 34 findings of the other three that are on by default looked like real cases
   It also takes a check that some way through the code skips, such as in a loop, as done.
 - `no-number-for-unknown` takes `if not x: return 0` as an answer for a missing value only if `return x` is the next statement or in the
   `else`. After `if not items: return 0`, a calculation with `items` is more common, and there 0 may be right. It doesn't read an `elif`.
+- `no-defined-outside-init` reports an attribute as possible when a base class is from a package that is not installed. When only
+  the parent of a base class is, it is reported as certain.
 - No rule sees into a program that is kept in a string.
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
@@ -181,6 +183,11 @@ All 34 findings of the other three that are on by default looked like real cases
   because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
 - A target reached through an attribute that renames it is missed. See decision 9.
+- A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
+- With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.
+  A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.
+- A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
+  import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - The comment rules match wording in English, and will have false alarms.

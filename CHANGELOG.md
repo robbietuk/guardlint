@@ -20,6 +20,26 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **Bans on methods find more.** These were missed without a word:
+  - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
+  - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
+  - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
+    rules in `modern`.
+- **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
+  - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
+  - `@area.setter` and the like on the function `area`, which is part of defining a banned property.
+- **Rules in Python: a file that the project's Python can't read no longer passes** when a rule only looks around uses, with
+  `file.node` or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
+- **Rules in Python: `argument.classes` finds more.** A named tuple is a `builtins.tuple` and a `TypedDict` a `builtins.dict`. Functions,
+  lambdas, methods, modules and classes are found as `types.FunctionType`, `types.MethodType`, `types.ModuleType` and
+  `builtins.type`. Before, it stayed empty for these, so a rule that names one of those classes can report more.
+- **A ban on a method of `tuple`, such as `builtins.tuple.__new__`,** also finds `super().__new__(...)` in a class that inherits from
+  a named tuple.
+- **`structure/max-instance-attributes` counts the fields of a `NamedTuple`,** so it can report classes that it missed. This rule is off
+  by default.
+- **`attributes/no-defined-outside-init` reports where an attribute is really created,** not where it is counted up, as in `self.x += 1`.
+  A recorded finding or an exception on the other line has to move. This rule is off by default.
 
 ### Fixed
 
@@ -40,6 +60,19 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **Bans find uses that they missed without a word:**
+  - Relative imports in a package that is itself called `src`.
+  - A function of a submodule that the file does not import itself, as in `import unittest` and then `unittest.mock.patch(...)`.
+  - Uses inside a module that has a stub, such as `tool.py` beside `tool.pyi`.
+  - Imports of a banned module under another name, such as `src.shop.db` for `shop.db`, or `db` in a script beside it. If you banned both
+    names for that reason, each import now gives two findings, so delete one ban.
+  - A method on an object with the type `object`, after `hasattr`. This is reported as possible.
+- **A ban on a name that a package imports only when needed**, with `__getattr__`, gives a warning and matches by import name.
+  Before, guardlint stopped and said that the name does not exist.
+- **Rules in Python check notebooks with commands such as `%time` or `!pip`**, instead of giving `guardlint/not-checked`. In
+  `file.tree`, each command is `...`, and `size?` is `size`.
+- **Rules in Python: `classes` takes a second name of a class**, such as `IOError`, or `Old` after `Old = New`, and a class made by
+  `namedtuple(...)` and assigned to one name. These stopped the run with "is not a class".
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
@@ -53,6 +86,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
 - **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
   reports the same lines, and says that `os.chdir` does not change it back by itself.
+- **`attributes/no-defined-outside-init` has fewer false alarms.** It leaves out what a property's setter creates when `__init__` sets that
+  property, what `__set_name__`, `__attrs_post_init__`, `model_post_init` and pytest fixtures with `autouse=True` create, and functions
+  inside a method that have their own `self`. When a base class is from a package that is not installed, the finding is only possible.
+- **`structure/max-instance-attributes` counts a property and the attribute behind it once,** and leaves out what functions inside a
+  method set on their own `self`.
+- **`attributes/no-dict-access` no longer reports `vars()` without an argument,** which has the variables of the function.
 - **A file that can't be checked because its path is not valid Unicode gets advice that helps:** rename it, or exclude it with a pattern
   such as `caf*.py`. The advice was about the content of the file.
 - **`modern/no-object-sentinel` says to rename a variable that is called `sentinel`.** Its advice led to `sentinel = sentinel("sentinel")`,

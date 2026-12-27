@@ -578,3 +578,22 @@ Check = Callable[[object], TypeGuard[str]]  #! modern/no-typeguard
 def is_name(x: object) -> "TypeGuard[str]":  #! modern/no-typeguard
     return isinstance(x, str)
 ```
+
+## A dictionary or a loop object that is worked out from itself
+
+Nothing says what is in `seen` and `done`, so what they hold may be the thing to replace.
+
+```toml
+select = ["modern/no-dict-unpack-merge", "modern/no-manual-event-loop"]
+target-version = "py311"
+```
+
+```python
+def merge(name, more) -> None:
+    seen = {}
+    seen[name] = {**seen.get(name, {}), **more}  #! modern/no-dict-unpack-merge possible
+
+def run(loop) -> None:
+    done = {}
+    done["a"] = done["a"].run_until_complete(loop)  #! modern/no-manual-event-loop possible
+```

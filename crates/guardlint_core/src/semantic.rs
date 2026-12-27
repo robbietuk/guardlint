@@ -37,12 +37,12 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
-use ty_python_semantic::types::{SpecialFormType, Type, TypeDefinition, TypeVarKind};
+use ty_python_semantic::types::{KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
     default_lint_registry, definitions_for_attribute, definitions_for_imported_symbol,
-    definitions_for_name,
+    definitions_for_name, map_stub_definition,
 };
 
 use crate::ast::name::Name;
@@ -53,7 +53,7 @@ use crate::ast::{
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
-use crate::imports::{Source, Sources, binding, words_in_imports};
+use crate::imports::{Source, Sources, binding, words, words_in_imports};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange, standard_library};
 
@@ -221,6 +221,9 @@ pub(crate) struct Project {
     /// Targets for which there is only a folder without a module, such as `docker/` with a
     /// Dockerfile in it. They are compared by import name, as if nothing was installed.
     pub only_folders: Vec<String>,
+    /// Targets that their module may make with a `__getattr__` of its own. They are compared by import
+    /// name.
+    pub on_demand: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -260,6 +263,16 @@ impl Project {
             if system.is_directory(&path) && !roots.contains(&path) {
                 roots.push(path);
             }
+        }
+        // In a package that is itself called `src`, `src/web/page.py` is `src.web.page`. ty names a
+        // file after the first folder that holds it, and as `web.page` its `from ..db import x`
+        // would lead nowhere.
+        let package = root.join("src");
+        if config.src.is_empty()
+            && (package.join("__init__.py").as_std_path().is_file()
+                || names.iter().any(|name| name.starts_with("src.")))
+        {
+            roots.sort_by_key(|path| *path == package);
         }
         let mut search = SearchPathSettings::new(roots);
         let mut version = PythonVersionWithSource::default();
@@ -309,6 +322,7 @@ impl Project {
             kinds: Vec::new(),
             hidden: Vec::new(),
             only_folders: Vec::new(),
+            on_demand: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names, is_old)?;
@@ -386,6 +400,7 @@ impl Project {
         let resolver = self.resolver()?;
         let mut hidden = Vec::new();
         let mut only_folders = Vec::new();
+        let mut on_demand = Vec::new();
         for (index, (name, (kind, definitions))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
@@ -398,6 +413,10 @@ impl Project {
                 }
                 if is_old || self.db.is_only_a_folder(&model, name) {
                     only_folders.push(index);
+                    continue;
+                }
+                if self.db.may_make_on_demand(&model, name) {
+                    on_demand.push(index);
                     continue;
                 }
                 bail!(
@@ -414,6 +433,10 @@ impl Project {
             self.kinds[index] = TargetKind::ImportName;
             self.only_folders.push(names[index].to_string());
         }
+        for index in on_demand {
+            self.kinds[index] = TargetKind::ImportName;
+            self.on_demand.push(names[index].to_string());
+        }
         Ok(())
     }
 
@@ -426,6 +449,7 @@ impl Project {
             kinds: self.kinds.clone(),
             hidden: self.hidden.clone(),
             only_folders: self.only_folders.clone(),
+            on_demand: self.on_demand.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }
@@ -438,9 +462,13 @@ impl Project {
             .kinds
             .iter()
             .map(|kind| match kind {
-                TargetKind::Symbol { statement, .. } => body[*statement]
-                    .as_expr_stmt()
-                    .map_or_else(Vec::new, |stmt| definitions(&model, &stmt.value)),
+                TargetKind::Symbol { statement, .. } => {
+                    let mut found = body[*statement]
+                        .as_expr_stmt()
+                        .map_or_else(Vec::new, |stmt| definitions(&model, &stmt.value));
+                    self.db.add_beside_stubs(&mut found);
+                    found
+                }
                 _ => Vec::new(),
             })
             .collect();
@@ -468,6 +496,7 @@ impl Project {
             db: &self.db,
             probe: model,
             calls: self.db.model(&self.calls)?,
+            kinds: &self.kinds,
             targets,
             twins,
             homes,
@@ -481,6 +510,7 @@ impl Project {
             own_modules: RefCell::default(),
             lacks: RefCell::default(),
             ancestors: RefCell::default(),
+            classes: RefCell::default(),
         })
     }
 }
@@ -510,6 +540,54 @@ impl Database {
         ends.rev()
             .find_map(|end| model.resolve_module(Some(&name[..end]), 0))
             .is_some_and(|module| module.file(self).is_none())
+    }
+
+    /// Adds what the module beside a stub defines under the same name. An import leads to the stub,
+    /// and code in the module itself to that.
+    fn add_beside_stubs<'db>(&'db self, found: &mut Vec<ResolvedDefinition<'db>>) {
+        let file_of = |resolved: &ResolvedDefinition<'db>| {
+            let file = resolved.definition()?.program_file(self).file(self);
+            Some(file.path(self).as_system_path()?.to_path_buf())
+        };
+        let mut beside = Vec::new();
+        for resolved in &*found {
+            let Some(stub) = file_of(resolved).filter(|path| path.extension() == Some("pyi"))
+            else {
+                continue;
+            };
+            let module = stub.with_extension("py");
+            let same = map_stub_definition(self, resolved, None).unwrap_or_default();
+            beside.extend(
+                same.into_iter()
+                    .filter(|other| file_of(other).as_ref() == Some(&module)),
+            );
+        }
+        found.extend(beside);
+    }
+
+    /// Whether the module that would hold `name` has a `__getattr__` and mentions the name. Python
+    /// calls that function for a name that is not there, so a package can import it only when needed.
+    fn may_make_on_demand(&self, model: &SemanticModel, name: &str) -> bool {
+        let ends = name.match_indices('.').map(|(end, _)| end);
+        let Some((file, rest)) = ends.rev().find_map(|end| {
+            let module = model.resolve_module(Some(&name[..end]), 0)?;
+            Some((module.file(self)?, &name[end + 1..]))
+        }) else {
+            return false;
+        };
+        let first = rest.split('.').next().unwrap_or(rest);
+        let source = source_text(self, file);
+        if !source.contains("__getattr__") || !words(&source).any(|word| word == first) {
+            return false;
+        }
+        let file = self.program_file(file);
+        let index = semantic_index(self, file);
+        let table = index.place_table(FileScopeId::global());
+        let is_bound = |name: &str| {
+            let symbol = table.symbol_id(name);
+            symbol.is_some_and(|symbol| table.symbol(symbol).is_bound())
+        };
+        is_bound("__getattr__") && !is_bound(first)
     }
 
     /// Goes by the text of the stub, since ty can't open a module that the project hides.
@@ -544,6 +622,7 @@ pub(crate) struct Resolver<'db> {
     db: &'db Database,
     probe: SemanticModel<'db>,
     calls: SemanticModel<'db>,
+    kinds: &'db [TargetKind],
     targets: Vec<Vec<ResolvedDefinition<'db>>>,
     /// Which of two objects with one definition each target is. Empty when that makes no difference.
     twins: Vec<Vec<Twin>>,
@@ -569,6 +648,8 @@ pub(crate) struct Resolver<'db> {
     lacks: RefCell<HashMap<(usize, &'static str), bool>>,
     /// The classes that each class looks in, once they are worked out.
     ancestors: RefCell<HashMap<Definition<'db>, Rc<[Ancestor<'db>]>>>,
+    /// The answers of [`Self::classes_of`] so far.
+    classes: RefCell<HashMap<usize, Rc<[Definition<'db>]>>>,
 }
 
 /// A name such as `api.get` in a module.
@@ -647,6 +728,8 @@ pub(crate) enum Bindings {
         in_functions: bool,
         /// Whether these are at the top level of the module.
         at_top_level: bool,
+        /// Whether all of them are imports of a module, as in `import plots as p`.
+        only_modules: bool,
     },
 }
 
@@ -1105,7 +1188,10 @@ impl<'db> Resolver<'db> {
             let pivot = Type::from(bound.pivot_class(self.db));
             return self.super_attribute_is(file, attribute, pivot, targets);
         }
-        let found = definitions_for_attribute(model, attribute);
+        let mut found = definitions_for_attribute(model, attribute);
+        if let Some(receiver) = receiver {
+            self.add_overlooked(file, attribute, receiver, &mut found);
+        }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
             let may_be_inherited = !matches!(receiver, Some(Type::ModuleLiteral(_)))
@@ -1133,6 +1219,31 @@ impl<'db> Resolver<'db> {
         AttributeUse {
             targets: self.without_twins(targets_here, || twins_of_attribute(model, attribute)),
             may_be_inherited: false,
+        }
+    }
+
+    /// Adds the definitions in the classes that ty's own lookup passes over.
+    fn add_overlooked(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        receiver: Type<'db>,
+        found: &mut Vec<ResolvedDefinition<'db>>,
+    ) {
+        let mut classes = Vec::new();
+        file.add_overlooked_classes(&attribute.value, receiver, false, &mut classes);
+        for (class, on_instance) in classes {
+            let name = attribute.attr.as_str();
+            let own = self
+                .ancestors(class)
+                .iter()
+                .filter_map(|ancestor| match *ancestor {
+                    Ancestor::Known(class) => Some(class),
+                    Ancestor::Unknown => None,
+                })
+                .map(|class| own_definitions(self.db, class, name, on_instance))
+                .find(|own| !own.is_empty());
+            found.extend(own.unwrap_or_default());
         }
     }
 
@@ -1303,6 +1414,25 @@ impl<'db> Resolver<'db> {
         Some(found.name(self.db).to_string())
     }
 
+    /// Whether importing `module` in this file imports the banned module `banned`, or one inside it,
+    /// under another name, such as `db` for the `shop/db.py` beside the file.
+    pub(crate) fn is_other_name(&self, file: &OpenFile<'db>, module: &str, banned: &str) -> bool {
+        let file_of = |name: &str| file.model.resolve_module(Some(name), 0)?.file(self.db);
+        // Both names end like the path of the file.
+        let last = banned.rsplit('.').next().unwrap_or(banned);
+        let mut end = 0;
+        module.split('.').any(|part| {
+            end += part.len() + 1;
+            part == last
+                && file_of(&module[..end - 1])
+                    .is_some_and(|found| Some(found) == self.file_of_module(banned))
+        })
+    }
+
+    fn file_of_module(&self, name: &str) -> Option<File> {
+        self.probe.resolve_module(Some(name), 0)?.file(self.db)
+    }
+
     pub(crate) fn import_is(
         &self,
         file: &OpenFile<'db>,
@@ -1327,12 +1457,36 @@ impl<'db> Resolver<'db> {
         self.matching(&found, targets)
     }
 
-    /// Whether a target is a class that a `class` statement defines.
+    /// Whether a target is a class, also one with a second name or made by a call.
     pub(crate) fn is_class(&self, target: usize) -> bool {
-        self.targets[target]
+        !self.classes_of(target).is_empty()
+    }
+
+    /// The classes that a target names. After `Old = New`, that is `New` for `Old`. There are several
+    /// when its module chooses between them.
+    fn classes_of(&self, target: usize) -> Rc<[Definition<'db>]> {
+        if let Some(known) = self.classes.borrow().get(&target) {
+            return known.clone();
+        }
+        let mut found: Vec<Definition> = self.targets[target]
             .iter()
             .filter_map(ResolvedDefinition::definition)
-            .any(|definition| definition.kind(self.db).as_class().is_some())
+            .filter(|definition| definition.kind(self.db).as_class().is_some())
+            .collect();
+        if let TargetKind::Symbol { statement, .. } = self.kinds[target] {
+            let module = parsed_module(self.db, self.probe.python_file()).load(self.db);
+            let held = module.syntax().body[statement]
+                .as_expr_stmt()
+                .and_then(|stmt| stmt.value.inferred_type(&self.probe));
+            let parts = match held {
+                Some(Type::Union(union)) => union.elements(self.db).to_vec(),
+                held => held.into_iter().collect(),
+            };
+            found.extend(parts.iter().filter_map(|&part| class_of(&self.probe, part)));
+        }
+        let found: Rc<[Definition]> = found.into();
+        self.classes.borrow_mut().insert(target, found.clone());
+        found
     }
 
     /// Whether a value may be an instance of a target or of a class that inherits from it.
@@ -1341,11 +1495,10 @@ impl<'db> Resolver<'db> {
         if let Some(held) = file.known_type(expr) {
             file.add_classes(expr, held, &mut classes);
         }
+        let targets = self.classes_of(target);
         classes.into_iter().any(|class| {
             self.ancestors(class).iter().any(|ancestor| match ancestor {
-                Ancestor::Known(class) => {
-                    self.targets[target].contains(&ResolvedDefinition::Definition(*class))
-                }
+                Ancestor::Known(class) => targets.contains(class),
                 Ancestor::Unknown => false,
             })
         })
@@ -1419,6 +1572,22 @@ impl<'db> OpenFile<'db> {
             .filter_map(ResolvedDefinition::definition)
             .any(|definition| !definition.kind(db).is_import())
             .then_some(false)
+    }
+
+    /// Whether all that is known about an object is that `hasattr` found something in it, as for one
+    /// with the type `object`.
+    pub(crate) fn is_known_by_hasattr(&self, expr: &Expr) -> bool {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        // A Protocol that someone wrote has a definition.
+        let is_made = |held: Type<'db>| {
+            matches!(held, Type::ProtocolInstance(_)) && held.definition(db, &environment).is_none()
+        };
+        match expr.inferred_type(&self.model) {
+            Some(Type::Intersection(both)) => both.iter_positive(db).all(is_made),
+            Some(held) => is_made(held),
+            None => false,
+        }
     }
 
     /// Whether a plain name holds the module called `module`.
@@ -1511,24 +1680,92 @@ impl<'db> OpenFile<'db> {
             {
                 classes.extend(self.class_of_self(expr, held));
             }
-            // The value is a class itself, not an instance of it.
-            Type::ClassLiteral(_)
-            | Type::GenericAlias(_)
-            | Type::SubclassOf(_)
-            | Type::RecursiveVar(_) => {}
+            Type::RecursiveVar(_) => {}
             _ => {
-                let class = match held.definition(db, &environment) {
+                let definition = held.definition(db, &environment);
+                // What Python makes of code such as a function, which ty has types of its own for.
+                let is_builtin = definition
+                    .as_ref()
+                    .and_then(TypeDefinition::definition)
+                    .and_then(|found| standard_module(db, found.program_file(db)))
+                    .is_some_and(|module| module == "builtins");
+                let made = match held {
+                    // The value is a class itself, not an instance of it.
+                    Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {
+                        Some(KnownClass::Type)
+                    }
+                    Type::FunctionLiteral(_) | Type::BoundMethod(_) if is_builtin => {
+                        Some(KnownClass::BuiltinFunctionType)
+                    }
+                    Type::FunctionLiteral(_) => Some(KnownClass::FunctionType),
+                    Type::Callable(_) if expr.is_lambda_expr() => Some(KnownClass::FunctionType),
+                    Type::BoundMethod(_) => Some(KnownClass::MethodType),
+                    Type::ModuleLiteral(_) => Some(KnownClass::ModuleType),
+                    Type::TypedDict(_) => Some(KnownClass::Dict),
+                    _ => None,
+                };
+                if let Some(made) = made {
+                    let made = made.to_instance(db, &environment);
+                    classes.extend(class_definition(&self.model, made));
+                }
+                let class = match definition {
                     Some(TypeDefinition::EnumMember(member)) => {
                         let index = semantic_index(db, member.program_file(db));
                         let scope = index.scope(member.file_scope(db));
                         let class = scope.node().as_class();
                         class.map(|class| index.expect_single_definition(db, class))
                     }
-                    Some(found) => found.definition(),
-                    None => None,
+                    _ if class_of(&self.model, held).is_some() => None,
+                    _ => class_definition(&self.model, held),
                 };
-                classes.extend(class.filter(|class| class.kind(db).as_class().is_some()));
+                classes.extend(class);
             }
+        }
+    }
+
+    /// Adds the classes in which ty does not look for an attribute of `held`, each with whether
+    /// `held` is an instance of it. These are `Box[int]` itself, an instance of a generic class
+    /// with `@final`, such as `re.Match[str]`, and what a union behind a type alias holds.
+    fn add_overlooked_classes(
+        &self,
+        expr: &Expr,
+        held: Type<'db>,
+        in_alias: bool,
+        classes: &mut Vec<(Definition<'db>, bool)>,
+    ) {
+        let db = self.model.db();
+        match held {
+            Type::Union(union) => {
+                for &part in union.elements(db) {
+                    self.add_overlooked_classes(expr, part, in_alias, classes);
+                }
+            }
+            Type::Intersection(both) => {
+                for part in both.iter_positive(db) {
+                    self.add_overlooked_classes(expr, part, in_alias, classes);
+                }
+            }
+            Type::TypeAlias(alias) => {
+                self.add_overlooked_classes(expr, alias.value_type(db), true, classes);
+            }
+            Type::GenericAlias(_) => {
+                classes.extend(class_of(&self.model, held).map(|class| (class, false)));
+            }
+            Type::ClassLiteral(_) | Type::SubclassOf(_) if in_alias => {
+                classes.extend(class_of(&self.model, held).map(|class| (class, false)));
+            }
+            Type::NominalInstance(_) | Type::NewTypeInstance(_) => {
+                let mut found = Vec::new();
+                self.add_classes(expr, held, &mut found);
+                found.retain(|&class| in_alias || is_final(db, class));
+                classes.extend(found.into_iter().map(|class| (class, true)));
+            }
+            _ if in_alias => {
+                let mut found = Vec::new();
+                self.add_classes(expr, held, &mut found);
+                classes.extend(found.into_iter().map(|class| (class, true)));
+            }
+            _ => {}
         }
     }
 
@@ -1591,6 +1828,7 @@ impl<'db> OpenFile<'db> {
         let mut imports = Vec::new();
         let mut others = Vec::new();
         let mut in_functions = false;
+        let mut only_modules = true;
         let mut only_global = false;
         for (id, scope) in index.visible_ancestor_scopes(start) {
             let table = index.place_table(id);
@@ -1611,6 +1849,7 @@ impl<'db> OpenFile<'db> {
                 .collect();
             for definition in &found {
                 let kind = definition.kind(db);
+                only_modules &= matches!(kind, DefinitionKind::Import(_));
                 if matches!(kind, DefinitionKind::NestedBindings(_)) {
                     in_functions = true;
                 } else if kind.is_import() {
@@ -1630,6 +1869,7 @@ impl<'db> OpenFile<'db> {
                     others,
                     in_functions,
                     at_top_level: id.is_global(),
+                    only_modules,
                 };
             }
         }
@@ -1643,6 +1883,7 @@ impl<'db> OpenFile<'db> {
             others,
             in_functions,
             at_top_level: true,
+            only_modules,
         }
     }
 
@@ -1805,10 +2046,12 @@ fn first_name(expr: &Expr) -> Option<&ExprName> {
 }
 
 /// `if thing:` turns an unknown `thing` into an intersection, and a default of `None` into a
-/// union. Part of each is still unknown.
+/// union. Part of each is still unknown. So is a type that depends on itself, as in
+/// `total = total.add(1)` in a loop.
 fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     match found {
-        Type::Dynamic(_) => true,
+        Type::Dynamic(_) | Type::Divergent(_) => true,
+        Type::TypeAlias(alias) => may_be_dynamic(db, alias.value_type(db)),
         Type::Union(union) => union
             .elements(db)
             .iter()
@@ -1982,25 +2225,56 @@ impl<'db> TwinSearch<'db> {
     }
 }
 
-/// The class that a type stands for, when a `class` statement defines it.
+/// The class that a type stands for.
 fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definition<'db>> {
-    let db = model.db();
     match held {
-        Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => held
-            .definition(db, &model.program_environment())?
-            .definition()
-            .filter(|definition| definition.kind(db).as_class().is_some()),
+        Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {
+            class_definition(model, held)
+        }
         _ => None,
     }
 }
 
+/// Whether a class has the decorator `@final`.
+fn is_final<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> bool {
+    let Some(node) = class.kind(db).as_class() else {
+        return false;
+    };
+    let module = parsed_module(db, class.python_file(db)).load(db);
+    let decorators = &node.node(&module).decorator_list;
+    decorators
+        .iter()
+        .any(|decorator| match &decorator.expression {
+            Expr::Name(name) => name.id == "final",
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "final",
+            _ => false,
+        })
+}
+
+/// Where the class that a type is about was made: a `class` statement, or an assignment such as
+/// `Point = namedtuple("Point", "x y")`.
+fn class_definition<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definition<'db>> {
+    match held.definition(model.db(), &model.program_environment())? {
+        TypeDefinition::StaticClass(class) | TypeDefinition::DynamicClass(class) => Some(class),
+        _ => None,
+    }
+}
+
+fn tuple_class<'db>(model: &SemanticModel<'db>) -> Option<Ancestor<'db>> {
+    let tuple = Type::homogeneous_tuple(model.db(), &model.program_environment(), Type::unknown());
+    class_definition(model, tuple).map(Ancestor::Known)
+}
+
 /// The base classes that a class names.
 fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancestor<'db>> {
-    let Some(node) = class.kind(db).as_class() else {
-        return Vec::new();
-    };
     let model = SemanticModel::new(db, class.program_file(db));
     let module = parsed_module(db, class.python_file(db)).load(db);
+    let Some(node) = class.kind(db).as_class() else {
+        // It was made by a call. Only a named tuple says by that what it inherits from.
+        let value = class.kind(db).value(&module);
+        let base = value.and_then(|value| base_of_named_tuple(&model, value));
+        return vec![base.unwrap_or(Ancestor::Unknown)];
+    };
     let mut bases = Vec::new();
     for base in node.node(&module).bases() {
         let found: Vec<Ancestor> = match base.inferred_type(&model) {
@@ -2011,7 +2285,11 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
                 .collect(),
             // ty gives code that never runs here no type, such as code for another platform.
             None | Some(Type::Never) => base_by_name(&model, base).into_iter().collect(),
-            Some(held) => base_of(&model, held).into_iter().collect(),
+            // ty has no place for the class in `class Size(namedtuple("Size", "width")): ...`.
+            Some(held) => base_of_named_tuple(&model, base)
+                .or_else(|| base_of(&model, held))
+                .into_iter()
+                .collect(),
         };
         for base in found {
             if !bases.contains(&base) {
@@ -2020,6 +2298,21 @@ fn bases_of<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> Vec<Ancesto
         }
     }
     bases
+}
+
+/// What a class inherits from when `made` makes it, as in `namedtuple("Size", "width")`. `None` for
+/// everything else.
+fn base_of_named_tuple<'db>(model: &SemanticModel<'db>, made: &Expr) -> Option<Ancestor<'db>> {
+    let maker = made.as_call_expr()?.func.inferred_type(model)?;
+    let is_named_tuple = match maker {
+        Type::SpecialForm(form) => form == SpecialFormType::NamedTuple,
+        Type::FunctionLiteral(_) => maker
+            .definition(model.db(), &model.program_environment())
+            .and_then(|found| found.definition()?.name(model.db()))
+            .is_some_and(|name| name == "namedtuple"),
+        _ => false,
+    };
+    is_named_tuple.then(|| tuple_class(model)).flatten()
 }
 
 /// What a base class of this type is. `None` for one that has nothing to inherit, such as
@@ -2042,6 +2335,7 @@ fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<
                 .copied()
                 .or_else(|| parts.first().copied().unwrap_or(Some(Ancestor::Unknown)))
         }
+        Type::SpecialForm(SpecialFormType::NamedTuple) => tuple_class(model),
         Type::SpecialForm(_) | Type::KnownInstance(_) => None,
         Type::Dynamic(_) if !held.is_unknown() => None,
         _ if held.is_none(model.db()) => None,
@@ -2265,6 +2559,8 @@ fn is_member<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool 
 /// Like [`may_be_dynamic`], but not for an `Any` that someone wrote, as `Mock` has for a base.
 fn may_be_unknown<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     match found {
+        Type::Divergent(_) => true,
+        Type::TypeAlias(alias) => may_be_unknown(db, alias.value_type(db)),
         Type::Union(union) => union
             .elements(db)
             .iter()

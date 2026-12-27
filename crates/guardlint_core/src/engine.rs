@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
     Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, PythonVersion, Stmt,
-    StmtImportFrom, TypeParam,
+    StmtFunctionDef, StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
 use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
@@ -287,7 +287,9 @@ impl Engine {
             let resolver = project.resolver()?;
             for (name, &id) in &names.classes {
                 if project.kinds[id] != TargetKind::ImportName && !resolver.is_class(id) {
-                    bail!("`{name}` is not a class, so no value would be an instance of it.");
+                    bail!(
+                        "`{name}` is not a class that guardlint can recognize, so a rule would never find it."
+                    );
                 }
             }
         }
@@ -295,7 +297,10 @@ impl Engine {
         let missing: BTreeSet<&str> = names
             .by_import
             .keys()
-            .filter(|name| !project.hidden.contains(name) && !project.only_folders.contains(name))
+            .filter(|name| {
+                let explained = [&project.hidden, &project.only_folders, &project.on_demand];
+                !explained.iter().any(|names| names.contains(name))
+            })
             .filter_map(|name| name.split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
@@ -308,6 +313,13 @@ impl Engine {
                 "the project has its own module `{module}`, which hides the one in the standard \
                  library, so rules about `{name}` only match by import name, and its spelling is not \
                  fully checked"
+            )
+        });
+        let on_demand = project.on_demand.iter().map(|name| {
+            format!(
+                "`{name}` is not defined in its module, which has a `__getattr__` that may import it, so \
+                 rules about it only match by import name and miss methods. If the project defines it, \
+                 name the place where it does as well, to find it there too"
             )
         });
         let mut only_folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -356,6 +368,7 @@ impl Engine {
                 )
             })
             .chain(only_folders)
+            .chain(on_demand)
             .chain(hidden)
             .chain(python_note)
             .chain(left_out)
@@ -846,6 +859,7 @@ impl Checker {
             bound: OnceCell::new(),
             call: None,
             needs: None,
+            in_setter: None,
             in_type: false,
             in_string: false,
             unread: None,
@@ -1173,6 +1187,8 @@ struct Walk<'a, 'db> {
     /// An expression that is awaited or the like, and the method that what it gives needs for that: one of
     /// [`crate::semantic::WAITED_FOR`].
     needs: Option<(TextRange, &'static str)>,
+    /// The first name in the last `@size.setter`. That is a part of defining `size`, not a use of it.
+    in_setter: Option<TextRange>,
     /// Whether a string here is a type in quotes, going by the syntax alone.
     in_type: bool,
     /// Whether this is the code inside such a string.
@@ -1223,7 +1239,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                     // reported already.
                     for &id in &names.modules {
                         let banned = &names.all[id];
-                        if covers_module(banned, &full) && !covers_module(banned, module) {
+                        if self.imports_module(banned, &full)
+                            && !self.imports_module(banned, module)
+                        {
                             self.send(id, alias.range(), Resolution::Definition, None);
                         }
                     }
@@ -1348,10 +1366,15 @@ impl<'a, 'db> Walk<'a, 'db> {
             .values()
             .map(|id| (id, Resolution::ImportName));
         for (&id, resolution) in installed.chain(missing) {
-            if covers_module(&names.all[id], module) {
+            if self.imports_module(&names.all[id], module) {
                 self.send(id, range, resolution, None);
             }
         }
+    }
+
+    /// Whether importing `module` here imports `banned`, also when `banned` is another name of its file.
+    fn imports_module(&self, banned: &str, module: &str) -> bool {
+        covers_module(banned, module) || self.resolver.is_other_name(self.open, module, banned)
     }
 
     fn send(
@@ -1380,7 +1403,15 @@ impl<'a, 'db> Walk<'a, 'db> {
     }
 
     /// Sends an attribute of an object with no known type, which may be any of the targets `ids`.
-    fn send_unknown(&mut self, ids: &[usize], range: TextRange, call: Option<&'a ExprCall>) {
+    fn send_unknown(
+        &mut self,
+        ids: &[usize],
+        object: &Expr,
+        range: TextRange,
+        call: Option<&'a ExprCall>,
+    ) {
+        // A module is not an object of a class that has the method.
+        let is_module = OnceCell::new();
         let mut wanted: BTreeMap<usize, Vec<&Target>> = BTreeMap::new();
         for &id in ids {
             for &(rule, index) in &self.checker.names.wanted_by[id] {
@@ -1388,7 +1419,10 @@ impl<'a, 'db> Walk<'a, 'db> {
                 let is_sent = self.active[rule]
                     && match target.unknown {
                         UnknownObject::Ignore => false,
-                        UnknownObject::Likely => self.is_likely(id, call),
+                        UnknownObject::Likely => {
+                            self.is_likely(id, call)
+                                && !is_module.get_or_init(|| self.is_imported_module(object))
+                        }
                         UnknownObject::Report => true,
                     };
                 if is_sent {
@@ -1444,6 +1478,9 @@ impl<'a, 'db> Walk<'a, 'db> {
     fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
         if let Some(unread) = self.unread {
             self.look_up_unread(expr, unread);
+            return;
+        }
+        if self.in_setter == Some(expr.range()) {
             return;
         }
         let names = &self.checker.names;
@@ -1772,6 +1809,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             bound: OnceCell::new(),
             call: None,
             needs: None,
+            in_setter: None,
             in_type: true,
             in_string: true,
             unread,
@@ -1809,11 +1847,16 @@ impl<'a, 'db> Walk<'a, 'db> {
             return;
         }
         let unreachable = self.open.is_unreachable(&attribute.value);
-        if !unreachable && !found.may_be_inherited && !self.open.is_unknown(&attribute.value) {
+        if !unreachable
+            && !found.may_be_inherited
+            && !self.open.is_unknown(&attribute.value)
+            && !self.open.is_known_by_hasattr(&attribute.value)
+        {
             return;
         }
-        // ty gives code that never runs no type, but its imports still say what it means.
-        let dotted = if unreachable {
+        // ty gives code that never runs no type, but its imports still say what it means. The same
+        // goes for `unittest.mock.patch` when this file only imports `unittest`.
+        let dotted = if unreachable || self.may_be_in_module(&attribute.value) {
             Dotted::read(expr)
         } else {
             None
@@ -1827,7 +1870,31 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        self.send_unknown(&unknown, expr.range(), call);
+        self.send_unknown(&unknown, &attribute.value, expr.range(), call);
+    }
+
+    /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
+    /// a module that this file does not import.
+    fn may_be_in_module(&self, object: &Expr) -> bool {
+        let Expr::Attribute(attribute) = object else {
+            return false;
+        };
+        let inner = &attribute.value;
+        self.open.is_module(attribute, "").is_none()
+            && (inner.is_name_expr() || self.may_be_in_module(inner))
+    }
+
+    /// Whether this is a name that only statements such as `import plots as p` bind.
+    fn is_imported_module(&self, object: &Expr) -> bool {
+        object.as_name_expr().is_some_and(|name| {
+            matches!(
+                self.open.bindings(name),
+                Bindings::Known {
+                    only_modules: true,
+                    ..
+                }
+            )
+        })
     }
 
     /// Looks for banned modules that are reached through their package, as in `os.path.join`.
@@ -2122,6 +2189,10 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                 }
                 self.visit_body(&class.body);
             }
+            Stmt::FunctionDef(function) => {
+                self.in_setter = extended_property(function).or(self.in_setter);
+                walk_stmt(self, stmt);
+            }
             Stmt::TypeAlias(alias) => {
                 self.visit_type(&alias.value);
                 if let Some(params) = &alias.type_params {
@@ -2189,6 +2260,16 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         }
         self.walk_inside(expr);
     }
+}
+
+/// The name in `@size.setter`, `@size.deleter` or `@size.getter` on a function called `size`.
+fn extended_property(function: &StmtFunctionDef) -> Option<TextRange> {
+    function.decorator_list.iter().find_map(|decorator| {
+        let attribute = decorator.expression.as_attribute_expr()?;
+        let name = attribute.value.as_name_expr()?;
+        let extends = ["setter", "deleter", "getter"].contains(&attribute.attr.as_str());
+        (extends && name.id == function.name.id).then_some(name.range())
+    })
 }
 
 fn last_part(name: &str) -> &str {
