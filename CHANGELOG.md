@@ -34,6 +34,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
 
+### Fixed
+
+- **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
+
 ## 0.3.0 (2026-12-26)
 
 ### When you upgrade

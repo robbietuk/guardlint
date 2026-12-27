@@ -50,6 +50,7 @@ other, and the first line of its docstring is its summary.
   form feeds and a few other characters.
 - **`@file_rule(uses=[...])`** also gives the uses of those names, for a rule about the code around
   them. See [below](#rules-about-the-code-around-a-use).
+- **`bad` and `good`** are lists of examples for `guardlint test`. One string is one example.
 - **`run(*args, **options)`** gives a rule two arguments without a `keyword`, whose `text` is
   `*args` and `**options`, with the stars.
 - **Code that several files need** goes in a file whose name starts with `_`, next to the rules:
