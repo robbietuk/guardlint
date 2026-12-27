@@ -793,7 +793,7 @@ probably a forgotten `@rule`, so it is an error when `paths` names it. In a fold
 is a warning, and a name that starts with `_` says that it is one.
 A file in a folder inside is loaded as a part of the folder that `paths` names, so it can use helpers from above, and a rule that a
 file further up imports from it runs once.
-**What this can break:** tests or examples kept in a folder of rules are loaded now, and so is the `__init__.py` of a folder with rules. Start the name of
+**What this can break:** tests or examples kept in a folder of rules are loaded now, and so is the `__init__.py` of a subfolder with rules. Start the name of
 a folder without rules with `_`.
 **To change:** easy.
 
