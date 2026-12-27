@@ -381,6 +381,94 @@ fn python_plugins_without_a_rule_are_an_error() {
     assert!(outcome.err.contains("no rules"), "{}", outcome.err);
 }
 
+/// A rule that reports the first line of every file.
+fn first_line(name: &str) -> String {
+    format!(
+        "from guardlint import file_rule\n@file_rule(help='')\ndef {name}(file):\n    'Says it.'\n    \
+         yield 1, 'found'\n"
+    )
+}
+
+#[test]
+fn rules_in_folders_inside_a_folder_run_too() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\ninclude = ['x.py']\n[python-plugins]\npaths = ['lint']\n",
+        ),
+        ("lint/a.py", &first_line("a")),
+        ("lint/api/b.py", &first_line("b")),
+        ("lint/api/deep/c.py", &first_line("c")),
+        ("lint/_tests/d.py", "raise ValueError('not a rule')"),
+        ("lint/.hidden/e.py", "raise ValueError('not a rule')"),
+        ("lint/env/pyvenv.cfg", ""),
+        ("lint/env/lib/f.py", "raise ValueError('not a rule')"),
+        ("x.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let found: Vec<&str> = outcome.out.lines().take(3).collect();
+    assert_eq!(
+        found,
+        ["a", "b", "c"].map(|name| format!("x.py:1:1: python/{name}: found")),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(outcome.err, "");
+}
+
+#[test]
+fn a_named_file_without_a_rule_is_an_error_although_others_have_some() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['lint', 'lint/forgot.py']\n",
+        ),
+        ("lint/a.py", &first_line("a")),
+        ("lint/forgot.py", "def forgot_the_decorator(use): ...\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    let err = outcome.err.replace('\\', "/");
+    assert!(err.contains("`lint/forgot.py` has no rules"), "{err}");
+}
+
+#[test]
+fn what_has_no_rules_in_a_folder_of_them_is_a_warning() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\ninclude = ['x.py']\n[python-plugins]\npaths = ['lint', 'more']\n",
+        ),
+        ("lint/a.py", &first_line("a")),
+        ("lint/api/forgot.py", "def forgot_the_decorator(use): ...\n"),
+        ("more/readme.txt", ""),
+        ("x.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    let err = outcome.err.replace('\\', "/");
+    for part in ["`lint/api/forgot.py` has no rules", "`more` has no rules"] {
+        assert_eq!(err.matches(part).count(), 1, "{part}: {err}");
+    }
+    assert!(!err.contains("`lint/a.py`"), "{err}");
+}
+
+#[test]
+fn rules_that_another_file_imported_first_still_count() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\ninclude = ['x.py']\n[python-plugins]\npaths = ['lint', 'lint/b.py']\n",
+        ),
+        ("lint/a.py", "from .b import b\n"),
+        ("lint/b.py", &first_line("b")),
+        ("x.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.err, "");
+    assert!(outcome.out.contains("python/b: found"), "{}", outcome.out);
+}
+
 #[test]
 fn a_module_that_hides_the_standard_library_is_not_an_error() {
     let own = "def mine(): ...\n";

@@ -4,6 +4,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+- **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
+  whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
+  those, or put the folder in `exclude`.
+- **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
+  `paths` names and that has no rules is an error now, and one in a folder gives a warning. Start the name of what only helps the rules
+  with `_`.
 - **Four new rules**, from mistakes that coding agents made in a trial. The first three are on by default:
   - `guesses/no-unproven-import` bans reading a module's `__file__` without treating `None` as a failed import.
     An empty folder imports without an error.

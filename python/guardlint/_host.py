@@ -102,7 +102,12 @@ def load(path: str) -> dict[str, object]:
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
+    checks = [check for rule in registered for check in (rule.check_use, rule.check_file) if check]
+    # guardlint: ignore[attributes/no-dict-access] looks at everything, whatever its name
+    values = list(vars(sys.modules[name]).values())
     return {
+        "has_rules": len(registered) > before
+        or any(value is check for value in values for check in checks),
         "rules": [
             {
                 "name": rule.name,
@@ -116,7 +121,7 @@ def load(path: str) -> dict[str, object]:
                 "good": list(rule.good),
             }
             for rule in registered[before:]
-        ]
+        ],
     }
 
 

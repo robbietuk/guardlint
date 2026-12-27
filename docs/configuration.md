@@ -28,8 +28,9 @@ command line, as pre-commit does, is skipped when it is outside `include` or in 
 the hook and a run on the whole project agree. A folder outside `include` is checked when it is
 named, but `exclude` always applies.
 
-Files and folders whose name starts with a dot are skipped, and so are symbolic links. To check
-one anyway, name it on the command line. When guardlint checks the whole project, it warns about
+Files and folders whose name starts with a dot are checked once git tracks them, as in `.github/scripts`. Until then
+they are skipped, because most of them belong to tools. Symbolic links are always skipped. To check
+one of these anyway, name it on the command line. When guardlint checks the whole project, it warns about
 patterns in `exclude`, `only-in` and `allow-in` that match nothing. A rule that `only-in` leaves
 without any checked file is an error, because it would never run.
 

@@ -5,7 +5,7 @@ rule in Python when it has to look at arguments or types, or follow its own logi
 
 ```toml
 [python-plugins]
-paths = ["lint/rules.py"]      # files, or folders: every .py file not starting with `_`
+paths = ["lint/rules.py"]      # files, or folders with everything in them
 time-limit = 60                # seconds for each rule, and for loading each file; default: 60
 ```
 
@@ -31,6 +31,10 @@ def no_patient_in_logs(use: Use) -> Iterator[str]:
 
 This rule is called `python/no-patient-in-logs`. It is selected, ignored and tested like any
 other, and the first line of its docstring is its summary.
+
+In a folder, guardlint loads every `.py` file, also in the folders inside it. It leaves out files and folders whose name starts
+with `_` or a dot, virtual environments, and links to folders. So start the name of what only helps the rules, such as `_helpers.py` or
+`_tests`, with `_`. A file that `paths` names and that has no rules is an error, and one in a folder is a warning.
 
 - **`@rule`** calls the function once for each use of a name in `uses`, through any alias.
   Return or yield a message for each problem. See `Use` and `Argument` in

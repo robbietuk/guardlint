@@ -267,7 +267,7 @@ impl Engine {
             });
         config.no_python_plugins |= !config.wants_python_plugins(select);
         let (environment, python) = find_environment(&config)?;
-        let entries = build_rules(&config, &environment, plugins)?;
+        let (entries, plugin_notes) = build_rules(&config, &environment, plugins)?;
         let (rules, mut unselected) = choose(&config, select, entries)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
@@ -355,6 +355,7 @@ impl Engine {
             .chain(python_note)
             .chain(left_out)
             .chain(unseen)
+            .chain(plugin_notes)
             .collect();
         Ok(Self {
             checker: Checker {
@@ -2182,8 +2183,9 @@ fn build_rules(
     config: &Config,
     environment: &Environment,
     plugins: &[Box<dyn Plugin>],
-) -> Result<Vec<RuleEntry>> {
+) -> Result<(Vec<RuleEntry>, Vec<String>)> {
     let mut entries: Vec<RuleEntry> = Vec::new();
+    let mut notes = Vec::new();
     let mut read = BTreeSet::new();
     for plugin in plugins {
         let mut options = PluginConfig {
@@ -2191,11 +2193,13 @@ fn build_rules(
             config,
             environment,
             read: BTreeSet::new(),
+            notes: Vec::new(),
         };
         let rules = plugin
             .rules(&mut options)
             .with_context(|| format!("in the plugin `{}`", plugin.name()))?;
         read.append(&mut options.read);
+        notes.append(&mut options.notes);
         for rule in rules {
             let id = format!("{}/{}", plugin.name(), rule.info().name);
             if entries.iter().any(|entry| entry.id == id) {
@@ -2237,7 +2241,7 @@ fn build_rules(
             }
         }
     }
-    Ok(entries)
+    Ok((entries, notes))
 }
 
 /// Splits the rules into those that run and those that do not.
