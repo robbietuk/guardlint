@@ -51,6 +51,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   read the annotations at once, which loads the module. A data class whose annotations are text can also still fail in an import cycle.
 - **`guesses/no-unproven-import` leaves out code that already fails when `__file__` is `None`:** a method, an index or `+`, as in
   `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
+- **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
+  reports the same lines, and says that `os.chdir` does not change it back by itself.
 
 ## 0.4.0 (2026-12-27)
 
