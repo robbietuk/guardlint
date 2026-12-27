@@ -913,6 +913,83 @@ print(user.__dict__['a'], user.__dict__)
 }
 
 #[test]
+fn testing_for_an_attribute_and_dunder_methods_are_dynamic_access() {
+    let source = r#"'name' in vars(user)
+name not in user.__dict__
+0 < 1 in user.__dict__
+user.__setattr__("name", 1)
+user.__delattr__("name")
+object.__getattribute__(user, "name")
+object.__setattr__(user, "name", 1)
+object.__delattr__(user, "name")
+"name" in vars()
+"name" == vars(user)
+"name" in dict(user.__dict__)
+vars(user) in seen
+class Frozen:
+    def __init__(self):
+        object.__setattr__(self, "name", 1)
+        super().__setattr__("name", 1)
+        self.kept = object.__getattribute__(self, "name")
+    def __setattr__(self, name, value):
+        self.other.__setattr__(name, value)
+        object.__setattr__(self.other, name, value)
+    def __delattr__(self, name):
+        object.__delattr__(self, "name")
+        super(Frozen, self).__delattr__("name")
+class Meta(type):
+    def __call__(cls):
+        type.__setattr__(cls, "name", 1)
+"#;
+    let hidden =
+        |name: &str| format!("`{name}` hides which attribute is used from the type checker");
+    let variable =
+        |name: &str| format!("`{name}` uses an attribute whose name is not a plain string");
+    assert_eq!(
+        messages("attributes/no-dynamic-access", "", source),
+        [
+            format!("1 {}", hidden("vars")),
+            format!("2 {}", variable("__dict__")),
+            format!("3 {}", variable("__dict__")),
+            format!("4 {}", hidden("__setattr__")),
+            format!("5 {}", hidden("__delattr__")),
+            format!("6 {}", hidden("__getattribute__")),
+            format!("7 {}", hidden("__setattr__")),
+            format!("8 {}", hidden("__delattr__")),
+        ]
+    );
+    // `user.name = 1` fails on a frozen object, so the help says what works.
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = ['attributes/no-dynamic-access']\n",
+        ),
+        ("a.py", "object.__setattr__(user, 'name', 1)\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("`dataclasses.replace`"),
+        "{}",
+        outcome.out
+    );
+    // The other rule has the rest, and nothing twice.
+    let both = built_in(
+        "attributes/no-dynamic-access\", \"attributes/no-dict-access",
+        source,
+    );
+    let dict: Vec<&str> = both
+        .iter()
+        .filter_map(|found| found.strip_suffix(" attributes/no-dict-access"))
+        .collect();
+    assert_eq!(
+        dict,
+        [
+            "9", "10", "11", "12", "15", "16", "17", "19", "20", "22", "23", "26"
+        ]
+    );
+}
+
+#[test]
 fn only_a_version_block_in_a_docstring_may_tell_what_changed() {
     let source = "def f():
     \"\"\"Sort.
