@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use anyhow::Result;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
 use guardlint_core::ast::{
-    BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, ExprCall, ExprCompare, ModModule, Number,
-    Stmt, StmtFor, StmtFunctionDef, StmtIf, StmtTry, UnaryOp,
+    BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, ExprCall, ExprCompare, Number, Stmt, StmtFor,
+    StmtFunctionDef, StmtIf, StmtTry, UnaryOp,
 };
 use guardlint_core::{FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo};
 
@@ -200,7 +200,7 @@ impl Plugin for Testing {
 }
 
 /// The tests of a file, going by their names, as pytest does.
-fn tests(module: &ModModule) -> Vec<&StmtFunctionDef> {
+fn tests<'a>(file: &FileContext<'a>) -> Vec<&'a StmtFunctionDef> {
     fn add<'a>(body: &'a [Stmt], found: &mut Vec<&'a StmtFunctionDef>) {
         for stmt in body {
             match stmt {
@@ -211,7 +211,9 @@ fn tests(module: &ModModule) -> Vec<&StmtFunctionDef> {
         }
     }
     let mut found = Vec::new();
-    add(&module.body, &mut found);
+    if file.mentions("def test") {
+        add(&file.module().body, &mut found);
+    }
     found
 }
 
@@ -362,7 +364,7 @@ impl Rule for EitherOrAssert {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        for test in tests(file.module()) {
+        for test in tests(file) {
             let parts = Parts::of(&test.body);
             let results = results(&parts);
             for asserted in parts.asserted() {
@@ -416,7 +418,7 @@ impl Rule for GuardedAssert {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        for test in tests(file.module()) {
+        for test in tests(file) {
             let parts = Parts::of(&test.body);
             let results = results(&parts);
             for branches in parts.stmts.iter().filter_map(|stmt| stmt.as_if_stmt()) {
@@ -472,7 +474,7 @@ impl Rule for UnfailingAssert {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        for test in tests(file.module()) {
+        for test in tests(file) {
             let parts = Parts::of(&test.body);
             for asserted in parts.asserted().filter(|asserted| always_holds(asserted)) {
                 report.report(asserted, "this holds whatever the code does");
@@ -643,7 +645,7 @@ impl Rule for ExistenceTest {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        for test in tests(file.module()) {
+        for test in tests(file) {
             let parts = Parts::of(&test.body);
             let asserted: Vec<&Expr> = parts.asserted().collect();
             let others = parts.calls().any(|call| {

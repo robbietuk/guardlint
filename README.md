@@ -99,7 +99,7 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 33 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), nine of them on by default.
+- Look for habits common in agent-written code, with 42 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 15 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -154,15 +154,21 @@ took 4.70 seconds for the same four.
 
 ## Built-in lints
 
-These look for habits common in agent-written code. Nine are on by default:
+These look for habits common in agent-written code. Fifteen are on by default:
 
 | Lint | What it bans |
 | --- | --- |
 | `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr` and `delattr`, and looking an attribute up in `vars()` or `__dict__` |
 | `exceptions/no-silent-fallback` | Catching an error and carrying on with a made-up value |
 | `exceptions/no-error-hiding-helper` | Calling a helper that runs a function and hides every error in it, if the helper is in the same file |
+| `exceptions/no-error-as-result` | Returning the text of an error where a result is expected, as in `return f"Error: {error}"` |
 | `guesses/no-unproven-import` | Reading a module's `__file__` without treating `None` as a failed import. An empty folder imports too |
 | `guesses/no-cause-from-error-text` | Deciding what went wrong by looking for words in an error message |
+| `tests/no-either-or-assert` | Tests that accept either of two answers, as in `assert response.status_code in (200, 404)` |
+| `tests/no-guarded-assert` | Asserting something about a result only if the result is there, as in `if users: assert users[0] == "Ann"` |
+| `tests/no-unfailing-assert` | Assertions that can't fail the test: `assert True`, `len(x) >= 0`, or an `except Exception` around them |
+| `tests/no-skip-on-error` | Skipping a test because anything at all went wrong |
+| `tests/no-test-detection` | Code outside of tests that asks whether a test is running |
 | `typing/no-unexplained-ignore` | Switching off a check, as with `# type: ignore`, without saying why |
 | `comments/no-compat` | Comments about backwards compatibility and legacy code |
 | `comments/no-change-notes` | Comments that narrate an edit |
@@ -170,7 +176,7 @@ These look for habits common in agent-written code. Nine are on by default:
 
 Ruff covers part of the first: `B009` reports `getattr` with a fixed name.
 
-Eight more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -180,6 +186,9 @@ Eight more are [off by default](https://github.com/robbietuk/guardlint/blob/main
 | `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
+| `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |
+| `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
+| `tests/no-existence-test` | Tests that only assert that something is not `None` |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 

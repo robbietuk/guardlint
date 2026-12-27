@@ -9,6 +9,7 @@ from the code, [decisions.md](../decisions.md) is the one to trust.
 | [How linters take custom rules](how-linters-take-custom-rules.md) | What do 20 existing linters and type checkers do, and what is worth borrowing? |
 | [How to build the linter](how-to-build-the-linter.md) | Which approach, what are the risks, and in what order? |
 | [Rules from mistakes that agents made](agent-mistakes/README.md) | Which mistakes of coding agents could a rule have found? |
+| [Rules from habits in recent code](agent-habits/README.md) | Which habits became common since there are coding agents? |
 
 ## Summary
 
