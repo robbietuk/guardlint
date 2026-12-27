@@ -83,6 +83,9 @@ enum Command {
     },
 }
 
+/// Why the rules in Python did not run.
+const NO_PYTHON_PLUGINS: &str = "of `--no-python-plugins`";
+
 #[derive(Args, Default)]
 struct Shared {
     /// The configuration file. Found automatically when not given.
@@ -119,7 +122,7 @@ impl Shared {
             }
             found.config
         };
-        config.no_python_plugins = self.no_python_plugins;
+        config.no_python_plugins = self.no_python_plugins.then_some(NO_PYTHON_PLUGINS);
         Ok(config)
     }
 }

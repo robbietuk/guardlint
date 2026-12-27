@@ -508,6 +508,9 @@ For all changes:
 
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
+- Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
+  that folder. For files of any other project they are left out, with a note, and its other rules still run. That also goes for a project in a
+  subfolder, when the folder that the agent was started in has no settings.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.

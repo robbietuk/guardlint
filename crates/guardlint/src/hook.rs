@@ -14,12 +14,14 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::output::{self, Format};
-use crate::{Shared, compare};
+use crate::{NO_PYTHON_PLUGINS, Shared, compare};
 
 /// The agent should look at this.
 const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
 const TELL_PERSON: u8 = 1;
+
+const OTHER_PROJECT: &str = "the hook runs them only for the project that the agent works on";
 
 /// Only what is needed here, so that nothing else in the input matters.
 #[derive(Deserialize)]
@@ -132,14 +134,31 @@ impl Engines {
         changes.remember(&new.unchecked)
     }
 
+    /// Why the rules in Python of a project are left out. They are code, and nobody has chosen to run
+    /// that of another project by editing a file there.
+    fn no_python_plugins(&self, own_root: Option<&Path>, root: &Path) -> Option<&'static str> {
+        if self.no_python_plugins {
+            Some(NO_PYTHON_PLUGINS)
+        } else if own_root.is_some() && root.canonicalize().ok().as_deref() == own_root {
+            None
+        } else {
+            Some(OTHER_PROJECT)
+        }
+    }
+
     fn check(&self, project: &Path, paths: &[PathBuf]) -> Outcome {
         let mut outcome = Outcome::default();
+        // Not known when its settings are wrong. Then no other project is taken for it.
+        let own_root = Config::discover(&self.project)
+            .and_then(|config| Ok(config.root.canonicalize()?))
+            .ok();
         let mut projects: BTreeMap<PathBuf, (Config, BTreeSet<String>, Vec<PathBuf>)> =
             BTreeMap::new();
         for path in paths {
             match Config::discover_for(project, std::slice::from_ref(path)) {
                 Ok(mut found) if path.starts_with(&found.config.root) => {
-                    found.config.no_python_plugins = self.no_python_plugins;
+                    found.config.no_python_plugins =
+                        self.no_python_plugins(own_root.as_deref(), &found.config.root);
                     let group = projects.entry(found.config.root.clone());
                     let group =
                         group.or_insert_with(|| (found.config, BTreeSet::new(), Vec::new()));

@@ -11,9 +11,19 @@ use super::{BAN, git, project};
 
 /// The exit code, and what is on standard error. Nothing may be on standard output.
 fn hook(folder: &Path, project: Option<&Path>, input: &str) -> (i32, String) {
+    hook_with(folder, project, input, &[])
+}
+
+fn hook_with(
+    folder: &Path,
+    project: Option<&Path>,
+    input: &str,
+    options: &[&str],
+) -> (i32, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"));
     command
         .arg("hook")
+        .args(options)
         .current_dir(folder)
         .env_remove("VIRTUAL_ENV")
         .env_remove("CONDA_PREFIX")
@@ -130,6 +140,110 @@ fn a_hook_finds_the_record_through_a_link() {
         let input = edit(&file.join("a.py"));
         assert_eq!(hook(project, Some(project), &input), (0, String::new()));
     }
+}
+
+const PYTHON_RULE: &str = r#"
+from guardlint import file_rule
+
+@file_rule(help="Delete it.", bad=["x = 1"])
+def no_code(file):
+    """Bans code."""
+    yield 1, "there is code"
+"#;
+
+/// Two projects side by side, `own` and `other`, that each have a ban and a rule in Python.
+fn two_projects_with_python_rules() -> TempDir {
+    let settings = format!("[python-plugins]\npaths = ['lint']\n{BAN}");
+    let settings = settings.replace("select = []\n", "");
+    let folder = project(&[]);
+    for name in ["own", "other"] {
+        for (file, text) in [
+            ("guardlint.toml", settings.as_str()),
+            ("lint/rules.py", PYTHON_RULE),
+            ("sub/a.py", "getattr(1, 'a')\n"),
+        ] {
+            let path = folder.path().join(name).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+    folder
+}
+
+const LEFT_OUT: &str = "rules in Python did not run, because the hook runs them only for";
+
+#[test]
+fn a_hook_runs_python_rules_only_for_its_own_project() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    // Its settings may be in a folder above it.
+    for project in [&own, &own.join("sub")] {
+        let (code, err) = hook(project, Some(project), &edit(&own.join("sub/a.py")));
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("python/no-code"), "{err}");
+        assert!(err.contains("local/dynamic"), "{err}");
+        assert!(!err.contains(LEFT_OUT), "{err}");
+
+        // Also when the agent is there now.
+        for here in [&own, &other] {
+            let (code, err) = hook(here, Some(project), &edit(&other.join("sub/a.py")));
+            assert_eq!(code, 2, "{err}");
+            assert!(!err.contains("python/no-code"), "{err}");
+            assert!(err.contains("local/dynamic"), "{err}");
+            assert!(err.contains(LEFT_OUT), "{err}");
+        }
+    }
+
+    // A folder above both, without settings, makes neither of them its own.
+    let above = folder.path();
+    let (_, err) = hook(above, Some(above), &edit(&own.join("sub/a.py")));
+    assert!(!err.contains("python/no-code"), "{err}");
+    assert!(err.contains(LEFT_OUT), "{err}");
+}
+
+#[test]
+fn a_hook_runs_python_rules_only_for_its_own_project_after_a_command() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    git(&own, &["init", "-q"]);
+    git(&other, &["init", "-q"]);
+    let (code, err) = hook(&other, Some(&own), COMMAND);
+    assert_eq!(code, 2, "{err}");
+    let (first, second) = err.split_once("using the settings in").unwrap();
+    assert!(first.contains("python/no-code"), "{err}");
+    assert!(second.contains("local/dynamic"), "{err}");
+    assert!(!second.contains("python/no-code"), "{err}");
+    assert!(err.contains(LEFT_OUT), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_settings_does_not_make_a_project_its_own() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    fs::remove_file(other.join("guardlint.toml")).unwrap();
+    std::os::unix::fs::symlink(own.join("guardlint.toml"), other.join("guardlint.toml")).unwrap();
+    let (_, err) = hook(&own, Some(&own), &edit(&other.join("sub/a.py")));
+    assert!(!err.contains("python/no-code"), "{err}");
+
+    // A link to the project itself does.
+    let link = folder.path().join("link");
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    for (project, file) in [(&own, &link), (&link, &own), (&link, &link)] {
+        let (_, err) = hook(project, Some(project), &edit(&file.join("sub/a.py")));
+        assert!(err.contains("python/no-code"), "{err}");
+    }
+}
+
+#[test]
+fn a_hook_without_python_rules_names_the_option() {
+    let folder = two_projects_with_python_rules();
+    let own = folder.path().join("own");
+    let input = edit(&own.join("sub/a.py"));
+    let (code, err) = hook_with(&own, None, &input, &["--no-python-plugins"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(!err.contains("python/no-code"), "{err}");
+    assert!(err.contains("because of `--no-python-plugins`"), "{err}");
 }
 
 /// What a hook gets after a shell command, which does not say what the command changed.

@@ -260,12 +260,13 @@ fn advice(own: &BTreeMap<&str, String>, package: &str) -> String {
 impl Engine {
     /// `select` replaces the selection in the configuration, as `--select` does.
     pub fn new(mut config: Config, plugins: &[Box<dyn Plugin>], select: &[String]) -> Result<Self> {
-        let left_out = (config.no_python_plugins && config.sections.contains_key("python-plugins"))
-            .then(|| {
-                "the project's rules in Python did not run, because of `--no-python-plugins`"
-                    .to_string()
-            });
-        config.no_python_plugins |= !config.wants_python_plugins(select);
+        let left_out = config
+            .no_python_plugins
+            .filter(|_| config.sections.contains_key("python-plugins"))
+            .map(|why| format!("the project's rules in Python did not run, because {why}"));
+        if !config.wants_python_plugins(select) {
+            config.no_python_plugins = Some("none of them is selected");
+        }
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
         let (rules, mut unselected) = choose(&config, select, entries)?;
