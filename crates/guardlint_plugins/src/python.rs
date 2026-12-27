@@ -9,7 +9,8 @@
 //! input closes then, however guardlint was stopped. See `_host.py`.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -266,6 +267,8 @@ const STOPPED: &str = "the Python process that runs the rules stopped";
 /// The Python process.
 struct Worker {
     process: Child,
+    /// `None` if they go straight to a terminal.
+    prints: Option<Prints>,
     /// Gone once there is nothing left to ask.
     requests: Option<Sender<Vec<u8>>>,
     answers: Receiver<std::io::Result<String>>,
@@ -282,7 +285,16 @@ impl Worker {
             std::fs::write(package.join(name), text)?;
         }
         let python = interpreter(environment)?;
-        let mut process = Command::new(&python)
+        let mut command = Command::new(&python);
+        // Nobody waits for the end of a terminal, and a rule may ask or use colors there.
+        let prints = if std::io::stderr().is_terminal() {
+            None
+        } else {
+            let (prints, writer) = Prints::start(folder.path())?;
+            command.stderr(writer);
+            Some(prints)
+        };
+        let mut process = command
             .arg("-I")
             // A cache next to the rules would clutter the project, and can be out of date.
             .arg("-X")
@@ -292,6 +304,7 @@ impl Worker {
             ))
             .args(["-c", START])
             .arg(folder.path())
+            .args(own_outputs())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -309,6 +322,7 @@ impl Worker {
         std::thread::spawn(move || converse(input, output, &to_send, &received));
         Ok(Self {
             process,
+            prints,
             requests: Some(requests),
             answers,
             limit,
@@ -335,19 +349,22 @@ impl Worker {
         line.push(b'\n');
         let requests = self.requests.as_ref().context(STOPPED)?;
         requests.send(line).context(STOPPED)?;
-        let answer = match self.answers.recv_timeout(limit) {
+        let answer = self.answers.recv_timeout(limit);
+        if matches!(answer, Err(RecvTimeoutError::Timeout)) {
+            // Later rules can't be asked either.
+            self.requests = None;
+            self.process.kill()?;
+        }
+        // Before guardlint writes about the answer.
+        self.show_prints();
+        let answer = match answer {
             Ok(answer) => answer.context(STOPPED)?,
             Err(RecvTimeoutError::Disconnected) => bail!(STOPPED),
-            Err(RecvTimeoutError::Timeout) => {
-                // Later rules can't be asked either.
-                self.requests = None;
-                self.process.kill()?;
-                bail!(
-                    "it was stopped at the time limit of {}s. Look for a loop that never ends, \
-                     or raise `time-limit` in `python-plugins`.",
-                    self.limit
-                );
-            }
+            Err(RecvTimeoutError::Timeout) => bail!(
+                "it was stopped at the time limit of {}s. Look for a loop that never ends, \
+                 or raise `time-limit` in `python-plugins`.",
+                self.limit
+            ),
         };
         if answer.is_empty() {
             bail!(STOPPED);
@@ -357,6 +374,12 @@ impl Worker {
             bail!("a Python rule raised an error:\n{}", error.trim_end());
         }
         Ok(serde_json::from_value(answer)?)
+    }
+
+    fn show_prints(&mut self) {
+        if let Some(prints) = &mut self.prints {
+            prints.show();
+        }
     }
 }
 
@@ -368,7 +391,105 @@ impl Drop for Worker {
         // Nothing is left to report if it is already gone.
         let _ = self.process.kill();
         let _ = self.process.wait();
+        self.show_prints();
     }
+}
+
+/// What rules print, copied to guardlint's error output. A program that a rule left running holds
+/// only this pipe open, and not the output that an agent or CI reads to its end.
+struct Prints {
+    writer: PipeWriter,
+    /// Marks how far `show` waits, and is not copied. Random, so that no rule prints it.
+    mark: Vec<u8>,
+    marks_seen: Receiver<()>,
+}
+
+impl Prints {
+    fn start(folder: &Path) -> Result<(Self, PipeWriter)> {
+        let (reader, writer) = std::io::pipe()?;
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let mark = format!("\0guardlint {name}\0").into_bytes();
+        let (seen, marks_seen) = channel();
+        // Not through `stderr()`, which would wait for whoever has locked it.
+        let output = own_errors()?;
+        let of_copy = mark.clone();
+        std::thread::spawn(move || copy_prints(reader, output, &of_copy, &seen));
+        let for_python = writer.try_clone()?;
+        let prints = Self {
+            writer,
+            mark,
+            marks_seen,
+        };
+        Ok((prints, for_python))
+    }
+
+    /// Waits until all that was printed so far is copied. The pipe may never end, but it keeps the order.
+    fn show(&mut self) {
+        if self.writer.write_all(&self.mark).is_ok() {
+            // It fails if the copying ended, and then there is nothing to wait for.
+            let _ = self.marks_seen.recv();
+        }
+    }
+}
+
+fn copy_prints(mut from: PipeReader, mut to: File, mark: &[u8], seen: &Sender<()>) {
+    let mut chunk = vec![0; 64 * 1024];
+    let mut waiting: Vec<u8> = Vec::new();
+    loop {
+        let size = match from.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(size) => size,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        waiting.extend_from_slice(&chunk[..size]);
+        // If nobody reads the output any more, the rules can still go on.
+        while let Some(at) = waiting.windows(mark.len()).position(|part| part == mark) {
+            let _ = to.write_all(&waiting[..at]);
+            waiting.drain(..at + mark.len());
+            let _ = seen.send(());
+        }
+        // The rest of a mark may still come.
+        let kept = (1..mark.len())
+            .rev()
+            .find(|&size| waiting.ends_with(&mark[..size]))
+            .unwrap_or(0);
+        let ready = waiting.len() - kept;
+        let _ = to.write_all(&waiting[..ready]);
+        waiting.drain(..ready);
+    }
+    let _ = to.write_all(&waiting);
+}
+
+#[cfg(unix)]
+fn own_errors() -> std::io::Result<File> {
+    use std::os::fd::AsFd;
+    Ok(std::io::stderr().as_fd().try_clone_to_owned()?.into())
+}
+
+#[cfg(windows)]
+fn own_errors() -> std::io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    Ok(std::io::stderr().as_handle().try_clone_to_owned()?.into())
+}
+
+/// On Windows, a process gets every handle that may be inherited, also those that it is not told
+/// about. `_host.py` keeps these from the programs that rules start.
+#[cfg(windows)]
+fn own_outputs() -> Vec<String> {
+    use std::os::windows::io::AsRawHandle;
+    [
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ]
+    .map(|handle| handle.addr().to_string())
+    .to_vec()
+}
+
+/// Elsewhere it gets only its own.
+#[cfg(not(windows))]
+fn own_outputs() -> [&'static str; 0] {
+    []
 }
 
 /// Sends each request and reads its answer, until there are no more requests.
