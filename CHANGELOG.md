@@ -12,6 +12,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `guardlint baseline --allow-more`.
 - **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
   is about the code outside of tests. The other new rules also check tests.
+- **Bans on methods find more.** These were missed without a word:
+  - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
+  - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
+  - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
+    rules in `modern`.
 
 ### New
 

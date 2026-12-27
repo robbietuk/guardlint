@@ -794,7 +794,10 @@ impl<'db> Resolver<'db> {
             let pivot = Type::from(bound.pivot_class(self.db));
             return self.super_attribute_is(file, attribute, pivot, targets);
         }
-        let found = definitions_for_attribute(model, attribute);
+        let mut found = definitions_for_attribute(model, attribute);
+        if let Some(receiver) = receiver {
+            self.add_overlooked(file, attribute, receiver, &mut found);
+        }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
             let may_be_inherited = !matches!(receiver, Some(Type::ModuleLiteral(_)))
@@ -822,6 +825,31 @@ impl<'db> Resolver<'db> {
         AttributeUse {
             targets: targets_here,
             may_be_inherited: false,
+        }
+    }
+
+    /// Adds the definitions in the classes that ty's own lookup passes over.
+    fn add_overlooked(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        receiver: Type<'db>,
+        found: &mut Vec<ResolvedDefinition<'db>>,
+    ) {
+        let mut classes = Vec::new();
+        file.add_overlooked_classes(&attribute.value, receiver, false, &mut classes);
+        for (class, on_instance) in classes {
+            let name = attribute.attr.as_str();
+            let own = self
+                .ancestors(class)
+                .iter()
+                .filter_map(|ancestor| match *ancestor {
+                    Ancestor::Known(class) => Some(class),
+                    Ancestor::Unknown => None,
+                })
+                .map(|class| own_definitions(self.db, class, name, on_instance))
+                .find(|own| !own.is_empty());
+            found.extend(own.unwrap_or_default());
         }
     }
 
@@ -1202,6 +1230,52 @@ impl<'db> OpenFile<'db> {
         }
     }
 
+    /// Adds the classes in which ty does not look for an attribute of `held`, each with whether
+    /// `held` is an instance of it. These are `Box[int]` itself, an instance of a generic class
+    /// with `@final`, such as `re.Match[str]`, and what a union behind a type alias holds.
+    fn add_overlooked_classes(
+        &self,
+        expr: &Expr,
+        held: Type<'db>,
+        in_alias: bool,
+        classes: &mut Vec<(Definition<'db>, bool)>,
+    ) {
+        let db = self.model.db();
+        match held {
+            Type::Union(union) => {
+                for &part in union.elements(db) {
+                    self.add_overlooked_classes(expr, part, in_alias, classes);
+                }
+            }
+            Type::Intersection(both) => {
+                for part in both.iter_positive(db) {
+                    self.add_overlooked_classes(expr, part, in_alias, classes);
+                }
+            }
+            Type::TypeAlias(alias) => {
+                self.add_overlooked_classes(expr, alias.value_type(db), true, classes);
+            }
+            Type::GenericAlias(_) => {
+                classes.extend(class_of(&self.model, held).map(|class| (class, false)));
+            }
+            Type::ClassLiteral(_) | Type::SubclassOf(_) if in_alias => {
+                classes.extend(class_of(&self.model, held).map(|class| (class, false)));
+            }
+            Type::NominalInstance(_) | Type::NewTypeInstance(_) => {
+                let mut found = Vec::new();
+                self.add_classes(expr, held, &mut found);
+                found.retain(|&class| in_alias || is_final(db, class));
+                classes.extend(found.into_iter().map(|class| (class, true)));
+            }
+            _ if in_alias => {
+                let mut found = Vec::new();
+                self.add_classes(expr, held, &mut found);
+                classes.extend(found.into_iter().map(|class| (class, true)));
+            }
+            _ => {}
+        }
+    }
+
     /// The class whose method holds this code.
     fn class_around(&self, inside: &Expr) -> Option<Definition<'db>> {
         let db = self.model.db();
@@ -1451,10 +1525,12 @@ fn first_name(expr: &Expr) -> Option<&ExprName> {
 }
 
 /// `if thing:` turns an unknown `thing` into an intersection, and a default of `None` into a
-/// union. Part of each is still unknown.
+/// union. Part of each is still unknown. So is a type that depends on itself, as in
+/// `total = total.add(1)` in a loop.
 fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     match found {
-        Type::Dynamic(_) => true,
+        Type::Dynamic(_) | Type::Divergent(_) => true,
+        Type::TypeAlias(alias) => may_be_dynamic(db, alias.value_type(db)),
         Type::Union(union) => union
             .elements(db)
             .iter()
@@ -1494,6 +1570,22 @@ fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definiti
             .filter(|definition| definition.kind(db).as_class().is_some()),
         _ => None,
     }
+}
+
+/// Whether a class has the decorator `@final`.
+fn is_final<'db>(db: &'db dyn SemanticDb, class: Definition<'db>) -> bool {
+    let Some(node) = class.kind(db).as_class() else {
+        return false;
+    };
+    let module = parsed_module(db, class.python_file(db)).load(db);
+    let decorators = &node.node(&module).decorator_list;
+    decorators
+        .iter()
+        .any(|decorator| match &decorator.expression {
+            Expr::Name(name) => name.id == "final",
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "final",
+            _ => false,
+        })
 }
 
 /// The base classes that a class names.
@@ -1691,6 +1783,8 @@ fn is_member<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool 
 /// Like [`may_be_dynamic`], but not for an `Any` that someone wrote, as `Mock` has for a base.
 fn may_be_unknown<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     match found {
+        Type::Divergent(_) => true,
+        Type::TypeAlias(alias) => may_be_unknown(db, alias.value_type(db)),
         Type::Union(union) => union
             .elements(db)
             .iter()
