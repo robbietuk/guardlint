@@ -43,7 +43,8 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
                 "Bans imports under if TYPE_CHECKING, which lazy imports replace.",
                 "Write `lazy from shapes import Circle` at the top of the file instead. The module is \
                  only loaded when the name is used, so this costs nothing and still breaks import \
-                 cycles, and code that reads the annotations finds the name.",
+                 cycles, and code that reads the annotations finds the name. Keep imports from `_typeshed` \
+                 as they are: that module does not exist when the code runs.",
                 &[
                     "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import Circle",
                     "import typing\nif typing.TYPE_CHECKING:\n    import shapes\n    Circle = shapes.Circle",
@@ -55,6 +56,7 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
                     "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    Circle = object",
                     "from typing import TYPE_CHECKING\ndef f():\n    if TYPE_CHECKING:\n        import shapes",
                     "from flags import READY\nif READY:\n    import shapes",
+                    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from _typeshed.wsgi import WSGIApplication",
                 ],
             ),
         }),
@@ -246,7 +248,8 @@ impl Fallbacks {
                 "no-import-fallback",
                 "Bans except ImportError around what every supported Python has.",
                 "Keep only the import, without `try`. What is in the `except` never runs, so delete \
-                 it with everything that only it needs, such as a dependency or a flag.",
+                 it with everything that only it needs, such as a dependency or a flag. Keep what is in \
+                 `else` or `finally`: it always runs.",
                 &[
                     "try:\n    import tomllib\nexcept ImportError:\n    import tomli as tomllib",
                     "try:\n    from typing import override\nexcept ImportError:\n    from typing_extensions import override",
@@ -400,8 +403,11 @@ impl Rule for TypeOnlyImports {
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         for choice in file.module().body.iter().filter_map(only_for_types) {
             let can_be_lazy = |stmt: &&Stmt| match stmt {
-                Stmt::Import(_) => true,
-                Stmt::ImportFrom(import) => import.names.iter().all(|it| &it.name != "*"),
+                Stmt::Import(import) => !import.names.iter().all(|it| is_only_in_stubs(&it.name)),
+                Stmt::ImportFrom(import) => {
+                    import.names.iter().all(|it| &it.name != "*")
+                        && !absolute(import).is_some_and(is_only_in_stubs)
+                }
                 _ => false,
             };
             if choice.body.iter().any(|stmt| can_be_lazy(&stmt)) {
@@ -412,4 +418,9 @@ impl Rule for TypeOnlyImports {
             }
         }
     }
+}
+
+/// `_typeshed` is there for type checkers only, so a lazy import of it fails when the name is used.
+fn is_only_in_stubs(module: &str) -> bool {
+    module == "_typeshed" || module.starts_with("_typeshed.")
 }

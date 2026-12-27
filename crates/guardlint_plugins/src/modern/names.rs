@@ -151,7 +151,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             ),
             targets: vec![Target::new("os.walk")],
             applies: |_| true,
-            message: "gives names as text, where `Path.walk` gives paths",
+            message: "gives the folder as text, where `Path.walk` gives a `Path`",
         }),
         Box::new(OldName {
             info: newer(

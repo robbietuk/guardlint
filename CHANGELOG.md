@@ -20,6 +20,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **`modern/no-manual-file-digest` finds two more loops:** one that reads once before it starts, and one that ends with `return`.
+- **`modern/no-manual-deprecation` also finds a message that is a constant of a class,** such as `Messages.OLD`.
 
 ### Fixed
 
@@ -40,6 +42,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **`modern/no-manual-deprecation` leaves out tests and helpers such as `_warn_about_color()`,** which only warn about something else.
+  It said that they are deprecated themselves.
+- **`modern/no-type-checking-imports` leaves out imports from `_typeshed`.** That module does not exist when the code runs, so a lazy
+  import of it would fail.
+- **The help of `modern/no-import-fallback` says to keep what is in `else` or `finally`,** and `modern/no-os-walk` no longer says that
+  `Path.walk` gives a path for each file.
 
 ## 0.4.0 (2026-12-27)
 

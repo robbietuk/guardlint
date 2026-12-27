@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use guardlint_core::ast::visitor::{Visitor, walk_expr};
+use guardlint_core::ast::visitor::{Visitor, walk_body, walk_expr};
 use guardlint_core::ast::{
     CmpOp, Expr, ExprCall, ExprDict, Number, PythonVersion, Stmt, StmtFunctionDef, UnaryOp,
 };
@@ -37,6 +37,9 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import warnings\ndef warn_deprecated(message: str) -> None:\n    warnings.warn(message, DeprecationWarning, stacklevel=3)",
                     // It blames the caller of its caller.
                     "import warnings\ndef _warn_old_keys() -> None:\n    warnings.warn('keys are deprecated', DeprecationWarning, stacklevel=3)",
+                    // It warns about an argument.
+                    "import warnings\ndef _warn_about_color() -> None:\n    warnings.warn('color is deprecated', DeprecationWarning, stacklevel=2)",
+                    "import warnings\ndef test_warning() -> None:\n    warnings.warn('old', DeprecationWarning)",
                     "import warnings\ndef f(name: str) -> None:\n    message = 'old'\n    message = f'{message} {name}'\n    warnings.warn(message, DeprecationWarning)",
                     "import warnings\ndef deprecated(f):\n    def wrapper(*args):\n        warnings.warn(f'{f.__name__} is deprecated', DeprecationWarning)\n        return f(*args)\n    return wrapper",
                     "import warnings\nclass Session:\n    def __init_subclass__(cls) -> None:\n        warnings.warn('do not inherit', DeprecationWarning)",
@@ -66,7 +69,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             ),
             check: object_sentinel,
         }),
-        Box::new(Statements {
+        Box::new(FileDigest {
             info: newer(
                 PythonVersion::PY311,
                 "no-manual-file-digest",
@@ -79,11 +82,15 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)",
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.new('md5')\n    for chunk in iter(lambda: file.read(4096), b''):\n        digest.update(chunk)",
                     "import hashlib\nfrom functools import partial\ndef f(file) -> None:\n    digest = hashlib.md5()\n    for chunk in iter(partial(file.read, 4096), b''):\n        digest.update(chunk)",
+                    "import hashlib\ndef f(file) -> None:\n    digest = hashlib.md5()\n    chunk = file.read(4096)\n    while chunk:\n        digest.update(chunk)\n        chunk = file.read(4096)",
+                    "import hashlib\ndef f(file) -> str:\n    digest = hashlib.md5()\n    while True:\n        chunk = file.read(4096)\n        if not chunk:\n            return digest.hexdigest()\n        digest.update(chunk)",
                     "def f(file, digest) -> None:\n    while True:\n        chunk = file.read(4096)\n        if not chunk:\n            break\n        digest.update(chunk)",
                 ],
                 &[
                     "import hashlib\ndef f(file) -> None:\n    hashlib.file_digest(file, 'sha256')",
                     "import hashlib\ndef f(file, to) -> None:\n    digest = hashlib.sha256()\n    while chunk := file.read(8192):\n        digest.update(chunk)\n        to.write(chunk)",
+                    // What comes first is not from the file.
+                    "import hashlib\ndef f(file, chunk) -> None:\n    digest = hashlib.sha256()\n    while chunk:\n        digest.update(chunk)\n        chunk = file.read(8192)",
                     "def f(file, bar) -> None:\n    while chunk := file.read(8192):\n        bar.update(len(chunk))",
                     "import hashlib\ndef f(file, stop) -> None:\n    digest = hashlib.sha256()\n    while not stop.is_set():\n        chunk = file.read(4096)\n        if not chunk:\n            break\n        digest.update(chunk)",
                     "import hashlib\ndef f(file) -> None:\n    digest = hashlib.sha256()\n    while True:\n        chunk = file.read(3)\n        if chunk == b'END':\n            break\n        digest.update(chunk)",
@@ -91,7 +98,6 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "import hmac\ndef f(file) -> None:\n    code = hmac.new(b'key', digestmod='sha256')\n    while chunk := file.read(8192):\n        code.update(chunk)",
                 ],
             ),
-            check: manual_file_digest,
         }),
         Box::new(DictMerge {
             info: newer(
@@ -129,6 +135,10 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     if matches!(function.name.as_str(), "__getattr__" | "__init_subclass__") {
         return;
     }
+    // A test warns to see what happens then.
+    if function.name.starts_with("test_") {
+        return;
+    }
     // Once something may have returned or branched, only some calls warn.
     let plain = |stmt: &&Stmt| {
         matches!(
@@ -156,7 +166,7 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
                 {
                     let message = call.arguments.find_argument_value("message", 0);
                     if message.is_some_and(|message| is_fixed(message, &fixed))
-                        && !(only_warns(body) && blames_further_up(call))
+                        && !(only_warns(body) && is_about_others(function, call))
                     {
                         report.report(call, deprecated(function));
                     }
@@ -191,8 +201,16 @@ fn only_warns(body: &[Stmt]) -> bool {
     body.iter().filter(does_more).count() == 1
 }
 
-/// `stacklevel=3` points at the caller of the caller, so a helper warns about what called it.
-fn blames_further_up(call: &ExprCall) -> bool {
+/// Whether a function that only warns is a helper that does so about something else, such as an
+/// old argument. `stacklevel=3` points at the caller of the caller, and `_warn_old_color` says it.
+fn is_about_others(function: &StmtFunctionDef, call: &ExprCall) -> bool {
+    if function
+        .name
+        .split('_')
+        .any(|word| word.starts_with("warn"))
+    {
+        return true;
+    }
     let level = call.arguments.find_argument_value("stacklevel", 2);
     level.and_then(Expr::as_number_literal_expr).is_some_and(
         |level| matches!(&level.value, Number::Int(value) if value.as_u8().is_some_and(|it| it > 2)),
@@ -208,6 +226,14 @@ fn is_fixed(message: &Expr, fixed: &HashSet<&str>) -> bool {
     }
     impl<'a> Visitor<'a> for Finder<'_> {
         fn visit_expr(&mut self, expr: &'a Expr) {
+            // A constant of a class, going by the names too: `Messages.OLD`.
+            if let Expr::Attribute(constant) = expr
+                && !constant.attr.contains(char::is_lowercase)
+                && let Expr::Name(class) = &*constant.value
+                && class.id.starts_with(char::is_uppercase)
+            {
+                return;
+            }
             if let Expr::Name(name) = expr {
                 let name = name.id.as_str();
                 // A constant of the module, going by its name.
@@ -281,8 +307,50 @@ fn object_sentinel(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     }
 }
 
-fn manual_file_digest(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
-    let Some((header, call)) = hashed_in_pieces(stmt) else {
+struct FileDigest {
+    info: RuleInfo,
+}
+
+impl Rule for FileDigest {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    // What a loop starts with may be read just before it, so this looks at whole blocks.
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if file.mentions("update") && file.mentions("read") {
+            Blocks { file, report }.visit_body(&file.module().body);
+        }
+    }
+}
+
+struct Blocks<'r, 'f> {
+    file: &'r FileContext<'f>,
+    report: &'r mut Reporter,
+}
+
+impl<'a> Visitor<'a> for Blocks<'_, '_> {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        for (at, stmt) in body.iter().enumerate() {
+            let before = at.checked_sub(1).and_then(|at| body.get(at));
+            manual_file_digest(self.file, before, stmt, self.report);
+        }
+        walk_body(self, body);
+    }
+
+    // There are no statements in an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+fn manual_file_digest(
+    file: &FileContext,
+    before: Option<&Stmt>,
+    stmt: &Stmt,
+    report: &mut Reporter,
+) {
+    let Some((header, call)) =
+        hashed_in_pieces(stmt).or_else(|| hashed_after_a_read(file, before?, stmt))
+    else {
         return;
     };
     let Expr::Attribute(method) = &*call.func else {
@@ -299,6 +367,30 @@ fn manual_file_digest(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     }
 }
 
+/// `chunk = file.read(4096)`, and then `while chunk:` with the same line at the end.
+fn hashed_after_a_read<'a>(
+    file: &FileContext,
+    before: &Stmt,
+    stmt: &'a Stmt,
+) -> Option<(&'a Expr, &'a ExprCall)> {
+    let (Stmt::Assign(first), Stmt::While(repeat)) = (before, stmt) else {
+        return None;
+    };
+    let [update, Stmt::Assign(again)] = repeat.body.as_slice() else {
+        return None;
+    };
+    let [chunk] = first.targets.as_slice() else {
+        return None;
+    };
+    (repeat.orelse.is_empty()
+        && is_read(&first.value)
+        && is_same_name(&repeat.test, chunk)
+        && file.text(first) == file.text(again))
+    .then(|| update_with(chunk, update))
+    .flatten()
+    .map(|call| (&*repeat.test, call))
+}
+
 /// The line that a loop starts with and its call of `update`, when all it does is read and update.
 fn hashed_in_pieces(stmt: &Stmt) -> Option<(&Expr, &ExprCall)> {
     match stmt {
@@ -313,7 +405,7 @@ fn hashed_in_pieces(stmt: &Stmt) -> Option<(&Expr, &ExprCall)> {
                     if is_always_true(test)
                         && is_read(&assign.value)
                         && leave.elif_else_clauses.is_empty()
-                        && matches!(leave.body.as_slice(), [Stmt::Break(_)]) =>
+                        && matches!(leave.body.as_slice(), [Stmt::Break(_) | Stmt::Return(_)]) =>
                 {
                     let [chunk] = assign.targets.as_slice() else {
                         return None;
