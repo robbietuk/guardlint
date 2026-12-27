@@ -139,6 +139,9 @@ Some of these need more than a glance:
   report an object with no known type as possible.
 - **`no-future-annotations`** and **`no-type-checking-imports`** ban what Ruff's `FA` and `TC` rules ask for
   on older versions. Give Ruff the same `target-version`, so that the two agree.
+- **`no-future-annotations`** says so when the file also has imports under `if TYPE_CHECKING:`. Without the
+  `__future__` import, `inspect.signature` fails on those names unless it gets
+  `annotation_format=annotationlib.Format.FORWARDREF`.
 
 `no-old-generics` reports where a type variable is made, and each use of `AnyStr`. A type variable with a
 `default` is reported from Python 3.13 on, because a type parameter can't have one before. Ruff reports other

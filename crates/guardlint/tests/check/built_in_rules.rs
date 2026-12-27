@@ -671,6 +671,33 @@ def short(file) -> str:
 }
 
 #[test]
+fn removing_the_future_import_warns_of_names_that_only_the_type_checker_has() {
+    let plain = "1 Python 3.14 no longer needs this import";
+    let warns = format!(
+        "{plain}, but without it, reading an annotation fails if it has a name that is only \
+         imported under `if TYPE_CHECKING:`"
+    );
+    let message = |rest: &str| {
+        let source = format!("from __future__ import annotations\n{rest}\n");
+        modern("no-future-annotations", "py314", &source)
+    };
+    for missing in [
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import Circle",
+        "import typing as t\nif t.TYPE_CHECKING:\n    import shapes",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import *",
+    ] {
+        assert_eq!(message(missing), [warns.as_str()], "{missing}");
+    }
+    for there in [
+        "from shapes import Circle",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import Circle\nelse:\n    Circle = object",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    print()",
+    ] {
+        assert_eq!(message(there), [plain], "{there}");
+    }
+}
+
+#[test]
 fn a_whole_group_runs_only_what_the_python_of_the_project_has() {
     let folder = project(&[
         (
