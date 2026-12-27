@@ -710,8 +710,8 @@ scripts.
   looked at again after the next command.
 - **Two hooks at once wait for each other**, so that a finding is said once.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
-  another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, because the
-  repository that the agent was started in lists its worktrees. Otherwise, asking git whether both are in one repository is not enough: an
+  another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
+  repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
   unpacked archive has no repository of its own. So a project below a starting folder without settings loses its Python rules in the hook, and so does every
   project when `CLAUDE_PROJECT_DIR` is missing. The folder where the agent is now may be anywhere.
 - **Checking when the agent wants to finish** was the alternative. It needs no record, but the findings come late,
@@ -805,7 +805,7 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
   settings follows those around it, as before.
 - **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
-- **Ignored files and untracked hidden files are left out.** They are not remembered, so the hook looks at them once git tracks them.
+- **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.

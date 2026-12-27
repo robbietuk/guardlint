@@ -601,6 +601,7 @@ fn a_hook_leaves_out_what_a_run_on_the_project_does() {
     git(folder.path(), &["add", "-f", "kept.py"]);
     let left_out = [
         "scratch/x.py",
+        "scratch/[z].py",
         "src/scratch/y.py",
         ".tool/x.py",
         "src/.z.py",
@@ -623,6 +624,145 @@ fn a_hook_leaves_out_what_a_run_on_the_project_does() {
     let (code, err) = hook(folder.path(), None, COMMAND);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains(".tool/x.py:1:1"), "{err}");
+}
+
+/// Files of a project in `app`, whose rule in Python would run if the hook took it for its own.
+fn app_with_python_rule() -> [(&'static str, String); 3] {
+    let settings =
+        format!("[python-plugins]\npaths = ['lint']\n{BAN}").replace("select = []\n", "");
+    [
+        ("app/guardlint.toml", settings),
+        ("app/lint/rules.py", PYTHON_RULE.to_string()),
+        ("app/a.py", "getattr(1, 'a')\n".to_string()),
+    ]
+}
+
+#[test]
+fn what_replaced_a_worktree_or_a_part_of_it_is_another_project() {
+    let files = app_with_python_rule();
+    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let folder = repository(&files);
+    let app = folder.path().join("app");
+    let write = |tree: &Path| {
+        for (name, text) in files {
+            fs::create_dir_all(tree.join(name).parent().unwrap()).unwrap();
+            fs::write(tree.join(name), text).unwrap();
+        }
+    };
+    let add = |tree: &str| git(folder.path(), &["worktree", "add", "-q", tree]);
+
+    // Files without a repository of their own, where git still lists a worktree.
+    add(".trees/gone");
+    let gone = folder.path().join(".trees/gone");
+    fs::remove_dir_all(&gone).unwrap();
+    write(&gone);
+    // A repository in a worktree that is there, at the place of the project.
+    add(".trees/one");
+    let one = folder.path().join(".trees/one");
+    fs::remove_dir_all(one.join("app")).unwrap();
+    write(&one);
+    commit(&one.join("app"));
+    for tree in [gone, one] {
+        let (code, err) = hook(&app, Some(&app), &edit(&tree.join("app/a.py")));
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("local/dynamic"), "{err}");
+        assert!(!err.contains("python/no-code"), "{err}");
+        assert!(err.contains(LEFT_OUT), "{err}");
+    }
+}
+
+#[test]
+fn a_hook_knows_a_worktree_when_the_agent_started_below_the_settings() {
+    let settings = format!("include = [\"src\"]\n{BAN}");
+    let folder = repository(&[("guardlint.toml", &settings), ("src/a.py", "x = 1\n")]);
+    git(
+        folder.path(),
+        &["worktree", "add", "-q", ".claude/worktrees/one"],
+    );
+    let tree = folder.path().join(".claude/worktrees/one");
+    let started_in = folder.path().join("src");
+    for (code, err) in both_ways(
+        &tree,
+        &started_in,
+        &tree.join("src/a.py"),
+        "getattr(1, 'a')\n",
+    ) {
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("\nsrc/a.py:1:1"), "{err}");
+    }
+}
+
+#[test]
+fn a_hook_checks_hidden_and_ignored_files_that_the_settings_include() {
+    let settings = format!("include = [\"src\", \".github/scripts\", \"gen\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[
+        ("guardlint.toml", &settings),
+        (".gitignore", "gen\nscratch\n"),
+    ]);
+    let names = [
+        ".github/scripts/n.py",
+        "gen/a.py",
+        "src/scratch/a.py",
+        "src/.x/a.py",
+    ];
+    for name in names {
+        let file = folder.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, bad).unwrap();
+    }
+    let checked = super::run(folder.path(), &["check"]);
+    for name in names {
+        let file = folder.path().join(name);
+        let is_checked = checked.out.contains(&format!("{name}:1:1"));
+        assert_eq!(is_checked, !name.starts_with("src"), "{}", checked.out);
+        let (code, err) = hook(folder.path(), None, &edit(&file));
+        assert_eq!(code == 2, is_checked, "{name}: {err}");
+    }
+}
+
+#[test]
+fn a_project_that_the_repository_around_it_ignores_is_checked() {
+    let folder = repository(&[(".gitignore", "sandbox/\n")]);
+    let sandbox = folder.path().join("sandbox");
+    fs::create_dir(&sandbox).unwrap();
+    fs::write(sandbox.join("guardlint.toml"), BAN).unwrap();
+    fs::write(sandbox.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    let (code, err) = hook(&sandbox, Some(&sandbox), &edit(&sandbox.join("a.py")));
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn a_hook_checks_an_edit_that_git_can_say_nothing_about() {
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[("guardlint.toml", BAN), (".github/a.py", bad)]);
+    // The index is where git has the names of the files.
+    fs::write(folder.path().join(".git/index"), "broken").unwrap();
+    let (code, err) = hook(
+        folder.path(),
+        None,
+        &edit(&folder.path().join(".github/a.py")),
+    );
+    assert_eq!(code, 2, "{err}");
+    fs::write(folder.path().join(".git/HEAD"), "broken").unwrap();
+    let (code, err) = hook(
+        folder.path(),
+        None,
+        &edit(&folder.path().join(".github/a.py")),
+    );
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn a_file_whose_name_git_has_in_other_letters_is_checked() {
+    let folder = repository(&[("guardlint.toml", BAN), ("src/a.py", "x = 1\n")]);
+    // As on Windows and most Macs.
+    git(folder.path(), &["config", "core.ignorecase", "true"]);
+    let src = folder.path().join("src");
+    fs::rename(src.join("a.py"), src.join("A.py")).unwrap();
+    fs::write(src.join("A.py"), "getattr(1, 'a')\n").unwrap();
+    let (code, err) = hook(folder.path(), None, &edit(&src.join("A.py")));
+    assert_eq!(code, 2, "{err}");
 }
 
 #[test]

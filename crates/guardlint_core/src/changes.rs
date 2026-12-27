@@ -8,8 +8,9 @@ use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::before::Places;
 use crate::files;
@@ -91,10 +92,30 @@ impl Repository {
         .context("could not ask git about the edited file")?;
         // As in `? new.py` or `H tracked.py`.
         Ok(match listed.first() {
-            None => Standing::Ignored,
             Some(b'?') => Standing::New,
-            Some(_) => Standing::Tracked,
+            // Git may also know it with other upper and lower case, and then lists nothing.
+            None if Self::ignores(path)? => Standing::Ignored,
+            _ => Standing::Tracked,
         })
+    }
+
+    /// Whether git ignores this file or folder.
+    pub fn ignores(path: &Path) -> Result<bool> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(false);
+        };
+        let status = git::command(folder)
+            .args(["check-ignore", "-q", "--"])
+            // So that no name looks like a pattern with options, as `:(top)` does.
+            .arg(Path::new(".").join(name))
+            .stderr(Stdio::null())
+            .status()
+            .context("could not run git")?;
+        match status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => bail!("git could not say whether it ignores {}", path.display()),
+        }
     }
 
     /// The top folders of all the worktrees of the repository that `folder` is in, this one too.
@@ -108,14 +129,18 @@ impl Repository {
             .collect())
     }
 
-    /// The folder with the history, which all the worktrees of a repository share.
-    pub fn shared_folder(folder: &Path) -> Result<PathBuf> {
-        let answer = git::output(git::command(folder).args(["rev-parse", "--git-common-dir"]))
-            .context("could not ask git about the repository")?;
-        let answer = String::from_utf8_lossy(&answer);
-        Ok(folder
-            .join(answer.trim_end_matches(['\n', '\r']))
-            .canonicalize()?)
+    /// The top folder of the worktree that `folder` is in, and the folder with the history, which all the
+    /// worktrees of a repository share.
+    pub fn top_and_history(folder: &Path) -> Result<(PathBuf, PathBuf)> {
+        let ask = |what| -> Result<PathBuf> {
+            let answer = git::output(git::command(folder).args(["rev-parse", what]))
+                .context("could not ask git about the repository")?;
+            let answer = String::from_utf8_lossy(&answer);
+            Ok(folder
+                .join(answer.trim_end_matches(['\n', '\r']))
+                .canonicalize()?)
+        };
+        Ok((ask("--show-toplevel")?, ask("--git-common-dir")?))
     }
 
     /// The Python files that are new or differ from the last commit, and were not remembered as
