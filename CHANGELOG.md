@@ -34,6 +34,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
 
+### Fixed
+
+- **`modern/no-manual-cached-property`** no longer reports a property whose value a function defined inside `__init__` resets, such as a
+  callback. With `cached_property`, that reset would do nothing and the old value would stay.
+
 ## 0.3.0 (2026-12-26)
 
 ### When you upgrade
