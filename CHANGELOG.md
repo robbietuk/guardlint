@@ -25,6 +25,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
+- **Code can no longer hide in an encoding.** A file that declares `utf-7`, `unicode_escape` or another encoding in which plain text can be
+  other code, such as a line break inside a comment, passed with 0 problems. Now it is a `guardlint/syntax-error`, also when it hides
+  nothing. To fix it, save the file as UTF-8 and remove the declaration. More of Python's names for Chinese, Japanese and Korean
+  encodings are known too, such as `big5_tw`, so those files are read as Python reads them.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
   until the new one is complete. For that, it must be able to create a file in the record's folder.
 - **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other

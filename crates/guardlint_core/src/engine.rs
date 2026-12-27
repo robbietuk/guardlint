@@ -762,7 +762,7 @@ impl Checker {
                 SYNTAX_ERROR,
                 1,
                 format!("could not read: {error:#}"),
-                "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`.",
+                "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to list it in `exclude`.",
             ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,

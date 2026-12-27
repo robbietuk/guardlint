@@ -568,6 +568,7 @@ Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exac
 Python files at all is a 2, unless the paths given were single files.
 
 A file that guardlint can't read is a finding, `guardlint/syntax-error`. Files are read in the
-encoding they declare, as in `# coding: latin-1`, apart from a few that are rare, such as `cp437`.
+encoding they declare, as in `# coding: latin-1`, apart from a few that are rare, such as `cp437`, which are read as UTF-8 if they can be.
+A file that declares an encoding in which plain text can be other code, such as `utf-7`, `unicode_escape` or `utf-16`, can't be read.
 Code with more than 1,000 brackets or 10,000 operators inside each other can't be read. Python
 3.13 can't run that either, and 3.14 gives up at a few times more.

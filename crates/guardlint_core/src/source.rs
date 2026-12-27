@@ -223,17 +223,55 @@ fn declared_encoding(bytes: &[u8]) -> Option<String> {
     String::from_utf8(found[1].to_vec()).ok()
 }
 
+/// The name without what Python ignores in it: `utf-7`, `UTF_7` and `utf7` are the same.
+fn short(name: &str) -> String {
+    name.to_lowercase().replace(['-', '_', '.'], "")
+}
+
+/// Whether text that looks like ASCII, or like UTF-8, can be other code in this encoding, and
+/// guardlint can't decode it. In UTF-7, `+AAo-` in a comment ends the line.
+///
+/// These are all such encodings of Python 3.14 with their aliases, except `cp864`: there only `%`
+/// is another character, and that can't hide code.
+fn has_other_ascii(name: &str) -> bool {
+    matches!(
+        short(name).as_str(),
+        "utf7" | "u7" | "unicode11utf7" | "unicodeescape" | "rawunicodeescape"
+            // Python reads the line with the declaration as ASCII, and the rest as this.
+            | "utf16" | "u16" | "utf16be" | "utf16le" | "unicodebigunmarked" | "unicodelittleunmarked"
+            | "utf32" | "u32" | "utf32be" | "utf32le"
+            | "hz" | "hzgb" | "hzgb2312" | "iso2022kr" | "csiso2022kr"
+            // A backslash is a yen sign here, so it escapes nothing.
+            | "shiftjis2004" | "sjis2004" | "shiftjisx0213" | "sjisx0213"
+            // The second byte of a character can be a backslash.
+            | "johab" | "cp1361" | "ms1361"
+            // These have a second set of quotes, above 127.
+            | "macarabic" | "macfarsi"
+            // EBCDIC.
+            | "cp037" | "037" | "csibm037" | "ebcdiccpca" | "ebcdiccpnl" | "ebcdiccpus" | "ebcdiccpwt"
+            | "ibm037" | "ibm039" | "cp273" | "273" | "csibm273" | "ibm273" | "cp424" | "424"
+            | "csibm424" | "ebcdiccphe" | "ibm424" | "cp500" | "500" | "csibm500" | "ebcdiccpbe"
+            | "ebcdiccpch" | "ibm500" | "cp875" | "cp1026" | "1026" | "csibm1026" | "ibm1026"
+            | "cp1140" | "1140" | "cp01140" | "csibm01140" | "ebcdicus37euro" | "ibm01140" | "ibm1140"
+    )
+}
+
 /// The encoding that Python means by `name`. `None` for UTF-8, and for one that is not supported.
 fn encoding(name: &str) -> Option<&'static Encoding> {
     let name = name.to_lowercase();
-    let short = name.replace(['-', '_'], "");
+    let short = short(&name);
     let label = match short.as_str() {
-        "cp932" | "ms932" | "mskanji" | "shiftjis" | "sjis" => "shift_jis",
-        "cp936" | "ms936" => "gbk",
-        "cp949" | "ms949" | "uhc" | "euckr" => "euc-kr",
-        "cp950" | "ms950" => "big5",
+        "cp932" | "932" | "ms932" | "mskanji" | "windows31j" | "shiftjis" | "csshiftjis"
+        | "sjis" | "xmacjapanese" => "shift_jis",
+        "gbk" | "cp936" | "936" | "ms936" => "gbk",
+        "gb18030" | "gb180302000" => "gb18030",
+        "cp949" | "949" | "ms949" | "uhc" | "euckr" => "euc-kr",
+        "big5" | "big5tw" | "csbig5" | "xmactradchinese" | "big5hkscs" | "hkscs" | "cp950"
+        | "950" | "ms950" => "big5",
         "eucjp" | "ujis" => "euc-jp",
-        "iso2022jp" => "iso-2022-jp",
+        // The others have more characters. Text with those can't be read, but it isn't misread.
+        "iso2022jp" | "csiso2022jp" | "iso2022jp1" | "iso2022jp2" | "iso2022jp2004"
+        | "iso2022jp3" | "iso2022jpext" => "iso-2022-jp",
         "latin9" => "iso-8859-15",
         "macroman" => "macintosh",
         "maccyrillic" => "x-mac-cyrillic",
@@ -267,6 +305,11 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
     if let Some(name) = &declared {
         if is_latin_1(name) {
             return Ok(bytes.into_iter().map(char::from).collect());
+        }
+        if has_other_ascii(name) {
+            return Err(invalid(format!(
+                "it declares the encoding {name}, in which plain text can be other code"
+            )));
         }
         if let Some(encoding) = encoding(name) {
             return encoding
@@ -587,6 +630,12 @@ mod tests {
             ("shiftjis", Some("Shift_JIS")),
             ("iso2022_jp", Some("ISO-2022-JP")),
             ("iso-2022-jp", Some("ISO-2022-JP")),
+            ("ISO.2022.JP", Some("ISO-2022-JP")),
+            ("iso2022_jp_2004", Some("ISO-2022-JP")),
+            ("936", Some("GBK")),
+            ("gb18030_2000", Some("gb18030")),
+            ("hkscs", Some("Big5")),
+            ("gbk-", Some("GBK")),
             ("utf_8", None),
             ("utf-16", None),
             ("ascii", None),
@@ -597,6 +646,31 @@ mod tests {
             let bytes = format!("# coding: {name}\n").into_bytes();
             let read = decode([&bytes[..], b"\x85\xe9"].concat()).unwrap();
             assert!(read.ends_with("\u{85}\u{e9}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn encodings_that_can_hide_code_are_not_read() {
+        for name in [
+            "utf-7",
+            "UTF7",
+            "u7",
+            "unicode.1.1.utf.7",
+            "unicode_escape",
+            "raw-unicode-escape",
+            "utf-16-le",
+            "hz",
+            "iso2022_kr",
+            "johab",
+            "cp037",
+        ] {
+            let error = decode(format!("# coding: {name}\nx = 1\n").into_bytes()).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        // Nothing is hidden in these, and Python may know more of them.
+        for name in ["utf-8", "utf8-unix", "ascii", "cp437", "cp864", "klingon"] {
+            let source = format!("# coding: {name}\nx = 1\n");
+            assert_eq!(decode(source.clone().into_bytes()).unwrap(), source);
         }
     }
 
