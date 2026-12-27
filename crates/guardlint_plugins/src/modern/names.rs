@@ -172,7 +172,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             ),
             targets: vec![Target::new("os.chdir")],
             applies: |_| true,
-            message: "changes the folder for the whole program, and nothing changes it back",
+            message: "changes the folder for the whole program, and does not change it back by itself",
         }),
     ]
 }
