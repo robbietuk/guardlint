@@ -970,33 +970,38 @@ pub(crate) fn does_nothing(body: &[Stmt]) -> bool {
 
 /// Whether nothing happens here apart from raising, as in `if not missing_ok: raise`. There is no fallback then.
 fn only_raises(body: &[Stmt]) -> bool {
-    let is_only = |body: &[Stmt]| only_raises(body) || does_nothing(body);
     let mut raises = false;
     for stmt in body {
-        raises |= match stmt {
-            Stmt::Raise(_) => true,
+        let raises_here = match stmt {
+            Stmt::Raise(_) => Some(true),
             Stmt::If(branches) => {
-                let others = branches
-                    .elif_else_clauses
-                    .iter()
-                    .map(|clause| &*clause.body);
-                let bodies: Vec<&[Stmt]> = std::iter::once(&*branches.body).chain(others).collect();
-                if !bodies.iter().all(|body| is_only(body)) {
-                    return false;
-                }
-                bodies.iter().any(|body| only_raises(body))
+                let others = branches.elif_else_clauses.iter();
+                let others = others.map(|clause| &*clause.body);
+                one_only_raises(std::iter::once(&*branches.body).chain(others))
             }
-            Stmt::Match(choice) => {
-                if !choice.cases.iter().all(|case| is_only(&case.body)) {
-                    return false;
-                }
-                choice.cases.iter().any(|case| only_raises(&case.body))
-            }
-            _ if does_nothing(std::slice::from_ref(stmt)) => false,
-            _ => return false,
+            Stmt::Match(choice) => one_only_raises(choice.cases.iter().map(|case| &*case.body)),
+            _ => does_nothing(std::slice::from_ref(stmt)).then_some(false),
         };
+        let Some(raises_here) = raises_here else {
+            return false;
+        };
+        raises |= raises_here;
     }
     raises
+}
+
+/// Whether one of these branches only raises, or `None` when another does more than nothing.
+/// It reads each branch once: twice would take twice as long with each level of nesting.
+fn one_only_raises<'a>(branches: impl Iterator<Item = &'a [Stmt]>) -> Option<bool> {
+    let mut raises = false;
+    for branch in branches {
+        if only_raises(branch) {
+            raises = true;
+        } else if !does_nothing(branch) {
+            return None;
+        }
+    }
+    Some(raises)
 }
 
 fn caught(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> String {

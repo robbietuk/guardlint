@@ -172,6 +172,8 @@ All 34 findings of the other three that are on by default looked like real cases
 - `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`. It
   reports code that only records the failure, as in `problems.append(name)`, because that looks the same as printing success.
   It also takes a check that some way through the code skips, such as in a loop, as done.
+- `no-number-for-unknown` takes `if not x: return 0` as an answer for a missing value only if `return x` is the next statement or in the
+  `else`. After `if not items: return 0`, a calculation with `items` is more common, and there 0 may be right. It doesn't read an `elif`.
 - No rule sees into a program that is kept in a string.
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
