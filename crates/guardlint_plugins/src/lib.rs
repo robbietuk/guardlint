@@ -10,6 +10,7 @@ mod local;
 mod modern;
 mod python;
 mod structure;
+mod testing;
 mod typing;
 
 use guardlint_core::ast::Expr;
@@ -21,6 +22,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(attributes::Attributes),
         Box::new(exceptions::Exceptions),
         Box::new(guesses::Guesses),
+        Box::new(testing::Testing),
         Box::new(typing::Typing),
         Box::new(comments::Comments),
         Box::new(structure::Structure),

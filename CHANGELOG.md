@@ -2,8 +2,38 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
-## Unreleased
+## 0.4.0 (2026-12-27)
 
+### When you upgrade
+
+- **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
+  it leaves them out. That includes a git worktree outside the project's folder, and every project if `CLAUDE_PROJECT_DIR` is not set.
+  Claude Code sets it for you, but another agent or a script may not. `guardlint check` still runs them all. If you start your agent in a folder without settings, above the project that has them,
+  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
+  guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+- **Nine rules are new and on by default:** `no-either-or-assert`, `no-guarded-assert`, `no-unfailing-assert`, `no-skip-on-error` and
+  `no-test-detection` in `tests`, `no-error-as-result` and `no-error-hiding-helper` in `exceptions`, and `no-unproven-import` and
+  `no-cause-from-error-text` in `guesses`. To take them one at a time, put the others in `ignore`, or record what they find today with
+  `guardlint baseline --allow-more`.
+- **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
+  is about the code outside of tests. The other new rules also check tests.
+- **If you select `structure` or `all`,** you also get the new rules that are off by default, such as `structure/no-discarded-argument`.
+  Put the ones that you don't want in `ignore`.
+
+### New
+
+- **A plugin for tests, `tests`.** Coding agents often write tests that pass whatever the code does. All but the last are on by default:
+  - `tests/no-either-or-assert` bans accepting either of two answers, as in `assert response.status_code in (200, 404)`.
+  - `tests/no-guarded-assert` bans asserting something about a result only if it is there, as in `if users: assert users[0] == "Ann"`.
+  - `tests/no-unfailing-assert` bans assertions that can't fail the test, such as `assert len(x) >= 0`, or any inside
+    `try` with `except Exception: pass`.
+  - `tests/no-skip-on-error` bans skipping a test because anything at all went wrong.
+  - `tests/no-test-detection` bans code outside of tests that asks whether a test is running.
+  - `tests/no-existence-test` bans tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()`.
+- **`exceptions/no-error-as-result`** bans returning the text of an error where a result is expected, as in
+  `return f"Error: {error}"`. It is on by default.
+- **`guesses/no-get-chain`** bans `.get("a", {}).get("b")`, and **`structure/no-discarded-argument`** bans `del x` and `_ = x` for
+  an argument that is never used. Both are off by default.
 - **Four new rules**, from mistakes that coding agents made in a trial. The first three are on by default:
   - `guesses/no-unproven-import` bans reading a module's `__file__` without treating `None` as a failed import.
     An empty folder imports without an error.

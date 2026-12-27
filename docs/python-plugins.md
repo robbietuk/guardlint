@@ -114,4 +114,5 @@ can read it, or list the file in `allow-in` for the rule.
 
 Python rules are code from the repository, and `guardlint check` runs them. So do `rules`,
 `test`, `exceptions`, `baseline` and `hook`. For a repository that you do not trust, use
-[`--no-python-plugins`](configuration.md#commands), which all but `baseline` have.
+[`--no-python-plugins`](configuration.md#commands), which all but `baseline` have. `hook` runs them only for the
+[project that the agent was started in](configuration.md#telling-an-agent-after-each-edit).
