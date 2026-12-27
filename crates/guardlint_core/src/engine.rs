@@ -762,7 +762,12 @@ impl Checker {
                 SYNTAX_ERROR,
                 1,
                 format!("could not read: {error:#}"),
-                "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`.",
+                if job.path.to_str().is_some() {
+                    "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`."
+                } else {
+                    "Rename the file or folder whose name is not valid Unicode, or ask a person to list it in \
+                     `exclude`, with `*` for what can't be read in the name, as in `caf*.py`."
+                },
             ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,
