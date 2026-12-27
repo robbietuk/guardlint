@@ -50,7 +50,13 @@ impl Plugin for Guesses {
                         "def f(m):\n    if m.__file__ is not None:\n        print('from', m.__file__)\n    print('it works')\n    return True",
                         "def f(m, v):\n    if v:\n        if m.__file__ is None:\n            raise ImportError\n    return m.__file__",
                         "def f(m):\n    return m.__file__ is not None and m.__file__",
-                        "def f(m, n):\n    return n.__file__ is not None and m.__file__.startswith('/a')",
+                        "def f(m, n):\n    return n.__file__ is not None and g(m.__file__)",
+                        "def f(m):\n    return getattr(m, '__file__', '').rsplit('/', 1)[0]",
+                        "def f(m):\n    return (m.__file__ or '').rsplit('/', 1)[0]",
+                        "def f(m):\n    return str(m.__file__)[:-3]",
+                        "def f(m):\n    return 'from %s' % m.__file__",
+                        "def f(m):\n    return m.__file__.__str__()",
+                        "def f(m, names):\n    return names[m.__file__]",
                         "def f(m):\n    if m.__file__ is None:\n        print('it works')\n        return True\n    return m.__file__",
                     ],
                     &[
@@ -80,6 +86,12 @@ impl Plugin for Guesses {
                         "import os\nimport x\nwith open(x.__file__) as file:\n    print(os.path.join(x.__file__, 'a'))",
                         "import dataclasses\nprint(dataclasses.__file__)",
                         "def f(m, root):\n    return m.__file__ is not None and m.__file__.startswith(root)",
+                        "def f(m, root):\n    return m.__file__ is not None and g(m.__file__)",
+                        "import x\nROOT = x.__file__.rsplit('/', 1)[0]",
+                        "import x\nNAME = x.__file__[:-3]",
+                        "import x\nprint('from ' + x.__file__ + 'c')",
+                        "def f(m, text):\n    text += m.__file__\n    return text",
+                        "def f(m):\n    return getattr(m, '__file__', None).lower()",
                     ],
                 ),
             }),
@@ -427,6 +439,14 @@ impl<'f> FileReads<'_, 'f> {
         !names.is_empty() && names.iter().all(is_known)
     }
 
+    /// Reads a value whose use raises for `None`, so that a `__file__` there is no mistake.
+    fn visit_operand(&mut self, value: &'f Expr) {
+        match module_of(value) {
+            Some(module) if !has_other_default(value) => self.visit_expr(module),
+            _ => self.visit_expr(value),
+        }
+    }
+
     fn note_name(&mut self, target: &Expr, value: &Expr) {
         if target.is_name_expr() && module_of(value).is_some() {
             self.names.push((self.file.text(target), self.key(value)));
@@ -486,6 +506,11 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                 self.visit_expr(&assert.test);
                 return;
             }
+            Stmt::AugAssign(sum) if sum.op == Operator::Add => {
+                self.visit_expr(&sum.target);
+                self.visit_operand(&sum.value);
+                return;
+            }
             Stmt::Expr(stmt) => {
                 if let Expr::Call(call) = &*stmt.value
                     && last_name(&call.func) == Some("assertIsNotNone")
@@ -538,6 +563,21 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                 self.handled = outside;
                 return;
             }
+            // `None` has no attributes but those that every value has, such as `__class__`.
+            Expr::Attribute(attribute) if !attribute.attr.starts_with("__") => {
+                self.visit_operand(&attribute.value);
+                return;
+            }
+            Expr::Subscript(part) => {
+                self.visit_operand(&part.value);
+                self.visit_expr(&part.slice);
+                return;
+            }
+            Expr::BinOp(sum) if sum.op == Operator::Add => {
+                self.visit_operand(&sum.left);
+                self.visit_operand(&sum.right);
+                return;
+            }
             Expr::Call(call) if fails_for_none(&call.func) => {
                 self.visit_expr(&call.func);
                 let others = call.arguments.args.iter();
@@ -571,6 +611,13 @@ fn module_of(expr: &Expr) -> Option<&Expr> {
         }
         _ => None,
     }
+}
+
+/// Whether this is `getattr(module, "__file__", "")`, which can hide that there is no file.
+fn has_other_default(expr: &Expr) -> bool {
+    expr.as_call_expr()
+        .and_then(|call| call.arguments.args.get(2))
+        .is_some_and(|default| !default.is_none_literal_expr())
 }
 
 /// `Path(None)` and its relatives raise, so nothing goes on as if the import had worked.
