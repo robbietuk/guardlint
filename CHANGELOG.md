@@ -10,6 +10,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
   changes, such as those in Git LFS, may then count as changed. Nothing is different for a project that may run its rules in Python.
 
+### New and better
+
+- `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
