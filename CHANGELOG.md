@@ -102,6 +102,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   import of it would fail.
 - **The help of `modern/no-import-fallback` says to keep what is in `else` or `finally`,** and `modern/no-os-walk` no longer says that
   `Path.walk` gives a path for each file.
+- **A notebook for another language, such as R or Julia, is left out.** It was read as Python, and an agent that edited it was told to
+  correct the syntax. `guardlint check` says so when it leaves one out.
+- **A notebook that can't be read gets advice about notebooks**, not about UTF-8.
+- **After a file is renamed, a `check` of the whole project no longer advises a command that then refuses.** `guardlint baseline` can't take out recorded violations
+  while there are new ones, so the note now says to fix those first, and what a person can do when code only moved.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
