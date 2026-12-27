@@ -181,6 +181,9 @@ All 34 findings of the other three that are on by default looked like real cases
 - A target reached through an attribute that renames it is missed. See decision 9.
 - A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
 - With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.
+  A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.
+- A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
+  import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - The comment rules match wording in English, and will have false alarms.
