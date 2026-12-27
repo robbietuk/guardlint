@@ -11,14 +11,18 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use crate::git;
 
 /// A set of glob patterns, relative to the project root. A folder also matches what is inside it.
-/// `*` stays within one folder, as in a shell, and `**` does not.
+/// `*` stays within one folder, as in a shell, and `**` does not. Braces and brackets have their
+/// meaning in a pattern, and also stand for themselves, as in the folder of a cookiecutter template.
 #[derive(Debug, Clone, Default)]
 pub struct PathMatcher {
-    /// Two for each pattern: itself, and what is inside it.
+    /// `GLOBS_PER_PATTERN` for each pattern.
     globs: GlobSet,
     /// Each pattern, and whether it matched anything yet. Copies share this.
     patterns: Arc<[(String, AtomicBool)]>,
 }
+
+/// The pattern itself and what is inside it, each also with its braces and brackets as plain text.
+const GLOBS_PER_PATTERN: usize = 4;
 
 impl PathMatcher {
     pub fn new(patterns: &[String]) -> Result<Self> {
@@ -34,11 +38,23 @@ impl PathMatcher {
                      configuration, without `.` or `..`, such as `src/app`."
                 );
             }
-            for glob in [pattern.to_string(), format!("{pattern}/**")] {
+            let plain = with_plain_brackets(pattern);
+            let globs: [String; GLOBS_PER_PATTERN] = [
+                pattern.to_string(),
+                format!("{pattern}/**"),
+                format!("{plain}/**"),
+                plain,
+            ];
+            for glob in globs {
                 let glob = GlobBuilder::new(&glob)
                     .literal_separator(true)
                     .build()
-                    .with_context(|| format!("bad path pattern `{pattern}`"))?;
+                    .with_context(|| {
+                        format!(
+                            "bad path pattern `{pattern}`. For a brace or bracket in a name, \
+                             write `[{{]`, `[}}]`, `[[]` or `[]]`"
+                        )
+                    })?;
                 set.add(glob);
             }
             seen.push((pattern.to_string(), AtomicBool::new(false)));
@@ -52,7 +68,9 @@ impl PathMatcher {
     pub fn matches(&self, path: &str) -> bool {
         let found = self.globs.matches(path);
         for index in &found {
-            self.patterns[index / 2].1.store(true, Ordering::Relaxed);
+            self.patterns[index / GLOBS_PER_PATTERN]
+                .1
+                .store(true, Ordering::Relaxed);
         }
         !found.is_empty()
     }
@@ -70,6 +88,19 @@ impl PathMatcher {
         self.unmatched()
             .filter(move |pattern| !root.join(pattern).exists())
     }
+}
+
+/// The pattern with its braces and brackets as plain text. `*` and `?` keep their meaning.
+fn with_plain_brackets(pattern: &str) -> String {
+    let mut plain = String::with_capacity(pattern.len());
+    for letter in pattern.chars() {
+        if ['{', '}', '[', ']'].contains(&letter) {
+            plain.extend(['[', letter, ']']);
+        } else {
+            plain.push(letter);
+        }
+    }
+    plain
 }
 
 /// The path as it is shown and matched: relative to the root, with forward slashes.

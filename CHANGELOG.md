@@ -34,6 +34,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
 
+### Fixed
+
+- **A path with braces or brackets matches itself** in `exclude`, `only-in` and `allow-in`, such as the folder `{{cookiecutter.slug}}` of
+  a template. It was only read as a pattern, so it did not match the folder.
+
 ## 0.3.0 (2026-12-26)
 
 ### When you upgrade

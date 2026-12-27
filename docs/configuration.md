@@ -170,6 +170,9 @@ inline-exceptions = false                               # see "Rules that take n
 
 In `exclude`, `only-in` and `allow-in`, `*` stays within one folder: `pkg/*.py` does not match
 `pkg/deep/b.py`, but `pkg/**/*.py` does. `**/test_*.py` matches in every folder. Naming a folder covers all that is in it.
+`{a,b}` matches `a` or `b`, and `[ab]` one of the letters. Both also match a name that is written that way, so
+`{{cookiecutter.slug}}` covers the folder with that name. If a name is refused as a bad pattern, as `[my-app]` is, write
+each bracket between brackets: `[[]my-app[]]`.
 
 A misspelt setting, rule or name is an error, never a rule that silently does nothing.
 
