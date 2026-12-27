@@ -402,6 +402,33 @@ fn a_function_of_a_package_that_is_not_installed_is_followed_through_re_exports(
 }
 
 #[test]
+fn a_name_from_a_star_import_in_the_project_counts_until_it_is_surely_replaced() {
+    let cases = [
+        "import functools\nget = functools.partial(get, timeout=3)  # bad\nget()\n",
+        "get()  # bad\ndef get(): ...\nget()\n",
+        "class A:\n    get = get  # bad\n",
+        "class A:\n    @get  # bad\n    def get(self): ...\n",
+        "def f(): get()  # bad\nf()\ndef get(): ...\n",
+        "import sys\nif x:\n    get = 1\nelse:\n    sys.exit()\nget()\n",
+        "if x:\n    get = 1\nget()  # bad\n",
+        "if x:\n    get = 1\nelse:\n    get = 2\nget()\n",
+        "with open('a') as get: ...\nget()\n",
+        "for get in x:\n    get()\n",
+        "get: int = 3\nget()\n",
+        "(get := 3)\nget()\n",
+        "def f(get): get()\n",
+        "def f(x: 'get'): ...  # bad\n",
+        "def f(x: 'get'): ...\nclass get: ...\n",
+    ];
+    for source in cases {
+        check_re_exports(
+            &[("m.py", "from nosuchpkg import *\n")],
+            &format!("from m import *\n{source}"),
+        );
+    }
+}
+
+#[test]
 fn re_exports_from_a_missing_package_are_followed_through_packages_and_modules() {
     let package = [
         (
@@ -509,21 +536,23 @@ fn a_name_is_followed_through_star_imports_in_a_circle() {
 #[test]
 #[cfg(target_os = "linux")]
 fn star_imports_in_a_circle_do_not_take_all_the_memory() {
-    // This took 3 GB when guardlint worked out the types in these files, and more than 13 GB for
-    // twice as many. Without that, it takes 0.5 GB.
-    let folder = modules_in_a_circle(80, "from nosuchpkg import get\n");
-    let output = std::process::Command::new("sh")
-        .args(["-c", "ulimit -v 2000000 && exec \"$0\" check"])
-        .arg(env!("CARGO_BIN_EXE_guardlint"))
+    // This took 1 GB when guardlint worked out the types in these files, and more than 13 GB for
+    // three times as many. Without that, it takes 0.25 GB.
+    let folder = modules_in_a_circle(50, "from nosuchpkg import get\n");
+    let measure = "import resource, subprocess, sys\n\
+                   done = subprocess.run([sys.argv[1], 'check'], stdout=subprocess.PIPE, text=True)\n\
+                   print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n\
+                   print(done.stdout)";
+    let output = std::process::Command::new("python3")
+        .args(["-c", measure, env!("CARGO_BIN_EXE_guardlint")])
         .current_dir(folder.path())
         .output()
         .unwrap();
     let out = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        out.contains("80 problems in 81 files"),
-        "{:?} {out}",
-        output.status
-    );
+    let (kilobytes, findings) = out.split_once('\n').unwrap();
+    assert!(findings.contains("50 problems in 51 files"), "{findings}");
+    let kilobytes: usize = kilobytes.parse().unwrap();
+    assert!(kilobytes < 500_000, "{kilobytes} KB");
 }
 
 #[test]

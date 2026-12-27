@@ -1910,7 +1910,7 @@ impl<'a, 'db> Walk<'a, 'db> {
     /// same name.
     fn refers_to(&self, dotted: &Dotted<'a>, import: &Import) -> bool {
         if import.is_star() {
-            return self.may_come_from(dotted, import);
+            return self.may_come_from(dotted, import, &|expr| self.never_ends(expr));
         }
         match self.bindings(dotted) {
             Bindings::Unknown
@@ -1931,27 +1931,26 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !import.is_star() || !self.resolver.reads_project(self.open, &import.stands_for) {
             return self.refers_to(dotted, import);
         }
-        // Star imports in the project can form a circle. There, working out types, as
-        // `may_come_from` does, can take all the memory.
-        let Bindings::Known {
-            imports,
-            others,
-            at_top_level,
-            ..
-        } = self.bindings(dotted)
-        else {
+        if let Bindings::Known { imports, .. } = self.bindings(dotted)
+            && import.ranges.iter().any(|star| imports.contains(star))
+        {
             return true;
-        };
-        let mut stars = import.ranges.iter();
-        stars.any(|star| {
-            imports.contains(star)
-                || *at_top_level && !self.is_replaced_after(*star, others, imports)
+        }
+        // Star imports in the project can form a circle, and working out types there can take all
+        // the memory.
+        self.may_come_from(dotted, import, &|expr| {
+            expr.as_call_expr().is_some_and(|call| is_exit(&call.func))
         })
     }
 
     /// Whether a name may come from `star`, an import such as `from package import *` that ty
-    /// could not read.
-    fn may_come_from(&self, dotted: &Dotted<'a>, star: &Import) -> bool {
+    /// could not read. `never_ends` tells whether an expression never gives a value, such as `sys.exit()`.
+    fn may_come_from(
+        &self,
+        dotted: &Dotted<'a>,
+        star: &Import,
+        never_ends: &dyn Fn(&Expr) -> bool,
+    ) -> bool {
         let Bindings::Known {
             imports,
             others,
@@ -1978,17 +1977,18 @@ impl<'a, 'db> Walk<'a, 'db> {
             let mut known = self.reads_from_star.borrow_mut();
             let key = (name.id.as_str(), at.start(), bindings.clone());
             let reads = known.entry(key).or_insert_with(|| {
-                let never_ends = |expr: &Expr| {
-                    let Expr::Call(call) = expr else { return false };
-                    // In code that never runs here, ty says this of every call, so go by the name.
-                    self.open.is_unreachable(expr)
-                        && (!self.open.is_unreachable(&call.func) || is_exit(&call.func))
-                };
                 let module = &self.file.module().body;
-                reads_from_star(module, &name.id, at, &bindings, &never_ends)
+                reads_from_star(module, &name.id, at, &bindings, never_ends)
             });
             reads.contains(&name.start())
         })
+    }
+
+    fn never_ends(&self, expr: &Expr) -> bool {
+        let Expr::Call(call) = expr else { return false };
+        // In code that never runs here, ty says this of every call, so go by the name.
+        self.open.is_unreachable(expr)
+            && (!self.open.is_unreachable(&call.func) || is_exit(&call.func))
     }
 
     /// Whether a statement that always runs binds the name below `star`.
