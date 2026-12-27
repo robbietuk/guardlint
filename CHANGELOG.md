@@ -47,6 +47,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
 - **A notebook with code that is nested too deeply** is reported, as any other file is. Before, it stopped the whole run with a
   stack overflow.
+- **The help of `modern/no-type-checking-imports` no longer says that a `lazy` import costs nothing.** `@dataclass` and `NamedTuple`
+  read the annotations at once, which loads the module. A data class whose annotations are text can also still fail in an import cycle.
 
 ## 0.4.0 (2026-12-27)
 
