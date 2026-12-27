@@ -477,14 +477,15 @@ struct Start {
     blocks: usize,
 }
 
-/// What may be a command in a notebook, by where it starts.
+/// What may be a command in a notebook.
 #[derive(Default)]
 struct Commands {
+    /// Where one starts, and where statements end that were read.
     seen: HashSet<usize>,
     unread: Vec<Start>,
 }
 
-/// Reads from one place as if no bracket was open there, up to a command that is read separately.
+/// Reads from one place as if no bracket was open there, up to where another pass has been.
 fn too_deep_from(source: &str, mode: Mode, start: Start, commands: &mut Commands) -> Option<usize> {
     let mut lexer = lex(&source[start.at..], mode);
     let mut heights = Heights::default();
@@ -494,16 +495,17 @@ fn too_deep_from(source: &str, mode: Mode, start: Start, commands: &mut Commands
     loop {
         let kind = lexer.next_token();
         let at = start.at + usize::from(lexer.current_range().start());
-        if kind == TokenKind::IpyEscapeCommand {
-            if !commands.seen.insert(at) && at != start.at {
+        if mode == Mode::Ipython {
+            // Another pass has read all that follows the end of this statement.
+            if kind == TokenKind::Newline && !commands.seen.insert(at) {
                 return None;
             }
-        } else if may_be_command
-            && mode == Mode::Ipython
-            && source[at..].starts_with(['!', '%', '?', '/', ';', ','])
-            && commands.seen.insert(at)
-        {
-            commands.unread.push(Start { at, blocks });
+            if may_be_command
+                && source[at..].starts_with(['!', '%', '?', '/', ';', ','])
+                && commands.seen.insert(at)
+            {
+                commands.unread.push(Start { at, blocks });
+            }
         }
         may_be_command = matches!(kind, TokenKind::NonLogicalNewline | TokenKind::Equal);
         let after_value = ends_value(before);
@@ -737,6 +739,8 @@ mod tests {
         // Reading all that follows again for each command would take minutes.
         let long = format!("x = (a\n{})", "% b\n".repeat(200_000));
         assert_eq!(too_deep(&long[..], Mode::Ipython), Some(MAX_DEPTH + 1));
+        let long = "x = (\n    a\n    / b\n)\n".repeat(200_000);
+        assert_eq!(too_deep(&long, Mode::Ipython), None);
         let long = format!("x = (\n{})", "a,\n!ls\n".repeat(200_000));
         assert_eq!(too_deep(&long, Mode::Ipython), None);
     }

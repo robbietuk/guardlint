@@ -356,6 +356,8 @@ In a notebook, a line such as `%ls` inside an open bracket is read both as code 
 the parser takes it for a command once it gives up on the bracket.
 **What this still misses:** nesting inside a string annotation is not counted, and neither is some that follows an f-string
 with a `{` that is never closed.
+**What it gets wrong:** a notebook that Python can read is reported when a line in a bracket starts with `%` or the like and has
+a triple-quoted text on it that looks like very deep code, such as `% """<800 KB of base64>"""`.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible
