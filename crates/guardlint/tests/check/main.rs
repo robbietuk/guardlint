@@ -66,10 +66,10 @@ fn git(folder: &Path, arguments: &[&str]) {
 }
 
 /// Gives a repository a filter for Python files, which git's settings name and which leaves a file
-/// behind. `file` has to have the same length as in the last commit, or git needs no filter.
+/// behind. A file has to differ from the last commit but be as long, or git needs no filter.
 ///
 /// `None` when git starts no such program here, as in some sandboxes. In CI it must.
-fn add_filter(folder: &Path, file: &str) -> Option<PathBuf> {
+fn add_filter(folder: &Path) -> Option<PathBuf> {
     git(
         folder,
         &["config", "filter.f.clean", "echo > .git/ran; cat"],
@@ -77,10 +77,7 @@ fn add_filter(folder: &Path, file: &str) -> Option<PathBuf> {
     git(folder, &["config", "filter.f.required", "true"]);
     fs::write(folder.join(".git/info/attributes"), "*.py filter=f\n").unwrap();
     let ran = folder.join(".git/ran");
-    git(folder, &["hash-object", file]);
-    if !ran.exists() {
-        git(folder, &["status"]);
-    }
+    git(folder, &["status"]);
     if !ran.exists() {
         assert!(std::env::var_os("CI").is_none(), "git ran no filter");
         return None;

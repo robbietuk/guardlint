@@ -508,7 +508,7 @@ fn a_hook_starts_no_filter_of_a_project_that_is_not_trusted() {
     let other = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(0, 'a')\n")]);
     let file = other.path().join("a.py");
     fs::write(&file, "getattr(1, 'a')\n").unwrap();
-    let ran = super::add_filter(other.path(), "a.py");
+    let ran = super::add_filter(other.path());
     for (number, (project, options)) in [
         (own.path(), &[][..]),
         (other.path(), &["--no-python-plugins"]),

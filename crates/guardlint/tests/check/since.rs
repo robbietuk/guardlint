@@ -45,7 +45,7 @@ fn a_project_that_is_not_trusted_starts_no_filter() {
         assert!(outcome.out.contains("a.py:1:1"), "{}", outcome.out);
     };
     check(&["--no-python-plugins"]);
-    let Some(ran) = super::add_filter(folder.path(), "a.py") else {
+    let Some(ran) = super::add_filter(folder.path()) else {
         return;
     };
     check(&["--no-python-plugins"]);
