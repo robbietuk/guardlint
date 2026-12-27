@@ -318,6 +318,7 @@ The `as` name of an import or a `case` has to be in the pattern: `import numpy` 
   A `*` or `/` in the pattern makes it count how a parameter can be given: `def $F($$$_, *, $X=True, **$$$_): $$$_` is about flags
   that can only be given by name. Before the `*` are those that can be given by position.
   `$$$_` after a `*` takes only those given by name, and before a `/` only those given by position. Elsewhere it takes any.
+  It may also stand for none, so to ask for a parameter that can only be given by name, write one: `def $F($$$_, *, $X, $$$_): $$$_`.
 - **Blanks** stand for something whole, not for part of a name or of the text in a string.
 
 ### Text: a regular expression

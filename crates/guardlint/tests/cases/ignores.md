@@ -526,3 +526,24 @@ import tills
 
 till = tills.old_till  # old_till is slow  # guardlint: ignore[local/no-old-till] the new one is not here yet
 ```
+
+## The banned word in the exception itself
+
+The name of the rule and the reason are part of the exception, so they don't make it an exception for its own comment.
+
+```toml
+select = []
+[[text]]
+id = "no-print"
+regex = '\bprint\b'
+message = "Use the log."
+```
+
+```python
+# noqa: T201  # guardlint: ignore[local/no-print] the output of the command
+print("a")
+# é pragma: no cover  # guardlint: ignore[local/no-print] this must print
+print("b")
+# Don't print twice  # guardlint: ignore[local/no-print] the word in a note
+print("c")  #! local/no-print
+```
