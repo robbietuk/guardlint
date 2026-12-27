@@ -352,13 +352,8 @@ now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
 not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
 a run.
-In a notebook, a line such as `%ls` inside an open bracket is read both as code and as a command, because
-the parser takes it for a command once it gives up on the bracket. That stops after reading 20 times the notebook's length,
-so that it can't take minutes.
-**What this still misses:** nesting inside a string annotation is not counted, and neither is some that follows an f-string
-with a `{` that is never closed. In a notebook that is broken in very many places, reading may stop before it gets to the deep code.
-**What it gets wrong:** a notebook that Python can read is reported when a line in a bracket starts with `%` or the like and has
-a triple-quoted text on it that looks like very deep code, such as `% """<800 KB of base64>"""`.
+**What this still misses:** nesting inside a string annotation is not counted. Broken code can hide deep code after it, such as,
+in a notebook, a bracket that is never closed followed by a command with a quote, as in `!echo '''`.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible

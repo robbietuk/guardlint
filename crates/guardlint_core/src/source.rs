@@ -1,6 +1,5 @@
 //! Reads files the way Python does, for guardlint's own use and for ty's.
 
-use std::collections::{HashSet, VecDeque};
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -28,10 +27,6 @@ const MAX_DEPTH: usize = 10_000;
 /// How many brackets and indented blocks may be inside each other. Each takes far more stack than
 /// an operator. Python stops at 200 brackets and 100 blocks.
 const MAX_OPEN: usize = 1_000;
-
-/// How much of a notebook may be read to find out how deep it is, as a multiple of its length. The
-/// first time finds everything in code without errors. The others are for code that is broken.
-const MAX_READS: usize = 20;
 
 /// Enough stack for code within both limits, for every thread that reads any.
 pub const STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -462,73 +457,12 @@ fn too_deep(source: &str, mode: Mode) -> Option<usize> {
     if source.len() <= MAX_OPEN {
         return None;
     }
-    // Where a bracket is never closed, the parser gives up on it and may read the next `!ls '` or
-    // `%ls '` as a command. Inside a bracket it is a part of the code, so both are tried.
-    let mut commands = Commands {
-        left: source.len().saturating_mul(MAX_READS),
-        ..Commands::default()
-    };
-    let mut found = too_deep_from(source, mode, Start::default(), &mut commands);
-    while found.is_none()
-        && commands.left > 0
-        && let Some(start) = commands.unread.pop_front()
-    {
-        found = too_deep_from(source, mode, start, &mut commands);
-    }
-    found
-}
-
-#[derive(Default, Clone, Copy)]
-struct Start {
-    at: usize,
-    /// How many indented blocks are around it.
-    blocks: usize,
-}
-
-/// What may be a command in a notebook.
-#[derive(Default)]
-struct Commands {
-    /// Where one starts, and where statements end that were read.
-    seen: HashSet<usize>,
-    unread: VecDeque<Start>,
-    /// How much may still be read, in bytes.
-    left: usize,
-}
-
-/// Reads from one place as if no bracket was open there, up to where another pass has been.
-fn too_deep_from(source: &str, mode: Mode, start: Start, commands: &mut Commands) -> Option<usize> {
-    let mut lexer = lex(&source[start.at..], mode);
+    let mut lexer = lex(source, mode);
     let mut heights = Heights::default();
-    let mut blocks = start.blocks;
+    let mut blocks = 0_usize;
     let mut before = TokenKind::Newline;
-    // The token before, also if it is one that says nothing about the depth.
-    let mut before_it = TokenKind::Newline;
     loop {
         let kind = lexer.next_token();
-        let at = start.at + usize::from(lexer.current_range().start());
-        if mode == Mode::Ipython {
-            commands.left = commands
-                .left
-                .saturating_sub(lexer.current_range().len().to_usize());
-            if commands.left == 0 {
-                return None;
-            }
-            // Another pass has read all that follows the end of this statement.
-            if kind == TokenKind::Newline && !commands.seen.insert(at) {
-                return None;
-            }
-            let starts: &[char] = match before_it {
-                // Outside of brackets, the lexer has found the commands.
-                _ if kind == TokenKind::IpyEscapeCommand => &[],
-                TokenKind::NonLogicalNewline => &['!', '%', '?', '/', ';', ','],
-                TokenKind::Equal => &['!', '%'],
-                _ => &[],
-            };
-            if source[at..].starts_with(starts) && commands.seen.insert(at) {
-                commands.unread.push_back(Start { at, blocks });
-            }
-        }
-        before_it = kind;
         let after_value = ends_value(before);
         match kind {
             TokenKind::EndOfFile => return None,
@@ -608,6 +542,7 @@ fn too_deep_from(source: &str, mode: Mode, start: Start, commands: &mut Commands
         }
         before = kind;
         if heights.depth() > MAX_DEPTH || heights.outside.len() + blocks > MAX_OPEN {
+            let at = usize::from(lexer.current_range().start());
             return Some(source[..at].lines().count().max(1));
         }
     }
@@ -730,41 +665,5 @@ mod tests {
         assert_eq!(too_deep(&hidden, Mode::Ipython), Some(2));
         let command = format!("!echo {}", "(".repeat(many));
         assert_eq!(too_deep(&command, Mode::Ipython), None);
-        // The parser gives up on an open bracket at any of these commands, or at none.
-        let deep = "-".repeat(many);
-        for open in [
-            "f(a",
-            "[a",
-            "def f(a, b:",
-            "from a import (b",
-            "f([a",
-            "f(a ;",
-        ] {
-            for command in [
-                "!ls '''",
-                "%ls '''",
-                "?ls '''",
-                "/ls '''",
-                ";ls '''",
-                ",ls '''",
-                "  !ls '''",
-                "# a\n!ls '''",
-                "b = !ls '''",
-            ] {
-                let code = format!("{open}\n{command}\ny = {deep}1");
-                assert!(too_deep(&code, Mode::Ipython).is_some(), "{open} {command}");
-            }
-        }
-        let twice = format!("f(a\n!ls '''\nx = (a\n % '''\n''' + {deep}1)");
-        assert_eq!(too_deep(&twice, Mode::Ipython), Some(5));
-        // Reading all that follows again for each command would take minutes.
-        let long = format!("x = (a\n{})", "% b\n".repeat(200_000));
-        assert_eq!(too_deep(&long[..], Mode::Ipython), Some(MAX_DEPTH + 1));
-        let long = "x = (\n    a\n    / b\n)\n".repeat(200_000);
-        assert_eq!(too_deep(&long, Mode::Ipython), None);
-        let long = format!("x = [{}]", "(a\n/ b\n), ".repeat(200_000));
-        assert_eq!(too_deep(&long, Mode::Ipython), None);
-        let long = format!("x = (\n{})", "a,\n!ls\n".repeat(200_000));
-        assert_eq!(too_deep(&long, Mode::Ipython), None);
     }
 }
