@@ -263,8 +263,8 @@ class _Decorator:
                 uses=self.uses,
                 classes=self.classes,
                 unknown=self.unknown,
-                bad=self.bad,
-                good=self.good,
+                bad=snippets(self.bad),
+                good=snippets(self.good),
             )
         )
 
@@ -298,6 +298,8 @@ def rule(
     out either way, such as ``thing.dumps()`` for ``json.dumps``.
 
     ``classes`` has the full names of classes that :attr:`Argument.classes` looks for.
+
+    ``bad`` and ``good`` have the examples for ``guardlint test``. A single one needs no list.
     """
     if isinstance(uses, str) or not uses:
         raise ValueError("`uses` must be a list with at least one name")
@@ -308,6 +310,11 @@ def names(given: Sequence[str]) -> Sequence[str]:
     if isinstance(given, str):
         raise ValueError(f"write a list of names, as in [{given!r}]")
     return given
+
+
+def snippets(given: Sequence[str]) -> Sequence[str]:
+    """One string is one example, and not an example for each of its letters."""
+    return [given] if given and isinstance(given, str) else given
 
 
 def file_rule(
@@ -323,8 +330,8 @@ def file_rule(
 
     The function is called with each file, and yields a use, a line number or a node of
     ``file.tree``, with a message. ``file.uses`` has the uses of the names in ``uses``, and is
-    empty in a file without any. ``uses``, ``classes`` and ``unknown`` mean the same as for
-    :func:`rule`. A rule that reads ``file.tree`` is slower than :func:`rule`, because the file is
-    parsed again in Python, once for all these rules.
+    empty in a file without any. ``uses``, ``classes``, ``unknown``, ``bad`` and ``good`` mean
+    the same as for :func:`rule`. A rule that reads ``file.tree`` is slower than :func:`rule`,
+    because the file is parsed again in Python, once for all these rules.
     """
     return FileDecorator(help, names(uses), names(classes), unknown, bad, good)

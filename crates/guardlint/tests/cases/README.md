@@ -11,6 +11,8 @@ A case is a heading of the second level, a sentence about where such code comes 
 - `expected` holds findings that can't be marked in the code, such as those in a notebook, one
   `path:line rule` on each line.
 
+The only other kind is `text`, for a file that is not Python. Blocks start at the left of the page.
+
 In Python code, `#! plugin/rule` at the end of a line says that this rule reports the line. It is
 taken out before guardlint sees the code, so the line may also end in a comment. Add `possible` when guardlint
 says that it may be something else, and a part of the message in double quotes when that matters:

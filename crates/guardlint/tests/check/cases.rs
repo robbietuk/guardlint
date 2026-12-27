@@ -81,6 +81,16 @@ fn take_marks(path: &str, code: &str, expected: &mut Vec<Expected>) -> String {
     plain
 }
 
+/// Stops at a mark that would be read as an ordinary comment, so that a slip can't make a case pass.
+fn refuse_other_marks(path: &str, block: &str) {
+    for (index, _) in block.match_indices("#!") {
+        assert!(
+            block[index + 2..].starts_with('/'),
+            "{path}: `#!` that is neither a mark nor the first line of a script:\n{block}"
+        );
+    }
+}
+
 /// Reads the cases of one file. Text outside the blocks is for people.
 fn read(text: &str) -> Vec<Case> {
     let mut cases: Vec<Case> = Vec::new();
@@ -94,6 +104,10 @@ fn read(text: &str) -> Vec<Case> {
             });
         }
         let Some(info) = line.strip_prefix("```") else {
+            assert!(
+                !line.trim_start().starts_with("```"),
+                "a block has to start at the left: {line}"
+            );
             continue;
         };
         let mut block = String::new();
@@ -111,7 +125,8 @@ fn read(text: &str) -> Vec<Case> {
             ("python", "") => "a.py",
             ("expected", "") => "",
             (_, "") => panic!("a block without a path: {line}"),
-            (_, path) => path,
+            ("toml" | "python" | "json" | "text", path) => path,
+            _ => panic!("not a kind of block that is known: {line}"),
         };
         let Some(case) = cases.last_mut() else {
             assert_eq!(path, "guardlint.toml", "only settings come before a title");
@@ -132,6 +147,10 @@ fn read(text: &str) -> Vec<Case> {
         } else {
             block
         };
+        // Settings may have a rule about such text.
+        if language != "toml" {
+            refuse_other_marks(path, &block);
+        }
         assert!(
             case.files.iter().all(|(other, _)| other != path),
             "{}: two blocks for {path}",

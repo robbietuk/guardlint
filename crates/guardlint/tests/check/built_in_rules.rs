@@ -568,8 +568,8 @@ import pytz, tomli
 from backports import zoneinfo, zstd
 from importlib_metadata import version
 ";
-    let zones = "1 `pytz` is not needed since Python 3.9: use zoneinfo";
-    let zones_too = "2 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo";
+    let zones = "1 `pytz` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows";
+    let zones_too = "2 `backports.zoneinfo` is not needed since Python 3.9: use zoneinfo, and add the package tzdata for systems without time zones, such as Windows";
     let metadata = "3 `importlib_metadata` is not needed since Python 3.10: use importlib.metadata";
     let toml = "1 `tomli` is not needed since Python 3.11: use tomllib";
     let zstd = "2 `backports.zstd` is not needed since Python 3.14: use compression.zstd, tarfile or zipfile";
@@ -642,6 +642,59 @@ def run(loop):
             ),
         ]
     );
+}
+
+#[test]
+fn the_help_for_a_hash_with_settings_keeps_them() {
+    let source = "\
+import hashlib
+
+def short(file) -> str:
+    digest = hashlib.blake2b(digest_size=8)
+    while chunk := file.read(8192):
+        digest.update(chunk)
+    return digest.hexdigest()
+";
+    let config = "select = [\"modern/no-manual-file-digest\"]\ntarget-version = \"py311\"\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.out.contains("a.py:5:"), "{}", outcome.out);
+    // The name alone would give the hash of 64 bytes, without an error.
+    assert!(
+        outcome.out.contains(
+            "For a hash that has settings, such as `digest_size=8` or `usedforsecurity=False`, or \
+             other data in it, pass `lambda: digest` instead of the name"
+        ),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn removing_the_future_import_warns_of_names_that_only_the_type_checker_has() {
+    let plain = "1 Python 3.14 no longer needs this import";
+    let warns = format!(
+        "{plain}, but without it, reading an annotation fails if it has a name that is only \
+         imported under `if TYPE_CHECKING:`"
+    );
+    let message = |rest: &str| {
+        let source = format!("from __future__ import annotations\n{rest}\n");
+        modern("no-future-annotations", "py314", &source)
+    };
+    for missing in [
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import Circle",
+        "import typing as t\nif t.TYPE_CHECKING:\n    import shapes",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import *",
+    ] {
+        assert_eq!(message(missing), [warns.as_str()], "{missing}");
+    }
+    for there in [
+        "from shapes import Circle",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import Circle\nelse:\n    Circle = object",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    print()",
+    ] {
+        assert_eq!(message(there), [plain], "{there}");
+    }
 }
 
 #[test]
@@ -757,6 +810,98 @@ y = [_try(z) for z in x]
             "8 `_try` hides errors in here that nobody expected, even a typing mistake",
         ]
     );
+}
+
+#[test]
+fn a_call_to_something_else_with_the_name_of_a_hiding_helper_is_left_alone() {
+    let helper = "def run(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+";
+    let hiding = |indent: &str| -> String {
+        helper
+            .lines()
+            .map(|line| format!("{indent}{line}\n"))
+            .collect()
+    };
+    let method = hiding("    ").replace("(fn):", "(self, fn):");
+    let inner = hiding("    ");
+    let left_alone = [
+        format!("from jobs import run\ndef outer():\n{inner}    return run\nrun(task)\n"),
+        format!("{helper}def f(run):\n    run(task)\n"),
+        format!("{helper}def f():\n    from jobs import run\n    run(task)\n"),
+        format!("{helper}def f():\n    run = jobs.run\n    run(task)\n"),
+        format!("{helper}f = lambda run: run(task)\n"),
+        format!("{helper}x = [run(task) for run in jobs]\n"),
+        format!("{helper}match a:\n    case run:\n        run(task)\n"),
+        format!("{helper}[(run := each) for each in jobs]\nrun(task)\n"),
+        format!("try:\n    from jobs import run\nexcept ImportError:\n{inner}run(task)\n"),
+        // A method is no plain function, also not inside its class.
+        format!("class A:\n{method}    def f(self):\n        run(task)\n"),
+        // The class around the call has nothing to do with the one that has the helper.
+        format!(
+            "from jobs import Base\nclass A:\n{method}class B(Base):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!("class A:\n{method}class B:\n    def f(self):\n        self.run(task)\n"),
+        format!("class A:\n{method}def f(self):\n    self.run(task)\n"),
+        format!("class A:\n{method}def f(A):\n    A.run(task)\n"),
+        format!(
+            "class A:\n{method}class B(A):\n    pass\nclass C(A):\n    def run(self, fn):\n        return fn()\nclass D(B, C):\n    def f(self):\n        self.run(task)\n"
+        ),
+        // `y` may be anything that has a `run`.
+        format!("class A:\n{method}def f(y=None):\n    y = y or A()\n    y.run(task)\n"),
+        // This inherits from the class that it replaces.
+        "class A(A):\n    def f(self):\n        self.run(task)\n".to_string() + helper,
+    ];
+    for source in left_alone {
+        let found = messages("exceptions/no-error-hiding-helper", "", &source);
+        assert!(found.is_empty(), "{source}\n{found:?}");
+    }
+
+    let found_at_the_end = [
+        // At the top of a file, `global` says nothing new.
+        format!("global run\n{helper}run(task)\n"),
+        format!("run: Callable\n{helper}run(task)\n"),
+        format!("{helper}run(task)\n"),
+        format!("from jobs import other\n{helper}def f():\n    run = 1\nrun(task)\n"),
+        format!("{helper}class A:\n    run = 1\n    def f(self):\n        run(task)\n"),
+        format!(
+            "{helper}def f(run=1):\n    global other\n    return run\ndef g(x=1):\n    return lambda: [run(y) for y in x]\n"
+        ),
+        format!(
+            "{helper}def f():\n    def run(fn):\n        return fn()\n    def g():\n        global run\n        run(task)\n"
+        ),
+        format!("{helper}def f(run=run(task)): ...\n"),
+        format!("{helper}x = [run for run in run(task)]\n"),
+        format!("def outer():\n{inner}    def g():\n        return run(task)\n"),
+        format!(
+            "class A:\n{method}class B(A):\n    def f(self):\n        def g():\n            self.run(task)\n"
+        ),
+        format!(
+            "class A:\n{method}class B(A):\n    @classmethod\n    def f(cls):\n        cls.run(cls, task)\n"
+        ),
+        format!(
+            "from abc import ABC\nclass A:\n{method}class B(ABC, A):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!(
+            "from jobs import Base\nclass A[T]:\n{method}class B(A[int], Base):\n    def f(self):\n        self.run(task)\n"
+        ),
+        format!(
+            "class A:\n{method}class B:\n    def run(self, fn):\n        return fn()\nA().f()\nA.run(None, task)\n"
+        ),
+    ];
+    for source in found_at_the_end {
+        let line = source.lines().count();
+        assert_eq!(
+            messages("exceptions/no-error-hiding-helper", "", &source),
+            [format!(
+                "{line} `run` hides errors in here that nobody expected, even a typing mistake"
+            )],
+            "{source}"
+        );
+    }
 }
 
 #[test]

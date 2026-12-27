@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import faulthandler
 import gc
+import importlib
 import importlib.util
 import io
 import json
@@ -70,6 +71,7 @@ class FileRequest(TypedDict):
 class Request(TypedDict, total=False):
     limit: int
     load: str
+    top: str
     open: list[FileItem]
     run: str
     uses: list[UseItem]
@@ -87,23 +89,27 @@ class Found(TypedDict):
 packages: dict[str, str] = {}
 """The name of the package that stands for each folder with rules."""
 
+replaced: list[types.ModuleType] = []
+"""Modules that made room for others with the same name. What they registered is still there."""
+
 opened: list[File] = []
 """The files that rules are checking now."""
 
 
-def load(path: str) -> dict[str, object]:
+def load(path: str, top: str) -> dict[str, object]:
     file = Path(path)
-    name = f"{package_of(str(file.parent))}.{file.stem}"
     before = len(registered)
     # Another file with rules may have imported this one already.
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"{path} is not a Python file")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
+    module = imported_from(file) or import_from(file, Path(top))
+    checks = [check for rule in registered for check in (rule.check_use, rule.check_file) if check]
+    # guardlint: ignore[attributes/no-dict-access] looks at everything, whatever its name
+    values = list(vars(module).values())
+    homes = {check.__module__ for check in checks}
+    modules = [module, *(value for value in values if isinstance(value, types.ModuleType))]
     return {
+        "has_rules": len(registered) > before
+        or any(value.__name__ in homes for value in modules)
+        or any(value is check for value in values for check in checks),
         "rules": [
             {
                 "name": rule.name,
@@ -117,8 +123,49 @@ def load(path: str) -> dict[str, object]:
                 "good": list(rule.good),
             }
             for rule in registered[before:]
-        ]
+        ],
     }
+
+
+def imported_from(file: Path) -> types.ModuleType | None:
+    for module in [*sys.modules.values(), *replaced]:
+        # A package may put something else there.
+        spec = module.__spec__ if isinstance(module, types.ModuleType) else None
+        if spec is not None and spec.origin is not None and Path(spec.origin) == file:
+            return module
+    return None
+
+
+def import_from(file: Path, top: Path) -> types.ModuleType:
+    """Imports a file as a part of ``top``, the folder that the settings name."""
+    package = package_of(str(top))
+    folders = file.parent.relative_to(top).parts
+    if folders:
+        # In the search for `import helpers`, its own folder comes first and then `top`.
+        own = package_of(str(file.parent))
+        sys.path.remove(str(top))
+        sys.path.insert(sys.path.index(str(file.parent)) + 1, str(top))
+        if any("." in folder for folder in folders):
+            package = own
+        else:
+            for folder in folders:
+                package = f"{package}.{folder}"
+                spec = importlib.import_module(package).__spec__
+                if spec is None or spec.submodule_search_locations is None:
+                    # A file beside the folder has its name, and Python takes that one.
+                    package = own
+                    break
+            # Importing a package runs its `__init__.py`, which may import this file.
+            if (module := imported_from(file)) is not None:
+                return module
+    name = f"{package}.{file.stem}"
+    spec = importlib.util.spec_from_file_location(name, file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"{file} is not a Python file")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def package_of(folder: str) -> str:
@@ -138,7 +185,7 @@ def package_of(folder: str) -> str:
             # The rules that use the other one have it already.
             for loaded in list(sys.modules):
                 if loaded == name or loaded.startswith(f"{name}."):
-                    del sys.modules[loaded]
+                    replaced.append(sys.modules.pop(loaded))
     return packages[folder]
 
 
@@ -275,7 +322,7 @@ def column(lines: Sequence[str], line: int, offset: int) -> int:
 
 def answer(request: Request) -> dict[str, object]:
     if "load" in request:
-        return load(request["load"])
+        return load(request["load"], request["top"])
     if "open" in request:
         # `File.tree` hides the trees from the garbage collector. A rule may have linked nodes to
         # their parents, and only the collector can free those.

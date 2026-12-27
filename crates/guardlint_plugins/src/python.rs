@@ -60,7 +60,7 @@ pub(crate) struct Python;
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Section {
-    /// Files, or folders of files, relative to the configuration.
+    /// Files, or folders with files in them at any depth, relative to the configuration.
     paths: Vec<PathBuf>,
     /// Seconds for loading one file, or for one rule to check the project.
     time_limit: Option<NonZeroU16>,
@@ -79,21 +79,36 @@ impl Plugin for Python {
             return Ok(Vec::new());
         }
         let environment = config.environment();
-        let files = plugin_files(&environment.root, &section.paths)?;
+        let root = environment.root.clone();
+        let mut empty = Vec::new();
+        let files = plugin_files(&root, &section.paths, &mut empty)?;
         let limit = section.time_limit.unwrap_or(TIME_LIMIT);
         let mut worker = Worker::start(environment, limit)?;
         let mut rules = Vec::new();
         for file in files {
             let described: Described = worker
-                .ask(json!({ "load": file }))
-                .with_context(|| format!("could not load {}", file.display()))?;
+                .ask(json!({ "load": file.path, "top": file.top }))
+                .with_context(|| format!("could not load {}", file.path.display()))?;
+            if !described.has_rules {
+                if file.is_named {
+                    bail!(
+                        "`{}` has no rules, although `python-plugins` names it. {A_RULE_IS}",
+                        shown(&root, &file.path)
+                    );
+                }
+                empty.push(file.path);
+            }
             rules.extend(described.rules);
         }
         if rules.is_empty() {
-            bail!(
-                "`python-plugins` leads to no rules. A rule is a function with `@rule` or \
-                 `@file_rule`, in a file whose name does not start with `_`."
-            );
+            bail!("`python-plugins` leads to no rules. {A_RULE_IS}");
+        }
+        for path in empty {
+            config.note(format!(
+                "`{}` has no rules, although it is in `python-plugins`. {A_RULE_IS} Start the name of a \
+                 file or folder that only helps the rules with `_`.",
+                shown(&root, &path)
+            ));
         }
         let shared = Arc::new(Mutex::new(Shared {
             worker,
@@ -136,32 +151,97 @@ impl Plugin for Python {
     }
 }
 
-fn plugin_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
+const A_RULE_IS: &str = "A rule is a function with `@rule` or `@file_rule`, in a file whose name does \
+                         not start with `_`.";
+
+struct PluginFile {
+    path: PathBuf,
+    /// The folder that the settings name, which its imports can reach, or else the one that it is in.
+    top: PathBuf,
+    /// Whether the settings name it, and not only a folder that it is in.
+    is_named: bool,
+}
+
+fn shown(root: &Path, path: &Path) -> String {
+    let path = path.strip_prefix(root).unwrap_or(path);
+    path.display().to_string()
+}
+
+/// Each file once, those further up first, since they may import the others. Folders that hold none are
+/// added to `empty`.
+fn plugin_files(
+    root: &Path,
+    paths: &[PathBuf],
+    empty: &mut Vec<PathBuf>,
+) -> Result<Vec<PluginFile>> {
+    let mut files: Vec<PluginFile> = Vec::new();
     for path in paths {
-        let path = root.join(path);
-        if path.is_file() {
-            files.push(path);
+        // Without a `.` in it, so that each path is written in one way.
+        let path: PathBuf = root.join(path).components().collect();
+        let is_named = path.is_file();
+        let mut top = path.clone();
+        let found = if is_named {
+            top.pop();
+            vec![path]
         } else if path.is_dir() {
             let mut inside = Vec::new();
-            for entry in std::fs::read_dir(&path)? {
-                let entry = entry?.path();
-                let name = entry.file_name().unwrap_or_default().to_string_lossy();
-                if name.ends_with(".py") && !name.starts_with('_') {
-                    inside.push(entry);
-                }
+            add_files_in(&path, &mut inside)?;
+            if inside.is_empty() && !empty.contains(&path) {
+                empty.push(path);
             }
             inside.sort();
-            files.append(&mut inside);
+            inside
         } else {
             bail!("no such file or folder: {}", path.display());
+        };
+        for path in found {
+            match files.iter_mut().find(|known| known.path == path) {
+                Some(known) => {
+                    known.is_named |= is_named;
+                    if known.top.starts_with(&top) {
+                        known.top.clone_from(&top);
+                    }
+                }
+                None => files.push(PluginFile {
+                    path,
+                    top: top.clone(),
+                    is_named,
+                }),
+            }
         }
     }
+    files.sort_by_key(|file| file.path.components().count());
     Ok(files)
+}
+
+/// Goes into the folders in it too, but not through links, which can lead back.
+fn add_files_in(folder: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+    // The packages in an environment are not rules.
+    if folder.join("pyvenv.cfg").is_file() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(folder)
+        .with_context(|| format!("could not read the folder {}", folder.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(['_', '.']) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            add_files_in(&entry.path(), found)?;
+        } else if name.ends_with(".py") && entry.path().is_file() {
+            found.push(entry.path());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
 struct Described {
+    /// Also when another file imported them first, and `rules` leaves them out.
+    has_rules: bool,
     rules: Vec<DescribedRule>,
 }
 

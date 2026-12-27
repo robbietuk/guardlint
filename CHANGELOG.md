@@ -6,12 +6,67 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### When you upgrade
 
+- **Security: with `--no-python-plugins`, git starts no programs that the project's git settings name,** such as filters and hooks, and
+  fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
+  changes, such as those in Git LFS, may then count as changed. Nothing is different for `guardlint check` without that
+  option, or for the project that the agent was started in. In the other worktrees of that project, the hook keeps these programs off too.
+- **Hidden files that git tracks are now checked**, such as `.github/scripts/release.py`. pre-commit already checked them, but a run on the
+  whole project and `guardlint baseline` did not, so their old violations could not be recorded. After upgrading, record or fix
+  those, or put the folder in `exclude`.
+- **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
+  `paths` names and that has no rules is an error now, and one in a folder gives a warning. This runs code that did not run
+  before, such as tests in there. Start the name of what is not a rule with `_`.
+- **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
+  the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
+  agent's own repository, rules in Python run too, also when it is outside the project's folder.
+- **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **Rules in Python: a file that the project's Python can't read no longer passes** when a rule only looks around uses, with
+  `file.node` or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
+- **Rules in Python: `argument.classes` finds more.** A named tuple is a `builtins.tuple` and a `TypedDict` a `builtins.dict`. Functions,
+  lambdas, methods, modules and classes are found as `types.FunctionType`, `types.MethodType`, `types.ModuleType` and
+  `builtins.type`. Before, it stayed empty for these, so a rule that names one of those classes can report more.
+
+### Fixed
+
+- **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
+  which finds no time zones on Windows without it.
+- **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
+  until the new one is complete. For that, it must be able to create a file in the record's folder.
+- **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
+  names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
+- **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
+- **`modern/no-manual-cached-property`** no longer reports a property whose value a function defined inside `__init__` resets, such as a
+  callback. With `cached_property`, that reset would do nothing and the old value would stay.
+- **A path with braces or brackets matches itself** in `exclude`, `only-in` and `allow-in`, such as the folder `{{cookiecutter.slug}}` of
+  a template. It was only read as a pattern, so it did not match the folder.
+- **`exceptions/no-error-hiding-helper` blames only calls that run the helper itself.** It took an imported function, a parameter or
+  a method of another class for the helper when the names were the same. It also finds calls that it missed for that reason.
+- **The help of `modern/no-manual-file-digest` no longer leads to another hash.** For a hash with settings, such as
+  `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
+- **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
+  code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **Rules in Python check notebooks with commands such as `%time` or `!pip`**, instead of giving `guardlint/not-checked`. In
+  `file.tree`, each command is `...`.
+- **Rules in Python: `classes` takes a second name of a class**, such as `IOError`, or `Old` after `Old = New`, and a class made by
+  `namedtuple(...)`. These stopped the run with "is not a class".
+
+## 0.4.0 (2026-12-27)
+
+### When you upgrade
+
+- **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
+  it leaves them out. That includes a git worktree outside the project's folder, and every project if `CLAUDE_PROJECT_DIR` is not set.
+  Claude Code sets it for you, but another agent or a script may not. `guardlint check` still runs them all. If you start your agent in a folder without settings, above the project that has them,
+  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
+  guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 - **Nine rules are new and on by default:** `no-either-or-assert`, `no-guarded-assert`, `no-unfailing-assert`, `no-skip-on-error` and
   `no-test-detection` in `tests`, `no-error-as-result` and `no-error-hiding-helper` in `exceptions`, and `no-unproven-import` and
   `no-cause-from-error-text` in `guesses`. To take them one at a time, put the others in `ignore`, or record what they find today with
   `guardlint baseline --allow-more`.
 - **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
   is about the code outside of tests. The other new rules also check tests.
+- **If you select `structure` or `all`,** you also get the new rules that are off by default, such as `structure/no-discarded-argument`.
+  Put the ones that you don't want in `ignore`.
 
 ### New
 
@@ -33,17 +88,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
-- **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
-  it leaves them out. If you start your agent in a folder without settings, above the project that has them,
-  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
-  guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
-- **A file that the project's Python can't read no longer passes** when a rule in Python only looks around uses, with `file.node`
-  or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
-- **Rules in Python check notebooks with commands such as `%time` or `!pip`**, which gave `guardlint/not-checked`. In `file.tree`, each
-  is `...`.
-- **`classes` of a rule in Python** also takes a second name of a class, such as `IOError` or `Old` after `Old = New`, and a class made by
-  `namedtuple(...)`. Those stopped the run. And `argument.classes` now knows that a named tuple is a `tuple` and a `TypedDict` a `dict`, and finds
-  functions, lambdas, methods, modules and classes as `types.FunctionType` and so on, where it stayed empty.
 
 ## 0.3.0 (2026-12-26)
 
