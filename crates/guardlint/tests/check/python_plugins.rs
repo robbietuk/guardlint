@@ -381,6 +381,83 @@ fn python_plugins_without_a_rule_are_an_error() {
     assert!(outcome.err.contains("no rules"), "{}", outcome.err);
 }
 
+/// What a project with these files in `lint` reports for one file, without a warning.
+fn reported_by(paths: &str, rules: &[(&str, &str)]) -> Vec<String> {
+    let settings = format!("select = []\ninclude = ['x.py']\n[python-plugins]\npaths = {paths}\n");
+    let mut files = vec![("guardlint.toml", settings.as_str()), ("x.py", "x = 1\n")];
+    files.extend(rules);
+    let outcome = run(project(&files).path(), &["check"]);
+    assert_eq!(outcome.err, "", "{rules:?}");
+    let lines = outcome.out.lines().take_while(|line| !line.is_empty());
+    lines
+        .map(|line| line.replace("x.py:1:1: python/", ""))
+        .collect()
+}
+
+#[test]
+fn a_rule_in_a_subfolder_that_another_file_imports_runs_once() {
+    let b = first_line("b");
+    for import in [
+        "from .api.b import b",
+        "from api.b import b",
+        "from .api import b",
+    ] {
+        for name in ["lint/a.py", "lint/z.py"] {
+            let rules = [(name, import), ("lint/api/b.py", b.as_str())];
+            for paths in [
+                "['lint']",
+                "['lint/api/b.py', 'lint']",
+                "['lint/api', 'lint']",
+            ] {
+                assert_eq!(reported_by(paths, &rules), ["b: found"], "{import} {paths}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rule_in_a_subfolder_can_use_helpers_from_the_folder_above() {
+    for import in ["from .._helpers import WORD", "from _helpers import WORD"] {
+        let rule = first_line("b").replace("'found'", "WORD");
+        let rule = format!("{import}\n{rule}");
+        for other in ["lint/a.py", "lint/z.py"] {
+            let rules = [
+                ("lint/_helpers.py", "WORD = 'helped'\n"),
+                ("lint/api/b.py", rule.as_str()),
+                (other, &first_line("other")),
+            ];
+            let mut found = reported_by("['lint']", &rules);
+            found.sort();
+            assert_eq!(found, ["b: helped", "other: found"], "{import} {other}");
+        }
+    }
+}
+
+#[test]
+fn folders_of_rules_may_have_any_name() {
+    let rules = [
+        ("lint/my rules/a b.py", first_line("a")),
+        ("lint/v1.2/c.d.py", first_line("c")),
+        ("lint/v1.2/e.py", first_line("e")),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: found", "c: found", "e: found"]);
+}
+
+#[test]
+fn a_function_may_make_the_rules_of_a_file() {
+    let many = "from guardlint import file_rule\ndef make(name):\n    def check(file):\n        \
+                'Says it.'\n        yield 1, name\n    check.__name__ = name\n    \
+                file_rule(help='')(check)\nfor name in ('one', 'two'):\n    make(name)\n";
+    let a = format!("from . import b\n{}", first_line("a"));
+    let rules = [("lint/a.py", a.as_str()), ("lint/b.py", many)];
+    let mut found = reported_by("['lint', 'lint/b.py']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: found", "one: one", "two: two"]);
+}
+
 /// A rule that reports the first line of every file.
 fn first_line(name: &str) -> String {
     format!(
@@ -437,7 +514,7 @@ fn what_has_no_rules_in_a_folder_of_them_is_a_warning() {
     let folder = project(&[
         (
             "guardlint.toml",
-            "select = []\ninclude = ['x.py']\n[python-plugins]\npaths = ['lint', 'more']\n",
+            "select = []\ninclude = ['x.py']\n[python-plugins]\npaths = ['lint', 'more', './more', 'more']\n",
         ),
         ("lint/a.py", &first_line("a")),
         ("lint/api/forgot.py", "def forgot_the_decorator(use): ...\n"),

@@ -84,7 +84,7 @@ impl Plugin for Python {
         let mut rules = Vec::new();
         for file in files {
             let described: Described = worker
-                .ask(json!({ "load": file.path }))
+                .ask(json!({ "load": file.path, "top": file.top }))
                 .with_context(|| format!("could not load {}", file.path.display()))?;
             if !described.has_rules {
                 if file.is_named {
@@ -153,6 +153,8 @@ const A_RULE_IS: &str = "A rule is a function with `@rule` or `@file_rule`, in a
 
 struct PluginFile {
     path: PathBuf,
+    /// The folder that the settings name, which its imports can reach, or else the one that it is in.
+    top: PathBuf,
     /// Whether the settings name it, and not only a folder that it is in.
     is_named: bool,
 }
@@ -162,7 +164,8 @@ fn shown(root: &Path, path: &Path) -> String {
     path.display().to_string()
 }
 
-/// Each file once. Folders that hold none are added to `empty`.
+/// Each file once, those further up first, since they may import the others. Folders that hold none are
+/// added to `empty`.
 fn plugin_files(
     root: &Path,
     paths: &[PathBuf],
@@ -170,14 +173,17 @@ fn plugin_files(
 ) -> Result<Vec<PluginFile>> {
     let mut files: Vec<PluginFile> = Vec::new();
     for path in paths {
-        let path = root.join(path);
+        // Without a `.` in it, so that each path is written in one way.
+        let path: PathBuf = root.join(path).components().collect();
         let is_named = path.is_file();
+        let mut top = path.clone();
         let found = if is_named {
+            top.pop();
             vec![path]
         } else if path.is_dir() {
             let mut inside = Vec::new();
             add_files_in(&path, &mut inside)?;
-            if inside.is_empty() {
+            if inside.is_empty() && !empty.contains(&path) {
                 empty.push(path);
             }
             inside.sort();
@@ -187,11 +193,21 @@ fn plugin_files(
         };
         for path in found {
             match files.iter_mut().find(|known| known.path == path) {
-                Some(known) => known.is_named |= is_named,
-                None => files.push(PluginFile { path, is_named }),
+                Some(known) => {
+                    known.is_named |= is_named;
+                    if known.top.starts_with(&top) {
+                        known.top.clone_from(&top);
+                    }
+                }
+                None => files.push(PluginFile {
+                    path,
+                    top: top.clone(),
+                    is_named,
+                }),
             }
         }
     }
+    files.sort_by_key(|file| file.path.components().count());
     Ok(files)
 }
 
