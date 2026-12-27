@@ -62,6 +62,24 @@ attributes/no-dynamic-access
     user.__getattribute__('name')
 1:1 to 1:22 `__getattribute__` hides which attribute is used from the type checker
 
+    object.__getattribute__(user, 'name')
+1:1 to 1:24 `__getattribute__` hides which attribute is used from the type checker
+
+    user.__setattr__('name', 1)
+1:1 to 1:17 `__setattr__` hides which attribute is used from the type checker
+
+    object.__setattr__(user, 'name', 1)
+1:1 to 1:19 `__setattr__` hides which attribute is used from the type checker
+
+    user.__delattr__('name')
+1:1 to 1:17 `__delattr__` hides which attribute is used from the type checker
+
+    'name' in vars(user)
+1:11 to 1:15 `vars` hides which attribute is used from the type checker
+
+    if name not in user.__dict__: ...
+1:16 to 1:29 `__dict__` uses an attribute whose name is not a plain string
+
 attributes/no-dict-access
 =========================
 
