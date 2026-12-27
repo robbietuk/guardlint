@@ -131,8 +131,8 @@ Some of these need more than a glance:
   not for modules that some systems lack, such as `readline` and `ssl`, or that a later Python dropped.
 - **`no-manual-cached-property`** leaves out an attribute that anything else in the class uses, a
   property with a setter or a lock, and classes with `__slots__`. It does not see code outside the class.
-- **`no-manual-deprecation`** leaves out a message that is not the same for every call, tests, and helpers that only
-  warn and have `warn` in their name.
+- **`no-manual-deprecation`** leaves out a message that is not the same for every call. It also leaves out tests and
+  helpers with `warn` in their name, when all they do is warn.
 - **`no-gather`** leaves out `return_exceptions=True`, which `TaskGroup` can't do.
 - **`no-dict-unpack-merge`** leaves out what is known not to have `|`, such as a `Mapping`, and where `|`
   does something else, as for a `Counter`. It also leaves out a `TypedDict`, where `|` can give another type.

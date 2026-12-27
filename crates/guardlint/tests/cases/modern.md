@@ -581,7 +581,7 @@ def is_name(x: object) -> "TypeGuard[str]":  #! modern/no-typeguard
 
 ## A helper that warns about an argument, and a test that warns
 
-Neither is deprecated itself. Several functions often share one text for an old argument, so the warning gets its own.
+Neither is deprecated itself. A method whose name only starts like a test, and that does its work after the warning, is. Several functions often share one text for an old argument, so the warning gets its own.
 
 ```toml
 select = ["modern/no-manual-deprecation"]
@@ -603,11 +603,19 @@ def test_a_warning_is_an_error() -> None:
 
 def old() -> None:
     warnings.warn("Use paint.", DeprecationWarning, stacklevel=2)  #! modern/no-manual-deprecation
+
+class Client:
+    def test_connection(self) -> bool:
+        """Say whether the server answers."""
+        warnings.warn("Use ping.", DeprecationWarning, stacklevel=2)  #! modern/no-manual-deprecation "`test_connection`"
+        return self.ping()
+
+    def ping(self) -> bool: ...
 ```
 
 ## Texts of warnings that are kept in a class
 
-Some libraries keep all their messages in one place. The text is still the same for every call.
+Some libraries keep all their messages in one place. The text is still the same for every call, but not when the class is given to the function around it.
 
 ```toml
 select = ["modern/no-manual-deprecation"]
@@ -622,6 +630,12 @@ class Messages:
 
 def row() -> None:
     warnings.warn(Messages.W01, DeprecationWarning, stacklevel=2)  #! modern/no-manual-deprecation
+
+def outdated(Old: type) -> object:
+    def make() -> object:
+        warnings.warn(Old.NAME, DeprecationWarning, stacklevel=2)
+        return Old()
+    return make
 ```
 
 ## Hashing loops that read first, or return from inside

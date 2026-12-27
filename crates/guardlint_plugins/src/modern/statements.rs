@@ -137,10 +137,6 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     if matches!(function.name.as_str(), "__getattr__" | "__init_subclass__") {
         return;
     }
-    // A test warns to see what happens then.
-    if function.name.starts_with("test_") {
-        return;
-    }
     // Once something may have returned or branched, only some calls warn.
     let plain = |stmt: &&Stmt| {
         matches!(
@@ -156,10 +152,15 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     let body = without_docstring(&function.body);
     for stmt in body.iter().take_while(plain) {
         match stmt {
-            Stmt::Assign(assign) => note(&assign.targets, &assign.value, &mut fixed),
+            Stmt::Assign(assign) => note(file, &assign.targets, &assign.value, &mut fixed),
             Stmt::AnnAssign(assign) => {
                 if let Some(value) = &assign.value {
-                    note(std::slice::from_ref(&assign.target), value, &mut fixed);
+                    note(
+                        file,
+                        std::slice::from_ref(&assign.target),
+                        value,
+                        &mut fixed,
+                    );
                 }
             }
             Stmt::Expr(expr) => {
@@ -167,7 +168,7 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
                     && warns_of_deprecation(file, call)
                 {
                     let message = call.arguments.find_argument_value("message", 0);
-                    if message.is_some_and(|message| is_fixed(message, &fixed))
+                    if message.is_some_and(|message| is_fixed(file, message, &fixed))
                         && !(only_warns(body) && is_about_others(function, call))
                     {
                         report.report(call, deprecated(file, function));
@@ -181,8 +182,8 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
 }
 
 /// Remembers which names hold a text that is the same for every call.
-fn note<'a>(targets: &'a [Expr], value: &Expr, fixed: &mut HashSet<&'a str>) {
-    let is_fixed = is_fixed(value, fixed);
+fn note<'a>(file: &FileContext, targets: &'a [Expr], value: &Expr, fixed: &mut HashSet<&'a str>) {
+    let is_fixed = is_fixed(file, value, fixed);
     for name in targets.iter().filter_map(Expr::as_name_expr) {
         if is_fixed {
             fixed.insert(name.id.as_str());
@@ -205,12 +206,10 @@ fn only_warns(body: &[Stmt]) -> bool {
 
 /// Whether a function that only warns is a helper that does so about something else, such as an
 /// old argument. `stacklevel=3` points at the caller of the caller, and `_warn_old_color` says it.
+/// A test warns to see what happens then.
 fn is_about_others(function: &StmtFunctionDef, call: &ExprCall) -> bool {
-    if function
-        .name
-        .split('_')
-        .any(|word| word.starts_with("warn"))
-    {
+    let name = &function.name;
+    if name.starts_with("test_") || name.split('_').any(|word| word.starts_with("warn")) {
         return true;
     }
     let level = call.arguments.find_argument_value("stacklevel", 2);
@@ -221,18 +220,20 @@ fn is_about_others(function: &StmtFunctionDef, call: &ExprCall) -> bool {
 
 /// Whether a message is the same for every call: a decorator can't say anything else. A text that
 /// comes from a parameter or from the function around it belongs to a helper that warns about others.
-fn is_fixed(message: &Expr, fixed: &HashSet<&str>) -> bool {
-    struct Finder<'n> {
+fn is_fixed(file: &FileContext, message: &Expr, fixed: &HashSet<&str>) -> bool {
+    struct Finder<'n, 'f> {
+        file: &'n FileContext<'f>,
         fixed: &'n HashSet<&'n str>,
         varies: bool,
     }
-    impl<'a> Visitor<'a> for Finder<'_> {
+    impl<'a> Visitor<'a> for Finder<'_, '_> {
         fn visit_expr(&mut self, expr: &'a Expr) {
             // A constant of a class, going by the names too: `Messages.OLD`.
             if let Expr::Attribute(constant) = expr
                 && !constant.attr.contains(char::is_lowercase)
                 && let Expr::Name(class) = &*constant.value
                 && class.id.starts_with(char::is_uppercase)
+                && !is_defined_inside(self.file, &constant.value)
             {
                 return;
             }
@@ -246,11 +247,28 @@ fn is_fixed(message: &Expr, fixed: &HashSet<&str>) -> bool {
         }
     }
     let mut finder = Finder {
+        file,
         fixed,
         varies: false,
     };
     finder.visit_expr(message);
     !finder.varies
+}
+
+/// Whether a name may be a parameter, or anything else that belongs to a function or class.
+fn is_defined_inside(file: &FileContext, name: &Expr) -> bool {
+    let defined = file.defined_at(name);
+    defined.iter().flatten().any(|place| {
+        file.module().body.iter().any(|stmt| {
+            let head = match stmt {
+                Stmt::FunctionDef(function) => &function.name,
+                Stmt::ClassDef(class) => &class.name,
+                _ => return false,
+            };
+            // `class Messages:` starts before its name.
+            head.end() <= place.start() && place.end() <= stmt.end()
+        })
+    })
 }
 
 fn deprecated(file: &FileContext, function: &StmtFunctionDef) -> String {
