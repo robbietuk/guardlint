@@ -513,7 +513,7 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                     if module_of(value).is_none() {
                         self.drop_handled(start);
                     }
-                    if compared_with_none(value).is_some() {
+                    if compared_with_none(value).is_some() || module_of(value).is_some() {
                         self.note_handled(proven(value));
                     }
                 }

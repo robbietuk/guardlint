@@ -1,6 +1,7 @@
 //! Errors that are caught and then hidden.
 
 use anyhow::{Result, bail};
+use guardlint_core::ast::helpers::map_callable;
 use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
@@ -240,6 +241,10 @@ impl ErrorAsResult {
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        return 'Error: {}'.format(error)",
                     "def f():\n    try:\n        return {'ok': True, 'data': a()}\n    except Exception as error:\n        log(error)\n        return {'ok': False, 'error': str(error)}",
                     "async def f():\n    try:\n        return a(), None\n    except OSError as error:\n        return None, f'failed: {error}'",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        text = f'Error: {error}'\n        log(text)\n        return text",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        return dict(ok=False, error=str(error))",
+                    "import json\ndef f():\n    try:\n        return a()\n    except OSError as error:\n        return json.dumps({'error': str(error)})",
+                    "import functools\ndef d(fn):\n    @functools.wraps(fn)\n    def g():\n        try:\n            return fn()\n        except OSError as error:\n            return f'{error}'\n    return g",
                     "class A:\n    @staticmethod\n    def f():\n        try:\n            return a()\n        except OSError as error:\n            if b:\n                return {'errors': [repr(error)]}\n            raise",
                 ],
                 &[
@@ -248,6 +253,8 @@ impl ErrorAsResult {
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        log(f'failed: {error}')\n        return None",
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        return error.errno",
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        return error, None",
+                    // It says what is wrong, so the text is the result.
+                    "def problem_in(x):\n    try:\n        check(x)\n    except ValueError as error:\n        return str(error)\n    return None",
                     // What a framework calls has to answer in the way that it wants.
                     "@app.get('/')\ndef f():\n    try:\n        return a()\n    except OSError as error:\n        return {'error': str(error)}",
                     "class A:\n    def __repr__(self):\n        try:\n            return a()\n        except Exception as error:\n            return f'<A: {error}>'",
@@ -273,8 +280,17 @@ impl Rule for ErrorAsResult {
         };
         let is_plain = |decorator: &Expr| {
             matches!(
-                last_name(decorator),
-                Some("staticmethod" | "classmethod" | "property" | "override")
+                last_name(map_callable(decorator)),
+                Some(
+                    "staticmethod"
+                        | "classmethod"
+                        | "property"
+                        | "cached_property"
+                        | "override"
+                        | "wraps"
+                        | "cache"
+                        | "lru_cache"
+                )
             )
         };
         let mut decorators = function.decorator_list.iter();
@@ -285,10 +301,18 @@ impl Rule for ErrorAsResult {
         }
         let mut returns = ErrorReturns {
             error: None,
+            texts: Vec::new(),
+            has_result: false,
             found: Vec::new(),
         };
         returns.visit_body(&function.body);
         for (value, error) in returns.found {
+            // A function that otherwise gives nothing is there to say what is wrong.
+            let is_container =
+                value.is_dict_expr() || value.is_tuple_expr() || value.is_list_expr();
+            if !returns.has_result && !is_container {
+                continue;
+            }
             report.report(
                 value,
                 format!("`{error}` is returned as if it were a result"),
@@ -300,6 +324,10 @@ impl Rule for ErrorAsResult {
 /// Where a function returns the text of the error that it is handling.
 struct ErrorReturns<'a> {
     error: Option<&'a str>,
+    /// The names that the handler gave such a text.
+    texts: Vec<&'a str>,
+    /// Whether anything but `None` and an empty text is returned outside of a handler.
+    has_result: bool,
     found: Vec<(&'a Expr, &'a str)>,
 }
 
@@ -308,10 +336,21 @@ impl<'a> Visitor<'a> for ErrorReturns<'a> {
         match stmt {
             Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
             Stmt::Return(end) => {
-                if let (Some(error), Some(value)) = (self.error, end.value.as_deref())
-                    && holds_text_of(value, error)
+                if let Some(value) = end.value.as_deref() {
+                    match self.error {
+                        Some(error) if self.holds_text_of(value, error) => {
+                            self.found.push((value, error));
+                        }
+                        Some(_) => {}
+                        None => self.has_result |= !is_nothing(value),
+                    }
+                }
+            }
+            Stmt::Assign(assign) => {
+                if let (Some(error), [Expr::Name(target)]) = (self.error, &*assign.targets)
+                    && self.holds_text_of(&assign.value, error)
                 {
-                    self.found.push((value, error));
+                    self.texts.push(target.id.as_str());
                 }
             }
             _ => {}
@@ -322,64 +361,85 @@ impl<'a> Visitor<'a> for ErrorReturns<'a> {
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(inner) = handler;
         let outer = self.error;
+        let known = self.texts.len();
         self.error = inner.name.as_deref().or(outer);
         walk_except_handler(self, handler);
         self.error = outer;
+        self.texts.truncate(known);
     }
 
     // No statement is inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
-/// Whether a value is the text of an error, or a plain container with it. A call makes something of
-/// its own from the text, such as an answer to a request.
-fn holds_text_of(value: &Expr, error: &str) -> bool {
-    let holds = |value: &Expr| holds_text_of(value, error);
-    let is_error = |value: &Expr| {
-        value
-            .as_name_expr()
-            .is_some_and(|name| name.id.as_str() == error)
-    };
-    match value {
-        Expr::Dict(dict) => dict.items.iter().any(|item| holds(&item.value)),
-        Expr::Tuple(tuple) => tuple.iter().any(holds),
-        Expr::List(list) => list.iter().any(holds),
-        Expr::FString(text) => text.value.elements().any(|element| match element {
-            InterpolatedStringElement::Interpolation(part) => {
-                is_error(&part.expression) || holds(&part.expression)
-            }
-            InterpolatedStringElement::Literal(_) => false,
-        }),
-        Expr::BinOp(joined) => match joined.op {
-            Operator::Add => holds(&joined.left) || holds(&joined.right),
-            Operator::Mod => {
-                joined.left.is_string_literal_expr()
-                    && (is_error(&joined.right)
-                        || holds(&joined.right)
-                        || joined
-                            .right
-                            .as_tuple_expr()
-                            .is_some_and(|parts| parts.iter().any(is_error)))
-            }
+impl ErrorReturns<'_> {
+    /// Whether a value is the text of an error, or a plain container with it. Most calls make something
+    /// of their own from the text, such as an answer to a request.
+    fn holds_text_of(&self, value: &Expr, error: &str) -> bool {
+        let holds = |value: &Expr| self.holds_text_of(value, error);
+        let is_error = |value: &Expr| {
+            value
+                .as_name_expr()
+                .is_some_and(|name| name.id.as_str() == error)
+        };
+        match value {
+            Expr::Name(name) => self.texts.contains(&name.id.as_str()),
+            Expr::Dict(dict) => dict.items.iter().any(|item| holds(&item.value)),
+            Expr::Tuple(tuple) => tuple.iter().any(holds),
+            Expr::List(list) => list.iter().any(holds),
+            Expr::FString(text) => text.value.elements().any(|element| match element {
+                InterpolatedStringElement::Interpolation(part) => {
+                    is_error(&part.expression) || holds(&part.expression)
+                }
+                InterpolatedStringElement::Literal(_) => false,
+            }),
+            Expr::BinOp(joined) => match joined.op {
+                Operator::Add => holds(&joined.left) || holds(&joined.right),
+                Operator::Mod => {
+                    joined.left.is_string_literal_expr()
+                        && (is_error(&joined.right)
+                            || holds(&joined.right)
+                            || joined
+                                .right
+                                .as_tuple_expr()
+                                .is_some_and(|parts| parts.iter().any(is_error)))
+                }
+                _ => false,
+            },
+            Expr::Call(call) => match &*call.func {
+                Expr::Name(name) if matches!(name.id.as_str(), "str" | "repr") => {
+                    call.arguments.args.iter().any(is_error)
+                }
+                Expr::Name(name) if name.id == "dict" => call
+                    .arguments
+                    .keywords
+                    .iter()
+                    .any(|each| holds(&each.value)),
+                Expr::Attribute(method) if method.attr.as_str() == "dumps" => {
+                    call.arguments.args.iter().any(holds)
+                }
+                Expr::Attribute(method) => {
+                    method.attr.as_str() == "format"
+                        && method.value.is_string_literal_expr()
+                        && call
+                            .arguments
+                            .args
+                            .iter()
+                            .any(|part| is_error(part) || holds(part))
+                }
+                _ => false,
+            },
             _ => false,
-        },
-        Expr::Call(call) => match &*call.func {
-            Expr::Name(name) if matches!(name.id.as_str(), "str" | "repr") => {
-                call.arguments.args.iter().any(is_error)
-            }
-            Expr::Attribute(method) => {
-                method.attr.as_str() == "format"
-                    && method.value.is_string_literal_expr()
-                    && call
-                        .arguments
-                        .args
-                        .iter()
-                        .any(|part| is_error(part) || holds(part))
-            }
-            _ => false,
-        },
-        _ => false,
+        }
     }
+}
+
+/// `None` and `""`.
+fn is_nothing(value: &Expr) -> bool {
+    value.is_none_literal_expr()
+        || value
+            .as_string_literal_expr()
+            .is_some_and(|text| text.value.is_empty())
 }
 
 /// Calls to a helper that takes a function, runs it, and hides whatever goes wrong in it.
@@ -629,13 +689,21 @@ impl Runner<'_> {
     }
 }
 
-/// What a statement sets, also inside a `with`.
+/// What a statement sets, also inside a `with` or an `if`.
 fn targets_of(stmt: &Stmt) -> Vec<&Expr> {
     match stmt {
-        Stmt::Assign(assign) => assign.targets.iter().collect(),
+        Stmt::Assign(assign) => assign
+            .targets
+            .iter()
+            .flat_map(|target| match target {
+                Expr::Tuple(targets) => targets.elts.iter().collect(),
+                _ => vec![target],
+            })
+            .collect(),
         Stmt::AnnAssign(assign) => vec![&*assign.target],
         Stmt::AugAssign(assign) => vec![&*assign.target],
         Stmt::With(block) => block.body.iter().flat_map(targets_of).collect(),
+        Stmt::If(branches) => branches.body.iter().flat_map(targets_of).collect(),
         _ => Vec::new(),
     }
 }

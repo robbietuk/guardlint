@@ -191,7 +191,9 @@ impl Rule for DiscardedArgument {
         let mut names = None;
         for stmt in &function.body {
             for name in discarded(stmt) {
-                if !function.parameters.includes(&name.id) {
+                if !function.parameters.includes(&name.id)
+                    || matches!(name.id.as_str(), "self" | "cls")
+                {
                     continue;
                 }
                 let names = names.get_or_insert_with(|| {
