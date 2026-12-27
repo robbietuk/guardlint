@@ -2,10 +2,12 @@
 
 use guardlint_core::ast::comparable::ComparableExpr;
 use guardlint_core::ast::helpers::Truthiness;
-use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use guardlint_core::ast::visitor::{
+    Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt,
+};
 use guardlint_core::ast::{
-    BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, Identifier, Operator, Stmt, StmtIf, StmtTry,
-    UnaryOp,
+    BoolOp, CmpOp, ExceptHandler, ExceptHandlerExceptHandler, Expr, Identifier, Pattern, Stmt,
+    StmtIf, StmtTry, UnaryOp,
 };
 use guardlint_core::{Ranged, TextRange};
 
@@ -44,9 +46,7 @@ pub(crate) fn always_raises(stmt: &Stmt) -> bool {
 enum Way {
     /// It raises because of what the handler set.
     Fails,
-    /// It raises whatever the handler set.
-    Raises,
-    /// It returns, or may do so.
+    /// It may return, or raises whatever the handler set.
     Leaves,
     Breaks,
     Continues,
@@ -54,14 +54,11 @@ enum Way {
     GoesOn,
 }
 
-/// Names and the constants that they hold.
-type Known<'a> = Vec<(&'a str, &'a Expr)>;
-
 struct After<'a> {
     attempt: &'a StmtTry,
     handler: &'a ExceptHandlerExceptHandler,
-    /// What the handler set, as far as nothing changed it since.
-    known: Known<'a>,
+    /// The names that the handler set to a constant, as far as nothing changed them since.
+    known: Vec<(&'a str, &'a Expr)>,
     /// How many statements may still be read.
     left: usize,
 }
@@ -84,7 +81,7 @@ impl<'a> After<'a> {
     fn leave_stmt(&mut self, stmt: &'a Stmt) -> Way {
         match stmt {
             Stmt::Try(attempt) if attempt.range() == self.attempt.range() => {
-                let way = self.follow(&self.handler.body, false);
+                let way = self.follow_handler();
                 self.finish(way, &attempt.finalbody)
             }
             Stmt::Try(attempt) => {
@@ -157,7 +154,7 @@ impl<'a> After<'a> {
 
     /// `finally` runs however the block before it ends.
     fn finish(&mut self, way: Way, finalbody: &'a [Stmt]) -> Way {
-        if matches!(way, Way::Fails | Way::Raises | Way::Leaves) {
+        if matches!(way, Way::Fails | Way::Leaves) {
             return way;
         }
         match self.follow(finalbody, false) {
@@ -173,33 +170,39 @@ impl<'a> After<'a> {
         TextRange::new(first.start(), last.end()).contains_range(self.attempt.range())
     }
 
-    /// Follows a block from its start. `is_chosen` says whether it only runs because of what the handler set.
-    fn follow(&mut self, body: &'a [Stmt], mut is_chosen: bool) -> Way {
-        for stmt in body {
-            let Some(left) = self.left.checked_sub(1) else {
+    /// Finds out what the handler sets, and how it ends.
+    fn follow_handler(&mut self) -> Way {
+        for stmt in &self.handler.body {
+            match stmt {
+                Stmt::Break(_) => return Way::Breaks,
+                Stmt::Continue(_) => return Way::Continues,
+                _ => {}
+            }
+            let effects = self.read(std::slice::from_ref(stmt), None);
+            if effects.returns || effects.jumps {
                 return Way::Leaves;
-            };
-            self.left = left;
+            }
+            let is_sure = matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_));
+            for (name, value) in effects.sets {
+                self.known.retain(|(known, _)| *known != name);
+                let value = value.filter(|_| is_sure);
+                self.known.extend(value.map(|value| (name, value)));
+            }
+        }
+        Way::GoesOn
+    }
+
+    /// Follows a block from its start. `is_chosen` says whether it only runs because of what the handler set.
+    fn follow(&mut self, body: &'a [Stmt], is_chosen: bool) -> Way {
+        for stmt in body {
             let way = match stmt {
-                Stmt::Raise(_) if is_chosen => Way::Fails,
-                Stmt::Raise(_) => Way::Raises,
-                Stmt::Assert(assert) if holds(&assert.test, &self.known) == Some(false) => {
-                    Way::Fails
-                }
-                Stmt::Return(_) => Way::Leaves,
+                _ if always_raises(stmt) && is_chosen => Way::Fails,
+                _ if always_raises(stmt) => Way::Leaves,
+                Stmt::Assert(assert) if self.decides(&assert.test) == Some(false) => Way::Fails,
                 Stmt::Break(_) => Way::Breaks,
                 Stmt::Continue(_) => Way::Continues,
-                Stmt::If(branches) => self.choose(branches, &mut is_chosen),
-                Stmt::For(_) | Stmt::While(_) | Stmt::Try(_) | Stmt::With(_) | Stmt::Match(_) => {
-                    self.pass(std::slice::from_ref(stmt))
-                }
-                _ => {
-                    for (name, value) in self.read(std::slice::from_ref(stmt), None).sets {
-                        self.known.retain(|(known, _)| *known != name);
-                        self.known.extend(value.map(|value| (name, value)));
-                    }
-                    Way::GoesOn
-                }
+                Stmt::If(branches) => self.choose(branches, is_chosen),
+                _ => self.pass(std::slice::from_ref(stmt)),
             };
             if way != Way::GoesOn {
                 return way;
@@ -208,58 +211,55 @@ impl<'a> After<'a> {
         Way::GoesOn
     }
 
-    /// Follows the branches of an `if` that may run.
-    fn choose(&mut self, branches: &'a StmtIf, is_chosen: &mut bool) -> Way {
+    /// Follows the branch of an `if` that what the handler set leads to.
+    fn choose(&mut self, branches: &'a StmtIf, is_chosen: bool) -> Way {
         let first = std::iter::once((Some(&*branches.test), &branches.body));
         let others = branches.elif_else_clauses.iter();
         let others = others.map(|clause| (clause.test.as_ref(), &clause.body));
-        let before = std::mem::take(&mut self.known);
-        let mut ways = Vec::new();
-        // What is known at the end of each way through that gets there.
-        let mut ends: Vec<Known> = Vec::new();
-        let mut is_complete = false;
+        // Whether nothing but a flag of the handler leads to an `else`.
+        let mut is_flag = true;
+        let mut is_sure = true;
         for (test, body) in first.chain(others) {
-            let result = test.map_or(Some(true), |test| holds(test, &before));
+            let result = test.map_or(Some(true), |test| holds(test, &self.known));
             if result == Some(false) {
-                // `if ok: return` makes what follows the way for a failure.
-                *is_chosen |= body.last().is_some_and(|last| {
-                    matches!(last, Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_))
-                });
+                is_flag &= test.is_some_and(|test| self.is_flag(test));
                 continue;
             }
-            is_complete = result == Some(true);
-            self.known.clone_from(&before);
-            let way = self.follow(body, *is_chosen || (is_complete && ways.is_empty()));
-            if way == Way::GoesOn {
-                ends.push(std::mem::take(&mut self.known));
+            if is_sure && result == Some(true) {
+                let depends = test.map_or(is_flag, |test| self.decides(test).is_some());
+                return self.follow(body, is_chosen || depends);
             }
-            ways.push(way);
-            if is_complete {
+            is_sure = false;
+            if self.pass(body) == Way::Leaves {
+                return Way::Leaves;
+            }
+            if result == Some(true) {
                 break;
             }
         }
-        if !is_complete {
-            ways.push(Way::GoesOn);
-            ends.push(before);
-        }
-        let goes_on = !ends.is_empty();
-        self.known = ends.pop().unwrap_or_default();
-        self.known.retain(|one| {
-            ends.iter()
-                .all(|end| end.iter().any(|other| is_same(one, other)))
-        });
-        if ways.iter().all(|way| *way == ways[0]) {
-            ways[0]
-        } else if !ways
-            .iter()
-            .all(|way| matches!(way, Way::Fails | Way::Raises | Way::GoesOn))
-        {
-            Way::Leaves
-        } else if goes_on {
-            Way::GoesOn
-        } else {
-            Way::Raises
-        }
+        Way::GoesOn
+    }
+
+    /// Whether a condition is true because of what the handler set, or `None` when something else decides.
+    fn decides(&self, test: &Expr) -> Option<bool> {
+        holds(test, &self.known).filter(|_| holds(test, &[]).is_none())
+    }
+
+    /// Whether this only asks for a flag, as `not failed` and `x is None` do. `mode == "quit"` doesn't:
+    /// its `else` is where the work is done with any other mode.
+    fn is_flag(&self, test: &Expr) -> bool {
+        let name = match test {
+            Expr::UnaryOp(not) if not.op == UnaryOp::Not => return self.is_flag(&not.operand),
+            Expr::Compare(compare) => match &*compare.operands {
+                [left, right] if right.is_none_literal_expr() => left,
+                _ => return false,
+            },
+            _ => test,
+        };
+        name.is_name_expr()
+            && constant(name, &self.known).is_some_and(|value| {
+                value.is_none_literal_expr() || value.is_boolean_literal_expr()
+            })
     }
 
     /// Goes past statements without following what happens inside.
@@ -324,10 +324,6 @@ fn holds(test: &Expr, known: &[(&str, &Expr)]) -> Option<bool> {
             match op {
                 CmpOp::Is | CmpOp::Eq => are_equal(left, right),
                 CmpOp::IsNot | CmpOp::NotEq => Some(!are_equal(left, right)?),
-                // `errors > 0`: a number without a sign is above 0, or is 0.
-                CmpOp::Gt if left.is_number_literal_expr() && is_zero(right) => {
-                    Some(!is_zero(left))
-                }
                 _ => None,
             }
         }
@@ -356,11 +352,6 @@ fn are_equal(left: &Expr, right: &Expr) -> Option<bool> {
         .then(|| ComparableExpr::from(left) == ComparableExpr::from(right))
 }
 
-fn is_zero(expr: &Expr) -> bool {
-    expr.is_number_literal_expr()
-        && Truthiness::from_expr(expr, |_| false).into_bool() == Some(false)
-}
-
 /// What statements may do, wherever it is in them.
 #[derive(Default)]
 struct Effects<'a> {
@@ -379,6 +370,14 @@ struct Effects<'a> {
 }
 
 impl<'a> Effects<'a> {
+    fn visit_loop(&mut self, body: &'a [Stmt], orelse: &'a [Stmt]) {
+        self.loops += 1;
+        self.visit_body(body);
+        self.loops -= 1;
+        // A `break` in here is for the loop around this one.
+        self.visit_body(orelse);
+    }
+
     fn set(&mut self, target: &'a Expr, value: &'a Expr) {
         match target {
             Expr::Name(name) => {
@@ -434,18 +433,14 @@ impl<'a> Visitor<'a> for Effects<'a> {
                     self.set(&assign.target, value);
                 }
             }
-            // `errors += 1` leaves a number above 0, like `errors = 1`.
-            Stmt::AugAssign(assign)
-                if assign.op == Operator::Add
-                    && assign.value.is_number_literal_expr()
-                    && !is_zero(&assign.value) =>
-            {
-                self.set(&assign.target, &assign.value);
+            Stmt::For(each) => {
+                self.visit_expr(&each.iter);
+                self.visit_expr(&each.target);
+                self.visit_loop(&each.body, &each.orelse);
             }
-            Stmt::For(_) | Stmt::While(_) => {
-                self.loops += 1;
-                walk_stmt(self, stmt);
-                self.loops -= 1;
+            Stmt::While(each) => {
+                self.visit_expr(&each.test);
+                self.visit_loop(&each.body, &each.orelse);
             }
             Stmt::Try(attempt) if self.attempt == Some(attempt.range()) => {
                 let (returns, jumps) = (self.returns, self.jumps);
@@ -463,5 +458,23 @@ impl<'a> Visitor<'a> for Effects<'a> {
             self.sets.push((name.id.as_str(), None));
         }
         walk_expr(self, expr);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        let name = match pattern {
+            Pattern::MatchAs(found) => found.name.as_ref(),
+            Pattern::MatchStar(found) => found.name.as_ref(),
+            Pattern::MatchMapping(found) => found.rest(),
+            _ => None,
+        };
+        self.sets.extend(name.map(|name| (name.as_str(), None)));
+        walk_pattern(self, pattern);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(inner) = handler;
+        self.sets
+            .extend(inner.name.as_ref().map(|name| (name.as_str(), None)));
+        walk_except_handler(self, handler);
     }
 }

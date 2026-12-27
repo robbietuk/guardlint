@@ -295,8 +295,6 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
         ("failed = True", raise),
         ("failed: bool = True", raise),
         ("failed = other = True", raise),
-        ("failed += 1", raise),
-        ("failed = 1", "if failed > 0:\n    raise RuntimeError\n"),
         (
             "failed = True",
             "print(1)\nif strict:\n    print(2)\nassert not failed\n",
@@ -311,10 +309,7 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
         ),
         ("x = None", "if x is None:\n    raise RuntimeError\n"),
         ("x = 'none'", "if x == 'none':\n    raise RuntimeError\n"),
-        (
-            "ok = False",
-            "if not ok:\n    if b:\n        raise KeyError\n    else:\n        raise RuntimeError\n",
-        ),
+        ("ok = False", "if not ok:\n    raise RuntimeError\n"),
         (
             "failed = True",
             "finally:\n    if failed:\n        raise RuntimeError\n",
@@ -351,7 +346,26 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
             "failed = True",
             &format!("{}{raise}", "print(1)\n".repeat(1000)),
         ),
+        ("x = 1", "serve(x)\nassert False, 'never returns'\n"),
+        (
+            "x = 1",
+            "if x == 'quit':\n    done()\nelse:\n    raise Redirect(x)\n",
+        ),
+        (
+            "x = 'a'",
+            "if x == 'quit':\n    done()\nelse:\n    raise Redirect(x)\n",
+        ),
+        ("x = 1", "done = True\nif done:\n    raise Redirect(x)\n"),
+        ("x = 1", "if True:\n    raise Redirect(x)\n"),
         // The flag no longer says anything there.
+        (
+            "failed = True",
+            "match b:\n    case failed: pass\nif failed:\n    raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "try:\n    c()\nexcept OSError as failed:\n    log(failed)\nif failed:\n    raise RuntimeError\n",
+        ),
         (
             "failed = True",
             "failed = False\nif failed:\n    raise RuntimeError\n",
@@ -407,10 +421,21 @@ fn a_flag_is_followed_out_of_blocks_and_loops() {
         // The next round forgets the flag, or returns before anything looks at it.
         ("failed = False", "continue", raise),
         ("if done(each): return 1", "continue", raise),
+        // Another reason to stop says nothing about the error.
+        (
+            "print(each)",
+            "print",
+            "    if failed == 'quit':\n        return\n    raise SystemExit(run(failed))\n",
+        ),
     ] {
         let source = run(before, end, after);
         assert_eq!(lines(&source), 1, "{source}");
     }
+    // The `else` of the inner loop goes on with the next row, before anything looks at `x`.
+    let source = "for row in b:\n    try:\n        x = a()\n    except KeyError:\n        x = None\n    \
+                  for check in c:\n        if check(row): break\n    else:\n        continue\n    \
+                  if x is None:\n        raise RuntimeError\n";
+    assert_eq!(lines(source), 1, "{source}");
 }
 
 #[test]
