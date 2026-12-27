@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use guardlint_core::ast::{Arguments, Expr, ExprContext, Stmt, StmtClassDef, StmtFunctionDef};
+use guardlint_core::ast::{
+    Arguments, CmpOp, Expr, ExprContext, Stmt, StmtClassDef, StmtFunctionDef,
+};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
@@ -37,7 +39,7 @@ impl DynamicAccess {
         Self {
             info: describe(
                 "no-dynamic-access",
-                "Bans getattr, setattr, hasattr, delattr, and the same through vars() or __dict__.",
+                "Bans getattr, setattr, hasattr, delattr, and the same through vars(), __dict__ or dunder methods.",
                 "Reaching an attribute by its name is bad practice, because no type checker can \
                  follow it. Stay within the type system: give the object its real type and use \
                  the attribute directly. Import a module with a normal `import`, and if it has no \
@@ -66,6 +68,12 @@ impl DynamicAccess {
                     "del user.__dict__[name]",
                     "user.__dict__.pop('name')",
                     "user.__getattribute__('name')",
+                    "object.__getattribute__(user, 'name')",
+                    "user.__setattr__('name', 1)",
+                    "object.__setattr__(user, 'name', 1)",
+                    "user.__delattr__('name')",
+                    "'name' in vars(user)",
+                    "if name not in user.__dict__: ...",
                 ],
                 &[
                     "user.name",
@@ -76,8 +84,13 @@ impl DynamicAccess {
                     "dict(user.__dict__)",
                     "vars(user).items()",
                     "vars()['name']",
+                    "'name' in vars()",
+                    "user in users",
                     "def vars(x): ...\nvars(user)['name']",
                     "class A:\n    def __getattribute__(self, name):\n        return super().__getattribute__(name)",
+                    "class A:\n    def __getattribute__(self, name):\n        return object.__getattribute__(self, 'user')",
+                    "class Frozen:\n    def __init__(self):\n        object.__setattr__(self, 'name', 1)",
+                    "class Frozen:\n    def __init__(self):\n        super().__setattr__('name', 1)",
                 ],
             ),
             targets: [
@@ -138,38 +151,53 @@ const VARIABLE: &str = "uses an attribute whose name is not a plain string";
 
 /// One attribute that is looked up by its name, without a function that is made for that.
 struct Lookup<'a> {
-    /// `vars`, `__dict__` or `__getattribute__`.
+    /// `vars`, `__dict__`, or a method such as `__getattribute__`.
     through: &'static str,
     /// Where that is.
     range: TextRange,
     key: &'a Expr,
 }
 
-/// Reads `vars(x)["name"]`, `x.__dict__.get("name")` and `x.__getattribute__("name")`.
+/// Reads `vars(x)["name"]`, `"name" in vars(x)`, `x.__dict__.get("name")` and
+/// `x.__getattribute__("name")`.
 fn lookup<'a>(file: &FileContext, expr: &'a Expr) -> Option<Lookup<'a>> {
-    let (values, key) = match expr {
-        Expr::Subscript(subscript) => (&*subscript.value, &*subscript.slice),
+    let in_namespace = |values: &Expr, key: &'a Expr| {
+        namespace(file, values).map(|(through, range)| Lookup {
+            through,
+            range,
+            key,
+        })
+    };
+    match expr {
+        Expr::Subscript(subscript) => in_namespace(&subscript.value, &subscript.slice),
+        Expr::Compare(compare) => {
+            let mut tests = compare.ops.iter().zip(compare.operands.windows(2));
+            tests.find_map(|(op, sides)| match (op, sides) {
+                (CmpOp::In | CmpOp::NotIn, [key, values]) => in_namespace(values, key),
+                _ => None,
+            })
+        }
         Expr::Call(call) => {
             let method = call.func.as_attribute_expr()?;
-            let key = call.arguments.args.first()?;
-            match method.attr.as_str() {
-                "get" | "pop" | "setdefault" => (&*method.value, key),
-                // A class that has its own passes on the name it was given.
-                "__getattribute__" if call.arguments.len() == 1 && key.is_string_literal_expr() => {
-                    return Some(Lookup {
-                        through: "__getattribute__",
-                        range: call.func.range(),
-                        key,
-                    });
-                }
-                _ => return None,
+            if matches!(method.attr.as_str(), "get" | "pop" | "setdefault") {
+                return in_namespace(&method.value, call.arguments.args.first()?);
             }
+            let (through, key) = dunder_call(&method.attr, &method.value, &call.arguments)?;
+            Some(Lookup {
+                through,
+                range: call.func.range(),
+                key,
+            })
         }
-        _ => return None,
-    };
-    let (through, range) = match values {
+        _ => None,
+    }
+}
+
+/// The attributes of an object as a dictionary, `vars(x)` or `x.__dict__`: its name, and where that is.
+fn namespace(file: &FileContext, expr: &Expr) -> Option<(&'static str, TextRange)> {
+    match expr {
         Expr::Attribute(attribute) if attribute.attr.as_str() == "__dict__" => {
-            ("__dict__", attribute.range())
+            Some(("__dict__", attribute.range()))
         }
         // Without an argument, it has the variables of the function. Asking what a name stands for
         // takes a while, so look for the word first.
@@ -181,15 +209,49 @@ fn lookup<'a>(file: &FileContext, expr: &'a Expr) -> Option<Lookup<'a>> {
                     .iter()
                     .any(|name| name == "builtins.vars") =>
         {
-            ("vars", call.func.range())
+            Some(("vars", call.func.range()))
         }
+        _ => None,
+    }
+}
+
+/// Reads `x.__setattr__("name", 1)` and `object.__setattr__(x, "name", 1)`: the method and the key.
+///
+/// A name that is not a plain string is left alone, because a class that has its own such method
+/// passes on the name it was given.
+fn dunder_call<'a>(
+    method: &str,
+    on: &Expr,
+    arguments: &'a Arguments,
+) -> Option<(&'static str, &'a Expr)> {
+    let (method, after_object) = match method {
+        "__getattribute__" => ("__getattribute__", 1),
+        "__setattr__" => ("__setattr__", 2),
+        "__delattr__" => ("__delattr__", 1),
         _ => return None,
     };
-    Some(Lookup {
-        through,
-        range,
-        key,
-    })
+    // A frozen class has no other way to set its own attributes than `object.__setattr__(self, ...)`
+    // or `super().__setattr__(...)`. A class with its own `__getattribute__` reads them like the first.
+    let key = if arguments.len() == after_object {
+        let is_super = on.as_call_expr().is_some_and(|call| {
+            call.func
+                .as_name_expr()
+                .is_some_and(|name| name.id.as_str() == "super")
+        });
+        if is_super && method != "__getattribute__" {
+            return None;
+        }
+        arguments.args.first()?
+    } else if arguments.len() == after_object + 1 {
+        let own = arguments.args.first()?.as_name_expr();
+        if own.is_some_and(|name| matches!(name.id.as_str(), "self" | "cls")) {
+            return None;
+        }
+        arguments.args.get(1)?
+    } else {
+        return None;
+    };
+    key.is_string_literal_expr().then_some((method, key))
 }
 
 /// Whether [`DynamicAccess`] reports this place too, so that nobody gets two findings for it.

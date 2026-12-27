@@ -158,7 +158,7 @@ These look for habits common in agent-written code. Fifteen are on by default:
 
 | Lint | What it bans |
 | --- | --- |
-| `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr` and `delattr`, and looking an attribute up in `vars()` or `__dict__` |
+| `attributes/no-dynamic-access` | `getattr`, `setattr`, `hasattr` and `delattr`, and the same through `vars()`, `__dict__` or a method such as `__setattr__` |
 | `exceptions/no-silent-fallback` | Catching an error and carrying on with a made-up value |
 | `exceptions/no-error-hiding-helper` | Calling a helper that runs a function and hides every error in it, if the helper is in the same file |
 | `exceptions/no-error-as-result` | Returning the text of an error where a result is expected, as in `return f"Error: {error}"` |
@@ -181,7 +181,7 @@ Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/mai
 | Lint | What it bans |
 | --- | --- |
 | `exceptions/no-swallowed-errors` | Catching an error and doing nothing. Ruff [finds nearly all of these](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default) with one setting |
-| `attributes/no-dict-access` | Every other use of `vars()` and `__dict__`, and calling `__setattr__` and its relatives |
+| `attributes/no-dict-access` | Every other use of `vars()`, `__dict__`, and `__setattr__` and its relatives |
 | `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
 | `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
