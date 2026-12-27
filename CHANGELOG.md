@@ -38,6 +38,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   a method of another class for the helper when the names were the same. It also finds calls that it missed for that reason.
 - **The help of `modern/no-manual-file-digest` no longer leads to another hash.** For a hash with settings, such as
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
+- **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
+  code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
 
 ## 0.4.0 (2026-12-27)
 

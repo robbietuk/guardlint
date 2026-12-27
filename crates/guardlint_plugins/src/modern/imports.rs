@@ -1,6 +1,8 @@
 //! Imports that only older versions of Python need.
 
-use guardlint_core::ast::{ExceptHandler, Expr, PythonVersion, Stmt, StmtImport, StmtImportFrom};
+use guardlint_core::ast::{
+    ExceptHandler, Expr, PythonVersion, Stmt, StmtIf, StmtImport, StmtImportFrom,
+};
 use guardlint_core::{FileContext, Ranged, Reporter, Rule, RuleInfo};
 
 use super::{Statements, newer};
@@ -18,7 +20,11 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
                 "Delete it. Python 3.14 reads annotations only when something asks for them, so names \
                  that are defined further down work without it and without quotes. This import turns \
                  them into text instead, and will go away after 2029. First check that libraries which \
-                 read your annotations, such as Pydantic, are new enough.",
+                 read your annotations, such as Pydantic, are new enough. Names imported under \
+                 `if TYPE_CHECKING:` are missing when the code runs, so code that reads annotations \
+                 with them must ask for `annotationlib.Format.FORWARDREF`, as in \
+                 `inspect.signature(f, annotation_format=annotationlib.Format.FORWARDREF)`. From \
+                 Python 3.15 on, import them with `lazy` instead.",
                 &[
                     "from __future__ import annotations",
                     "from __future__ import annotations, generator_stop",
@@ -356,13 +362,29 @@ fn catches_import_error(caught: &Expr) -> bool {
     }
 }
 
-fn future_annotations(_: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+fn future_annotations(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
     if let Stmt::ImportFrom(import) = stmt
         && absolute(import) == Some("__future__")
         && let Some(alias) = import.names.iter().find(|it| &it.name == "annotations")
     {
-        report.report(alias, "Python 3.14 no longer needs this import");
+        let is_import = |stmt: &Stmt| stmt.is_import_stmt() || stmt.is_import_from_stmt();
+        let mut type_only = file.module().body.iter().filter_map(only_for_types);
+        let message = if type_only.any(|choice| choice.body.iter().any(is_import)) {
+            "Python 3.14 no longer needs this import, but without it, reading an annotation fails \
+             if it has a name that is only imported under `if TYPE_CHECKING:`"
+        } else {
+            "Python 3.14 no longer needs this import"
+        };
+        report.report(alias, message);
     }
+}
+
+/// An `if TYPE_CHECKING:`, whose names are missing when the code runs. With an `else`, they are
+/// something else then.
+fn only_for_types(stmt: &Stmt) -> Option<&StmtIf> {
+    let choice = stmt.as_if_stmt()?;
+    (last_name(&choice.test) == Some("TYPE_CHECKING") && choice.elif_else_clauses.is_empty())
+        .then_some(choice)
 }
 
 struct TypeOnlyImports {
@@ -376,16 +398,7 @@ impl Rule for TypeOnlyImports {
 
     // Only the top of a module can have lazy imports, so nothing in a function or class counts.
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        for stmt in &file.module().body {
-            let Stmt::If(choice) = stmt else {
-                continue;
-            };
-            // With an `else`, the name is something else when the code runs.
-            if last_name(&choice.test) != Some("TYPE_CHECKING")
-                || !choice.elif_else_clauses.is_empty()
-            {
-                continue;
-            }
+        for choice in file.module().body.iter().filter_map(only_for_types) {
             let can_be_lazy = |stmt: &&Stmt| match stmt {
                 Stmt::Import(_) => true,
                 Stmt::ImportFrom(import) => import.names.iter().all(|it| &it.name != "*"),
