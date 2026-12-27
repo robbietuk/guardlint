@@ -12,6 +12,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
+use crate::outcome::{always_raises, leads_to_raise};
 use crate::{describe, last_name, off_by_default, size};
 
 pub(crate) struct Exceptions;
@@ -137,6 +138,8 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
                 "try:\n    a()\nexcept OSError:\n    if strict:\n        pass",
+                "try:\n    x = int(a)\nexcept ValueError:\n    x = 80\nif x > 65535:\n    raise OverflowError",
+                "failed = False\ntry:\n    a()\nexcept OSError:\n    failed = True\nif failed and strict:\n    raise RuntimeError",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -152,6 +155,9 @@ impl SilentFallback {
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
                 "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
+                "try:\n    x = a()\nexcept KeyError:\n    assert False, 'never'",
+                "failed = False\ntry:\n    x = a()\nexcept KeyError:\n    failed = True\nif failed:\n    raise RuntimeError",
+                "for each in b:\n    try:\n        x = a(each)\n    except OSError:\n        x = None\n    if x is None:\n        raise RuntimeError",
                 "async def f():\n    try:\n        x = a()\n    except Exception:\n        if verbose():\n            await log('failed')\n        x = []",
             ],
         );
@@ -188,7 +194,10 @@ impl Rule for SilentFallback {
     }
 
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
-        for handler in handlers(stmt) {
+        let Stmt::Try(attempt) = stmt else {
+            return;
+        };
+        for handler in handlers_of(attempt) {
             // Doing nothing at all is the other rule.
             if does_nothing(&handler.body)
                 || only_raises(&handler.body)
@@ -201,7 +210,10 @@ impl Rule for SilentFallback {
             }
             let mut reader = Reaction::to(handler);
             reader.visit_body(&handler.body);
-            if !reader.found && !reader.raises {
+            if !reader.found
+                && !reader.raises
+                && !leads_to_raise(&file.module().body, attempt, handler)
+            {
                 let caught = caught(file, handler);
                 let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
                     "ends the loop"
@@ -690,7 +702,7 @@ fn raises(body: &[Stmt]) -> bool {
     impl<'a> Visitor<'a> for Finder {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
             if !stmt.is_function_def_stmt() {
-                self.0 |= stmt.is_raise_stmt();
+                self.0 |= always_raises(stmt);
                 walk_stmt(self, stmt);
             }
         }
@@ -795,7 +807,7 @@ impl<'a> Visitor<'a> for Reaction<'_> {
         if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) || drops_a_name(stmt) {
             return;
         }
-        self.raises |= stmt.is_raise_stmt();
+        self.raises |= always_raises(stmt);
         let outer = std::mem::replace(&mut self.in_value, true);
         match stmt {
             // `if strict: raise` leaves a way through that raises nothing.
@@ -941,7 +953,7 @@ fn only_raises(body: &[Stmt]) -> bool {
     let mut raises = false;
     for stmt in body {
         let raises_here = match stmt {
-            Stmt::Raise(_) => Some(true),
+            _ if always_raises(stmt) => Some(true),
             Stmt::If(branches) => {
                 let others = branches.elif_else_clauses.iter();
                 let others = others.map(|clause| &*clause.body);

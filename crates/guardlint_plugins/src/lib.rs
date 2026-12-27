@@ -8,6 +8,7 @@ mod exceptions;
 mod guesses;
 mod local;
 mod modern;
+mod outcome;
 mod python;
 mod structure;
 mod testing;

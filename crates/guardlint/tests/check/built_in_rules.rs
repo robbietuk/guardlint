@@ -284,6 +284,136 @@ def passed_on():
 }
 
 #[test]
+fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    let raise = "if failed:\n    raise RuntimeError\n";
+    // Each has one handler, which sets a flag or a value that is looked at later.
+    let handler = |then: &str, after: &str| {
+        format!("try:\n    x = a()\nexcept KeyError:\n    {then}\n{after}")
+    };
+    for (then, after) in [
+        ("failed = True", raise),
+        ("failed: bool = True", raise),
+        ("failed = other = True", raise),
+        ("failed += 1", raise),
+        ("failed = 1", "if failed > 0:\n    raise RuntimeError\n"),
+        (
+            "failed = True",
+            "print(1)\nif strict:\n    print(2)\nassert not failed\n",
+        ),
+        (
+            "failed = True",
+            "if failed or strict:\n    clean()\n    raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "if not failed:\n    print(x)\nelse:\n    raise RuntimeError\n",
+        ),
+        ("x = None", "if x is None:\n    raise RuntimeError\n"),
+        ("x = 'none'", "if x == 'none':\n    raise RuntimeError\n"),
+        (
+            "ok = False",
+            "if not ok:\n    if b:\n        raise KeyError\n    else:\n        raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "finally:\n    if failed:\n        raise RuntimeError\n",
+        ),
+        ("assert not True", ""),
+        ("if b: assert False", ""),
+    ] {
+        let source = handler(then, after);
+        assert_eq!(lines(&source), 0, "{source}");
+    }
+    for (then, after) in [
+        ("failed = True", ""),
+        ("assert x", ""),
+        // Something else decides, too.
+        (
+            "failed = True",
+            "if failed and strict:\n    raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "if failed:\n    if strict:\n        raise RuntimeError\n",
+        ),
+        ("failed = True", "if strict:\n    raise RuntimeError\n"),
+        ("if b: failed = True", raise),
+        ("x = 80", "if x > 65535:\n    raise OverflowError\n"),
+        // It would come anyway, with the fallback in it.
+        ("x = 1", "raise Redirect(x)\n"),
+        (
+            "n = 0",
+            "def f():\n    nonlocal n\n    n = 1\nf()\nif not n:\n    raise ValueError\n",
+        ),
+        // Only so much is read for each handler, to stay quick with thousands of them.
+        (
+            "failed = True",
+            &format!("{}{raise}", "print(1)\n".repeat(1000)),
+        ),
+        // The flag no longer says anything there.
+        (
+            "failed = True",
+            "failed = False\nif failed:\n    raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "for failed in b:\n    pass\nif failed:\n    raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "if b:\n    failed = False\nif failed:\n    raise RuntimeError\n",
+        ),
+        (
+            "failed = True",
+            "def f():\n    if failed:\n        raise RuntimeError\n",
+        ),
+    ] {
+        let source = handler(then, after);
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_flag_is_followed_out_of_blocks_and_loops() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    // The body of a loop with the `try`, how the handler ends, and what is after the loop.
+    let run = |before: &str, end: &str, after: &str| {
+        format!(
+            "def f():\n    for each in b:\n        {before}\n        with lock:\n            try:\n                \
+             a()\n            except KeyError:\n                failed = True\n                {end}\n{after}"
+        )
+    };
+    let raise = "    if failed:\n        raise RuntimeError\n";
+    for (before, end) in [
+        ("print(each)", "print"),
+        ("print(each)", "break"),
+        ("print(each)", "continue"),
+        ("if not each: continue", "continue"),
+        ("failed = True", "continue"),
+        ("failed = False", "break"),
+    ] {
+        let source = run(before, end, raise);
+        assert_eq!(lines(&source), 0, "{source}");
+    }
+    let quiet = "    print(1)\n";
+    let returns = "    return 1\n    if failed:\n        raise RuntimeError\n";
+    let after_function = "failed = False\nif failed:\n    raise RuntimeError\n";
+    for (before, end, after) in [
+        ("print(each)", "continue", quiet),
+        ("print(each)", "continue", returns),
+        ("print(each)", "return", raise),
+        ("print(each)", "continue", after_function),
+        // The next round forgets the flag, or returns before anything looks at it.
+        ("failed = False", "continue", raise),
+        ("if done(each): return 1", "continue", raise),
+    ] {
+        let source = run(before, end, after);
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+}
+
+#[test]
 fn deeply_nested_branches_in_a_handler_are_read_quickly() {
     let nested = |levels: &[&str], innermost: &str| {
         let mut source = "try:\n    a()\nexcept KeyError:\n".to_string();
