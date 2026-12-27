@@ -40,11 +40,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
-
-### Clearer messages
-
-- The help of `modern/no-type-checking-imports` no longer says that a `lazy` import costs nothing. `@dataclass` and `NamedTuple` read the
-  annotations at once, which loads the module.
+- **The help of `modern/no-type-checking-imports` no longer says that a `lazy` import costs nothing.** `@dataclass` and `NamedTuple`
+  read the annotations at once, which loads the module. A data class whose annotations are text can also still fail in an import cycle.
 
 ## 0.4.0 (2026-12-27)
 
