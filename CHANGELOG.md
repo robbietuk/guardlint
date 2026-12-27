@@ -21,6 +21,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 
+### Fixed
+
+- **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
+  which finds no time zones on Windows without it.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
