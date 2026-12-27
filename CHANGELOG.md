@@ -10,6 +10,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `guesses/no-cause-from-error-text` bans deciding what went wrong by looking for words in an error message.
   - `exceptions/no-error-hiding-helper` bans calling a helper in the same file that runs a function and hides every error in it.
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
+- **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
+  names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
 
 ## 0.3.0 (2026-12-26)
 

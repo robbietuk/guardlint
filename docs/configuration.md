@@ -245,6 +245,11 @@ and deleting it are uses too. Some details:
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
+- **Names in `typing` that have a newer home.** `typing.Callable` and `collections.abc.Callable` are two names,
+  and a ban on one leaves the other alone. The same goes for the rest of `collections.abc`, for
+  `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
+  `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
+  covers both.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
