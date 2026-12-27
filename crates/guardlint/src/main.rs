@@ -83,6 +83,11 @@ enum Command {
     },
 }
 
+/// Why the rules in Python do not run with the option.
+fn because_of_option(no_python_plugins: bool) -> Option<String> {
+    no_python_plugins.then(|| "of `--no-python-plugins`".to_string())
+}
+
 #[derive(Args, Default)]
 struct Shared {
     /// The configuration file. Found automatically when not given.
@@ -119,7 +124,7 @@ impl Shared {
             }
             found.config
         };
-        config.no_python_plugins = self.no_python_plugins;
+        config.no_python_plugins = because_of_option(self.no_python_plugins);
         Ok(config)
     }
 }
