@@ -31,11 +31,12 @@ pub(crate) struct Ignore {
     pub line: usize,
     /// The first line that it covers: where the brackets opened that its own line closes.
     first_line: usize,
-    /// The last line of the statement below an exception that has a line to itself, apart from
-    /// the comments of other tools.
+    /// The last line of the statement below an exception that has a line to itself.
     last_line: usize,
     /// The comment right below an exception that has its own line.
     comment: Option<usize>,
+    /// Whether it has a line to itself, but stands behind something else in its comment.
+    is_behind: bool,
     /// Whether no code comes before it, so that it can speak for the whole file.
     at_top: bool,
 }
@@ -56,6 +57,12 @@ impl Ignore {
             || places.iter().any(|&line| {
                 line == self.line || line == self.span.line || Some(line) == self.comment
             })
+    }
+
+    /// Whether a finding is in the comment that the exception ends. Then it is about that comment,
+    /// and says nothing about what is below.
+    pub(crate) fn ends_comment_of(&self, span: &Span) -> bool {
+        self.is_behind && self.span.line == span.line && self.span.column <= span.column
     }
 
     /// Whether an exception that covers both findings is about a statement in the block `outer`, and
@@ -222,12 +229,7 @@ pub(crate) fn find(
         let start = usize::from(token.range().start());
         let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
         let before = &source[line_start..start];
-        // At the end of a comment with words of its own, an exception is about that comment.
-        let own_words = captures
-            .get(0)
-            .map_or("", |found| &source[start..start + found.start()]);
-        let alone = before.trim_start_matches('\u{feff}').trim().is_empty()
-            && !directives::says_more(own_words);
+        let alone = before.trim_start_matches('\u{feff}').trim().is_empty();
         let below = alone.then(|| below_each_line[span.line]);
         let own_line = (span.line, span.line);
         let (line, last_line) = match below {
@@ -255,6 +257,7 @@ pub(crate) fn find(
             last_line,
             comment: below.and_then(|below| below.comment),
             span,
+            is_behind: alone && captures.get(0).is_some_and(|found| found.start() > 0),
             at_top,
         });
     }

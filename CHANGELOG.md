@@ -21,7 +21,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **An exception no longer hides a second finding that it says nothing about.** At the end of a comment, as in
-  `# TODO: a  # guardlint: ignore[...] why`, it also covered the comment and the code below. For a block that a pattern finds, it also covered the
+  `# TODO: a  # guardlint: ignore[...] why`, it also covered the to-do in the comment or code below. For a block that a pattern finds, it also covered the
   block around it when both end on the same line. Give the second one a reason of its own, or fix it.
 - **Fewer things pass as a reason** for an exception and for `typing/no-unexplained-ignore`: more instructions to other tools, such as
   `# NOSONAR`, `# type: int` and `isort:skip` behind a `# noqa`, and lines of a licence notice above a `# mypy:` setting. Write the reason.

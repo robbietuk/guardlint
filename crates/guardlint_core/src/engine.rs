@@ -1005,11 +1005,26 @@ impl Checker {
                         && covers(ignore, inner, lines)
                 })
         };
+        // The exceptions that are about a rule's finding in their own comment, and so not about others.
+        let is_about_comment: Vec<BTreeSet<usize>> = result
+            .ignores
+            .iter()
+            .map(|ignore| {
+                let own = result.found.iter();
+                own.filter(|found| ignore.ends_comment_of(&found.span))
+                    .map(|found| found.rule)
+                    .collect()
+            })
+            .collect();
         for (found, lines) in result.found.iter().zip(&lines) {
             let entry = &self.rules[found.rule];
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if covers(ignore, found, lines) && !is_about_inner(ignore, found) {
+                if covers(ignore, found, lines)
+                    && !is_about_inner(ignore, found)
+                    && (!is_about_comment[index].contains(&found.rule)
+                        || ignore.ends_comment_of(&found.span))
+                {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }

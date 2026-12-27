@@ -348,3 +348,22 @@ y = 2  # noqa: E501 pragma: no cover  #! typing/no-unexplained-ignore
 z = 3  # noqa: E501 pylint: disable=line-too-long  #! typing/no-unexplained-ignore
 import app.urls  # noqa isort:skip the settings have to come first
 ```
+
+## A reason that mentions a licence
+
+It goes on after the word, as a notice does not.
+
+```python app/keys.py
+# Untyped, see the license package for why
+# mypy: ignore-errors
+```
+
+```python app/vendored.py
+# Vendored from Harbour under the BSD license, so not typed
+# mypy: ignore-errors
+```
+
+```python app/notice.py
+# Use of this code is governed by a BSD-style license that can be found in the LICENSE file.
+# mypy: ignore-errors  #! typing/no-unexplained-ignore
+```

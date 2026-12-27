@@ -475,3 +475,54 @@ Other tools allow `# type: ignore [code]`, so people write it here too.
 def read(row, name):
     return getattr(row, name)  # guardlint: ignore [attributes/no-dynamic-access] name is a column
 ```
+
+## Words in front of an exception that has a line to itself
+
+It covers the statement below, whatever stands in front, as long as its rule finds nothing in the comment itself.
+
+```toml
+select = ["attributes/no-dynamic-access", "comments/no-compat"]
+```
+
+```python
+def read(row, name):
+    # pragma: no mutate  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    a = getattr(row, name)
+    # mypy: disable-error-code="attr-defined"  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    b = getattr(row, name)
+    # region read  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    c = getattr(row, name)
+    # The name is a column.  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    d = getattr(row, name)
+    # A legacy row  # guardlint: ignore[attributes/no-dynamic-access, comments/no-compat] the name of a product
+    return a, b, c, d, getattr(row, name)  # legacy  #! comments/no-compat
+```
+
+## Instructions with more than a word, and reasons that name a tool
+
+```python
+def read(row, name):
+    a = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: "Row"  #! guardlint/bad-ignore
+    b = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # pragma: no mutate  #! guardlint/bad-ignore
+    c = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # NOSONAR python:S100  #! guardlint/bad-ignore
+    d = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access] codespell: the word list needs it
+    return a, b, c, d
+```
+
+## The same text in a line of code and in the comment behind it
+
+One exception at the end of the line covers both.
+
+```toml
+select = []
+[[text]]
+id = "no-old-till"
+regex = "old_till"
+message = "Use the new one."
+```
+
+```python
+import tills
+
+till = tills.old_till  # old_till is slow  # guardlint: ignore[local/no-old-till] the new one is not here yet
+```

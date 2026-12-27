@@ -18,13 +18,13 @@ const CHECKER: &str = r"(?x:
 
 /// Instructions that switch off no check of types or style, such as those for coverage.
 const OTHER: &str = r"(?x:
-    pragma:\s*(?:no[\s-]?(?:cover|branch)|(?:allow|white)list\s+secret)
+    pragma:\s*(?:no[\s-]?(?:cover|branch|mutate)|(?:allow|white)list\s+secret)
     | (?:fmt|isort|yapf|autopep8|pyformat):\s*\w+
     | noinspection\s+\w+(?:\s*,\s*\w+)*
     | pylint:\s*enable(?:\s*=\s*[a-zA-Z0-9-]+(?:\s*,\s*[a-zA-Z0-9-]+)*)?
-    | (?:cspell|codespell):\s*[^\#]*
+    | (?:cspell|codespell):\s*(?:(?:ignore|words?)\b[^\#]*|(?:disable|enable)(?:-\w+)*\b)
     | nosemgrep\b(?:\s*:\s*[\w.,-]+)?
-    | NOSONAR\b
+    | NOSONAR\b(?:[\s(,]*(?:[a-z]+:)?S\d+\b\)?)*
     | nopep8\b
 )";
 
@@ -39,7 +39,7 @@ static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A type in a comment, as in `# type: (int, str) -> bool`. What follows the type can be a reason.
 static TYPE_COMMENT: LazyLock<Regex> = LazyLock::new(|| {
-    let one = r"[\w.]+(?:\[[^#]*\])?";
+    let one = r#"["'\w.]+(?:\[[^#]*\]["']?)?"#;
     Regex::new(&format!(
         r"#\s*type:\s*(?:\([^#]*\)\s*->\s*)?{one}(?:\s*[|,]\s*{one})*"
     ))
@@ -79,8 +79,10 @@ static HEADER: LazyLock<Regex> = LazyLock::new(|| {
         r"(?ix)^\#(?:
             !
             | \W*(?:-\*-|(?:file)?(?:en)?coding[:=]|copyright|\(c\)|licen[cs]ed?\ |spdx)
-            # Any other line of a licence notice, such as the last one.
+            # Any other line of a licence notice, such as the last one. A reason goes on after the word.
             | .*\b(?:under|see|governed\ by|MIT|BSD|Apache|GNU|public)\b.*\blicen[cs]e\b
+                (?:\ (?:file|text|agreement))?(?:\ for\ (?:more\ |the\ |full\ )*(?:details|information|terms|text))?
+                (?:,?\ version\ [\d.]+)?[^\w]*(?:https?://\S*)?\s*$
         )",
     )
     .expect("the pattern is valid")
@@ -174,11 +176,6 @@ pub fn gives_reason(comment: &str) -> bool {
         .map(|letter| if letter.is_ascii() { 1 } else { 2 })
         .sum();
     letters >= 4
-}
-
-/// Whether a comment holds anything besides instructions to tools, also if that is no reason.
-pub(crate) fn says_more(comment: &str) -> bool {
-    without_instructions(comment).contains(|c: char| !c.is_whitespace() && !"#,".contains(c))
 }
 
 fn without_instructions(comment: &str) -> String {

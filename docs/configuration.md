@@ -332,7 +332,8 @@ lists them all with their reasons, for review.
 Some findings have no code on their line:
 
 - **A comment.** Put the exception right above it, or at the end of it. An exception above
-  several comments covers only the first, and one at the end covers only that comment.
+  several comments covers only the first, and one at the end of a
+  comment in which its rule finds something covers only that comment.
 - **Text inside a long string or docstring.** Put it above the string, or after its last line.
 - **A line that ends with a backslash.** Put it above the first of the joined lines. For the lines
   after the first, the end of the last one works too.
