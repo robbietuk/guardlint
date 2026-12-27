@@ -43,7 +43,7 @@ with `_` or a dot, virtual environments, and links to folders. So start the name
   argument may be an instance of. A subclass counts, and so does a part of a union such as
   `Patient | None`. Another class with the same name does not, and a name that does not exist is an error.
   A class with a second name, as after `Old = New`, can be given by either,
-  and one made by `namedtuple(...)` by the name it is assigned to. Classes made in other ways, such as by `make_dataclass(...)`,
+  and one made by `namedtuple(...)` by the name it is assigned to. Some made in other ways, such as by `make_dataclass(...)`,
   are refused. A named tuple is a `builtins.tuple`, a function, a method
   or a lambda is a `types.FunctionType` or `types.MethodType`, a module is a `types.ModuleType` and a class is a `builtins.type`.
   A function of `builtins`, such as `len`, is a `types.BuiltinFunctionType`.
