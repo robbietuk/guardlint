@@ -288,6 +288,9 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the
   named parts of a class in a `case`.
+- **One argument.** In a call and among the bases of a class, `$X` takes any one argument, however it is given:
+  `f($X)` matches `f(1)`, `f(k=1)`, `f(*a)` and `f(**a)`. In a `case`, it takes no named part: `C($X)` does not match
+  `C(x=1)`.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
