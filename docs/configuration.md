@@ -493,7 +493,9 @@ because Claude Code passes on only what is on standard error, and only with exit
 }
 ```
 
-If guardlint is not on the `PATH`, write `uv run guardlint hook`.
+Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml`, you can write
+`uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
+`pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
 
 Agents also change files with shell commands, such as `sed -i` or a short script. The matchers `Bash` and
 `PowerShell` cover those, and `PostToolUseFailure` the commands that change a file and then fail, as when a test
@@ -511,6 +513,12 @@ For all changes:
 
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
+- Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
+  that folder, which Claude Code names in `CLAUDE_PROJECT_DIR`. When that folder
+  is reached through a link, the projects at both ends count. For files of any other project they are left out, and its other rules still
+  run. That also goes for a git worktree outside the project, and for a project in a subfolder when the folder that the agent was started in
+  has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
+  project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.
@@ -532,6 +540,10 @@ guardlint runs the rules in Python that the settings name, and so code of the pr
 `exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are
 only left out when `ignore` has `python`, or when `--select` names no rule in Python. `--select` goes before `ignore`,
 and `test` selects every rule unless told otherwise. `baseline` always needs them.
+
+With `--no-python-plugins`, git also starts no programs that the repository's own settings name, and fetches nothing. `hook`
+treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
+Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
 
 In JSON, `certain` is false for a finding that may be something else, because a type is not known.
 

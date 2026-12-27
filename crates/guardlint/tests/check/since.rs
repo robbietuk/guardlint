@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use tempfile::TempDir;
 
@@ -30,6 +31,76 @@ fn write(folder: &Path, path: &str, text: &str) {
 
 fn check(folder: &Path) -> Outcome {
     run(folder, &["check", "--since", "main"])
+}
+
+#[test]
+fn a_project_that_is_not_trusted_starts_no_filter() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    write(folder.path(), "a.py", "getattr(2, 'b')\n");
+    let check = |options: &[&str]| {
+        let outcome = run(
+            folder.path(),
+            &[&["check", "--since", "main"], options].concat(),
+        );
+        assert_eq!(outcome.code, 1, "{}", outcome.err);
+        assert!(outcome.out.contains("a.py:1:1"), "{}", outcome.out);
+    };
+    check(&["--no-python-plugins"]);
+    let Some(ran) = super::add_filter(folder.path()) else {
+        return;
+    };
+    check(&["--no-python-plugins"]);
+    assert!(!ran.exists());
+    // A project whose rules may run keeps its filters.
+    check(&[]);
+    assert!(ran.exists());
+}
+
+/// Only git 2.54 and newer have hooks in the settings, so with an older one this shows nothing.
+#[test]
+fn a_project_that_is_not_trusted_starts_no_hook_from_the_settings() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "x = 1\n")]);
+    let ran = folder.path().join(".git/ran");
+    for hook in ["hook", "hook.h"] {
+        for (name, value) in [
+            ("event", "post-index-change"),
+            ("command", "echo > .git/ran"),
+        ] {
+            git(folder.path(), &["config", &format!("{hook}.{name}"), value]);
+        }
+    }
+    // The same text with another time makes git update the index. It may compare whole seconds only.
+    let touch = |seconds| {
+        let file = fs::File::options()
+            .write(true)
+            .open(folder.path().join("a.py"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds);
+        file.unwrap().set_modified(later).unwrap();
+    };
+    touch(60);
+    git(folder.path(), &["update-index", "--refresh"]);
+    if ran.exists() {
+        fs::remove_file(&ran).unwrap();
+    } else if std::env::var_os("CI").is_some() {
+        assert!(git_version() < (2, 54), "git ran no hook");
+    }
+    touch(120);
+    let outcome = run(
+        folder.path(),
+        &["check", "--since", "main", "--no-python-plugins"],
+    );
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    assert!(!ran.exists());
+}
+
+/// As in `git version 2.54.0.windows.1`.
+fn git_version() -> (u32, u32) {
+    let output = Command::new("git").arg("version").output().unwrap().stdout;
+    let version = String::from_utf8(output).unwrap();
+    let mut numbers = version
+        .split([' ', '.'])
+        .filter_map(|part| part.trim().parse().ok());
+    (numbers.next().unwrap(), numbers.next().unwrap())
 }
 
 /// Checks that the findings since the first commit are at these places, given as `path:line`.

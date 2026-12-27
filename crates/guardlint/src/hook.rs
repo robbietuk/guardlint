@@ -9,12 +9,12 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Error, Result};
-use guardlint_core::{Compared, Config, Engine, Repository, content, is_python};
+use guardlint_core::{Compared, Config, Engine, Repository, Trust, content, is_python};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::output::{self, Format};
-use crate::{Shared, compare};
+use crate::{Shared, because_of_option, compare};
 
 /// The agent should look at this.
 const TELL_AGENT: u8 = 2;
@@ -52,12 +52,12 @@ fn check(here: &Path, no_python_plugins: bool) -> Result<bool> {
     let Input { tool_input } = serde_json::from_reader(std::io::stdin().lock())
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
-    let project = std::env::var_os("CLAUDE_PROJECT_DIR")
+    let started_in = std::env::var_os("CLAUDE_PROJECT_DIR")
         .map(PathBuf::from)
-        .filter(|folder| folder.is_dir())
-        .unwrap_or_else(|| here.to_path_buf());
+        .filter(|folder| folder.is_dir());
     let engines = Engines {
-        project,
+        own_roots: own_roots(started_in.as_deref()),
+        project: started_in.unwrap_or_else(|| here.to_path_buf()),
         no_python_plugins,
     };
     if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
@@ -72,6 +72,23 @@ fn check(here: &Path, no_python_plugins: bool) -> Result<bool> {
 struct Engines {
     project: PathBuf,
     no_python_plugins: bool,
+    /// Where the project that the agent was started in has its settings.
+    own_roots: Vec<PathBuf>,
+}
+
+/// Empty when that is not known. The folder where the agent is now says nothing about it.
+///
+/// There are two when the agent was started through a link into another project.
+fn own_roots(started_in: Option<&Path>) -> Vec<PathBuf> {
+    let Some(folder) = started_in.filter(|folder| folder.is_absolute()) else {
+        return Vec::new();
+    };
+    let real = folder.canonicalize().ok();
+    [Some(folder), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|folder| Config::discover(folder).ok()?.root.canonicalize().ok())
+        .collect()
 }
 
 impl Engines {
@@ -93,7 +110,7 @@ impl Engines {
             // The agent has to hear what was found, whatever goes wrong here. After a command, the
             // same problem is an error.
             let folder = edited.parent().unwrap_or(&project);
-            if let Ok(Some(repository)) = Repository::around(folder) {
+            if let Ok(Some(repository)) = Repository::around(folder, Trust::Untrusted) {
                 let _ = repository.remember(&edited, had);
             }
         }
@@ -105,8 +122,14 @@ impl Engines {
     fn check_changed(&self, here: &Path) -> Result<bool> {
         let mut outcome = Outcome::default();
         let mut repositories: Vec<Repository> = Vec::new();
-        for folder in [&self.project, here] {
-            match Repository::around(folder) {
+        // The same as for its rules in Python.
+        let own = if self.no_python_plugins || self.own_roots.is_empty() {
+            Trust::Untrusted
+        } else {
+            Trust::Trusted
+        };
+        for (folder, trust) in [(&*self.project, own), (here, Trust::Untrusted)] {
+            match Repository::around(folder, trust) {
                 Ok(Some(new)) if !repositories.iter().any(|known| known.is(&new)) => {
                     repositories.push(new);
                 }
@@ -132,6 +155,32 @@ impl Engines {
         changes.remember(&new.unchecked)
     }
 
+    /// Why the rules in Python of the project in `root` are left out. They are code, and nobody has chosen
+    /// to run that of another project by editing a file there.
+    fn why_no_python(&self, root: &Path) -> Option<String> {
+        let why = because_of_option(self.no_python_plugins);
+        if why.is_some() {
+            return why;
+        }
+        if self.own_roots.is_empty() {
+            return Some(
+                "`CLAUDE_PROJECT_DIR` has to name the folder that the agent was started in, and \
+                 that folder needs settings that can be read"
+                    .to_string(),
+            );
+        }
+        let is_own = root
+            .canonicalize()
+            .is_ok_and(|root| self.own_roots.contains(&root));
+        (!is_own).then(|| {
+            format!(
+                "the hook runs them only for the project that the agent was started in, and not \
+                 for the one in {}",
+                root.display()
+            )
+        })
+    }
+
     fn check(&self, project: &Path, paths: &[PathBuf]) -> Outcome {
         let mut outcome = Outcome::default();
         let mut projects: BTreeMap<PathBuf, (Config, BTreeSet<String>, Vec<PathBuf>)> =
@@ -139,7 +188,7 @@ impl Engines {
         for path in paths {
             match Config::discover_for(project, std::slice::from_ref(path)) {
                 Ok(mut found) if path.starts_with(&found.config.root) => {
-                    found.config.no_python_plugins = self.no_python_plugins;
+                    found.config.no_python_plugins = self.why_no_python(&found.config.root);
                     let group = projects.entry(found.config.root.clone());
                     let group =
                         group.or_insert_with(|| (found.config, BTreeSet::new(), Vec::new()));

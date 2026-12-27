@@ -630,6 +630,8 @@ those. It is off by default, because most rules are meant to be judged by whoeve
 **Rules in Python** are code of the project, and only reading their names runs it. `--no-python-plugins` leaves
 them out with a warning, so that such a run can't look complete. `baseline` does not have it, because it
 would drop their records. guardlint doesn't ask before it runs them, since pre-commit and CI can't answer.
+**Programs that git's settings name** are treated the same, because git starts them as whoever runs it. In a project
+that may run its rules they stay on, or files in Git LFS would all count as changed.
 **To change:** easy.
 
 ## 54. The project's own typed rules come first, and Ruff could make guardlint unnecessary
@@ -714,6 +716,10 @@ scripts.
 - **A problem with some files doesn't hide findings in others.** The agent gets the findings, and the files with the problem are
   looked at again after the next command.
 - **Two hooks at once wait for each other**, so that a finding is said once.
+- **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
+  another project brings. Its bans and patterns still run. Asking git whether both are in one repository was the alternative, but an
+  unpacked archive has no repository of its own. So a project below a starting folder without settings loses its Python rules in the hook, and so does every
+  project when `CLAUDE_PROJECT_DIR` is missing. The folder where the agent is now may be anywhere.
 - **Checking when the agent wants to finish** was the alternative. It needs no record, but the findings come late,
   and an agent that doesn't fix them must not be kept going for ever.
 
@@ -761,4 +767,19 @@ of one trial are few, so this time habits were counted in recent packages and in
 - **`no-skip-on-error` is only about catching everything.** `except OSError` around making a symbolic link is how to find out that the system has none.
 
 **What this misses:** whether agents write better tests after reading the messages has not been measured.
+**To change:** easy.
+
+## 61. Pull requests are tested on Linux, and main and releases everywhere
+
+**Why:** the owner asked for it. A pull request used to start 16 jobs, and on 27 December 2026 some of them waited more than four minutes
+for a machine and then ran for one to three. In the seven failed runs of CI until then, the tests failed on one system
+alone in four, on two branches.
+
+- **A pull request** runs every test on Linux, and builds and installs the Linux package and the source package.
+- **Main, a release and a run started by hand** run every test on Linux, macOS and Windows, and build all seven wheels.
+- **Main no longer cancels** the run of an older commit, so it is clear which one broke something.
+
+**What this misses:** a mistake that only shows on macOS or Windows reaches main first. The *Main is failing* workflow then
+opens an issue, and nothing is released, because a release runs everything again. For a change that could behave differently
+there, start CI by hand on the branch before merging.
 **To change:** easy.

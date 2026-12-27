@@ -9,7 +9,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use guardlint_core::{Baseline, Commit, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE};
+use guardlint_core::{
+    Baseline, Commit, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE, Trust,
+};
 use output::{Format, warn};
 
 /// The ones that come with the systems are slower with many threads, and musl's four times as slow.
@@ -83,6 +85,11 @@ enum Command {
     },
 }
 
+/// Why the rules in Python do not run with the option.
+fn because_of_option(no_python_plugins: bool) -> Option<String> {
+    no_python_plugins.then(|| "of `--no-python-plugins`".to_string())
+}
+
 #[derive(Args, Default)]
 struct Shared {
     /// The configuration file. Found automatically when not given.
@@ -91,8 +98,8 @@ struct Shared {
     /// Run only these rules or plugins. May be repeated or separated by commas.
     #[arg(long, value_delimiter = ',')]
     select: Vec<String>,
-    /// Leave out the project's rules in Python. guardlint runs their code, so use this for a project
-    /// that you do not trust.
+    /// Leave out the project's rules in Python, and start no programs that its git settings name. Use
+    /// this for a project that you do not trust.
     #[arg(long)]
     no_python_plugins: bool,
 }
@@ -119,7 +126,7 @@ impl Shared {
             }
             found.config
         };
-        config.no_python_plugins = self.no_python_plugins;
+        config.no_python_plugins = because_of_option(self.no_python_plugins);
         Ok(config)
     }
 }
@@ -181,8 +188,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, format)?;
+            let trust = if shared.no_python_plugins {
+                Trust::Untrusted
+            } else {
+                Trust::Trusted
+            };
             let since = since
-                .map(|name| Commit::find(engine.root(), &name))
+                .map(|name| Commit::find(engine.root(), &name, trust))
                 .transpose()?;
             let report = engine.check(&paths)?;
             warn(format, &report.notes);
