@@ -243,6 +243,9 @@ impl Names {
     }
 }
 
+/// Why the rules in Python do not run when the settings or `--select` leave them out.
+const NOT_SELECTED: &str = "none of them is selected";
+
 /// What to do about a package that was not found. `own` has the folders of the project's packages.
 fn advice(own: &BTreeMap<&str, String>, package: &str) -> String {
     let own = own.get(package).map(|folder| {
@@ -266,7 +269,7 @@ impl Engine {
             .filter(|_| config.sections.contains_key("python-plugins"))
             .map(|why| format!("the project's rules in Python did not run, because {why}"));
         if !config.wants_python_plugins(select) {
-            config.no_python_plugins = Some("none of them is selected".to_string());
+            config.no_python_plugins = Some(NOT_SELECTED.to_string());
         }
         let (environment, python) = find_environment(&config)?;
         let entries = build_rules(&config, &environment, plugins)?;
@@ -435,7 +438,8 @@ impl Engine {
     pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
         // Without this, one line of settings would make every check pass.
         if self.checker.rules.is_empty() {
-            if self.config.is_left_out(PYTHON) {
+            let why = self.config.no_python_plugins.as_deref();
+            if self.config.is_left_out(PYTHON) && why != Some(NOT_SELECTED) {
                 bail!(
                     "nothing was checked, because the project's rules in Python were left out and no \
                      other rule is running."

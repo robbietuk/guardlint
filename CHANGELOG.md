@@ -12,8 +12,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - `guesses/no-number-for-unknown` bans putting a made-up number where a value is missing. It is off by default.
 - **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
   it leaves them out. If you start your agent in a folder without settings, above the project that has them,
-  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, change it to
-  `uv run --project "$CLAUDE_PROJECT_DIR" guardlint hook`, so that uv keeps to that project too.
+  start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
+  guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 
 ## 0.3.0 (2026-12-26)
 
