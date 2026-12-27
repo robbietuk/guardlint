@@ -210,7 +210,8 @@ pub(crate) fn runs_python(text: &[u8]) -> bool {
 /// pre-commit names them, so they are part of the project.
 fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
     let output = git::output(
-        git::command(folder)
+        // This reads names only, and so starts no program.
+        git::command(folder, git::Trust::Trusted)
             .args([
                 "ls-files",
                 "-z",

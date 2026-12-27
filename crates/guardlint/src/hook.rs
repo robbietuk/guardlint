@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Error, Result};
-use guardlint_core::{Compared, Config, Engine, Repository, content, is_python};
+use guardlint_core::{Compared, Config, Engine, Repository, Trust, content, is_python};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -110,7 +110,7 @@ impl Engines {
             // The agent has to hear what was found, whatever goes wrong here. After a command, the
             // same problem is an error.
             let folder = edited.parent().unwrap_or(&project);
-            if let Ok(Some(repository)) = Repository::around(folder) {
+            if let Ok(Some(repository)) = Repository::around(folder, Trust::Untrusted) {
                 let _ = repository.remember(&edited, had);
             }
         }
@@ -122,8 +122,14 @@ impl Engines {
     fn check_changed(&self, here: &Path) -> Result<bool> {
         let mut outcome = Outcome::default();
         let mut repositories: Vec<Repository> = Vec::new();
-        for folder in [&self.project, here] {
-            match Repository::around(folder) {
+        // The same as for its rules in Python.
+        let own = if self.no_python_plugins || self.own_roots.is_empty() {
+            Trust::Untrusted
+        } else {
+            Trust::Trusted
+        };
+        for (folder, trust) in [(&*self.project, own), (here, Trust::Untrusted)] {
+            match Repository::around(folder, trust) {
                 Ok(Some(new)) if !repositories.iter().any(|known| known.is(&new)) => {
                     repositories.push(new);
                 }

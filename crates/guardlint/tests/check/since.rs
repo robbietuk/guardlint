@@ -32,6 +32,29 @@ fn check(folder: &Path) -> Outcome {
     run(folder, &["check", "--since", "main"])
 }
 
+#[test]
+fn a_project_that_is_not_trusted_starts_no_filter() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    write(folder.path(), "a.py", "getattr(2, 'b')\n");
+    let check = |options: &[&str]| {
+        let outcome = run(
+            folder.path(),
+            &[&["check", "--since", "main"], options].concat(),
+        );
+        assert_eq!(outcome.code, 1, "{}", outcome.err);
+        assert!(outcome.out.contains("a.py:1:1"), "{}", outcome.out);
+    };
+    check(&["--no-python-plugins"]);
+    let Some(ran) = super::add_filter(folder.path(), "a.py") else {
+        return;
+    };
+    check(&["--no-python-plugins"]);
+    assert!(!ran.exists());
+    // A project whose rules may run keeps its filters.
+    check(&[]);
+    assert!(ran.exists());
+}
+
 /// Checks that the findings since the first commit are at these places, given as `path:line`.
 fn assert_new(folder: &Path, expected: &[&str]) {
     let outcome = check(folder);
