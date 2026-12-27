@@ -1260,11 +1260,20 @@ impl<'db> OpenFile<'db> {
             }
             Type::RecursiveVar(_) => {}
             _ => {
+                let definition = held.definition(db, &environment);
                 // What Python makes of code such as a function, which ty has types of its own for.
+                let is_builtin = definition
+                    .as_ref()
+                    .and_then(TypeDefinition::definition)
+                    .and_then(|found| standard_module(db, found.program_file(db)))
+                    .is_some_and(|module| module == "builtins");
                 let made = match held {
                     // The value is a class itself, not an instance of it.
                     Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {
                         Some(KnownClass::Type)
+                    }
+                    Type::FunctionLiteral(_) | Type::BoundMethod(_) if is_builtin => {
+                        Some(KnownClass::BuiltinFunctionType)
                     }
                     Type::FunctionLiteral(_) => Some(KnownClass::FunctionType),
                     Type::Callable(_) if expr.is_lambda_expr() => Some(KnownClass::FunctionType),
@@ -1277,7 +1286,7 @@ impl<'db> OpenFile<'db> {
                     let made = made.to_instance(db, &environment);
                     classes.extend(class_definition(&self.model, made));
                 }
-                let class = match held.definition(db, &environment) {
+                let class = match definition {
                     Some(TypeDefinition::EnumMember(member)) => {
                         let index = semantic_index(db, member.program_file(db));
                         let scope = index.scope(member.file_scope(db));

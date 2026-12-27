@@ -44,6 +44,7 @@ with `_` or a dot, virtual environments, and links to folders. So start the name
   `Patient | None`. Another class with the same name does not, and a name that does not exist is an error.
   A class with a second name, as after `Old = New`, can be given by either. A named tuple is a `builtins.tuple`, a function, a method
   or a lambda is a `types.FunctionType` or `types.MethodType`, a module is a `types.ModuleType` and a class is a `builtins.type`.
+  A function of `builtins`, such as `len`, is a `types.BuiltinFunctionType`.
   It is empty when the type is not known, for what is inside a container such as `list[Patient]`,
   for a type variable with a bound, and for an alias that refers to itself without a `type` statement.
   It is also empty for a value that is only known as a `Callable`, and nothing is found for `builtins.object`.
