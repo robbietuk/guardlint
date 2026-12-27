@@ -29,6 +29,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   until the new one is complete. For that, it must be able to create a file in the record's folder.
 - **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
   names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
+- **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
 
 ## 0.4.0 (2026-12-27)
 
