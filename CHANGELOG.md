@@ -48,6 +48,19 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   import of it would fail.
 - **The help of `modern/no-import-fallback` says to keep what is in `else` or `finally`,** and `modern/no-os-walk` no longer says that
   `Path.walk` gives a path for each file.
+- `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
+- `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
+  what `x or 0` does, which it found already.
+- **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
+  that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
+- **A notebook with code that is nested too deeply** is reported, as any other file is. Before, it stopped the whole run with a
+  stack overflow.
+- **The help of `modern/no-type-checking-imports` no longer says that a `lazy` import costs nothing.** `@dataclass` and `NamedTuple`
+  read the annotations at once, which loads the module. A data class whose annotations are text can also still fail in an import cycle.
+- **`guesses/no-unproven-import` leaves out code that already fails when `__file__` is `None`:** a method, an index or `+`, as in
+  `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
+- **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
+  reports the same lines, and says that `os.chdir` does not change it back by itself.
 
 ## 0.4.0 (2026-12-27)
 

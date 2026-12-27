@@ -42,9 +42,11 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
                 "no-type-checking-imports",
                 "Bans imports under if TYPE_CHECKING, which lazy imports replace.",
                 "Write `lazy from shapes import Circle` at the top of the file instead. The module is \
-                 only loaded when the name is used, so this costs nothing and still breaks import \
-                 cycles, and code that reads the annotations finds the name. Keep imports from `_typeshed` \
-                 as they are: that module does not exist when the code runs.",
+                 only loaded when the name is used, or when something reads the annotations, as \
+                 `@dataclass` and `NamedTuple` do at once. Code that reads the annotations finds \
+                 the name. This still breaks import cycles, as long as the annotations of a data class \
+                 are not in quotes or turned into text by `from __future__ import annotations`. Keep imports \
+                 from `_typeshed` as they are: that module does not exist when the code runs.",
                 &[
                     "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shapes import Circle",
                     "import typing\nif typing.TYPE_CHECKING:\n    import shapes\n    Circle = shapes.Circle",
