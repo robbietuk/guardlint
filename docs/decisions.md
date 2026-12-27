@@ -737,3 +737,18 @@ messages that lead to something better.
 **What this misses:** most of the serious mistakes in that trial. Seven of 17 were code that looks fine and
 behaves wrongly, which needs a test. [Evaluation](evaluation.md#rules-from-mistakes-that-agents-made) has the numbers.
 **To change:** easy.
+
+## 61. Pull requests are tested on Linux, and main and releases everywhere
+
+**Why:** the owner asked for it. A pull request used to start 16 jobs, and on 27 December 2026 some of them waited more than four minutes
+for a machine and then ran for one to three. In the seven failed runs of CI until then, the tests failed on one system
+alone in four, on two branches.
+
+- **A pull request** runs every test on Linux, and builds and installs the Linux package and the source package.
+- **Main, a release and a run started by hand** run every test on Linux, macOS and Windows, and build all seven wheels.
+- **Main no longer cancels** the run of an older commit, so it is clear which one broke something.
+
+**What this misses:** a mistake that only shows on macOS or Windows reaches main first. The *Main is failing* workflow then
+opens an issue, and nothing is released, because a release runs everything again. For a change that could behave differently
+there, start CI by hand on the branch before merging.
+**To change:** easy.

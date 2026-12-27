@@ -65,6 +65,11 @@ A pull request can be merged when the *All checks passed* check is green. It is 
 `ci.yml` and needs all the others, so add a new job to its `needs`. Renaming that one job
 blocks every merge until the rule for `main` in the repository settings has the new name.
 
+To stay quick, a pull request runs all the tests on Linux only, and builds one of the packages. Every push to
+`main` and every release runs them on Linux, macOS and Windows, and builds every package. If your change could
+behave differently there, as with paths, links, processes or packaging, run all of it before merging: Actions › *CI* ›
+*Run workflow*, on your branch.
+
 ## Rust lints
 
 They are in `Cargo.toml`, and a warning fails CI: Clippy's default and `pedantic` groups, no
