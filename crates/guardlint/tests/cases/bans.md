@@ -1,0 +1,716 @@
+# Bans on functions, classes, modules and packages
+
+```toml
+select = []
+
+[[ban]]
+id = "old-price"
+names = ["shop.legacy.price"]
+message = "Call `shop.quote.total`."
+```
+
+## A layer may not import another one, however the import is written
+
+The layer may use a package with a similar name, and other folders may use the banned one.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-store"
+names = ["shop.store"]
+message = "Pass in the rows."
+
+[rules."local/no-store"]
+only-in = ["shop/core"]
+```
+
+```python shop/__init__.py
+from .store import connect
+```
+
+```python shop/store/__init__.py
+def connect(): ...
+```
+
+```python shop/store/rows.py
+class Row: ...
+```
+
+```python shop/stores.py
+OPEN = 1
+```
+
+```python shop/web.py
+from .store import connect
+```
+
+```python shop/core/__init__.py
+```
+
+```python shop/core/basket.py
+from __future__ import annotations
+import importlib
+from typing import TYPE_CHECKING
+import shop.store  #! local/no-store
+import shop.store.rows as rows  #! local/no-store
+from shop import store, stores  #! local/no-store
+from .. import store as shelf  #! local/no-store
+from ..store import connect  #! local/no-store
+from ..store.rows import Row  #! local/no-store
+from ..stores import OPEN
+
+if TYPE_CHECKING:
+    from shop.store import rows as typed  #! local/no-store
+
+def load():
+    from ..store import connect  #! local/no-store
+    importlib.import_module("shop.store.rows")  #! local/no-store
+    return connect()
+```
+
+```python shop/core/total.py
+import shop
+
+shop.store.connect()  #! local/no-store
+shop.connect()
+"import shop.store"
+```
+
+## A module in a list of imports is reported on its own line
+
+A formatter splits long imports. An import inside a function, a class or a handler counts as well.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-models"
+names = ["shop.models"]
+message = "Use `shop.api`."
+```
+
+```python shop/__init__.py
+```
+
+```python shop/models.py
+class Item: ...
+```
+
+```python shop/models_old.py
+```
+
+```python
+from shop import (
+    models_old,
+    models,  #! local/no-models
+)
+from shop.models import (  #! local/no-models
+    Item,
+)
+import shop.models_old, shop.models  #! local/no-models
+
+class Loader:
+    import shop.models as inner  #! local/no-models
+
+    def load(self):
+        try:
+            from shop.models import Item  #! local/no-models
+        except ImportError:
+            import shop.models as again  #! local/no-models
+```
+
+## A script folder may not import the package it stands beside
+
+```toml
+select = []
+
+[[ban]]
+id = "no-shop"
+names = ["shop"]
+message = "Call the command line."
+
+[rules."local/no-shop"]
+only-in = ["scripts"]
+```
+
+```python shop/__init__.py
+```
+
+```python shop/cart.py
+from . import tax
+import shop.tax
+```
+
+```python shop/tax.py
+```
+
+```python scripts/report.py
+import shop  #! local/no-shop
+import shop.cart  #! local/no-shop
+from shop.cart import tax  #! local/no-shop
+import shopping
+from shopping import shop as other
+from .shop import tax as own
+__import__("shop")  #! local/no-shop
+```
+
+## A function that its package re-exports
+
+The package renames it, takes it over with a star, or has the module as an attribute.
+
+```python shop/__init__.py
+from .legacy import *
+from .legacy import price as cost
+from . import legacy
+__all__ = legacy.__all__ + ["cost"]
+```
+
+```python shop/legacy.py
+__all__ = ["price"]
+def price(): ...
+```
+
+```python
+import shop as s
+from shop import *
+from shop import cost, price as p
+price()  #! local/old-price
+cost()  #! local/old-price
+p()  #! local/old-price
+s.price()  #! local/old-price
+s.legacy.price()  #! local/old-price
+```
+
+## A star import leaves out what `__all__` does not list
+
+```python shop/__init__.py
+```
+
+```python shop/legacy.py
+__all__ = ["other"]
+def other(): ...
+def price(): ...
+```
+
+```python
+from shop.legacy import *
+price()
+```
+
+```python b.py
+from shop.legacy import price
+price()  #! local/old-price
+```
+
+## Relative imports of the banned function and of its module
+
+A parameter can have the name of either.
+
+```python shop/__init__.py
+```
+
+```python shop/legacy.py
+def price(): ...
+```
+
+```python shop/web/__init__.py
+```
+
+```python shop/web/page.py
+from .. import legacy
+from ..legacy import price as p
+legacy.price()  #! local/old-price
+p()  #! local/old-price
+def show(price): return price()
+def draw(legacy): return legacy.price()
+```
+
+## A script that imports the file beside it
+
+Scripts are started by their path, so `legacy` alone is found there.
+
+```python shop/legacy.py
+def price(): ...
+```
+
+```python shop/run.py
+import legacy
+from legacy import price
+price()  #! local/old-price
+legacy.price()  #! local/old-price
+```
+
+## The project's own function in the file that defines it
+
+Defining, listing and deleting it are not uses. Calling itself is one, and so is giving it a second name.
+
+```python shop/__init__.py
+```
+
+```python shop/legacy.py
+def price(count):
+    return price(count - 1) if count else 0  #! local/old-price
+old_price = price  #! local/old-price
+__all__ = ["price"]
+del price
+```
+
+## A function with several definitions
+
+It can depend on the system, stand in for a package that is missing, or have overloads.
+
+```toml
+select = []
+
+[[ban]]
+id = "several"
+names = ["shop.a.on_system", "shop.a.stand_in", "shop.a.overloaded"]
+message = "No."
+```
+
+```python shop/__init__.py
+from .a import overloaded as overloaded
+```
+
+```python shop/a.py
+import sys
+from typing import overload
+
+if sys.platform == "win32":
+    def on_system(): return 1
+else:
+    def on_system(): return 2
+
+try:
+    from fast_shop import stand_in
+except ImportError:
+    def stand_in(): return 2
+
+@overload
+def overloaded(a: int) -> int: ...
+@overload
+def overloaded(a: str) -> str: ...
+def overloaded(a): return a
+```
+
+```python
+from shop import overloaded
+from shop.a import on_system, stand_in
+on_system()  #! local/several
+stand_in()  #! local/several
+overloaded("a")  #! local/several
+```
+
+## A function that is replaced by a decorated version of itself
+
+```python shop/__init__.py
+```
+
+```python shop/legacy.py
+from functools import lru_cache
+
+def logged(function):
+    def inner(*values): return function(*values)
+    return inner
+
+@logged
+def price(): return 1
+price = lru_cache(price)  #! local/old-price
+```
+
+```python
+from shop.legacy import price
+price()  #! local/old-price
+```
+
+## A function that is passed on instead of called
+
+As an argument, in a table, as a default or as a decorator.
+
+```python shop/__init__.py
+```
+
+```python shop/legacy.py
+def price(*parts): ...
+```
+
+```python
+from functools import partial
+import shop.legacy as old
+from shop.legacy import price
+
+half = partial(price, 0.5)  #! local/old-price
+TABLE = {"a": price, "b": (old.price,)}  #! local/old-price #! local/old-price
+list(map(price, []))  #! local/old-price
+@old.price  #! local/old-price
+def show(first=price):  #! local/old-price
+    yield price  #! local/old-price
+    yield from price(1)  #! local/old-price
+later = lambda: price()  #! local/old-price
+if (kept := price):  #! local/old-price
+    kept(1)
+print(f"{price(1)!r}", *price())  #! local/old-price #! local/old-price
+print(old.price.__name__)  #! local/old-price
+old.prices()
+TABLE["price"]
+"price()"
+```
+
+## Every place where a class can stand
+
+```toml
+select = []
+
+[[ban]]
+id = "old-class"
+names = ["shop.models.Order", "shop.models.Failed"]
+message = "No."
+```
+
+```python shop/__init__.py
+```
+
+```python shop/models.py
+class Order:
+    @classmethod
+    def make(cls) -> "Order": ...  #! local/old-class
+class Failed(Exception): ...
+class Worse(Failed): ...  #! local/old-class
+```
+
+```python
+from __future__ import annotations
+from dataclasses import dataclass, field
+from shop import models
+from shop.models import Failed, Order
+
+@dataclass
+class Box[T: Order]:  #! local/old-class
+    one: Order = field(default_factory=Order)  #! local/old-class #! local/old-class
+    two: "list[models.Order] | None" = None  #! local/old-class
+
+def ship(order: Order | None) -> dict[str, Order]:  #! local/old-class #! local/old-class
+    match order:
+        case Order(): ...  #! local/old-class
+        case models.Order(id=1): ...  #! local/old-class
+        case {"Order": 1}: ...
+    try: ...
+    except (ValueError, Failed): ...  #! local/old-class
+    raise Failed from None  #! local/old-class
+
+try: ...
+except* models.Failed: ...  #! local/old-class
+type Many = list[Order]  #! local/old-class
+isinstance(1, (int, Order))  #! local/old-class
+Order.make()  #! local/old-class
+raise models.Worse
+```
+
+## A constant, a member of an enum and a settings object
+
+Reading one is a use, and so is assigning to it from another file.
+
+```toml
+select = []
+
+[[ban]]
+id = "values"
+names = ["shop.config.LIMIT", "shop.config.State.OLD", "shop.config.settings"]
+message = "No."
+```
+
+```python shop/__init__.py
+```
+
+```python shop/config.py
+from enum import Enum
+LIMIT = 3
+class Settings:
+    debug = False
+settings = Settings()
+class State(Enum):
+    OLD = 1
+    NEW = 2
+def check(count=LIMIT): return count > LIMIT  #! local/values #! local/values
+def raise_limit():
+    global LIMIT
+    LIMIT = 4
+```
+
+```python
+from shop import config
+from shop.config import LIMIT, State, settings
+settings.debug = True  #! local/values
+config.settings.debug  #! local/values
+config.LIMIT = 5  #! local/values
+print(LIMIT)  #! local/values
+match State.NEW:
+    case State.OLD: ...  #! local/values
+def f(settings): return settings.debug
+```
+
+## A name that holds another function in one scope only
+
+```toml
+select = []
+
+[[ban]]
+id = "loads"
+names = ["json.loads"]
+message = "Use `shop.parse`."
+```
+
+```python
+import sys
+try:
+    import fast_json as json
+except ImportError:
+    import json
+json.loads("1")  #! local/loads
+
+if sys.version_info >= (3, 14):
+    from new_json import loads
+else:
+    from json import loads
+loads("1")  #! local/loads
+
+class Reader:
+    @staticmethod
+    def loads(text): ...
+    def read(self): return loads("1")  #! local/loads
+Reader.loads("1")
+
+def one():
+    from other_json import loads
+    return loads("1")
+def two():
+    import other_json as json
+    return json.loads("1")
+def three():
+    json = Reader()
+    json.loads("1")
+def four(json, loads):
+    return json.loads(loads)
+```
+
+## A function reached through a value that holds its module
+
+```toml
+select = []
+
+[[ban]]
+id = "loads"
+names = ["json.loads"]
+message = "Use `shop.parse`."
+```
+
+```python
+import json
+import importlib
+again = json
+again.loads("1")  #! local/loads
+importlib.import_module("json").loads("1")  #! local/loads
+def read(fast):
+    return (json if fast else again).loads("1")  #! local/loads
+for module in (json,):
+    module.loads("1")  #! local/loads
+class Reader:
+    def __init__(self): self.json = json
+    def read(self): return self.json.loads("1")  #! local/loads
+class Other:
+    def __init__(self): self.json = {}
+    def read(self): return self.json["loads"]
+```
+
+## A project that has its own `print`
+
+Only the file with the wrapper may use the builtin. Importing the wrapper is what the rule asks for.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-print"
+names = ["builtins.print", "logging.getLogger"]
+message = "Import from `shop.log`."
+
+[rules."local/no-print"]
+allow-in = ["shop/log.py"]
+```
+
+```python shop/__init__.py
+```
+
+```python shop/log.py
+import builtins, logging
+def print(*parts): builtins.print(*parts)
+def get(name): return logging.getLogger(name)
+```
+
+```python shop/web.py
+from shop.log import get, print
+print("a")
+get("a")
+```
+
+```python shop/cart.py
+from not_installed import print
+print("a")
+def inner():
+    from builtins import print as out
+    out("a")  #! local/no-print
+```
+
+```python shop/plain.py
+import logging
+print("a")  #! local/no-print
+log = logging.getLogger("a")  #! local/no-print
+class Page:
+    def print(self): print(self)  #! local/no-print
+    def show(self): self.print()
+```
+
+## A package that is not installed, under all its names
+
+```toml
+select = []
+
+[[ban]]
+id = "missing"
+names = ["not_installed.plots.draw", "not_installed.Frame"]
+message = "No."
+```
+
+```python
+import not_installed as ni
+import not_installed.plots as nip
+import not_installed.plots
+from not_installed.plots import draw as d, other
+from not_installed import plots
+from not_installed.core import Frame
+ni.plots.draw()  #! local/missing
+nip.draw()  #! local/missing
+not_installed.plots.draw()  #! local/missing
+d(); other()  #! local/missing
+plots.draw()  #! local/missing
+Frame()
+ni.Frames
+ni.frame.Frame
+def lazy():
+    from not_installed import Frame
+    return Frame()  #! local/missing
+def show(ni, d=d):  #! local/missing
+    return ni.Frame
+[ni.Frame(x) for x in "ab"]  #! local/missing
+[ni.Frame for ni in "ab"]
+class Mine(ni.Frame):  #! local/missing
+    def copy(self) -> "ni.Frame | None": ...  #! local/missing
+```
+
+## An optional package that may be `None`
+
+```toml
+select = []
+
+[[ban]]
+id = "missing"
+names = ["not_installed.get"]
+message = "No."
+```
+
+```python
+try:
+    from not_installed import get
+except ImportError:
+    get = None
+
+def fetch():
+    if get is None:  #! local/missing
+        raise RuntimeError("install it")
+    return get("a")  #! local/missing
+```
+
+## A whole package that is not installed
+
+Importing it is reported, not each use. When only the package around a banned module is imported, the uses are.
+
+```toml
+select = []
+
+[[ban]]
+id = "gone"
+names = ["not_installed", "partly.old"]
+message = "No."
+```
+
+```python
+import not_installed.api as api  #! local/gone
+from not_installed.api import get  #! local/gone
+import not_installed_either
+from not_installed_either import not_installed as other
+from partly.old import thing  #! local/gone
+from partly.older import thing as good
+import partly
+def lazy():
+    import not_installed  #! local/gone
+get()
+other()
+partly.old.go()  #! local/gone
+partly.new.go()
+```
+
+## A call that is spread over several lines
+
+The finding is on the line where the function's name starts, not where its call ends.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-reduce"
+names = ["functools.reduce"]
+message = "Write a loop."
+```
+
+```python
+import functools
+total = functools.reduce(  #! local/no-reduce
+    max,
+    functools.reduce(min, [[1]]),  #! local/no-reduce
+)
+other = (
+    functools  #! local/no-reduce
+    .reduce(max, [1])
+)
+```
+
+## Two bans that share a module
+
+```toml
+select = []
+
+[[ban]]
+id = "module"
+names = ["shop.legacy"]
+message = "No."
+
+[[ban]]
+id = "both"
+names = ["shop.legacy", "shop.legacy.price"]
+message = "No."
+```
+
+```python shop/__init__.py
+```
+
+```python shop/legacy.py
+def price(): ...
+def total(): ...
+```
+
+```python
+from shop.legacy import price, total  #! local/module #! local/both "`shop.legacy` is banned"
+price()  #! local/both "`shop.legacy.price` is banned"
+total()
+```
