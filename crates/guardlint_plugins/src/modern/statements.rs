@@ -346,10 +346,17 @@ fn object_sentinel(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
             .iter()
             .any(|name| name == "builtins.object")
     {
+        // In a function, `sentinel = sentinel("sentinel")` reads the name before it has a value.
+        // Elsewhere it hides the builtin from the code after it.
+        let rename = if target.id == "sentinel" {
+            ". Give it another name too: `sentinel` is now the builtin that makes one"
+        } else {
+            ""
+        };
         report.report(
             call,
             format!(
-                "`{}` is a bare `object()`, which no type can name and whose copy is another object",
+                "`{}` is a bare `object()`, which no type can name and whose copy is another object{rename}",
                 target.id
             ),
         );

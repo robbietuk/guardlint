@@ -217,6 +217,26 @@ fn named_arguments_match_in_any_order() {
 }
 
 #[test]
+fn a_blank_takes_one_argument_however_it_is_given() {
+    for source in ["f(1)", "f(k=1)", "f(*a)", "f(**a)"] {
+        assert_eq!(matches("f($X)", source), [source]);
+    }
+    for source in ["f()", "f(1, k=1)", "f(*a, **b)"] {
+        assert!(matches("f($X)", source).is_empty(), "{source}");
+    }
+    assert_eq!(matches("f($X, k=1)", "f(k=1, j=2)").len(), 1);
+    // The blank holds the whole argument, with its name or stars.
+    assert_eq!(matches("f($X) == g($X)", "f(k=1) == g(k=1)").len(), 1);
+    for source in ["f(k=1) == g(1)", "f(*a) == g(a)", "f(**a) == g(a)"] {
+        assert!(matches("f($X) == g($X)", source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        matches("class $C($X):\n    $$$B", "class A(metaclass=M): pass").len(),
+        1
+    );
+}
+
+#[test]
 fn a_definition_matches_whatever_the_pattern_leaves_out() {
     let class = "class $C:\n    $$$B";
     for source in [

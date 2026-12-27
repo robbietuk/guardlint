@@ -161,6 +161,45 @@ fn folders_and_files_may_have_spaces_and_accents() {
     }
 }
 
+/// Only Linux file systems keep such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_that_is_not_unicode_comes_with_advice_about_the_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    for (name, pattern) in [
+        (&b"caf\xe9.py"[..], "caf*.py"),
+        (b"caf\xe9/a.py", "caf*/a.py"),
+    ] {
+        let folder = project(&[("ok.py", "x = 1\n")]);
+        let path = folder.path().join(OsStr::from_bytes(name));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x = 1\n").unwrap();
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 1, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("Rename the file or folder"),
+            "{}",
+            outcome.out
+        );
+        assert!(
+            !outcome.out.contains("Save the file as UTF-8"),
+            "{}",
+            outcome.out
+        );
+        assert_eq!(run(folder.path(), &["baseline"]).code, 2);
+
+        // What the advice says to do works.
+        let settings = format!("exclude = ['{pattern}']\n");
+        fs::write(folder.path().join("guardlint.toml"), settings).unwrap();
+        for command in ["check", "baseline"] {
+            let outcome = run(folder.path(), &[command]);
+            assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+        }
+    }
+}
+
 /// On most Macs and on Windows, `Src` and `src` are the same folder.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
