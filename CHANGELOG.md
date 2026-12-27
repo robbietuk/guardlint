@@ -2,6 +2,11 @@
 
 What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
+## Unreleased
+
+- **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
+  code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
