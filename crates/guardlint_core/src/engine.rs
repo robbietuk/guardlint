@@ -21,7 +21,7 @@ use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
-use crate::imports::{ImportFinder, names_that_may_be_bound, words};
+use crate::imports::{ImportFinder, binding, names_that_may_be_bound, words};
 use crate::operators::{self, Called};
 use crate::place::Places;
 use crate::replaced::reads_from_star;
@@ -762,7 +762,13 @@ impl Checker {
                 SYNTAX_ERROR,
                 1,
                 format!("could not read: {error:#}"),
-                "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to list it in `exclude`.",
+                if job.path.to_str().is_some() {
+                    "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to \
+                      list it in `exclude`."
+                } else {
+                    "Rename the file or folder whose name is not valid Unicode, or ask a person to list it in \
+                     `exclude`, with `*` for what can't be read in the name, as in `caf*.py`."
+                },
             ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,
@@ -1196,12 +1202,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             for alias in &import.names {
                 let full = alias.name.as_str();
                 self.see_module(full, alias.range());
-                let (bound, stands_for) = if let Some(name) = &alias.asname {
-                    (name.as_str(), full)
-                } else {
-                    let first = full.split('.').next().unwrap_or(full);
-                    (first, first)
-                };
+                let (bound, stands_for) = binding(alias);
                 self.see_import(bound, alias.range(), stands_for, full);
             }
         }
@@ -1496,11 +1497,9 @@ impl<'a, 'db> Walk<'a, 'db> {
             && let Some(dotted) = Dotted::read(expr)
         {
             let mut found: Vec<usize> = self
-                .imported_names(&dotted)
-                .filter_map(|(name, import)| {
-                    let id = *names.by_import.get(&name)?;
-                    self.refers_to(&dotted, import).then_some(id)
-                })
+                .missing_names(&dotted)
+                .filter(|(ids, import)| !ids.is_empty() && self.may_hold(&dotted, import))
+                .flat_map(|(ids, _)| ids.to_vec())
                 .collect();
             found.sort_unstable();
             found.dedup();
@@ -1579,26 +1578,26 @@ impl<'a, 'db> Walk<'a, 'db> {
     fn look_up_unread(&mut self, expr: &Expr, unread: Unread) {
         let names = &self.checker.names;
         let imported = self.names_by_text(expr);
-        let by_import = |ids: &[usize]| -> Vec<usize> {
-            ids.iter()
-                .copied()
-                .filter(|&id| imported.contains(&names.all[id]))
-                .collect()
-        };
-        let missing: Vec<usize> = names.by_import.values().copied().collect();
+        let dotted = Dotted::read(expr);
+        let missing = dotted.iter().flat_map(|dotted| self.missing_names(dotted));
+        let missing = missing.flat_map(|(ids, _)| ids.to_vec()).collect();
         let found = match expr {
             Expr::Name(name) => {
                 self.resolver
                     .name_in_string_is(self.open, name, unread.string, &names.all_symbols)
             }
-            Expr::Attribute(_) => by_import(&names.all_symbols),
+            Expr::Attribute(_) => {
+                let mut symbols = names.all_symbols.clone();
+                symbols.retain(|&id| imported.contains(&names.all[id]));
+                symbols
+            }
             _ => return,
         };
         let modules = self.modules_by_text(expr);
         for (ids, resolution) in [
             (found, Resolution::Definition),
             (modules, Resolution::Definition),
-            (by_import(&missing), Resolution::ImportName),
+            (missing, Resolution::ImportName),
         ] {
             for id in ids {
                 if unread.sent.borrow_mut().insert(id) {
@@ -1876,7 +1875,31 @@ impl<'a, 'db> Walk<'a, 'db> {
         explicit.chain(from_stars)
     }
 
-    /// The same without asking what the name refers to, for code that ty did not read.
+    /// The targets in packages that are not installed that the code can stand for, and the import
+    /// that leads to them. Nothing asks here what the name refers to.
+    fn missing_names<'s>(
+        &'s self,
+        dotted: &'s Dotted<'s>,
+    ) -> impl Iterator<Item = (Rc<[usize]>, &'s Import)> {
+        let by_import = &self.checker.names.by_import;
+        let target = |name: &str| by_import.get(name).copied();
+        // Without such targets, there is nothing to look for.
+        let names = (!by_import.is_empty()).then(|| self.imported_names(dotted));
+        names.into_iter().flatten().map(move |(name, import)| {
+            let ids = target(&name).map_or_else(
+                || {
+                    let by_star = import.is_star();
+                    self.resolver
+                        .re_exported(self.open, name.clone(), by_star, &target)
+                },
+                |id| Rc::from([id]),
+            );
+            (ids, import)
+        })
+    }
+
+    /// The same as [`Self::imported_names`], without asking what the name refers to, for code that
+    /// ty did not read.
     fn names_by_text(&self, expr: &Expr) -> Vec<String> {
         Dotted::read(expr).map_or_else(Vec::new, |dotted| {
             let names = self.imported_names(&dotted);
@@ -1893,7 +1916,7 @@ impl<'a, 'db> Walk<'a, 'db> {
     /// same name.
     fn refers_to(&self, dotted: &Dotted<'a>, import: &Import) -> bool {
         if import.is_star() {
-            return self.may_come_from(dotted, import);
+            return self.may_come_from(dotted, import, &|expr| self.never_ends(expr));
         }
         match self.bindings(dotted) {
             Bindings::Unknown
@@ -1909,9 +1932,31 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
+    /// [`Self::refers_to`], for an import that leads to a package that is not installed.
+    fn may_hold(&self, dotted: &Dotted<'a>, import: &Import) -> bool {
+        if !import.is_star() || !self.resolver.reads_project(self.open, &import.stands_for) {
+            return self.refers_to(dotted, import);
+        }
+        if let Bindings::Known { imports, .. } = self.bindings(dotted)
+            && import.ranges.iter().any(|star| imports.contains(star))
+        {
+            return true;
+        }
+        // Star imports in the project can form a circle, and working out types there can take all
+        // the memory.
+        self.may_come_from(dotted, import, &|expr| {
+            expr.as_call_expr().is_some_and(|call| is_exit(&call.func))
+        })
+    }
+
     /// Whether a name may come from `star`, an import such as `from package import *` that ty
-    /// could not read.
-    fn may_come_from(&self, dotted: &Dotted<'a>, star: &Import) -> bool {
+    /// could not read. `never_ends` tells whether an expression never gives a value, such as `sys.exit()`.
+    fn may_come_from(
+        &self,
+        dotted: &Dotted<'a>,
+        star: &Import,
+        never_ends: &dyn Fn(&Expr) -> bool,
+    ) -> bool {
         let Bindings::Known {
             imports,
             others,
@@ -1938,17 +1983,18 @@ impl<'a, 'db> Walk<'a, 'db> {
             let mut known = self.reads_from_star.borrow_mut();
             let key = (name.id.as_str(), at.start(), bindings.clone());
             let reads = known.entry(key).or_insert_with(|| {
-                let never_ends = |expr: &Expr| {
-                    let Expr::Call(call) = expr else { return false };
-                    // In code that never runs here, ty says this of every call, so go by the name.
-                    self.open.is_unreachable(expr)
-                        && (!self.open.is_unreachable(&call.func) || is_exit(&call.func))
-                };
                 let module = &self.file.module().body;
-                reads_from_star(module, &name.id, at, &bindings, &never_ends)
+                reads_from_star(module, &name.id, at, &bindings, never_ends)
             });
             reads.contains(&name.start())
         })
+    }
+
+    fn never_ends(&self, expr: &Expr) -> bool {
+        let Expr::Call(call) = expr else { return false };
+        // In code that never runs here, ty says this of every call, so go by the name.
+        self.open.is_unreachable(expr)
+            && (!self.open.is_unreachable(&call.func) || is_exit(&call.func))
     }
 
     /// Whether a statement that always runs binds the name below `star`.
