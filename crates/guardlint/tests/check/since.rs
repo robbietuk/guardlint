@@ -55,6 +55,39 @@ fn a_project_that_is_not_trusted_starts_no_filter() {
     assert!(ran.exists());
 }
 
+/// Only git 2.54 and newer have hooks in the settings, so with an older one this shows nothing.
+#[test]
+fn a_project_that_is_not_trusted_starts_no_hook_from_the_settings() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "x = 1\n")]);
+    let ran = folder.path().join(".git/ran");
+    for (name, value) in [
+        ("event", "post-index-change"),
+        ("command", "echo > .git/ran"),
+    ] {
+        git(folder.path(), &["config", &format!("hook.h.{name}"), value]);
+    }
+    // The same text with a newer time makes git update the index.
+    let touch = || {
+        let file = fs::File::options()
+            .write(true)
+            .open(folder.path().join("a.py"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        file.unwrap().set_modified(later).unwrap();
+    };
+    touch();
+    git(folder.path(), &["update-index", "--refresh"]);
+    if ran.exists() {
+        fs::remove_file(&ran).unwrap();
+    }
+    touch();
+    let outcome = run(
+        folder.path(),
+        &["check", "--since", "main", "--no-python-plugins"],
+    );
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    assert!(!ran.exists());
+}
+
 /// Checks that the findings since the first commit are at these places, given as `path:line`.
 fn assert_new(folder: &Path, expected: &[&str]) {
     let outcome = check(folder);

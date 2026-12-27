@@ -522,6 +522,11 @@ fn a_hook_starts_no_filter_of_a_project_that_is_not_trusted() {
         assert!(err.contains("a.py:1:1"), "{err}");
         assert!(ran.iter().all(|ran| !ran.exists()));
     }
+    // The agent's own project keeps its filters.
+    fs::write(&file, "getattr(9, 'a')\n").unwrap();
+    let (code, err) = hook_with(other.path(), Some(other.path()), COMMAND, &[]);
+    assert_eq!(code, 2, "{err}");
+    assert!(ran.iter().all(|ran| ran.exists()));
 }
 
 #[test]

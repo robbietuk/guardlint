@@ -39,15 +39,17 @@ pub(crate) fn command(folder: &Path, trust: Trust) -> Command {
     git
 }
 
-/// git for a command that compares the files on disk, which would go through the repository's filters.
+/// git for a command that compares the files on disk. That goes through the repository's filters, and
+/// updates the index in some versions, which starts hooks that the settings define by name.
 pub(crate) fn comparing(folder: &Path, trust: Trust) -> Result<Command> {
     let mut git = command(folder, trust);
     if trust == Trust::Trusted {
         return Ok(git);
     }
-    let asked = ["config", "-z", "--name-only", "--get-regexp", r"^filter\."];
+    let asked = ["config", "-z", "--name-only", "--get-regexp"];
     let listed = command(folder, trust)
         .args(asked)
+        .arg(r"^(filter|hook)\.")
         .output()
         .context("could not run git")?;
     // 1 is for none.
@@ -59,18 +61,25 @@ pub(crate) fn comparing(folder: &Path, trust: Trust) -> Result<Command> {
         .split(|&byte| byte == 0)
         .map(std::str::from_utf8)
         .collect::<Result<_, _>>()
-        .context("could not read the names of git's filters")?;
-    let filters: BTreeSet<&str> = settings
+        .context("could not read the names of git's filters and hooks")?;
+    // As in `filter.lfs` of `filter.lfs.clean`.
+    let programs: BTreeSet<&str> = settings
         .iter()
-        .filter_map(|name| Some(name.strip_prefix("filter.")?.rsplit_once('.')?.0))
+        .filter_map(|setting| Some(setting.rsplit_once('.')?.0))
+        .filter(|program| program.contains('.'))
         .collect();
-    for filter in filters {
+    for program in programs {
         // git would take what follows for the value.
-        if filter.contains('=') {
-            bail!("git's settings have a filter with `=` in its name, which can't be switched off");
+        if program.contains('=') {
+            bail!("git's settings name a filter or hook with `=`, which can't be switched off");
         }
-        for setting in ["clean=", "smudge=", "process=", "required=false"] {
-            git.arg("-c").arg(format!("filter.{filter}.{setting}"));
+        let off: &[&str] = if program.starts_with("hook.") {
+            &["enabled=false"]
+        } else {
+            &["clean=", "smudge=", "process=", "required=false"]
+        };
+        for setting in off {
+            git.arg("-c").arg(format!("{program}.{setting}"));
         }
     }
     Ok(git)
