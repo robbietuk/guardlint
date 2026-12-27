@@ -719,3 +719,271 @@ from shop.legacy import price, total  #! local/module #! local/both "`shop.legac
 price()  #! local/both "`shop.legacy.price` is banned"
 total()
 ```
+
+## A package that is itself called `src`
+
+Applications that start with `python -m src.main` are laid out like this.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-db"
+names = ["src.db"]
+message = "Pass in the rows."
+
+[[ban]]
+id = "old-fetch"
+names = ["src.db.fetch"]
+message = "No."
+
+[rules."local/no-db"]
+only-in = ["src/web"]
+```
+
+```python src/__init__.py
+```
+
+```python src/db.py
+def fetch(): ...
+```
+
+```python src/main.py
+from .db import fetch
+fetch()  #! local/old-fetch
+```
+
+```python src/web/__init__.py
+```
+
+```python src/web/page.py
+from .. import db  #! local/no-db
+from ..db import fetch  #! local/no-db
+fetch()  #! local/old-fetch
+db.fetch()  #! local/old-fetch
+```
+
+```python src/web/other.py
+from src.db import fetch  #! local/no-db
+fetch()  #! local/old-fetch
+```
+
+## A package in `src` beside an `__init__.py` that does not belong there
+
+The package is `shop`, and the bans name it so.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-db"
+names = ["shop.db"]
+message = "No."
+```
+
+```python src/__init__.py
+```
+
+```python src/shop/__init__.py
+```
+
+```python src/shop/db.py
+```
+
+```python src/shop/core.py
+from . import db  #! local/no-db
+from .db import connect  #! local/no-db
+from shop.db import connect  #! local/no-db
+```
+
+## A banned module under another name
+
+Tests can import a package through `src`, and a script finds the file beside it. Another file can have the same name.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-db"
+names = ["shop.db"]
+message = "No."
+```
+
+```python src/shop/__init__.py
+```
+
+```python src/shop/db/__init__.py
+```
+
+```python src/shop/db/rows.py
+```
+
+```python tests/test_db.py
+from src.shop.db import connect  #! local/no-db
+from src.shop import db, dbx  #! local/no-db
+import src.shop.db.rows as rows  #! local/no-db
+import missing.db
+```
+
+```python web/db.py
+```
+
+```python web/run.py
+import db
+from .db import connect
+from db import other
+```
+
+## The file beside a script is the banned module
+
+```toml
+select = []
+
+[[ban]]
+id = "no-db"
+names = ["tools.db"]
+message = "No."
+```
+
+```python tools/db.py
+def connect(): ...
+```
+
+```python tools/run.py
+import db  #! local/no-db
+from db import connect  #! local/no-db
+```
+
+## A function in a submodule that the file does not import itself
+
+The code works, because something else has imported the submodule. What the package itself calls `store` is not the module.
+
+```toml
+select = []
+
+[[ban]]
+id = "through-package"
+names = ["unittest.mock.patch", "importlib.util.find_spec", "shop.states.DONE", "shop.store.connect"]
+message = "No."
+```
+
+```python shop/__init__.py
+store = open("a")
+```
+
+```python shop/states.py
+DONE = 1
+```
+
+```python shop/store.py
+def connect(): ...
+```
+
+```python
+import importlib
+import unittest
+import shop as s
+
+@unittest.mock.patch("a")  #! local/through-package
+def check(): ...
+importlib.util.find_spec("a")  #! local/through-package
+s.states.DONE  #! local/through-package
+s.states.OTHER
+s.store.connect()
+def show(unittest): unittest.mock.patch("a")
+```
+
+## A name that a package imports only when it is needed
+
+`shop.Box` works, although nothing defines it, so it is compared by import name.
+
+```toml
+select = []
+
+[[ban]]
+id = "old-box"
+names = ["shop.Box"]
+message = "No."
+```
+
+```python shop/__init__.py
+import importlib
+_LAZY = {"Box": "shop.box"}
+
+def __getattr__(name):
+    return getattr(importlib.import_module(_LAZY[name]), name)
+```
+
+```python shop/box.py
+class Box: ...
+```
+
+```python shop/lid.py
+from . import Box
+class Lid(Box): ...  #! local/old-box
+```
+
+```python
+import shop
+from shop import Box as B
+shop.Box()  #! local/old-box
+B()  #! local/old-box
+shop.Boxes
+def pack(shop): return shop.Box
+```
+
+## A module with a stub beside it
+
+An import leads to the stub, and code in the module to the module itself.
+
+```toml
+select = []
+
+[[ban]]
+id = "old-run"
+names = ["tool.Tool.run", "tool.helper"]
+message = "Use `start`."
+```
+
+```python tool.pyi
+def helper() -> None: ...
+class Tool:
+    def run(self) -> None: ...
+```
+
+```python tool.py
+def helper(): ...
+class Tool:
+    def run(self): ...
+    def twice(self):
+        self.run()  #! local/old-run
+        helper()  #! local/old-run
+class Other:
+    def run(self): ...
+    def twice(self): self.run()
+```
+
+```python page.py
+from tool import Tool, helper
+Tool().run()  #! local/old-run
+helper()  #! local/old-run
+```
+
+## A folder called `src` without an `__init__.py` that the bans take for a package
+
+```toml
+select = []
+
+[[ban]]
+id = "no-db"
+names = ["src.db"]
+message = "No."
+```
+
+```python src/db.py
+```
+
+```python src/main.py
+from .db import fetch  #! local/no-db
+from src.db import save  #! local/no-db
+```

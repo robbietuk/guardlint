@@ -12,6 +12,17 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `guardlint baseline --allow-more`.
 - **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
   is about the code outside of tests. The other new rules also check tests.
+- **Bans find uses that they missed without a word:**
+  - Relative imports in a package that is itself called `src`.
+  - A function of a submodule that the file does not import itself, as in `import unittest` and then `unittest.mock.patch(...)`.
+  - Uses inside a module that has a stub, such as `tool.py` beside `tool.pyi`.
+  - A banned module under another name, such as `src.shop.db` for `shop.db`, or `db` in a script beside it.
+  - A method on an object with the type `object`, after `hasattr`. This is reported as possible.
+- **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
+  - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
+  - `@area.setter` and the like in the class that defines the banned property `area`.
+- **A ban on a name that a package imports only when needed**, with `__getattr__`, gives a warning and matches by import name.
+  Before, guardlint stopped and said that the name does not exist.
 
 ### New
 

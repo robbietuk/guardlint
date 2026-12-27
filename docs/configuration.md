@@ -13,7 +13,7 @@ need different ones are an error, unless `--config` names the file to use.
 ```toml
 include = ["src"]              # what to check when no path is given; default: everything
 exclude = ["src/vendored"]     # files and folders to skip; .gitignore is honoured already
-src = ["src"]                  # where imports start; default: `src` if it exists, and the root
+src = ["src"]                  # where imports start; default: the root, and `src` if it exists
 python = ".venv"               # the project's environment; default: .venv, then the active one
 target-version = "py312"       # the oldest Python supported; default: from requires-python
 
@@ -228,13 +228,16 @@ and deleting it are uses too. Some details:
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. `unknown` decides what happens then:
   - `"likely"`, the default, leaves out what can hardly be the target. A ban on `json.dumps`, a
-    function in a module, does not report `thing.dumps()`. And `await thing.execute()` is not
+    function in a module, does not report `thing.dumps()`. A module that `import plots` brings in is not a
+    `socket.socket`, so a ban on `socket.socket.close` does not report `plots.close()`. And `await thing.execute()` is not
     `sqlite3.Connection.execute`, because what that returns can't be awaited.
   - `"ignore"` leaves out all of them. Use it for a method with a common name, such as `get`, `close`
     or `execute`, in code with few type hints. Only uses that are certain are left.
   - `"report"` leaves out nothing.
 
   `check` prints the first 20 of these for each rule, and how many more there are.
+- **Names that a package imports only when needed**, with a `__getattr__` in the module. guardlint warns, and matches
+  by import name only. To find every use, ban both names, such as `shop.Box` and `shop.box.Box`, where it is defined.
 - **Packages that are not installed.** guardlint warns, and matches by import name only.
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
   the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
@@ -248,6 +251,8 @@ and deleting it are uses too. Some details:
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
+- **Files beside a script.** `import helpers` in a script leads to the `helpers.py` beside it, but not when the folder
+  has an `__init__.py`. Then add the folder to `src`, and list the default folders there too.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
