@@ -53,6 +53,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
 - **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
   reports the same lines, and says that `os.chdir` does not change it back by itself.
+- **A file that can't be checked because its path is not valid Unicode gets advice that helps:** rename it, or exclude it with a pattern
+  such as `caf*.py`. The advice was about the content of the file.
 
 ## 0.4.0 (2026-12-27)
 
