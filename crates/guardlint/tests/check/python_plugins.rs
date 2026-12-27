@@ -1088,6 +1088,51 @@ fn a_class_that_a_python_rule_names_must_exist() {
 }
 
 #[test]
+fn an_example_given_as_one_string_is_one_example() {
+    for decorator in [
+        "rule(uses=['builtins.print'],",
+        "file_rule(uses=['builtins.print'],",
+    ] {
+        for (examples, code, expected) in [
+            (
+                "bad='x = 1\\nprint(x)', good='x = 1\\nx.print()'",
+                0,
+                "2 examples checked, 0 failed\n",
+            ),
+            (
+                "bad=['print(1)'], good='x = 1\\nprint(x)'",
+                1,
+                "python/shows: this good example was flagged on line 2\n    \
+                 x = 1\n    print(x)\n2 examples checked, 1 failed\n",
+            ),
+            (
+                "bad='', good=''",
+                0,
+                "warning: python/shows has no bad example, so nothing shows it works\n\
+                 0 examples checked, 0 failed\n",
+            ),
+        ] {
+            let rules = format!(
+                "from guardlint import file_rule, rule\n@{decorator} help='', {examples})\n\
+                 def shows(found):\n    'Doc.'\n    \
+                 return [(use, 'no') for use in found.uses] if hasattr(found, 'uses') else 'no'\n"
+            );
+            let folder = project(&[
+                ("guardlint.toml", "[python-plugins]\npaths = ['rules.py']\n"),
+                ("rules.py", &rules),
+            ]);
+            let outcome = run(folder.path(), &["test", "--select", "python/shows"]);
+            assert_eq!(
+                outcome.out, expected,
+                "{decorator} {examples}: {}",
+                outcome.err
+            );
+            assert_eq!(outcome.code, code, "{decorator} {examples}");
+        }
+    }
+}
+
+#[test]
 fn a_python_rule_sees_the_code_around_a_use() {
     let rules = r#"
 import ast
