@@ -294,34 +294,85 @@ fn is_empty_dict(expr: &Expr) -> bool {
 
 /// The body of a module or a function. What reads one leaves out the functions in it, which are
 /// scopes of their own.
-#[derive(Clone, Copy)]
 struct Scope<'a> {
-    parameters: Option<&'a Parameters>,
+    /// The functions around it, from the outside in, and last itself. None for a module.
+    functions: Vec<Function<'a>>,
     body: &'a [Stmt],
 }
 
+/// A function or a lambda, whose `body` has no statements.
+#[derive(Clone, Copy)]
+struct Function<'a> {
+    parameters: &'a Parameters,
+    body: &'a [Stmt],
+}
+
+impl Function<'_> {
+    /// Whether the body gives a name a value of its own, so that it is not the one from outside.
+    fn sets(&self, name: &str) -> bool {
+        struct Finder<'n> {
+            name: &'n str,
+            found: bool,
+        }
+        impl<'a> Visitor<'a> for Finder<'_> {
+            fn visit_stmt(&mut self, stmt: &'a Stmt) {
+                if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+                    walk_stmt(self, stmt);
+                }
+            }
+
+            fn visit_expr(&mut self, expr: &'a Expr) {
+                let name = expr.as_name_expr();
+                self.found |=
+                    name.is_some_and(|name| name.ctx.is_store() && name.id.as_str() == self.name);
+                walk_expr(self, expr);
+            }
+
+            // The names in a comprehension stay in there.
+            fn visit_comprehension(&mut self, each: &'a Comprehension) {
+                self.visit_expr(&each.iter);
+            }
+        }
+        let mut finder = Finder { name, found: false };
+        finder.visit_body(self.body);
+        finder.found
+    }
+}
+
 fn scopes(module: &ModModule) -> Vec<Scope<'_>> {
-    struct Finder<'a>(Vec<Scope<'a>>);
+    struct Finder<'a> {
+        found: Vec<Scope<'a>>,
+        functions: Vec<Function<'a>>,
+    }
     impl<'a> Visitor<'a> for Finder<'a> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            let outside = self.functions.len();
             if let Stmt::FunctionDef(function) = stmt {
-                self.0.push(Scope {
-                    parameters: Some(&function.parameters),
+                self.functions.push(Function {
+                    parameters: &function.parameters,
+                    body: &function.body,
+                });
+                self.found.push(Scope {
+                    functions: self.functions.clone(),
                     body: &function.body,
                 });
             }
             walk_stmt(self, stmt);
+            self.functions.truncate(outside);
         }
 
         // No statement is inside an expression.
         fn visit_expr(&mut self, _: &'a Expr) {}
     }
-    let mut finder = Finder(vec![Scope {
-        parameters: None,
-        body: &module.body,
-    }]);
+    let mut finder = Finder {
+        found: vec![Scope {
+            functions: Vec::new(),
+            body: &module.body,
+        }],
+        functions: Vec::new(),
+    };
     finder.visit_body(&module.body);
-    finder.0
+    finder.found
 }
 
 /// The parts of a condition that `and` and `or` join.
@@ -369,6 +420,8 @@ impl Rule for UnprovenImport {
                 found: Vec::new(),
                 names: Vec::new(),
                 handled: HashSet::new(),
+                stops_after: false,
+                unsure: Vec::new(),
             };
             reads.visit_body(scope.body);
             reads.drop_handled(0);
@@ -390,6 +443,10 @@ struct FileReads<'a, 'f> {
     names: Vec<(&'a str, String)>,
     /// The keys of what the scope stops for when it is `None`.
     handled: HashSet<String>,
+    /// Whether what comes after the `if` around this code stops.
+    stops_after: bool,
+    /// Names that may hold `None` when the import only found an empty folder.
+    unsure: Vec<&'a str>,
 }
 
 impl<'f> FileReads<'_, 'f> {
@@ -448,8 +505,34 @@ impl<'f> FileReads<'_, 'f> {
     }
 
     fn note_name(&mut self, target: &Expr, value: &Expr) {
+        if target.is_name_expr() && self.may_be_none(value) {
+            self.unsure.push(self.file.text(target));
+        }
         if target.is_name_expr() && module_of(value).is_some() {
             self.names.push((self.file.text(target), self.key(value)));
+        }
+    }
+
+    /// Whether this may be `None` too when the import only found an empty folder. The `origin` of a
+    /// module's `__spec__` is.
+    fn may_be_none(&self, value: &Expr) -> bool {
+        match value {
+            Expr::NoneLiteral(_) => true,
+            Expr::Name(_) => self.unsure.contains(&self.file.text(value)),
+            Expr::Attribute(part) if part.attr.as_str() == "origin" => true,
+            Expr::BoolOp(all) => all.values.iter().any(|value| self.may_be_none(value)),
+            Expr::If(either) => self.may_be_none(&either.body) || self.may_be_none(&either.orelse),
+            _ => module_of(value).is_some(),
+        }
+    }
+
+    /// `m.__file__` in a test that it is some path, which fails for `None`. It proves nothing when the other
+    /// side may be `None` as well.
+    fn note_expected(&mut self, left: &Expr, right: &Expr) {
+        for (value, other) in [(left, right), (right, left)] {
+            if module_of(value).is_some() && !self.may_be_none(other) {
+                self.note_handled([value]);
+            }
         }
     }
 
@@ -463,17 +546,23 @@ impl<'f> FileReads<'_, 'f> {
 
 impl<'f> Visitor<'f> for FileReads<'_, 'f> {
     fn visit_body(&mut self, body: &'f [Stmt]) {
+        let outside = self.stops_after;
         for (index, stmt) in body.iter().enumerate() {
+            let rest = &body[index + 1..];
+            let stops_after = stops(rest) || (outside && !leaves(rest));
             // `if m.__file__ is not None: return ...`, and what is left for `None` stops.
             if let Stmt::If(branches) = stmt
                 && branches.elif_else_clauses.is_empty()
                 && leaves(&branches.body)
-                && stops(&body[index + 1..])
+                && stops_after
             {
                 self.note_handled(proven(&branches.test));
             }
+            // A loop goes on with its next round, and an error in a `try` goes elsewhere.
+            self.stops_after = stops_after && stmt.is_if_stmt();
             self.visit_stmt(stmt);
         }
+        self.stops_after = outside;
     }
 
     fn visit_stmt(&mut self, stmt: &'f Stmt) {
@@ -503,6 +592,11 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
             }
             Stmt::Assert(assert) => {
                 self.note_handled(proven(&assert.test));
+                if let Expr::Compare(compare) = &*assert.test
+                    && let ([CmpOp::Eq], [left, right]) = (&*compare.ops, &*compare.operands)
+                {
+                    self.note_expected(left, right);
+                }
                 self.visit_expr(&assert.test);
                 return;
             }
@@ -512,10 +606,12 @@ impl<'f> Visitor<'f> for FileReads<'_, 'f> {
                 return;
             }
             Stmt::Expr(stmt) => {
-                if let Expr::Call(call) = &*stmt.value
-                    && last_name(&call.func) == Some("assertIsNotNone")
-                {
-                    self.note_handled(call.arguments.args.first());
+                if let Expr::Call(call) = &*stmt.value {
+                    match (last_name(&call.func), &*call.arguments.args) {
+                        (Some("assertIsNotNone"), [value, ..]) => self.note_handled([value]),
+                        (Some("assertEqual"), [left, right, ..]) => self.note_expected(left, right),
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -741,7 +837,7 @@ impl Rule for CauseFromErrorText {
         }
         for scope in scopes(file.module()) {
             let mut finder = TextTests {
-                known: ErrorNames::of(scope),
+                known: ErrorNames::of(&scope),
                 report,
             };
             finder.visit_body(scope.body);
@@ -757,9 +853,14 @@ struct ErrorNames<'a> {
 }
 
 impl<'a> ErrorNames<'a> {
-    fn of(scope: Scope<'a>) -> Self {
+    fn of(scope: &Scope<'a>) -> Self {
         let mut names = Self::default();
-        for parameter in scope.parameters.into_iter().flat_map(Parameters::iter) {
+        for parameter in scope
+            .functions
+            .last()
+            .into_iter()
+            .flat_map(|own| own.parameters.iter())
+        {
             if parameter.annotation().is_some_and(is_error_type) {
                 names.errors.insert(parameter.name().as_str());
             }
@@ -794,11 +895,20 @@ impl<'a> ErrorNames<'a> {
         match expr {
             Expr::Name(name) => self.errors.contains(name.id.as_str()),
             Expr::Attribute(attribute) => {
-                matches!(attribute.attr.as_str(), "__cause__" | "__context__")
-                    && self.is_error(&attribute.value)
+                // In a group, each of its `exceptions` is an error.
+                matches!(
+                    attribute.attr.as_str(),
+                    "__cause__" | "__context__" | "exceptions"
+                ) && self.is_error(&attribute.value)
             }
             Expr::BoolOp(either) => either.values.iter().any(|value| self.is_error(value)),
             Expr::If(either) => self.is_error(&either.body) || self.is_error(&either.orelse),
+            // `future.exception()`. What a logger's `exception` is given is a message.
+            Expr::Call(call) => {
+                call.arguments.is_empty()
+                    && call.func.is_attribute_expr()
+                    && last_name(&call.func) == Some("exception")
+            }
             _ => false,
         }
     }
@@ -811,10 +921,12 @@ impl<'a> ErrorNames<'a> {
                 attribute.attr.as_str() == "stderr"
                     || (matches!(
                         attribute.attr.as_str(),
-                        "args" | "msg" | "message" | "strerror"
+                        "args" | "msg" | "message" | "strerror" | "output"
                     ) && self.is_error(&attribute.value))
             }
-            Expr::Subscript(part) => self.is_text(&part.value),
+            Expr::Subscript(part) => {
+                self.is_text(&part.value) || (is_communicate(&part.value) && is_one(&part.slice))
+            }
             Expr::BinOp(both) => {
                 self.is_text(&both.left)
                     || self.is_text(&both.right)
@@ -863,12 +975,20 @@ impl<'a> ErrorNames<'a> {
         }
     }
 
+    /// `error.reason`, which may be another error, or a code such as `"CERTIFICATE_VERIFY_FAILED"`.
+    /// It is only a text to look for words in when the code makes one of it.
+    fn is_reason(&self, value: &Expr) -> bool {
+        value
+            .as_attribute_expr()
+            .is_some_and(|part| part.attr.as_str() == "reason" && self.is_error(&part.value))
+    }
+
     fn is_text_call(&self, call: &ExprCall) -> bool {
         let takes = |is_it: &dyn Fn(&Expr) -> bool| call.arguments.args.iter().any(is_it);
         match (&*call.func, last_name(&call.func)) {
             (_, Some("format_exc" | "format_exception" | "format_exception_only")) => true,
             (Expr::Name(_), Some("str" | "repr")) => {
-                takes(&|value| self.is_error(value) || self.is_text(value))
+                takes(&|value| self.is_error(value) || self.is_text(value) || self.is_reason(value))
             }
             (Expr::Attribute(_), Some("format"))
                 if takes(&|value| self.is_error(value) || self.is_text(value)) =>
@@ -902,12 +1022,19 @@ fn is_error_type(annotation: &Expr) -> bool {
         Expr::Subscript(generic) => {
             last_name(&generic.value) == Some("Optional") && is_error_type(&generic.slice)
         }
-        _ => last_name(annotation).is_some_and(|name| {
-            ["Error", "Exception", "Warning"]
-                .iter()
-                .any(|end| name.ends_with(end))
-        }),
+        // `"OSError | None"`, but not `"Result[int, OSError | None]"`
+        Expr::StringLiteral(quoted) => {
+            let text = quoted.value.to_str();
+            !text.contains('[') && text.split('|').any(names_error)
+        }
+        _ => last_name(annotation).is_some_and(names_error),
     }
+}
+
+fn names_error(name: &str) -> bool {
+    ["Error", "Exception", "Warning"]
+        .iter()
+        .any(|end| name.trim().ends_with(end))
 }
 
 /// Every name that gets a value in a scope, and every caught error with a name.
@@ -936,6 +1063,13 @@ impl<'a> Assigned<'a> {
             _ => {}
         }
     }
+}
+
+fn is_one(index: &Expr) -> bool {
+    index
+        .as_number_literal_expr()
+        .and_then(|number| number.value.as_int()?.as_u8())
+        == Some(1)
 }
 
 /// `process.communicate()`, or with `await` and a time limit around it.
@@ -1114,11 +1248,11 @@ fn is_words(expr: &Expr) -> bool {
     (expr.is_string_literal_expr() || expr.is_bytes_literal_expr()) && !is_blank(expr)
 }
 
-/// Text without words in it, such as `""` and `"\n"`.
+/// Text without words in it, such as `""`, `"\n"` and `"."`.
 fn is_blank(expr: &Expr) -> bool {
     match expr {
-        Expr::StringLiteral(text) => text.value.to_str().trim().is_empty(),
-        Expr::BytesLiteral(text) => text.value.bytes().all(|byte| byte.is_ascii_whitespace()),
+        Expr::StringLiteral(text) => !text.value.to_str().contains(char::is_alphanumeric),
+        Expr::BytesLiteral(text) => !text.value.bytes().any(|byte| byte.is_ascii_alphanumeric()),
         _ => false,
     }
 }
@@ -1134,12 +1268,13 @@ impl Rule for NumberForUnknown {
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         for scope in scopes(file.module()) {
+            let body = scope.body;
             MadeUpNumbers {
                 file,
                 scope,
                 report,
             }
-            .visit_body(scope.body);
+            .visit_body(body);
         }
     }
 }
@@ -1153,17 +1288,24 @@ struct MadeUpNumbers<'a, 'r> {
 impl<'a> MadeUpNumbers<'a, '_> {
     /// Whether `None` says that the caller left this out: `def f(width=None)`.
     fn is_left_out(&self, expr: &Expr) -> bool {
-        let parameter = expr
-            .as_name_expr()
-            .and_then(|name| self.scope.parameters?.find(&name.id));
-        parameter
-            .and_then(|parameter| parameter.default.as_deref())
-            .is_some_and(Expr::is_none_literal_expr)
+        let Some(name) = expr.as_name_expr() else {
+            return false;
+        };
+        for function in self.scope.functions.iter().rev() {
+            if let Some(parameter) = function.parameters.find(&name.id) {
+                let default = parameter.default.as_deref();
+                return default.is_some_and(Expr::is_none_literal_expr);
+            }
+            if function.sets(&name.id) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether the value may be `None` because something is missing.
     fn may_be_missing(&self, value: &Expr) -> bool {
-        !is_condition(value) && !is_change(value) && !self.is_left_out(value)
+        !is_never_none(value) && !is_change(value) && !self.is_left_out(value)
     }
 
     fn tests_unknown(&self, test: &Expr, for_none: bool) -> bool {
@@ -1323,17 +1465,35 @@ impl<'a> Visitor<'a> for MadeUpNumbers<'a, '_> {
                     self.report_in(last);
                 }
             }
+            Expr::Lambda(lambda) => {
+                let outside = self.scope.functions.len();
+                let parameters = lambda.parameters.as_deref();
+                self.scope
+                    .functions
+                    .extend(parameters.map(|parameters| Function {
+                        parameters,
+                        body: &[],
+                    }));
+                walk_expr(self, expr);
+                self.scope.functions.truncate(outside);
+                return;
+            }
             _ => {}
         }
         walk_expr(self, expr);
     }
 }
 
-fn is_condition(expr: &Expr) -> bool {
-    expr.is_compare_expr()
-        || expr
-            .as_unary_op_expr()
-            .is_some_and(|unary| unary.op == UnaryOp::Not)
+/// A condition or a calculation, which is never `None`. In `x and 1 or 0` the first part only chooses.
+fn is_never_none(expr: &Expr) -> bool {
+    match expr {
+        Expr::Compare(_) | Expr::UnaryOp(_) | Expr::BinOp(_) => true,
+        Expr::BoolOp(both) => both.op == BoolOp::And && both.values.last().is_some_and(is_number),
+        Expr::Call(call) => call.func.as_name_expr().is_some_and(|name| {
+            matches!(name.id.as_str(), "len" | "sum" | "int" | "float" | "abs")
+        }),
+        _ => false,
+    }
 }
 
 /// `items.append(x)` and the like, which give `None` whatever happens.

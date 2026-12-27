@@ -54,6 +54,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Fewer things pass as a reason** for an exception and for `typing/no-unexplained-ignore`: more instructions to other tools, such as
   `# NOSONAR`, `# type: int` and `isort:skip` behind a `# noqa`, and lines of a licence notice above a `# mypy:` setting. Write the reason.
 - **The rules in `comments` find wording that goes on in the next line of a docstring**, also when that line is indented.
+- **`exceptions/no-error-hiding-helper` finds more calls:** `Runner().safe(load)`, and calls that give a function to an argument with a
+  lambda as its default, as in `quiet(load)` after `def quiet(step=lambda: None)`.
+- **`guesses/no-cause-from-error-text` knows more places where the text of an error comes from:** `process.communicate()[1]`, `error.output`,
+  `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
 
 ### Fixed
 
@@ -120,6 +124,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   exceptions.
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
+- **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
+- **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
+  and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
+  lambda inside.
+- **`guesses/no-unproven-import`** accepts `assert module.__file__ == path`, unless `path` may be `None` too, and a `raise` after the block
+  around the check.
+- **`guesses/no-cause-from-error-text`** no longer takes punctuation for words, as in `message.endswith(".")`.
 
 ## 0.4.0 (2026-12-27)
 
