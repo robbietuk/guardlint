@@ -745,12 +745,13 @@ of one trial are few, so this time habits were counted in recent packages and in
 [The notes](research/agent-habits/README.md) have all that were tried.
 
 - **A plugin `tests`.** Five of the nine are about tests that pass whatever the code does. An agent that reads "all tests passed" believes them.
-- **On by default if most findings that were read should change.** `no-get-chain` is off because settings files are read that way.
-  `no-discarded-argument` is off because Google's Python style guide recommends `del` for an unused argument, and because most
-  findings are in methods whose base class decides the arguments. `no-existence-test` is off because "not `None`" is sometimes the whole answer.
-- **`x in (1, 2)` counts as either-or,** because Ruff's `PLR1714` rewrites `x == 1 or x == 2` to that.
+- **On by default if most findings that were read should change.** Of the three rules with many findings, 20 each were read, and of the other three all 34.
+  `no-get-chain` is off because settings files are read that way.
+  `no-discarded-argument` is off because Google's Python style guide recommends `del` for an unused argument, and because many
+  findings are in methods, where a base class may decide the arguments. `no-existence-test` is off because "not `None`" is sometimes the whole answer.
+- **`x in (1, 2)` counts as either-or,** because Ruff's `PLR1714` suggests a set, `x in {1, 2}`, for `x == 1 or x == 2`.
 - **What a loop sets, and what the test is given, is left out.** "Each item is a or b" is a rule about the items, not a doubt about the answer.
-- **`no-error-as-result` leaves out functions with a decorator.** A web framework calls them and says how to answer. Methods that a framework calls
+- **`no-error-as-result` leaves out functions with a decorator,** except those from the standard library that only wrap, such as `staticmethod`. A web framework calls them and says how to answer. Methods that a framework calls
   without a decorator are still reported, and need an exception or `only-in`.
 - **`no-skip-on-error` is only about catching everything.** `except OSError` around making a symbolic link is how to find out that the system has none.
 

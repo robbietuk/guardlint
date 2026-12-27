@@ -840,7 +840,7 @@ fn only_code_outside_of_tests_must_not_ask_for_pytest() {
     assert_eq!(
         found,
         [
-            "app/latest.py:2:20: tests/no-test-detection: this makes the code do something else in a test"
+            "app/latest.py:2:5: tests/no-test-detection: this makes the code do something else in a test"
         ]
     );
 }

@@ -188,7 +188,7 @@ Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/mai
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
-| `tests/no-existence-test` | Tests that only assert that something is not `None` |
+| `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-cast` | `typing.cast` |
 

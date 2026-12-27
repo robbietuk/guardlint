@@ -282,7 +282,7 @@ impl<'a> Parts<'a> {
         self.stmts
             .iter()
             .filter(|stmt| matches!(stmt, Stmt::For(_) | Stmt::While(_)))
-            .map(|stmt| stmt.range())
+            .map(guardlint_core::Ranged::range)
     }
 
     /// Everything that an assertion is about.

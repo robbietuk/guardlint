@@ -122,37 +122,40 @@ writes better code has not been measured.
 
 ## Rules from habits in recent code
 
-On December 27, 2026, about 30 habits were counted in 13 packages for AI tools from 2026, 6,700 files, and in 15 well-known packages
+On December 27, 2026, about 30 habits were counted in 13 recent packages, most of them tools for AI, 6,700 files, and in 15 well-known packages
 from 2021, 1,650 files, which are older than coding agents. Nine became rules. Nobody knows which files an agent wrote, and the
-two groups do different things, so this shows what became common and not what agents do. [The notes](research/agent-habits/README.md) name the packages.
+two groups do different things, so this shows where to look, not what agents do. Some counts come mostly from one package. [The notes](research/agent-habits/README.md) name the packages.
 
-| Rule | 2026 | 2021 |
-| --- | --- | --- |
-| `exceptions/no-error-as-result` | 310 | 3 |
-| `tests/no-either-or-assert` | 370 | 15 |
-| `tests/no-guarded-assert` | 59 | 2 |
-| `tests/no-unfailing-assert` | 16 | 2 |
-| `tests/no-test-detection` | 10 | 1 |
-| `tests/no-skip-on-error` | 8 | 0 |
-| `guesses/no-get-chain`, off by default | 595 | 6 |
-| `structure/no-discarded-argument`, off by default | 263 | 0 |
-| `tests/no-existence-test`, off by default | 134 | 17 |
+| Rule | 2026 | 2021 | Most in one 2026 package |
+| --- | --- | --- | --- |
+| `exceptions/no-error-as-result` | 340 | 2 | 236 |
+| `tests/no-either-or-assert` | 376 | 19 | 115 |
+| `tests/no-guarded-assert` | 50 | 1 | 39 |
+| `tests/no-unfailing-assert` | 16 | 2 | 8 |
+| `tests/no-test-detection` | 10 | 2 | 8 |
+| `tests/no-skip-on-error` | 8 | 0 | 4 |
+| `guesses/no-get-chain`, off by default | 595 | 6 | 380 |
+| `structure/no-discarded-argument`, off by default | 260 | 0 | 162 |
+| `tests/no-existence-test`, off by default | 134 | 17 | 52 |
 
-Claude read 20 findings, picked at random, of each of the three most frequent rules that are on by default, from the 2026 packages:
+Claude read 20 findings, picked at random, of each of the three most frequent rules that are on by default, from the 2026 packages. That was before the last changes to these rules, which moved the counts a little:
 
 - **`no-guarded-assert`:** 18 were in tests that also pass when the code finds nothing.
 - **`no-either-or-assert`:** 15 could name one answer. The rest had two right ones, such as an offset that depends on the date.
 - **`no-error-as-result`:** 12 left it to the caller to notice the failure. The other 8 were the reply to a chat command or to a language model,
   where text is the result. Most of these are in one package.
 
+All 34 findings of the other three that are on by default looked like real cases.
+
 ## Known gaps
 
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls. They leave out names that a
-  loop sets, because what is asserted about each item may well differ.
+  loop sets or the test is given, because what is asserted about each item may well differ, tests with `@given`, and
+  assertions that something is absent.
 - `no-either-or-assert` can't tell an answer that nobody decided from one that depends on the system or the date.
 - `no-guarded-assert` takes any earlier assertion about the same name as enough.
-- `no-error-as-result` leaves out functions with a decorator, and text that was put in a variable first.
-
+- `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`, and functions that
+  otherwise return nothing. It misses an error put into a dictionary that was there already, as in `result["error"] = str(error)`.
 - `no-error-hiding-helper` finds a helper only when it is in the same file as the call. It misses decorators that
   hide errors, helpers that are given several functions, and those with any `raise` in the loop around the call, because that
   is often the last of several attempts.
