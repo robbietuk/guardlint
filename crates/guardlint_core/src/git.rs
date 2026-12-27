@@ -62,18 +62,19 @@ pub(crate) fn comparing(folder: &Path, trust: Trust) -> Result<Command> {
         .map(std::str::from_utf8)
         .collect::<Result<_, _>>()
         .context("could not read the names of git's filters and hooks")?;
-    // As in `filter.lfs` of `filter.lfs.clean`.
+    // As in `filter.lfs` of `filter.lfs.clean`. Some versions of git also start a `hook` without a name.
     let programs: BTreeSet<&str> = settings
         .iter()
         .filter_map(|setting| Some(setting.rsplit_once('.')?.0))
-        .filter(|program| program.contains('.'))
+        .filter(|program| *program != "filter")
+        .chain(["hook"])
         .collect();
     for program in programs {
         // git would take what follows for the value.
         if program.contains('=') {
             bail!("git's settings name a filter or hook with `=`, which can't be switched off");
         }
-        let off: &[&str] = if program.starts_with("hook.") {
+        let off: &[&str] = if program == "hook" || program.starts_with("hook.") {
             &["enabled=false"]
         } else {
             &["clean=", "smudge=", "process=", "required=false"]
