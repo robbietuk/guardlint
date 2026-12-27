@@ -38,9 +38,9 @@ pub struct Config {
     pub ignore: Vec<String>,
     /// Settings by rule id.
     pub rules: BTreeMap<String, RuleOptions>,
-    /// Leaves out the rules in Python, so that nothing in the project is run.
+    /// Why the rules in Python are left out, so that nothing in the project is run. `None` runs them.
     #[serde(skip)]
-    pub no_python_plugins: bool,
+    pub no_python_plugins: Option<String>,
     /// Everything else belongs to a plugin, such as `[[ban]]`.
     #[serde(skip)]
     pub sections: BTreeMap<String, toml::Value>,
@@ -211,7 +211,7 @@ impl Config {
     /// Whether this names a rule in Python, when those were left out. Then nothing can tell whether
     /// it exists.
     pub(crate) fn is_left_out(&self, name: &str) -> bool {
-        self.no_python_plugins
+        self.no_python_plugins.is_some()
             && self.sections.contains_key("python-plugins")
             && name.split('/').next() == Some(PYTHON)
     }
@@ -478,7 +478,7 @@ impl PluginConfig<'_> {
 
     /// Whether nothing in the project may be run.
     pub fn no_python_plugins(&self) -> bool {
-        self.config.no_python_plugins
+        self.config.no_python_plugins.is_some()
     }
 
     /// The oldest Python that the project supports, when that is known.
