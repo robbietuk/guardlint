@@ -105,8 +105,8 @@ fn read(text: &str) -> Vec<Case> {
         }
         let Some(info) = line.strip_prefix("```") else {
             assert!(
-                !line.trim_start().starts_with("```"),
-                "a block has to start at the left: {line}"
+                !["```", "~~~"].contains(&line.trim_start().get(..3).unwrap_or("")),
+                "a block has to start at the left, with three backticks: {line}"
             );
             continue;
         };
