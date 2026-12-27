@@ -1,5 +1,6 @@
 //! Reads files the way Python does, for guardlint's own use and for ty's.
 
+use std::collections::HashSet;
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -457,12 +458,54 @@ fn too_deep(source: &str, mode: Mode) -> Option<usize> {
     if source.len() <= MAX_OPEN {
         return None;
     }
-    let mut lexer = lex(source, mode);
+    // Where a bracket is never closed, the parser gives up on it and may read the next `!ls '` or
+    // `%ls '` as a command. Inside a bracket it is a part of the code, so both are tried.
+    let mut commands = Commands::default();
+    let mut found = too_deep_from(source, mode, Start::default(), &mut commands);
+    while found.is_none()
+        && let Some(start) = commands.unread.pop()
+    {
+        found = too_deep_from(source, mode, start, &mut commands);
+    }
+    found
+}
+
+#[derive(Default, Clone, Copy)]
+struct Start {
+    at: usize,
+    /// How many indented blocks are around it.
+    blocks: usize,
+}
+
+/// What may be a command in a notebook, by where it starts.
+#[derive(Default)]
+struct Commands {
+    seen: HashSet<usize>,
+    unread: Vec<Start>,
+}
+
+/// Reads from one place as if no bracket was open there, up to a command that is read separately.
+fn too_deep_from(source: &str, mode: Mode, start: Start, commands: &mut Commands) -> Option<usize> {
+    let mut lexer = lex(&source[start.at..], mode);
     let mut heights = Heights::default();
-    let mut blocks = 0_usize;
+    let mut blocks = start.blocks;
     let mut before = TokenKind::Newline;
+    let mut may_be_command = false;
     loop {
         let kind = lexer.next_token();
+        let at = start.at + usize::from(lexer.current_range().start());
+        if kind == TokenKind::IpyEscapeCommand {
+            if !commands.seen.insert(at) && at != start.at {
+                return None;
+            }
+        } else if may_be_command
+            && mode == Mode::Ipython
+            && source[at..].starts_with(['!', '%', '?', '/', ';', ','])
+            && commands.seen.insert(at)
+        {
+            commands.unread.push(Start { at, blocks });
+        }
+        may_be_command = matches!(kind, TokenKind::NonLogicalNewline | TokenKind::Equal);
         let after_value = ends_value(before);
         match kind {
             TokenKind::EndOfFile => return None,
@@ -542,7 +585,6 @@ fn too_deep(source: &str, mode: Mode) -> Option<usize> {
         }
         before = kind;
         if heights.depth() > MAX_DEPTH || heights.outside.len() + blocks > MAX_OPEN {
-            let at = usize::from(lexer.current_range().start());
             return Some(source[..at].lines().count().max(1));
         }
     }
@@ -665,5 +707,37 @@ mod tests {
         assert_eq!(too_deep(&hidden, Mode::Ipython), Some(2));
         let command = format!("!echo {}", "(".repeat(many));
         assert_eq!(too_deep(&command, Mode::Ipython), None);
+        // The parser gives up on an open bracket at any of these commands, or at none.
+        let deep = "-".repeat(many);
+        for open in [
+            "f(a",
+            "[a",
+            "def f(a, b:",
+            "from a import (b",
+            "f([a",
+            "f(a ;",
+        ] {
+            for command in [
+                "!ls '''",
+                "%ls '''",
+                "?ls '''",
+                "/ls '''",
+                ";ls '''",
+                ",ls '''",
+                "  !ls '''",
+                "# a\n!ls '''",
+                "b = !ls '''",
+            ] {
+                let code = format!("{open}\n{command}\ny = {deep}1");
+                assert!(too_deep(&code, Mode::Ipython).is_some(), "{open} {command}");
+            }
+        }
+        let twice = format!("f(a\n!ls '''\nx = (a\n % '''\n''' + {deep}1)");
+        assert_eq!(too_deep(&twice, Mode::Ipython), Some(5));
+        // Reading all that follows again for each command would take minutes.
+        let long = format!("x = (a\n{})", "% b\n".repeat(200_000));
+        assert_eq!(too_deep(&long[..], Mode::Ipython), Some(MAX_DEPTH + 1));
+        let long = format!("x = (\n{})", "a,\n!ls\n".repeat(200_000));
+        assert_eq!(too_deep(&long, Mode::Ipython), None);
     }
 }

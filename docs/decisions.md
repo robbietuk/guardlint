@@ -352,7 +352,10 @@ now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
 not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
 a run.
-**What this still misses:** nesting inside a string annotation is not counted.
+In a notebook, a line such as `%ls` inside an open bracket is read both as code and as a command, because
+the parser takes it for a command once it gives up on the bracket.
+**What this still misses:** nesting inside a string annotation is not counted, and neither is some that follows an f-string
+with a `{` that is never closed.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible
