@@ -210,7 +210,8 @@ pub(crate) fn runs_python(text: &[u8]) -> bool {
 /// pre-commit names them, so they are part of the project.
 fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
     let output = git::output(
-        git::command(folder)
+        // This compares nothing, so the only programs to keep out are those that fetch.
+        git::command(folder, git::Trust::Trusted)
             .args([
                 "ls-files",
                 "-z",
@@ -218,7 +219,8 @@ fn tracked_but_ignored(folder: &Path) -> Result<Vec<PathBuf>> {
                 "--ignored",
                 "--exclude-standard",
             ])
-            .env("GIT_NO_LAZY_FETCH", "1"),
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "none"),
     )?;
     Ok(git::names(&output)
         // Hidden files are skipped, tracked or not.

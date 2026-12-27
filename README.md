@@ -241,7 +241,7 @@ guardlint exceptions   # list the exceptions, with their reasons
 ```
 
 guardlint runs the lints in Python that a project's settings name. For a project that you do not trust, use
-`--no-python-plugins`.
+`--no-python-plugins`. git then starts no programs that the project's git settings name, either.
 
 ## Simple lints, then judgement
 
