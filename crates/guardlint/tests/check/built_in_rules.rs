@@ -936,6 +936,20 @@ class Meta(type):
             format!("8 {}", hidden("__delattr__")),
         ]
     );
+    // `user.name = 1` fails on a frozen object, so the help says what works.
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = ['attributes/no-dynamic-access']\n",
+        ),
+        ("a.py", "object.__setattr__(user, 'name', 1)\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(
+        outcome.out.contains("`dataclasses.replace`"),
+        "{}",
+        outcome.out
+    );
     // The other rule has the rest, and nothing twice.
     let both = built_in(
         "attributes/no-dynamic-access\", \"attributes/no-dict-access",

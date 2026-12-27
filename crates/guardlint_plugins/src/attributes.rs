@@ -47,6 +47,8 @@ impl DynamicAccess {
                  class, use a Protocol, or check with isinstance, which needs \
                  `@runtime_checkable` on a Protocol. If the name is a variable, keep the values \
                  in a dictionary of your own, whose types are known, and look the name up there. \
+                 A frozen object refuses `x.name = 1`: make a changed copy with \
+                 `dataclasses.replace`, or pass the value to the constructor. \
                  Don't work around this: dunder methods, `vars()`, a helper or lambda around the \
                  lookup, `Any`, `cast` and `# type: ignore` hide the attribute just as well.",
                 &[
