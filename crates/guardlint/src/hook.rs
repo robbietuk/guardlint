@@ -9,7 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Error, Result};
-use guardlint_core::{Compared, Config, Engine, Repository, content, is_python};
+use guardlint_core::{
+    Compared, Config, Engine, Repository, Standing, content, is_python, uses_settings_in,
+};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -105,12 +107,33 @@ impl Engines {
             project = project.canonicalize()?;
         }
         let had = content(&edited);
-        let outcome = self.check(&project, std::slice::from_ref(&edited));
+        // Without git, the edit can still be checked.
+        let repository = edited
+            .parent()
+            .and_then(|folder| Repository::around(folder).ok().flatten());
+        let standing = match &repository {
+            Some(_) => Repository::standing(&edited).unwrap_or(Standing::Tracked),
+            None => Standing::New,
+        };
+        let outcome = if standing == Standing::Ignored {
+            Outcome {
+                unchecked: vec![edited.clone()],
+                ..Outcome::default()
+            }
+        } else {
+            let top = repository.as_ref().map(Repository::top);
+            let is_new = |_: &Path| standing == Standing::New;
+            self.check(
+                &project,
+                top.as_deref(),
+                std::slice::from_ref(&edited),
+                is_new,
+            )
+        };
         if outcome.unchecked.is_empty() {
             // The agent has to hear what was found, whatever goes wrong here. After a command, the
             // same problem is an error.
-            let folder = edited.parent().unwrap_or(&project);
-            if let Ok(Some(repository)) = Repository::around(folder) {
+            if let Some(repository) = repository {
                 let _ = repository.remember(&edited, had);
             }
         }
@@ -141,7 +164,13 @@ impl Engines {
 
     fn check_repository(&self, repository: &Repository, outcome: &mut Outcome) -> Result<()> {
         let changes = repository.changes()?;
-        let new = self.check(&self.project, &changes.paths);
+        let is_new = |path: &Path| changes.new.contains(path);
+        let new = self.check(
+            &self.project,
+            Some(&repository.top()),
+            &changes.paths,
+            is_new,
+        );
         outcome.found.extend(new.found);
         if new.problem.is_some() {
             outcome.problem = new.problem;
@@ -165,7 +194,7 @@ impl Engines {
         }
         let is_own = root
             .canonicalize()
-            .is_ok_and(|root| self.own_roots.contains(&root));
+            .is_ok_and(|root| self.own_roots.contains(&root) || self.is_in_own_worktree(&root));
         (!is_own).then(|| {
             format!(
                 "the hook runs them only for the project that the agent was started in, and not \
@@ -175,13 +204,59 @@ impl Engines {
         })
     }
 
-    fn check(&self, project: &Path, paths: &[PathBuf]) -> Outcome {
+    /// Whether this is the agent's own project in another worktree of its repository. That repository has a
+    /// list of them, so a folder can't claim to be one.
+    fn is_in_own_worktree(&self, root: &Path) -> bool {
+        // Not from `own_roots`, which on Windows have a form that git may not start in.
+        let project = &self.project;
+        let tops: BTreeMap<PathBuf, PathBuf> = Repository::worktrees(project)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|top| Some((top.canonicalize().ok()?, top)))
+            .collect();
+        // The innermost, since a worktree can be inside another one.
+        let inside = |path: &Path| -> Option<(&Path, PathBuf)> {
+            let around = tops.iter().filter(|(real, _)| path.starts_with(real));
+            let (real, top) = around.max_by_key(|(real, _)| real.components().count())?;
+            Some((top.as_path(), path.strip_prefix(real).ok()?.to_path_buf()))
+        };
+        let Some((top, place)) = inside(root) else {
+            return false;
+        };
+        let is_same_place = self
+            .own_roots
+            .iter()
+            .any(|own| inside(own).is_some_and(|(_, own)| own == place));
+        // Something else can be where a worktree on the list was before.
+        let shared = |folder| Repository::shared_folder(folder).ok();
+        is_same_place && shared(top).is_some_and(|folder| shared(project) == Some(folder))
+    }
+
+    /// `top` is the top folder of the repository that `paths` are in, and `is_new` says whether git does
+    /// not track a path.
+    fn check(
+        &self,
+        project: &Path,
+        top: Option<&Path>,
+        paths: &[PathBuf],
+        is_new: impl Fn(&Path) -> bool,
+    ) -> Outcome {
+        // A repository inside the project, such as a worktree, has settings and a record of its own.
+        let inner = top.filter(|top| *top != project && top.starts_with(project));
         let mut outcome = Outcome::default();
         let mut projects: BTreeMap<PathBuf, (Config, BTreeSet<String>, Vec<PathBuf>)> =
             BTreeMap::new();
         for path in paths {
-            match Config::discover_for(project, std::slice::from_ref(path)) {
+            let start = inner.filter(|top| path.starts_with(top)).unwrap_or(project);
+            match Config::discover_for(start, std::slice::from_ref(path)) {
+                Ok(found) if is_new(path) && is_hidden(path, &found.config.root, top) => {
+                    outcome.unchecked.push(path.clone());
+                }
                 Ok(mut found) if path.starts_with(&found.config.root) => {
+                    let is_elsewhere = start != project && !project.starts_with(&found.config.root);
+                    if let Some(file) = found.config.file.as_deref().filter(|_| is_elsewhere) {
+                        found.notes.push(uses_settings_in(file));
+                    }
                     found.config.no_python_plugins = self.why_no_python(&found.config.root);
                     let group = projects.entry(found.config.root.clone());
                     let group =
@@ -209,6 +284,21 @@ impl Engines {
         }
         outcome
     }
+}
+
+/// Whether a part of the path below the project and its repository starts with a dot. A run on the project
+/// skips such a file until git tracks it.
+fn is_hidden(path: &Path, root: &Path, top: Option<&Path>) -> bool {
+    [Some(root), top]
+        .into_iter()
+        .flatten()
+        .filter_map(|folder| path.strip_prefix(folder).ok())
+        .min_by_key(|inside| inside.components().count())
+        .is_some_and(|inside| {
+            inside
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+        })
 }
 
 /// What is wrong in one project.

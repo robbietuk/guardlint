@@ -164,10 +164,7 @@ impl Config {
         let config = Self::from_file(file)?;
         let mut notes = Vec::new();
         if !here.starts_with(&config.root) {
-            notes.push(format!(
-                "using the settings in {}. Paths are relative to its folder.",
-                file.display()
-            ));
+            notes.push(uses_settings_in(file));
         }
         nearer.extend(local);
         let passed_over: BTreeSet<PathBuf> = nearer
@@ -313,6 +310,14 @@ pub(crate) fn picks(selector: &str, id: &str) -> bool {
 
 pub(crate) fn picked(selectors: &[String], id: &str) -> bool {
     selectors.iter().any(|selector| picks(selector, id))
+}
+
+/// For a project other than the one that the user is in.
+pub fn uses_settings_in(file: &Path) -> String {
+    format!(
+        "using the settings in {}. Paths are relative to its folder.",
+        file.display()
+    )
 }
 
 /// Refuses settings beside others in the same folder, since only one of them would be used.

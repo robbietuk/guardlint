@@ -27,9 +27,19 @@ pub struct Repository {
     record: PathBuf,
 }
 
+/// What git says about a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Tracked,
+    New,
+    Ignored,
+}
+
 /// The files that changed since the last time. While this exists, others that ask wait.
 pub struct Changes {
     pub paths: Vec<PathBuf>,
+    /// Those of `paths` that git does not track.
+    pub new: HashSet<PathBuf>,
     record: File,
     /// The name in the record of each path.
     names: Vec<String>,
@@ -60,6 +70,54 @@ impl Repository {
         self.places.top == other.places.top
     }
 
+    /// The top folder of the repository, as the path that it was found with has it, if that has it.
+    pub fn top(&self) -> PathBuf {
+        self.places.shown(&self.places.top)
+    }
+
+    /// What git says about a file that exists.
+    pub fn standing(path: &Path) -> Result<Standing> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(Standing::Tracked);
+        };
+        // Unlike `git status`, this does not read the file, which could start a filter.
+        let listed = git::output(
+            git::command(folder)
+                .arg("--literal-pathspecs")
+                .args(["ls-files", "-z", "-t", "--cached", "--others"])
+                .args(["--exclude-standard", "--"])
+                .arg(name),
+        )
+        .context("could not ask git about the edited file")?;
+        // As in `? new.py` or `H tracked.py`.
+        Ok(match listed.first() {
+            None => Standing::Ignored,
+            Some(b'?') => Standing::New,
+            Some(_) => Standing::Tracked,
+        })
+    }
+
+    /// The top folders of all the worktrees of the repository that `folder` is in, this one too.
+    pub fn worktrees(folder: &Path) -> Result<Vec<PathBuf>> {
+        let list = git::output(git::command(folder).args(["worktree", "list", "--porcelain"]))
+            .context("could not list the worktrees")?;
+        Ok(String::from_utf8_lossy(&list)
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    /// The folder with the history, which all the worktrees of a repository share.
+    pub fn shared_folder(folder: &Path) -> Result<PathBuf> {
+        let answer = git::output(git::command(folder).args(["rev-parse", "--git-common-dir"]))
+            .context("could not ask git about the repository")?;
+        let answer = String::from_utf8_lossy(&answer);
+        Ok(folder
+            .join(answer.trim_end_matches(['\n', '\r']))
+            .canonicalize()?)
+    }
+
     /// The Python files that are new or differ from the last commit, and were not remembered as
     /// they are now.
     pub fn changes(&self) -> Result<Changes> {
@@ -85,8 +143,10 @@ impl Repository {
             }
         }
         names.extend(files::not_installed(&new).map(str::to_string));
+        let untracked: HashSet<&String> = new.iter().collect();
 
         let (mut paths, mut changed, mut now) = (Vec::new(), Vec::new(), Seen::new());
+        let mut new = HashSet::new();
         for name in names {
             let path = self.places.top.join(&name);
             let is_file = path.symlink_metadata().is_ok_and(|kind| kind.is_file());
@@ -95,13 +155,18 @@ impl Repository {
             }
             let content = content(&path);
             if seen.get(&name) != Some(&content) {
-                paths.push(self.places.shown(&path));
+                let path = self.places.shown(&path);
+                if untracked.contains(&name) {
+                    new.insert(path.clone());
+                }
+                paths.push(path);
                 changed.push(name.clone());
             }
             now.insert(name, content);
         }
         Ok(Changes {
             paths,
+            new,
             record,
             names: changed,
             seen,

@@ -21,6 +21,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Rules in Python are now found in folders inside those that `paths` names.** Before, they never ran, and nothing said so. A file that
   `paths` names and that has no rules is an error now, and one in a folder gives a warning. Start the name of what only helps the rules
   with `_`.
+- **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
+  the worktree. Before, it used those of the folder that the agent was started in, and could miss everything.
+- **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **A plugin for tests, `tests`.** Coding agents often write tests that pass whatever the code does. All but the last are on by default:
   - `tests/no-either-or-assert` bans accepting either of two answers, as in `assert response.status_code in (200, 404)`.
   - `tests/no-guarded-assert` bans asserting something about a result only if it is there, as in `if users: assert users[0] == "Ann"`.

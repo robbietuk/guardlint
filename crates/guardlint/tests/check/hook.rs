@@ -426,6 +426,220 @@ fn a_hook_finds_what_a_command_changed_in_a_worktree() {
     assert_eq!(hook(&tree, Some(folder.path()), COMMAND), NOTHING);
 }
 
+/// Two answers of the hook about `file`, which now holds `text`: after an edit, and after a command.
+fn both_ways(here: &Path, project: &Path, file: &Path, text: &str) -> [(i32, String); 2] {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+    let edited = hook(here, Some(project), &edit(file));
+    // A new change, so that the command has something to tell.
+    fs::write(file, format!("{text}# again\n")).unwrap();
+    [edited, hook(here, Some(project), COMMAND)]
+}
+
+#[test]
+fn a_hook_uses_the_settings_and_the_record_of_the_worktree() {
+    let settings = format!(
+        "include = [\"src\"]\n{BAN}[rules.\"local/dynamic\"]\nallow-in = [\"src/allowed\"]\n"
+    );
+    let folder = repository(&[
+        ("guardlint.toml", &settings),
+        ("src/a.py", "x = 1\n"),
+        ("src/old.py", "getattr(1, 'old')\n"),
+        ("src/allowed/b.py", "x = 1\n"),
+        ("tests/c.py", "x = 1\n"),
+    ]);
+    let main = folder.path();
+    let recorded = super::run(main, &["baseline", "--allow-more"]);
+    assert!(recorded.out.contains("recorded 1"), "{}", recorded.err);
+    commit(main);
+    git(
+        main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            ".claude/worktrees/one",
+            "-b",
+            "one",
+        ],
+    );
+    let tree = main.join(".claude/worktrees/one");
+    let bad = "getattr(1, 'a')\n";
+    // Claude Code still names the folder that the session started in.
+    for here in [&tree, &tree.join("src")] {
+        for (code, err) in both_ways(here, main, &tree.join("src/a.py"), bad) {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("\nsrc/a.py:1:1: local/dynamic"), "{err}");
+            // There is another `src/a.py` in the folder where the agent started.
+            let err = err.replace('\\', "/");
+            assert!(
+                err.contains(".claude/worktrees/one/guardlint.toml"),
+                "{err}"
+            );
+        }
+        fs::write(tree.join("src/a.py"), "x = 1\n").unwrap();
+        for (name, text) in [
+            ("src/old.py", "getattr(1, 'old')\n"),
+            ("src/allowed/b.py", bad),
+            ("tests/c.py", bad),
+        ] {
+            let answers = both_ways(here, main, &tree.join(name), text);
+            assert_eq!(answers, [NOTHING, NOTHING], "{name}");
+        }
+    }
+    // The settings may differ there.
+    fs::write(
+        tree.join("guardlint.toml"),
+        BAN.replace("getattr", "setattr"),
+    )
+    .unwrap();
+    for (code, err) in both_ways(&tree, main, &tree.join("src/a.py"), "setattr(1, 'a', 2)\n") {
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("src/a.py:1:1: local/dynamic"), "{err}");
+    }
+}
+
+#[test]
+fn a_worktree_without_settings_uses_those_around_it() {
+    let folder = repository(&[(".gitignore", "guardlint.toml\n"), ("a.py", "x = 1\n")]);
+    let main = folder.path();
+    fs::write(main.join("guardlint.toml"), BAN).unwrap();
+    git(main, &["worktree", "add", "-q", ".trees/one", "-b", "one"]);
+    let tree = main.join(".trees/one");
+    for (code, err) in both_ways(&tree, main, &tree.join("a.py"), "getattr(1, 'a')\n") {
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains(".trees/one/a.py:1:1"), "{err}");
+    }
+}
+
+#[test]
+fn a_hook_runs_the_python_rules_of_a_worktree_of_its_project() {
+    let settings =
+        format!("[python-plugins]\npaths = ['lint']\n{BAN}").replace("select = []\n", "");
+    let folder = repository(&[
+        ("app/guardlint.toml", &settings),
+        ("app/lint/rules.py", PYTHON_RULE),
+        ("app/a.py", ""),
+        ("other/guardlint.toml", &settings),
+        ("other/lint/rules.py", PYTHON_RULE),
+        ("other/a.py", ""),
+    ]);
+    let elsewhere = project(&[]);
+    let trees = [
+        folder.path().join(".trees/one"),
+        elsewhere.path().join("two"),
+    ];
+    for (tree, branch) in trees.iter().zip(["one", "two"]) {
+        let path = tree.to_str().unwrap();
+        git(
+            folder.path(),
+            &["worktree", "add", "-q", path, "-b", branch],
+        );
+        for (here, own) in [(tree, folder.path()), (&folder.path().to_path_buf(), tree)] {
+            let app = own.join("app");
+            fs::write(here.join("app/a.py"), "x = 1\n").unwrap();
+            let (code, err) = hook(here, Some(&app), &edit(&here.join("app/a.py")));
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("python/no-code"), "{err}");
+            // Another project in the same repository is still another project.
+            fs::write(here.join("other/a.py"), "getattr(1, 'a')\n").unwrap();
+            let (code, err) = hook(here, Some(&app), &edit(&here.join("other/a.py")));
+            assert_eq!(code, 2, "{err}");
+            assert!(!err.contains("python/no-code"), "{err}");
+            assert!(err.contains(LEFT_OUT), "{err}");
+            fs::write(here.join("app/a.py"), "").unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_clone_inside_the_project_does_not_get_its_python_rules_run() {
+    let settings =
+        format!("[python-plugins]\npaths = ['lint']\n{BAN}").replace("select = []\n", "");
+    let files = [
+        ("guardlint.toml", settings.as_str()),
+        ("lint/rules.py", PYTHON_RULE),
+        ("a.py", ""),
+    ];
+    let folder = repository(&files);
+    let clone = folder.path().join(".claude/worktrees/clone");
+    // Git still lists a worktree that was here before.
+    git(
+        folder.path(),
+        &["worktree", "add", "-q", ".claude/worktrees/clone"],
+    );
+    fs::remove_dir_all(&clone).unwrap();
+    for (name, text) in files {
+        fs::create_dir_all(clone.join(name).parent().unwrap()).unwrap();
+        fs::write(clone.join(name), text).unwrap();
+    }
+    commit(&clone);
+    for (code, err) in both_ways(
+        &clone,
+        folder.path(),
+        &clone.join("a.py"),
+        "getattr(1, 'a')\n",
+    ) {
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("\na.py:1:1: local/dynamic"), "{err}");
+        assert!(!err.contains("python/no-code"), "{err}");
+        assert!(err.contains(LEFT_OUT), "{err}");
+    }
+}
+
+#[test]
+fn a_hook_leaves_out_what_a_run_on_the_project_does() {
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        (".gitignore", "scratch\nkept.py\n"),
+        (".github/tracked.py", "x = 1\n"),
+        ("a.py", ""),
+    ]);
+    fs::write(folder.path().join("kept.py"), "x = 1\n").unwrap();
+    git(folder.path(), &["add", "-f", "kept.py"]);
+    let left_out = [
+        "scratch/x.py",
+        "src/scratch/y.py",
+        ".tool/x.py",
+        "src/.z.py",
+    ];
+    for name in left_out {
+        let answers = both_ways(folder.path(), folder.path(), &folder.path().join(name), bad);
+        assert_eq!(answers, [NOTHING, NOTHING], "{name}");
+    }
+    for name in [".github/tracked.py", "kept.py", "[new].py"] {
+        for (code, err) in both_ways(folder.path(), folder.path(), &folder.path().join(name), bad) {
+            assert_eq!(code, 2, "{name}: {err}");
+            assert!(err.contains(&format!("{name}:1:1")), "{err}");
+        }
+    }
+    let whole = super::run(folder.path(), &["check"]);
+    assert!(whole.out.contains("3 problems in 4 files"), "{}", whole.out);
+
+    // Once git tracks a hidden file, it is part of the project, although it did not change.
+    git(folder.path(), &["add", ".tool/x.py"]);
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains(".tool/x.py:1:1"), "{err}");
+}
+
+#[test]
+fn a_hook_leaves_hidden_files_out_outside_git() {
+    let bad = "getattr(1, 'a')\n";
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        (".tool/x.py", bad),
+        (".own/guardlint.toml", BAN),
+        (".own/y.py", bad),
+    ]);
+    let input = edit(&folder.path().join(".tool/x.py"));
+    assert_eq!(hook(folder.path(), None, &input), NOTHING);
+    // Not hidden for the project that it is in.
+    let own = folder.path().join(".own");
+    assert_eq!(hook(&own, Some(&own), &edit(&own.join("y.py"))).0, 2);
+}
+
 #[test]
 fn a_command_may_change_files_with_different_settings() {
     let folder = repository(&[
