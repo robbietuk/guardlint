@@ -7,7 +7,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 ### When you upgrade
 
 - **Security: `guardlint hook` runs rules in Python only for the project that the agent was started in.** For files of another project
-  it leaves them out. If you start your agent in a folder without settings, above the project that has them,
+  it leaves them out. That includes a git worktree outside the project's folder, and every project if `CLAUDE_PROJECT_DIR` is not set,
+  which Claude Code does itself. `guardlint check` still runs them all. If you start your agent in a folder without settings, above the project that has them,
   start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
   guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
 - **Nine rules are new and on by default:** `no-either-or-assert`, `no-guarded-assert`, `no-unfailing-assert`, `no-skip-on-error` and
@@ -16,6 +17,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `guardlint baseline --allow-more`.
 - **Tests have rules of their own now.** To leave them as they are, add `tests` to `ignore`. That also turns off `no-test-detection`, which
   is about the code outside of tests. The other new rules also check tests.
+- **If you select `structure` or `all`,** you also get the new rules that are off by default, such as `structure/no-discarded-argument`.
+  Put the ones that you don't want in `ignore`.
 
 ### New
 
