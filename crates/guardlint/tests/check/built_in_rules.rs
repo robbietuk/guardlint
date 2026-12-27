@@ -645,6 +645,32 @@ def run(loop):
 }
 
 #[test]
+fn the_help_for_a_hash_with_settings_keeps_them() {
+    let source = "\
+import hashlib
+
+def short(file) -> str:
+    digest = hashlib.blake2b(digest_size=8)
+    while chunk := file.read(8192):
+        digest.update(chunk)
+    return digest.hexdigest()
+";
+    let config = "select = [\"modern/no-manual-file-digest\"]\ntarget-version = \"py311\"\n";
+    let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.out.contains("a.py:5:"), "{}", outcome.out);
+    // The name alone would give the hash of 64 bytes, without an error.
+    assert!(
+        outcome.out.contains(
+            "For a hash that has settings, such as `digest_size=8` or `usedforsecurity=False`, or \
+             other data in it, pass `lambda: digest` instead of the name"
+        ),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
 fn a_whole_group_runs_only_what_the_python_of_the_project_has() {
     let folder = project(&[
         (
