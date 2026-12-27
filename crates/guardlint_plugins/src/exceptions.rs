@@ -255,6 +255,8 @@ impl ErrorAsResult {
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        return error, None",
                     // It says what is wrong, so the text is the result.
                     "def problem_in(x):\n    try:\n        check(x)\n    except ValueError as error:\n        return str(error)\n    return None",
+                    "def problems(x):\n    try:\n        check(x)\n    except ValueError as error:\n        return [f'bad: {error}']\n    return []",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        text = str(error)\n        log(text)\n        text = 'busy'\n        return text",
                     // What a framework calls has to answer in the way that it wants.
                     "@app.get('/')\ndef f():\n    try:\n        return a()\n    except OSError as error:\n        return {'error': str(error)}",
                     "class A:\n    def __repr__(self):\n        try:\n            return a()\n        except Exception as error:\n            return f'<A: {error}>'",
@@ -308,8 +310,7 @@ impl Rule for ErrorAsResult {
         returns.visit_body(&function.body);
         for (value, error) in returns.found {
             // A function that otherwise gives nothing is there to say what is wrong.
-            let is_container =
-                value.is_dict_expr() || value.is_tuple_expr() || value.is_list_expr();
+            let is_container = value.is_dict_expr() || value.is_tuple_expr();
             if !returns.has_result && !is_container {
                 continue;
             }
@@ -326,7 +327,7 @@ struct ErrorReturns<'a> {
     error: Option<&'a str>,
     /// The names that the handler gave such a text.
     texts: Vec<&'a str>,
-    /// Whether anything but `None` and an empty text is returned outside of a handler.
+    /// Whether anything but `None` and an empty text or list is returned outside of a handler.
     has_result: bool,
     found: Vec<(&'a Expr, &'a str)>,
 }
@@ -347,10 +348,12 @@ impl<'a> Visitor<'a> for ErrorReturns<'a> {
                 }
             }
             Stmt::Assign(assign) => {
-                if let (Some(error), [Expr::Name(target)]) = (self.error, &*assign.targets)
-                    && self.holds_text_of(&assign.value, error)
-                {
-                    self.texts.push(target.id.as_str());
+                if let (Some(error), [Expr::Name(target)]) = (self.error, &*assign.targets) {
+                    let holds = self.holds_text_of(&assign.value, error);
+                    self.texts.retain(|name| *name != target.id.as_str());
+                    if holds {
+                        self.texts.push(target.id.as_str());
+                    }
                 }
             }
             _ => {}
@@ -434,9 +437,12 @@ impl ErrorReturns<'_> {
     }
 }
 
-/// `None` and `""`.
+/// `None`, `""` and `[]`.
 fn is_nothing(value: &Expr) -> bool {
     value.is_none_literal_expr()
+        || value
+            .as_list_expr()
+            .is_some_and(|list| list.elts.is_empty())
         || value
             .as_string_literal_expr()
             .is_some_and(|text| text.value.is_empty())

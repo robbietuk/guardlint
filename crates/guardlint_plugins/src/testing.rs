@@ -10,7 +10,7 @@ use guardlint_core::ast::{
     StmtFunctionDef, StmtIf, StmtTry, UnaryOp,
 };
 use guardlint_core::{
-    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange,
+    FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
 };
 
 use crate::exceptions::{does_nothing, handlers_of, header, is_every_error};
@@ -47,6 +47,8 @@ impl Plugin for Testing {
                         "class T(TestCase):\n    def test_f(self):\n        x = f()\n        self.assertIn(x, (1, 2))",
                         "def test_f():\n    x = f()\n    assert x.ok and (x.a == 1 or x.a == 2)",
                         "def test_f(client):\n    assert client.get('/').status_code in (200, 404)",
+                        "def test_f():\n    x = CLIENT.get('/')\n    assert x.status_code in (200, 404)",
+                        "import os\ndef test_f():\n    x = os.popen('f').read()\n    assert 'busy' in x or 'locked' in x",
                     ],
                     &[
                         "def test_f():\n    x = f()\n    assert x == 1",
@@ -64,6 +66,8 @@ impl Plugin for Testing {
                         "def test_f():\n    x = f()\n    assert any(y.a == 1 for y in x)",
                         "def test_f():\n    for x in f():\n        y = g(x)\n        assert y == 1 or y == 2",
                         "def f(x):\n    y = g(x)\n    assert y == 1 or y == 2",
+                        "import platform\ndef test_f():\n    assert platform.system() in ('Linux', 'Darwin')",
+                        "import os\ndef test_f():\n    assert os.environ.get('MODE', 'a') in ('a', 'b')",
                     ],
                 ),
             }),
@@ -74,7 +78,7 @@ impl Plugin for Testing {
                     "Assert the condition first, as in `assert users`, and then the rest without \
                      the `if`. If nothing should be there, assert that instead. If the result can \
                      be either, make a test for each case, set up so that it is known which one it \
-                     is. An `else` that prints or skips, or a `return` before the assertion, is no fix.",
+                     is. An `else` that only prints, or a `return` before the assertion, is no fix.",
                     &[
                         "def test_f():\n    x = f()\n    if x:\n        assert x[0] == 1",
                         "def test_f():\n    x = f()\n    if x is not None:\n        assert x.a == 1",
@@ -87,6 +91,7 @@ impl Plugin for Testing {
                         "def test_f():\n    x = f()\n    if x:\n        assert x[0] == 1\n    else:\n        print('nothing')",
                         "def test_f():\n    x = f()\n    if not x:\n        return\n    assert x[0] == 1",
                         "def test_f():\n    x = f()\n    if x.score < 0.7:\n        assert x.is_right is False",
+                        "import os\ndef test_f(out):\n    x = os.listdir(out)\n    if x:\n        assert x[0] == 'a'",
                     ],
                     &[
                         "def test_f():\n    x = f()\n    assert x\n    assert x[0] == 1",
@@ -108,6 +113,12 @@ impl Plugin for Testing {
                         "import pytest\ndef test_f():\n    x = f()\n    if x is None:\n        pytest.fail('nothing')\n    if x is not None:\n        assert x.a == 1",
                         "def test_f():\n    x = f()\n    if x:\n        assert x.a == 1\n    assert x",
                         "def test_f():\n    while True:\n        x = f()\n        if x:\n            assert x.a == 1\n            break",
+                        "def test_f(log):\n    file = log / 'errors.log'\n    if not file.exists():\n        return\n    assert 'secret' not in file.read_text()",
+                        "def test_f():\n    x = f()\n    if x.exists():\n        assert len(list(x.iterdir())) == 0",
+                        "def test_f():\n    x = f()\n    if x.a:\n        assert 'b' not in x.a and 'c' not in x.a\n        assert x.names == set()\n        assert all('d' not in y for y in x.a)",
+                        "class T(TestCase):\n    def test_f(self):\n        x = f()\n        if x.exists():\n            self.assertEqual(list(x.iterdir()), [])",
+                        "import pytest\n@pytest.mark.parametrize('case', CASES)\ndef test_f(case):\n    expected = case.get('expected')\n    if expected is not None:\n        assert f(case) == expected",
+                        "import pytest\ndef test_f():\n    x = f()\n    if x:\n        assert x.a == 1\n    else:\n        pytest.skip('nothing')",
                     ],
                 ),
             }),
@@ -130,6 +141,7 @@ impl Plugin for Testing {
                         "def test_f():\n    try:\n        x = f()\n        assert x == 1\n    except Exception as e:\n        print(f'failed: {e}')",
                         "def test_f():\n    try:\n        with g():\n            assert f() == 1\n    except (AssertionError, ValueError):\n        return False",
                         "def test_f():\n    try:\n        assert f() == 1\n    except:\n        log.warning('no')",
+                        "def test_f():\n    for _ in range(3):\n        try:\n            assert f() == 1\n            break\n        except AssertionError:\n            pass",
                     ],
                     &[
                         "def test_f():\n    x = f()\n    assert len(x) >= 1",
@@ -145,6 +157,9 @@ impl Plugin for Testing {
                         "def test_f():\n    try:\n        assert f() == 1\n    except AssertionError:\n        raise\n    except Exception:\n        pass",
                         "import pytest\ndef test_f():\n    for _ in range(5):\n        try:\n            assert f() == 1\n            break\n        except AssertionError:\n            continue\n    else:\n        pytest.fail('never')",
                         "def test_f():\n    ok = False\n    try:\n        assert f() == 1\n        ok = True\n    except AssertionError as e:\n        print(e)\n    assert ok",
+                        "def test_f():\n    while True:\n        try:\n            assert f() == 1\n            break\n        except AssertionError:\n            pass",
+                        // Skipping is for another rule.
+                        "import pytest\ndef test_f():\n    try:\n        assert f() == 1\n    except Exception:\n        pytest.skip('no')",
                     ],
                 ),
             }),
@@ -349,7 +364,8 @@ struct Held<'a> {
 impl<'a> Held<'a> {
     /// Arguments are left out, since the test is given them. So is what the test itself chose with an
     /// `if`, or read from the settings around it: it knows which one it is.
-    fn of(parts: &Parts<'a>) -> Self {
+    fn of(test: &StmtFunctionDef, parts: &Parts<'a>) -> Self {
+        let given = Given::to(test);
         let mut held = Self::default();
         let mut known = HashSet::new();
         for stmt in &parts.stmts {
@@ -361,7 +377,7 @@ impl<'a> Held<'a> {
             };
             match stmt {
                 Stmt::Assign(assign) => {
-                    let names = if is_known(&assign.value) {
+                    let names = if given.is_known(&assign.value) {
                         &mut known
                     } else {
                         names
@@ -406,21 +422,101 @@ impl<'a> Held<'a> {
     }
 }
 
-/// `a if b else c`, and what comes from constants, `sys`, `os.environ` or `request.param`.
-fn is_known(value: &Expr) -> bool {
-    match value {
-        Expr::If(_) => true,
-        Expr::Attribute(attribute) => is_known(&attribute.value),
-        Expr::Subscript(part) => is_known(&part.value),
-        Expr::Call(call) => call.func.is_attribute_expr() && is_known(&call.func),
-        Expr::Compare(compare) => compare.operands.iter().any(is_known),
-        Expr::Name(name) => {
-            matches!(name.id.as_str(), "sys" | "os" | "platform" | "request")
-                || (name.id.chars().any(char::is_uppercase)
-                    && !name.id.chars().any(char::is_lowercase))
+/// What a test is given, so what it knows before it runs any code.
+struct Given<'a> {
+    arguments: HashSet<&'a str>,
+    /// The arguments that `parametrize` sets, whose values are written in the file.
+    cases: HashSet<&'a str>,
+}
+
+impl<'a> Given<'a> {
+    fn to(test: &'a StmtFunctionDef) -> Self {
+        let arguments = test
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name().as_str())
+            .collect();
+        let mut cases = HashSet::new();
+        for decorator in &test.decorator_list {
+            let Expr::Call(call) = &decorator.expression else {
+                continue;
+            };
+            if is_call_to(call, "parametrize")
+                && let Some(names) = call.arguments.args.first()
+            {
+                let names = match names {
+                    Expr::Tuple(names) => &*names.elts,
+                    Expr::List(names) => &*names.elts,
+                    _ => std::slice::from_ref(names),
+                };
+                let names = names.iter().filter_map(Expr::as_string_literal_expr);
+                for name in names {
+                    cases.extend(name.value.to_str().split(',').map(str::trim));
+                }
+            }
         }
-        _ => false,
+        Self { arguments, cases }
     }
+
+    /// Whether a value is a choice, or comes from a constant, a case of `parametrize`, or the settings
+    /// around the test, such as `os.environ`.
+    fn is_known(&self, value: &Expr) -> bool {
+        match value {
+            Expr::If(_) => true,
+            Expr::Name(name) => is_constant(&name.id) || self.cases.contains(name.id.as_str()),
+            Expr::Attribute(attribute) => {
+                let name = attribute.attr.as_str();
+                match attribute.value.as_name_expr().map(|from| from.id.as_str()) {
+                    Some("os") => matches!(name, "environ" | "name"),
+                    // What the code printed is a result.
+                    Some("sys") => !matches!(name, "stdout" | "stderr"),
+                    Some("request") => name == "param",
+                    _ => self.is_known(&attribute.value),
+                }
+            }
+            Expr::Subscript(part) => self.is_known(&part.value),
+            Expr::Call(call) => self.is_known_call(call),
+            Expr::Compare(compare) => {
+                let is_written = |value: &Expr| value.is_literal_expr() || value.is_tuple_expr();
+                compare.operands.iter().any(|value| self.is_known(value))
+                    && compare
+                        .operands
+                        .iter()
+                        .all(|value| is_written(value) || self.is_known(value))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_known_call(&self, call: &ExprCall) -> bool {
+        let Expr::Attribute(method) = &*call.func else {
+            return false;
+        };
+        match &*method.value {
+            Expr::Name(from) => match from.id.as_str() {
+                "platform" => true,
+                "os" => method.attr.as_str() == "getenv",
+                "sys" => false,
+                name if self.cases.contains(name) => method.attr.as_str() == "get",
+                // `CASES.get(name)` looks up a case, and `CLIENT.get("/")` runs code.
+                name => {
+                    is_constant(name)
+                        && method.attr.as_str() == "get"
+                        && call
+                            .arguments
+                            .args
+                            .iter()
+                            .any(|value| !names_in(value).is_disjoint(&self.arguments))
+                }
+            },
+            // `os.environ.get("CI")` and `sys.platform.startswith("win")`.
+            from => self.is_known(from),
+        }
+    }
+}
+
+fn is_constant(name: &str) -> bool {
+    name.chars().any(char::is_uppercase) && !name.chars().any(char::is_lowercase)
 }
 
 fn add_names<'a>(target: &'a Expr, names: &mut HashSet<&'a str>) {
@@ -463,7 +559,8 @@ impl Rule for EitherOrAssert {
         // With `@given`, the assertion is about every input that there can be.
         for test in tests(file).filter(|test| !is_decorated(test, "given")) {
             let parts = Parts::of(&test.body);
-            let held = Held::of(&parts);
+            let held = Held::of(test, &parts);
+            let given = Given::to(test);
             let mut check = |at: TextRange, answers: &Answers| {
                 if answers.names.iter().any(|names| held.is_repeated(names)) {
                     return;
@@ -473,7 +570,7 @@ impl Rule for EitherOrAssert {
                         at,
                         format!("this passes for more than one answer in `{name}`"),
                     );
-                } else if answers.is_of_call {
+                } else if answers.asked.is_some_and(|call| !given.is_known(call)) {
                     report.report(at, "this passes for more than one answer");
                 }
             };
@@ -503,8 +600,8 @@ impl Rule for EitherOrAssert {
 /// The answers that an assertion accepts, by the names in each.
 struct Answers<'a> {
     names: Vec<HashSet<&'a str>>,
-    /// Whether it asks a call directly, as in `f().code in (1, 2)`.
-    is_of_call: bool,
+    /// The call that it asks directly, as in `f().code in (1, 2)`.
+    asked: Option<&'a Expr>,
 }
 
 impl<'a> Answers<'a> {
@@ -512,7 +609,7 @@ impl<'a> Answers<'a> {
     fn accepted_by(asserted: &'a Expr) -> Option<Self> {
         let each = |values: &'a [Expr]| Self {
             names: values.iter().map(names_in).collect(),
-            is_of_call: false,
+            asked: None,
         };
         match asserted {
             Expr::BoolOp(either) if either.op == BoolOp::Or => Some(each(&either.values)),
@@ -545,7 +642,7 @@ impl<'a> Answers<'a> {
         listed(list)?;
         Some(Self {
             names: vec![names_in(value)],
-            is_of_call: has_call(value),
+            asked: has_call(value).then_some(value),
         })
     }
 }
@@ -583,7 +680,7 @@ impl Rule for GuardedAssert {
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         for test in tests(file).filter(|test| !is_decorated(test, "given")) {
             let parts = Parts::of(&test.body);
-            let held = Held::of(&parts);
+            let held = Held::of(test, &parts);
             let ifs: Vec<&StmtIf> = parts
                 .stmts
                 .iter()
@@ -627,11 +724,7 @@ fn passes_without<'a>(
     let returns =
         branches.body.last().is_some_and(Stmt::is_return_stmt) && only_tells(&branches.body);
     if returns {
-        let after = parts
-            .checked()
-            .filter(|checked| checked.start() > branches.end())
-            .flat_map(names_in)
-            .collect();
+        let after = names_of_present(parts, branches.end());
         let name = held.result_in(&[tested, after])?;
         let is_checked = parts
             .checked()
@@ -640,7 +733,10 @@ fn passes_without<'a>(
             format!("when this is true, the test passes before the assertion about `{name}`");
         return (!is_checked).then_some((name, message));
     }
-    let name = held.result_in(&[tested, names_checked_in(branches)])?;
+    let name = held.result_in(&[
+        tested,
+        names_of_present(&Parts::of(&branches.body), branches.start()),
+    ])?;
     let message =
         format!("when this is false, the assertion about `{name}` is skipped and the test passes");
     (!is_checked_elsewhere(parts, ifs, branches, name) && !fails_before(ifs, branches, name))
@@ -656,52 +752,80 @@ fn has_real_else(branches: &StmtIf) -> bool {
     }
 }
 
-/// The names in the assertions of an `if`, unless they would hold for something that is not there too,
-/// as in `if log.exists(): assert "secret" not in log.read_text()`.
-fn names_checked_in(branches: &StmtIf) -> HashSet<&str> {
-    let parts = Parts::of(&branches.body);
-    let is_about_absence = |call: &ExprCall| {
-        ["assertNotIn", "assertIsNone", "assertFalse"]
-            .iter()
-            .any(|name| is_call_to(call, name))
-    };
-    let mut stmts = parts.stmts.iter().filter_map(|stmt| stmt.as_assert_stmt());
-    let mut calls = parts.calls().filter(|call| is_assertion(call));
-    if stmts.all(|stmt| is_absence(&stmt.test)) && calls.all(is_about_absence) {
-        return HashSet::new();
-    }
-    parts.checked().flat_map(names_in).collect()
+/// The names in the assertions after a place, without those that would hold for something that is not
+/// there too, as in `if log.exists(): assert "secret" not in log.read_text()`.
+fn names_of_present<'a>(parts: &Parts<'a>, after: TextSize) -> HashSet<&'a str> {
+    let stmts = parts.stmts.iter().filter_map(|stmt| stmt.as_assert_stmt());
+    let calls = parts.calls().filter(|call| is_assertion(call));
+    stmts
+        .filter(|stmt| stmt.start() > after && !is_absence(&stmt.test))
+        .flat_map(|stmt| names_in(&stmt.test))
+        .chain(
+            calls
+                .filter(|call| call.start() > after && !is_absence_call(call))
+                .flat_map(|call| call.arguments.args.iter().flat_map(names_in)),
+        )
+        .collect()
 }
 
-/// `"a" not in x`, `not x`, `x is None` and `x == []`.
+/// `self.assertNotIn("a", x)` and `self.assertEqual(x, [])`.
+fn is_absence_call(call: &ExprCall) -> bool {
+    match (last_name(&call.func), &*call.arguments.args) {
+        (Some("assertNotIn" | "assertIsNone" | "assertFalse"), _) => true,
+        (Some("assertTrue"), [asserted, ..]) => is_absence(asserted),
+        (Some("assertEqual"), [left, right, ..]) => {
+            is_none_of(left, right) || is_none_of(right, left)
+        }
+        _ => false,
+    }
+}
+
+/// `"a" not in x`, `not x`, `x is None`, `x == []` and `len(x) == 0`.
 fn is_absence(asserted: &Expr) -> bool {
     match asserted {
         Expr::UnaryOp(not) => not.op == UnaryOp::Not,
+        Expr::BoolOp(all) => all.op == BoolOp::And && all.values.iter().all(is_absence),
         Expr::Compare(compare) => match (&*compare.ops, &*compare.operands) {
             ([CmpOp::NotIn], _) => true,
             ([CmpOp::Is], [_, right]) => right.is_none_literal_expr(),
-            ([CmpOp::Eq], [_, right]) => match right {
-                Expr::List(list) => list.elts.is_empty(),
-                Expr::Dict(dict) => dict.items.is_empty(),
-                Expr::Tuple(tuple) => tuple.elts.is_empty(),
-                Expr::StringLiteral(text) => text.value.is_empty(),
-                _ => false,
-            },
+            ([CmpOp::Eq], [left, right]) => is_none_of(left, right),
             _ => false,
         },
+        Expr::Call(call) if call.func.is_name_expr() && is_call_to(call, "all") => {
+            match &*call.arguments.args {
+                [Expr::Generator(each)] => is_absence(&each.elt),
+                [Expr::ListComp(each)] => is_absence(&each.elt),
+                _ => false,
+            }
+        }
         _ => false,
+    }
+}
+
+/// Whether being equal to this means that nothing is there.
+fn is_none_of(value: &Expr, expected: &Expr) -> bool {
+    match expected {
+        Expr::List(list) => list.elts.is_empty(),
+        Expr::Dict(dict) => dict.items.is_empty(),
+        Expr::Tuple(tuple) => tuple.elts.is_empty(),
+        Expr::StringLiteral(text) => text.value.is_empty(),
+        Expr::Call(call) => is_call_to(call, "set") && call.arguments.is_empty(),
+        _ => is_len(value) && number(expected) == Some(0),
     }
 }
 
 /// Whether an assertion about the name runs whenever this `if` is reached, before it or after it.
 fn is_checked_elsewhere(parts: &Parts, ifs: &[&StmtIf], branches: &StmtIf, name: &str) -> bool {
     parts.checked().any(|checked| {
+        if !names_in(checked).contains(name) {
+            return false;
+        }
         let is_optional = ifs.iter().any(|other| {
             other.range().contains_range(checked.range())
                 && (other.range() == branches.range()
                     || !other.range().contains_range(branches.range()))
         });
-        !is_optional && names_in(checked).contains(name)
+        !is_optional
     })
 }
 
@@ -814,17 +938,31 @@ fn ignored_failure(attempt: &StmtTry) -> Option<&ExceptHandlerExceptHandler> {
         .filter(|handler| only_tells(&handler.body))
 }
 
-/// Whether the test notices a failure in a `try` later: it is one of several attempts, or sets
-/// something that is asserted afterwards.
+/// Whether the test notices a failure in a `try` later: it is one of several attempts, and something
+/// fails after the last, or it sets something that is asserted afterwards.
 fn is_failure_seen(parts: &Parts, attempt: &StmtTry) -> bool {
     let tried = Parts::of(&attempt.body);
-    let is_attempt = parts
-        .loops()
-        .any(|each| each.contains_range(attempt.range()))
-        && tried
-            .stmts
-            .iter()
-            .any(|stmt| matches!(stmt, Stmt::Break(_) | Stmt::Return(_)));
+    let ends_early = tried
+        .stmts
+        .iter()
+        .any(|stmt| matches!(stmt, Stmt::Break(_) | Stmt::Return(_)));
+    let fails_later = || {
+        parts.stmts.iter().any(|stmt| {
+            stmt.start() > attempt.end() && (stmt.is_raise_stmt() || stmt.is_assert_stmt())
+        }) || parts.calls().any(|call| {
+            call.start() > attempt.end() && (is_assertion(call) || is_call_to(call, "fail"))
+        })
+    };
+    let is_attempt = ends_early
+        && parts.stmts.iter().any(|stmt| match stmt {
+            Stmt::For(each) => each.range().contains_range(attempt.range()) && fails_later(),
+            // `while True` goes on until the assertion holds.
+            Stmt::While(each) => {
+                each.range().contains_range(attempt.range())
+                    && (each.test.is_boolean_literal_expr() || fails_later())
+            }
+            _ => false,
+        });
     let mut set = HashSet::new();
     for stmt in &tried.stmts {
         if let Stmt::Assign(assign) = stmt {
@@ -851,7 +989,7 @@ fn catches(handler: &ExceptHandlerExceptHandler, is_kind: fn(&Expr) -> bool) -> 
     }
 }
 
-/// Whether a block does nothing but print, log, skip and return.
+/// Whether a block does nothing but print, log and return.
 fn only_tells(body: &[Stmt]) -> bool {
     body.iter().all(|stmt| match stmt {
         Stmt::Return(_) => true,
@@ -862,15 +1000,7 @@ fn only_tells(body: &[Stmt]) -> bool {
             .is_some_and(|name| {
                 matches!(
                     name,
-                    "print"
-                        | "debug"
-                        | "info"
-                        | "warning"
-                        | "error"
-                        | "exception"
-                        | "print_exc"
-                        | "skip"
-                        | "skipTest"
+                    "print" | "debug" | "info" | "warning" | "error" | "exception" | "print_exc"
                 )
             }),
         _ => does_nothing(std::slice::from_ref(stmt)),

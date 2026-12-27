@@ -130,7 +130,7 @@ two groups do different things, so this shows where to look, not what agents do.
 | --- | --- | --- | --- |
 | `exceptions/no-error-as-result` | 340 | 2 | 236 |
 | `tests/no-either-or-assert` | 376 | 19 | 115 |
-| `tests/no-guarded-assert` | 50 | 1 | 39 |
+| `tests/no-guarded-assert` | 49 | 1 | 39 |
 | `tests/no-unfailing-assert` | 16 | 2 | 8 |
 | `tests/no-test-detection` | 10 | 2 | 8 |
 | `tests/no-skip-on-error` | 8 | 0 | 4 |
@@ -149,13 +149,15 @@ All 34 findings of the other three that are on by default looked like real cases
 
 ## Known gaps
 
-- The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls. They leave out names that a
-  loop sets or the test is given, because what is asserted about each item may well differ, tests with `@given`, and
-  assertions that something is absent.
+- The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
+- `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
+  differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
+  `no-guarded-assert` also leaves out assertions that something is absent.
 - `no-either-or-assert` can't tell an answer that nobody decided from one that depends on the system or the date.
-- `no-guarded-assert` takes any earlier assertion about the same name as enough.
-- `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`, and functions that
-  otherwise return nothing. It misses an error put into a dictionary that was there already, as in `result["error"] = str(error)`.
+- `no-guarded-assert` takes any other assertion about the same name that always runs as enough, whatever it says.
+- `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`.
+  It also leaves out plain text from functions that otherwise return nothing, because there the text is the result. It misses
+  an error put into a dictionary that was there already, as in `result["error"] = str(error)`.
 - `no-error-hiding-helper` finds a helper only when it is in the same file as the call. It misses decorators that
   hide errors, helpers that are given several functions, and those with any `raise` in the loop around the call, because that
   is often the last of several attempts.
