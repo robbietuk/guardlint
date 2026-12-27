@@ -5,6 +5,7 @@
 mod bans;
 mod baseline;
 mod built_in_rules;
+mod cases;
 mod configuration;
 mod exceptions;
 mod files;
