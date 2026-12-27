@@ -92,6 +92,17 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`structure/max-instance-attributes` counts a property and the attribute behind it once,** and leaves out what functions inside a
   method set on their own `self`.
 - **`attributes/no-dict-access` no longer reports `vars()` without an argument,** which has the variables of the function.
+- **A file that can't be checked because its path is not valid Unicode gets advice that helps:** rename it, or exclude it with a pattern
+  such as `caf*.py`. The advice was about the content of the file.
+- **`modern/no-object-sentinel` says to rename a variable that is called `sentinel`.** Its advice led to `sentinel = sentinel("sentinel")`,
+  which raises `UnboundLocalError` in a function.
+- **`attributes/no-dynamic-access` finds more ways around it:** `"name" in vars(x)`, `name in x.__dict__`, `x.__setattr__("name", 1)`,
+  `x.__delattr__("name")`, and the same through `object`, as in `object.__getattribute__(x, "name")`. Not reported are
+  `object.__setattr__(self, "name", 1)` and `super().__setattr__("name", 1)`, which frozen classes need. On 26 packages it adds 2%
+  to what the rule finds. `attributes/no-dict-access` no longer reports these places when both rules are on, so rename their
+  exceptions.
+- **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
+  project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
 
 ## 0.4.0 (2026-12-27)
 

@@ -211,7 +211,7 @@ def run(rule: Rule, request: Request) -> Iterator[Found]:
             whole = opened[index]
             uses = tuple(read_use(item) for item in asked["uses"])
             file = File(path=whole.path, source=whole.source, uses=uses)
-            # guardlint: ignore[attributes/no-dict-access] frozen, but only for rules
+            # guardlint: ignore[attributes/no-dynamic-access] frozen, but only for rules
             object.__setattr__(file, "_whole", whole)
             with naming(file.path):
                 try:

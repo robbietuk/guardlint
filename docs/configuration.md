@@ -248,7 +248,8 @@ and deleting it are uses too. Some details:
   `check` prints the first 20 of these for each rule, and how many more there are.
 - **Names that a package imports only when needed**, with a `__getattr__` in the module. guardlint warns, and matches
   by import name only. To find every use, ban both names, such as `shop.Box` and `shop.box.Box`, where it is defined.
-- **Packages that are not installed.** guardlint warns, and matches by import name only.
+- **Packages that are not installed.** guardlint warns, and matches by import name only. It follows
+  imports through the project's own modules, but not through other installed packages.
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
   the folder that holds it to `src`, such as `"packages/billing/src"`. Setting `src` replaces the
   default, so list the root as `"."` if imports start there too.
@@ -296,6 +297,9 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the
   named parts of a class in a `case`.
+- **One argument.** In a call and among the bases of a class, `$X` takes any one argument, however it is given:
+  `f($X)` matches `f(1)`, `f(k=1)`, `f(*a)` and `f(**a)`. In a `case`, it takes no named part: `C($X)` does not match
+  `C(x=1)`.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,

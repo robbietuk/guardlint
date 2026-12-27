@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::name::Name;
 use crate::ast::visitor::source_order::{self, SourceOrderVisitor};
 use crate::ast::visitor::{Visitor, walk_stmt};
-use crate::ast::{Expr, Identifier, ModModule, Stmt, StmtImport, StmtImportFrom};
+use crate::ast::{Alias, Expr, Identifier, ModModule, Stmt, StmtImport, StmtImportFrom};
+use crate::{Ranged, TextRange};
 
 #[derive(Default)]
 pub(crate) struct ImportFinder<'a> {
@@ -31,8 +32,10 @@ impl<'a> Visitor<'a> for ImportFinder<'a> {
 pub(crate) struct Sources {
     /// By the name that is bound: the statement, and what it is called where it comes from.
     named: HashMap<Name, Vec<(Source, Name)>>,
-    /// The star imports, which can bind any name.
-    stars: Vec<Source>,
+    /// The same for `import a.b`: the full name of the module that the name stands for.
+    modules: HashMap<Name, Vec<Name>>,
+    /// The star imports, which can bind any name, and where they are.
+    pub stars: Vec<(Source, TextRange)>,
 }
 
 /// The module that `from ..a import b` names.
@@ -48,8 +51,14 @@ impl Sources {
         finder.visit_body(&module.body);
         let mut found = Self {
             named: HashMap::new(),
+            modules: HashMap::new(),
             stars: Vec::new(),
         };
+        for alias in finder.plain.iter().flat_map(|import| &import.names) {
+            let (bound, stands_for) = binding(alias);
+            let all = found.modules.entry(Name::new(bound)).or_default();
+            all.push(Name::new(stands_for));
+        }
         for import in finder.from {
             let source = Source {
                 module: import.module.as_ref().map(|name| name.id.clone()),
@@ -57,7 +66,7 @@ impl Sources {
             };
             for alias in &import.names {
                 if alias.name.as_str() == "*" {
-                    found.stars.push(source.clone());
+                    found.stars.push((source.clone(), import.range()));
                     continue;
                 }
                 let bound = alias.asname.as_ref().unwrap_or(&alias.name);
@@ -68,10 +77,23 @@ impl Sources {
         found
     }
 
-    /// Where `name` may come from, and what it is called there.
+    /// The modules that `name` may be after `import a.b`.
+    pub(crate) fn modules_of(&self, name: &Name) -> &[Name] {
+        self.modules.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where `name` may come from after `from a import b`, and what it is called there.
+    pub(crate) fn named_of(&self, name: &Name) -> &[(Source, Name)] {
+        self.named.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The same, also from star imports.
     pub(crate) fn of_name(&self, name: &Name) -> Vec<(Source, Name)> {
-        let stars = self.stars.iter().map(|star| (star.clone(), name.clone()));
-        let named = self.named.get(name).into_iter().flatten().cloned();
+        let stars = self
+            .stars
+            .iter()
+            .map(|(star, _)| (star.clone(), name.clone()));
+        let named = self.named_of(name).iter().cloned();
         named.chain(stars).collect()
     }
 }
@@ -84,15 +106,7 @@ pub(crate) fn imported(module: &ModModule) -> Imported {
     finder.visit_body(&module.body);
     let mut found = Imported::new();
     for alias in finder.plain.iter().flat_map(|import| &import.names) {
-        let full = alias.name.as_str();
-        // `import a.b` binds `a`, and `import a.b as c` binds `a.b`.
-        let (bound, stands_for) = alias.asname.as_ref().map_or_else(
-            || {
-                let first = full.split('.').next().unwrap_or(full);
-                (first, first)
-            },
-            |name| (name.as_str(), full),
-        );
+        let (bound, stands_for) = binding(alias);
         add(&mut found, bound, stands_for.to_string());
     }
     for import in finder.from.iter().filter(|import| import.level == 0) {
@@ -105,6 +119,19 @@ pub(crate) fn imported(module: &ModModule) -> Imported {
         }
     }
     found
+}
+
+/// The name that a part of an `import` binds, and the full name of what it stands for: `import a.b`
+/// binds `a`, and `import a.b as c` binds `a.b` as `c`.
+pub(crate) fn binding(alias: &Alias) -> (&str, &str) {
+    let full = alias.name.as_str();
+    alias.asname.as_ref().map_or_else(
+        || {
+            let first = full.split('.').next().unwrap_or(full);
+            (first, first)
+        },
+        |name| (name.as_str(), full),
+    )
 }
 
 /// Many functions can import the same thing, so each is kept once.

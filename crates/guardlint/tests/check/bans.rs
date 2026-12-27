@@ -353,6 +353,240 @@ message = "Use json."
     );
 }
 
+const MISSING: &str = "select = []\n[[ban]]\nid = 'web'\nnames = ['nosuchpkg.get', 'nosuchpkg.api.post']\n\
+                       message = 'No.'\n";
+
+/// Checks `a.py` in a project whose other modules import from a package that is not installed.
+fn check_re_exports(modules: &[(&str, &str)], source: &str) {
+    let mut files = vec![("guardlint.toml", MISSING)];
+    files.extend(modules);
+    files.push(("a.py", source));
+    let expected: Vec<String> = marked_lines(source)
+        .iter()
+        .map(|line| format!("{line} local/web"))
+        .collect();
+    assert_eq!(findings(&files), expected, "{modules:?}\n{source}");
+}
+
+#[test]
+fn a_function_of_a_package_that_is_not_installed_is_followed_through_re_exports() {
+    let every_way = "import compat\nimport compat as c\nfrom compat import get\nfrom compat import get as g\n\
+                     get('x')  # bad\ng('x')  # bad\ncompat.get('x')  # bad\nc.get('x')  # bad\n\
+                     compat.other('x')\nread = get  # bad\ndef f(get): get()\ndef h(x: 'get'): ...  # bad\n";
+    check_re_exports(
+        &[("compat.py", "from nosuchpkg import get, other\n")],
+        every_way,
+    );
+    let sources = [
+        "from nosuchpkg import *\n",
+        "from nosuchpkg import (\n    other,\n    get,\n)\n",
+        "try:\n    from nosuchpkg import get\nexcept ImportError:\n    get = None\n",
+        "try:\n    from nosuchpkg import *\nexcept ImportError:\n    get = None\n",
+        "from two import get\n",
+        "from two import fetch as get\n",
+        "from two import *\n",
+        "get = None\nfrom two import *\n",
+    ];
+    for source in sources {
+        check_re_exports(
+            &[
+                ("compat.py", source),
+                (
+                    "two.py",
+                    "from nosuchpkg import get, get as fetch\n__all__ = ['get', 'fetch']\n",
+                ),
+            ],
+            "from compat import get\nget('x')  # bad\n",
+        );
+    }
+}
+
+#[test]
+fn a_name_from_a_star_import_in_the_project_counts_until_it_is_surely_replaced() {
+    let cases = [
+        "import functools\nget = functools.partial(get, timeout=3)  # bad\nget()\n",
+        "get()  # bad\ndef get(): ...\nget()\n",
+        "class A:\n    get = get  # bad\n",
+        "class A:\n    @get  # bad\n    def get(self): ...\n",
+        "def f(): get()  # bad\nf()\ndef get(): ...\n",
+        "import sys\nif x:\n    get = 1\nelse:\n    sys.exit()\nget()\n",
+        "if x:\n    get = 1\nget()  # bad\n",
+        "if x:\n    get = 1\nelse:\n    get = 2\nget()\n",
+        "with open('a') as get: ...\nget()\n",
+        "for get in x:\n    get()\n",
+        "get: int = 3\nget()\n",
+        "(get := 3)\nget()\n",
+        "def f(get): get()\n",
+        "def f(x: 'get'): ...  # bad\n",
+        "def f(x: 'get'): ...\nclass get: ...\n",
+    ];
+    for source in cases {
+        check_re_exports(
+            &[("m.py", "from nosuchpkg import *\n")],
+            &format!("from m import *\n{source}"),
+        );
+    }
+}
+
+#[test]
+fn re_exports_from_a_missing_package_are_followed_through_packages_and_modules() {
+    let package = [
+        (
+            "pkg/__init__.py",
+            "from .web import fetch\nfrom . import web as w\n",
+        ),
+        (
+            "pkg/web.py",
+            "import nosuchpkg\nimport nosuchpkg.api as api\nfrom nosuchpkg import get as fetch\n",
+        ),
+    ];
+    check_re_exports(
+        &package,
+        "import pkg.web\nfrom pkg import fetch, w\nfrom pkg.web import *\n\
+         pkg.fetch()  # bad\nfetch()  # bad\npkg.web.fetch()  # bad\nw.fetch()  # bad\nw.api.post()  # bad\n\
+         w.nosuchpkg.get()  # bad\nw.nosuchpkg.api.post()  # bad\napi.post()  # bad\napi.get()\n",
+    );
+    let nested = [
+        ("pkg/__init__.py", "from .get import get\n"),
+        ("pkg/get.py", "from nosuchpkg import get\n"),
+    ];
+    check_re_exports(&nested, "from pkg import get\nget()  # bad\n");
+}
+
+#[test]
+fn a_name_that_a_module_does_not_pass_on_is_not_from_the_missing_package() {
+    let sources = [
+        "from nosuchpkg import get\ndef get(): ...\n",
+        "from nosuchpkg import *\ndef get(): ...\n",
+        "from nosuchpkg import get\ndel get\n",
+        "def f():\n    from nosuchpkg import get\ndef get(): ...\n",
+        "class Box:\n    from nosuchpkg import get\nget = Box\n",
+        "import nosuchpkg\ndef get(): return nosuchpkg.other()\n",
+        "from nosuchpkg import other as get\n",
+    ];
+    for source in sources {
+        check_re_exports(
+            &[("compat.py", source)],
+            "import compat\nfrom compat import get\nget()\ncompat.get()\n",
+        );
+    }
+    // A star import brings only what the module exports.
+    let sources = [
+        ("from nosuchpkg import get as open\n", "open()  # bad\n"),
+        (
+            "from nosuchpkg import get as open\n__all__ = ['x']\n",
+            "open()\n",
+        ),
+        ("from nosuchpkg import get as _g\n", "_g()\n"),
+        (
+            "from nosuchpkg import get as _g\n__all__ = ['_g']\n",
+            "_g()  # bad\n",
+        ),
+        ("from two import *\n", "fetch()  # bad\n_g()\n"),
+        (
+            "from two import *\n__all__ = ['_g']\n",
+            "fetch()\n_g()  # bad\n",
+        ),
+    ];
+    let two = "from nosuchpkg import get as fetch, get as _g\n__all__ = ['fetch', '_g']\n";
+    for (module, code) in sources {
+        check_re_exports(
+            &[("compat.py", module), ("two.py", two)],
+            &format!("from compat import *\n{code}"),
+        );
+    }
+}
+
+/// A project where `count` modules and their package import everything from each other. Each module
+/// uses `get`, and the first one starts with `first`, which brings it.
+fn modules_in_a_circle(count: usize, first: &str) -> tempfile::TempDir {
+    let stars: String = (0..count)
+        .map(|i| format!("from .m{i} import *\n"))
+        .collect();
+    let mut files = vec![
+        ("guardlint.toml".to_string(), MISSING.to_string()),
+        ("pkg/__init__.py".to_string(), stars),
+    ];
+    for i in 0..count {
+        let own: String = (0..20).map(|j| format!("def f{i}_{j}(): ...\n")).collect();
+        let first = if i == 0 { first } else { "" };
+        let source = format!("{first}from pkg import *\n{own}get()\n");
+        files.push((format!("pkg/m{i}.py"), source));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (&**path, &**text))
+        .collect();
+    project(&files)
+}
+
+#[test]
+fn a_name_is_followed_through_star_imports_in_a_circle() {
+    for first in ["from nosuchpkg import get\n", "from nosuchpkg import *\n"] {
+        let folder = modules_in_a_circle(8, first);
+        let outcome = run(folder.path(), &["check"]);
+        assert!(
+            outcome.out.contains("8 problems in 9 files"),
+            "{first}{}",
+            outcome.out
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn star_imports_in_a_circle_do_not_take_all_the_memory() {
+    // This took 1 GB when guardlint worked out the types in these files, and more than 13 GB for
+    // three times as many. Without that, it takes 0.25 GB.
+    let folder = modules_in_a_circle(50, "from nosuchpkg import get\n");
+    let measure = "import resource, subprocess, sys\n\
+                   done = subprocess.run([sys.argv[1], 'check'], stdout=subprocess.PIPE, text=True)\n\
+                   print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n\
+                   print(done.stdout)";
+    let output = std::process::Command::new("python3")
+        .args(["-c", measure, env!("CARGO_BIN_EXE_guardlint")])
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    let (kilobytes, findings) = out.split_once('\n').unwrap();
+    assert!(findings.contains("50 problems in 51 files"), "{findings}");
+    let kilobytes: usize = kilobytes.parse().unwrap();
+    assert!(kilobytes < 500_000, "{kilobytes} KB");
+}
+
+#[test]
+fn following_re_exports_from_a_missing_package_ends() {
+    let circles = [
+        [
+            ("one.py", "from two import get\n"),
+            ("two.py", "from one import get\n"),
+        ],
+        [
+            ("one.py", "from two import *\n"),
+            ("two.py", "from one import *\n"),
+        ],
+        // Neither of these can run. Each step makes the name longer.
+        [("one.py", "from one.get import get\n"), ("two.py", "")],
+        [
+            ("one.py", "from two.get import get\n"),
+            ("two.py", "from one.get import get\n"),
+        ],
+    ];
+    for modules in circles {
+        check_re_exports(&modules, "from one import get\nget()\n");
+    }
+    let way_out = [
+        ("one.py", "from two import get\n"),
+        (
+            "two.py",
+            "try:\n    from one import get\nexcept ImportError:\n    from nosuchpkg import get\n",
+        ),
+    ];
+    let source = "import one, two\none.get()  # bad\ntwo.get()  # bad\n";
+    check_re_exports(&way_out, source);
+}
+
 #[test]
 fn a_name_that_may_be_either_of_two_banned_functions_is_both() {
     let config = r#"

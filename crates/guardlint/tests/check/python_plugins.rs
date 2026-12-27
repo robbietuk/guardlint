@@ -1296,7 +1296,7 @@ fn a_file_that_this_python_cannot_read_does_not_hide_the_others() {
     for code in [
         "file.node(file.uses[0])",
         "next(file.parents(file.uses[0]))",
-        "next(file.parents(ast.Name()))",
+        "next(file.parents(ast.Name('x')))",
         "\n    try: file.node(file.uses[0])\n    except SyntaxError: pass",
     ] {
         let rules = PLUGIN
