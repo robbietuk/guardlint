@@ -1000,6 +1000,34 @@ fn a_file_that_this_python_cannot_read_does_not_hide_the_others() {
         outcome.out
     );
 
+    // Also when a rule only asks for the code around something, and even if it catches the error.
+    let deep = deep.replace("x = 1", "print()");
+    for code in [
+        "file.node(file.uses[0])",
+        "next(file.parents(file.uses[0]))",
+        "next(file.parents(ast.Name()))",
+        "\n    try: file.node(file.uses[0])\n    except SyntaxError: pass",
+    ] {
+        let rules = PLUGIN
+            .replace("help=", "uses=['builtins.print'], help=")
+            .replace("CODE", &format!("import ast; {code}; yield 1, 'found'"));
+        let folder = project(&[
+            (
+                "guardlint.toml",
+                "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+            ),
+            ("rules.py", &rules),
+            ("deep.py", &deep),
+        ]);
+        let outcome = run(folder.path(), &["check", "deep.py"]);
+        assert!(
+            outcome.out.contains("guardlint/not-checked"),
+            "{code}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+
     for code in [
         "ast.parse('(')",
         "ast.parse('(', file.path)",

@@ -179,6 +179,7 @@ class File:
     @cached_property
     def _parents(self) -> dict[ast.AST, ast.AST]:
         if self._whole is not None:
+            _ = self.tree  # Notes that this rule needs it, also when it can't be read.
             return self._whole._parents
         shared = (ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)
         return {
@@ -191,6 +192,7 @@ class File:
     @cached_property
     def _places(self) -> dict[tuple[tuple[int, int], tuple[int, int]], ast.AST]:
         if self._whole is not None:
+            _ = self.tree  # Notes that this rule needs it, also when it can't be read.
             return self._whole._places
         found: dict[tuple[tuple[int, int], tuple[int, int]], ast.AST] = {}
         kinds = (ast.expr, ast.stmt, ast.alias) if HAS_ALL_POSITIONS else (ast.expr, ast.stmt)

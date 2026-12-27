@@ -1005,3 +1005,35 @@ report.ipynb:2 python/no-print "`size` is printed"
 report.ipynb:3 python/no-lambda "line 3 of 4, with 2 uses"
 report.ipynb:4 python/no-print "`grow(2)`"
 ```
+
+## A file that Python can't read, and a rule that only looks around each use
+
+Python gives up at 200 brackets inside each other, and guardlint does not. The rule never names `file.tree`, but needs it all
+the same, so the file must not look clean.
+
+```python rules.py
+import ast
+
+from guardlint import file_rule
+
+
+@file_rule(uses=["time.sleep"], help="Use `await asyncio.sleep(...)`.")
+def no_blocking(file):
+    """Bans blocking calls in `async` functions."""
+    for use in file.uses:
+        for parent in file.parents(use):
+            if isinstance(parent, ast.AsyncFunctionDef):
+                yield use, f"`{use.text}` blocks the event loop"
+                break
+```
+
+```python
+import time
+
+
+async def wait():
+    time.sleep(1)
+
+
+DEEP = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))  #! guardlint/not-checked "`python/no-blocking` could not check this file"
+```

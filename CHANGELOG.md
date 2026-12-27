@@ -37,6 +37,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   it leaves them out. If you start your agent in a folder without settings, above the project that has them,
   start it in the project instead, or move the settings up. If your hook uses `uv run guardlint hook`, install
   guardlint on the `PATH` or name the project, as in [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit).
+- **A file that the project's Python can't read no longer passes** when a rule in Python only looks around uses, with `file.node`
+  or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
 
 ## 0.3.0 (2026-12-26)
 
