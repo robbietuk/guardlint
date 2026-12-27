@@ -23,8 +23,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### Fixed
 
-- **`time-limit` for rules in Python also stops the programs that a rule started.** They kept running, and whatever read guardlint's
-  error output through a pipe, such as an agent's hook or CI, waited for them. They also end when guardlint is done or stopped now.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays

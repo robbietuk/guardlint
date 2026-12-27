@@ -6,8 +6,7 @@
 //! once, and the syntax trees of a large project are never all in memory.
 //!
 //! Each request has a time limit. The process also ends itself when guardlint is gone: its
-//! input closes then, however guardlint was stopped. The programs that a rule started end with it:
-//! see `guard_for`, and `_host.py` for Windows.
+//! input closes then, however guardlint was stopped. See `_host.py`.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -267,8 +266,6 @@ const STOPPED: &str = "the Python process that runs the rules stopped";
 /// The Python process.
 struct Worker {
     process: Child,
-    /// Stops the process and what it started. See `guard_for`.
-    guard: Option<Child>,
     /// Gone once there is nothing left to ask.
     requests: Option<Sender<Vec<u8>>>,
     answers: Receiver<std::io::Result<String>>,
@@ -285,9 +282,7 @@ impl Worker {
             std::fs::write(package.join(name), text)?;
         }
         let python = interpreter(environment)?;
-        let mut command = Command::new(&python);
-        let guard = guard_for(&mut command);
-        let mut process = command
+        let mut process = Command::new(&python)
             .arg("-I")
             // A cache next to the rules would clutter the project, and can be out of date.
             .arg("-X")
@@ -314,7 +309,6 @@ impl Worker {
         std::thread::spawn(move || converse(input, output, &to_send, &received));
         Ok(Self {
             process,
-            guard,
             requests: Some(requests),
             answers,
             limit,
@@ -347,7 +341,7 @@ impl Worker {
             Err(RecvTimeoutError::Timeout) => {
                 // Later rules can't be asked either.
                 self.requests = None;
-                self.stop();
+                self.process.kill()?;
                 bail!(
                     "it was stopped at the time limit of {}s. Look for a loop that never ends, \
                      or raise `time-limit` in `python-plugins`.",
@@ -364,16 +358,6 @@ impl Worker {
         }
         Ok(serde_json::from_value(answer)?)
     }
-
-    /// Ends Python and the programs that it started, which can keep the error output open.
-    fn stop(&mut self) {
-        // What fails here is stopping something that is already gone.
-        if let Some(mut guard) = self.guard.take() {
-            // This closes its input first.
-            let _ = guard.wait();
-        }
-        let _ = self.process.kill();
-    }
 }
 
 impl Drop for Worker {
@@ -381,35 +365,10 @@ impl Drop for Worker {
         // This closes its input, which ends it. That closes its output, which ends the thread.
         self.requests = None;
         let _ = self.answers.recv_timeout(ENDING);
-        self.stop();
+        // Nothing is left to report if it is already gone.
+        let _ = self.process.kill();
         let _ = self.process.wait();
     }
-}
-
-/// Starts a shell that stops Python and the programs it started once guardlint closes its input or is
-/// gone. They get a process group of their own, so Ctrl-C reaches only guardlint, and they end
-/// because that does. Without a shell, only Python itself is stopped.
-#[cfg(unix)]
-fn guard_for(python: &mut Command) -> Option<Child> {
-    use std::os::unix::process::CommandExt;
-
-    let guard = Command::new("/bin/sh")
-        // 0 is the shell's own process group.
-        .args(["-c", "read -r line; kill -s KILL 0"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
-    python.process_group(guard.id().try_into().ok()?);
-    Some(guard)
-}
-
-/// Windows has no such groups. There, `_host.py` sees to it.
-#[cfg(not(unix))]
-fn guard_for(_: &mut Command) -> Option<Child> {
-    None
 }
 
 /// Sends each request and reads its answer, until there are no more requests.

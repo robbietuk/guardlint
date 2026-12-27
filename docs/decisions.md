@@ -817,15 +817,3 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
-
-## 65. A shell stops the programs that Python rules start
-
-**Why:** at the time limit only Python was stopped. A program that a rule had started kept guardlint's error output open, so an agent's hook
-or CI waited for it. On Linux and macOS, Python and what it starts are now a process group. A small `/bin/sh` in that group waits
-for guardlint to close its input, and then stops the group. It works however guardlint ends, also when it is killed.
-On Windows, `_host.py` puts itself in a job object, which ends with it.
-**Instead of** a library for signals, with which guardlint would catch Ctrl-C and pass it on. That is another dependency, does nothing when guardlint is
-killed, and changes how guardlint ends after Ctrl-C.
-**What this misses:** a program that starts a session of its own runs on. Programs that ask in the terminal, such as for a
-password, get no answer and wait until the limit. Without `/bin/sh`, only Python is stopped, as before.
-**To change:** easy.
