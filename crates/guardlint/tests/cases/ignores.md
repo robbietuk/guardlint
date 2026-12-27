@@ -449,3 +449,29 @@ message = "Keep the digits."
 total = round(
     1 + round(2.5))  # guardlint: ignore[local/no-round] the till has no cents
 ```
+
+## Instructions to other tools in place of a reason
+
+What only a tool reads says nothing to a person. A reason can still stand behind it.
+
+```python
+def read(row, name):
+    a = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: int  #! guardlint/bad-ignore
+    b = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # pragma: allowlist secret  #! guardlint/bad-ignore
+    c = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # cspell:ignore getattr  #! guardlint/bad-ignore
+    d = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # noinspection PyBroadException,PyPep8  #! guardlint/bad-ignore
+    e = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # NOSONAR  #! guardlint/bad-ignore
+    f = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: dict[str, int] | None  #! guardlint/bad-ignore
+    g = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: int  # name is a column
+    h = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # NOSONAR name is a column
+    return a, b, c, d, e, f, g, h
+```
+
+## A space in front of the rules
+
+Other tools allow `# type: ignore [code]`, so people write it here too.
+
+```python
+def read(row, name):
+    return getattr(row, name)  # guardlint: ignore [attributes/no-dynamic-access] name is a column
+```

@@ -15,7 +15,7 @@ static ANOTHER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#\s*guardlint:\s*ignore\b").expect("the pattern is valid"));
 
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#\s*guardlint:\s*ignore(?:\[(?<rules>[^\]]*)\])?(?<reason>.*)")
+    Regex::new(r"#\s*guardlint:\s*ignore(?:\s*\[(?<rules>[^\]]*)\])?(?<reason>.*)")
         .expect("the pattern is valid")
 });
 

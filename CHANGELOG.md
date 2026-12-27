@@ -23,6 +23,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **An exception no longer hides a second finding that it says nothing about.** At the end of a comment, as in
   `# TODO: a  # guardlint: ignore[...] why`, it also covered the comment and the code below. For a block that a pattern finds, it also covered the
   block around it when both end on the same line. Give the second one a reason of its own, or fix it.
+- **Fewer things pass as a reason** for an exception and for `typing/no-unexplained-ignore`: more instructions to other tools, such as
+  `# NOSONAR`, `# type: int` and `isort:skip` behind a `# noqa`, and lines of a licence notice above a `# mypy:` setting. Write the reason.
+- **The rules in `comments` find wording that goes on in the next line of a docstring**, also when that line is indented.
 
 ### Fixed
 
@@ -43,6 +46,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **`# guardlint: ignore [rule] why`, with a space, is accepted.** It was refused with the message that it names no rule.
 
 ## 0.4.0 (2026-12-27)
 

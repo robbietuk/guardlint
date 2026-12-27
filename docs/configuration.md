@@ -317,7 +317,9 @@ value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access]
 
 At the end of a line that starts with a closing bracket, a comment covers everything from the line where
 that bracket opened. So it still works after a formatter has split the line. The same goes for
-a value that a formatter put between brackets, with the comment on its line.
+a value that a formatter put between brackets, with the comment on its line. A line that ends by opening a
+bracket, or that holds several arguments, can lose its exception that way: the formatter leaves the comment on another line
+than the code. Put the exception above the whole statement there.
 
 A comment on its own line covers the statement below it, however many lines that takes. For a
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
