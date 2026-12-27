@@ -10,6 +10,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
   changes, such as those in Git LFS, may then count as changed. Nothing is different for a project that may run its rules in Python.
 
+### New and better
+
+- `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
+  what `x or 0` does, which it found already.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
