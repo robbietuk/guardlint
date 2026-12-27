@@ -44,6 +44,19 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
+- `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
+  what `x or 0` does, which it found already.
+- **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
+  that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
+- **A notebook with code that is nested too deeply** is reported, as any other file is. Before, it stopped the whole run with a
+  stack overflow.
+- **The help of `modern/no-type-checking-imports` no longer says that a `lazy` import costs nothing.** `@dataclass` and `NamedTuple`
+  read the annotations at once, which loads the module. A data class whose annotations are text can also still fail in an import cycle.
+- **`guesses/no-unproven-import` leaves out code that already fails when `__file__` is `None`:** a method, an index or `+`, as in
+  `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
+- **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
+  reports the same lines, and says that `os.chdir` does not change it back by itself.
 - **`attributes/no-defined-outside-init` has fewer false alarms.** It leaves out what a property's setter creates when `__init__` sets that
   property, what `__set_name__`, `__attrs_post_init__`, `model_post_init` and pytest fixtures with `autouse=True` create, and functions
   inside a method that have their own `self`. When a base class is from a package that is not installed, the finding is only possible.
