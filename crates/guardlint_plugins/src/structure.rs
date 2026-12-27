@@ -291,6 +291,7 @@ impl MaxInstanceAttributes {
             .replace("@dataclass\n", "")
             .replace("class A:", "class A(TypedDict):")
             .replace("import ClassVar", "import ClassVar, TypedDict");
+        let tuple = keys.replace("TypedDict", "NamedTuple");
         let info = off_by_default(describe(
             "max-instance-attributes",
             &format!("Bans classes with more than {max} attributes."),
@@ -304,6 +305,7 @@ impl MaxInstanceAttributes {
                 &attrs,
                 &auto,
                 &marked,
+                &tuple,
                 &in_branch,
             ],
             &[&class(max), &fields(max), &keys, &not_kept, &not_marked],
@@ -328,9 +330,15 @@ impl Rule for MaxInstanceAttributes {
         let methods = methods(class);
         let mut names: BTreeSet<&str> = methods
             .iter()
-            .flat_map(|method| &method.sets)
-            .map(|(name, _)| *name)
+            .flat_map(|method| {
+                let sets = method.sets.iter().map(|(name, _)| *name);
+                sets.chain(method.mentions.iter().copied())
+            })
             .collect();
+        // Setting a property runs its setter, which sets what the object really holds.
+        for setter in methods.iter().filter(|method| method.is_setter) {
+            names.remove(setter.name);
+        }
         if let Some(fields) = fields_of(file, class) {
             let body = statements(&class.body);
             names.extend(body.iter().filter_map(|stmt| declared(file, fields, stmt)));
@@ -352,13 +360,24 @@ impl Rule for MaxInstanceAttributes {
 /// What makes a class turn the names in its body into attributes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fields {
-    /// Those with an annotation, as `@dataclass` and `@attrs.define` do.
+    /// Those with an annotation, as `@dataclass`, `@attrs.define` and `NamedTuple` do.
     Annotated,
     /// Only those set to `attr.ib()`, as `@attr.s` does.
     Marked,
 }
 
 fn fields_of(file: &FileContext, class: &StmtClassDef) -> Option<Fields> {
+    let is_named_tuple = class.bases().iter().any(|base| {
+        file.full_names(base).iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "typing.NamedTuple" | "typing_extensions.NamedTuple"
+            )
+        })
+    });
+    if is_named_tuple {
+        return Some(Fields::Annotated);
+    }
     class.decorator_list.iter().find_map(|decorator| {
         let maker = map_callable(&decorator.expression);
         // Other libraries have a `dataclass` too, and a project may wrap it in one of its own.

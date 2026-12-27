@@ -36,6 +36,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `builtins.type`. Before, it stayed empty for these, so a rule that names one of those classes can report more.
 - **A ban on a method of `tuple`, such as `builtins.tuple.__new__`,** also finds `super().__new__(...)` in a class that inherits from
   a named tuple.
+- **`structure/max-instance-attributes` counts the fields of a `NamedTuple`,** so it can report classes that it missed. This rule is off
+  by default.
+- **`attributes/no-defined-outside-init` reports where an attribute is really created,** not where it is counted up, as in `self.x += 1`.
+  A recorded finding or an exception on the other line has to move. This rule is off by default.
 
 ### Fixed
 
@@ -82,6 +86,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
 - **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
   reports the same lines, and says that `os.chdir` does not change it back by itself.
+- **`attributes/no-defined-outside-init` has fewer false alarms.** It leaves out what a property's setter creates when `__init__` sets that
+  property, what `__set_name__`, `__attrs_post_init__`, `model_post_init` and pytest fixtures with `autouse=True` create, and functions
+  inside a method that have their own `self`. When a base class is from a package that is not installed, the finding is only possible.
+- **`structure/max-instance-attributes` counts a property and the attribute behind it once,** and leaves out what functions inside a
+  method set on their own `self`.
+- **`attributes/no-dict-access` no longer reports `vars()` without an argument,** which has the variables of the function.
 
 ## 0.4.0 (2026-12-27)
 

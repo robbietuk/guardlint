@@ -350,3 +350,174 @@ class Map:
             self._legend = "rivers"  #! attributes/no-defined-outside-init
             return self._legend
 ```
+
+## A property that `__init__` sets through its setter
+
+Setting the property runs its setter, so every object has what the setter keeps. What the getter keeps is only there once someone reads it.
+
+```toml
+select = ["attributes/no-defined-outside-init"]
+```
+
+```python
+class Dial:
+    def __init__(self, level: int) -> None:
+        self.level = level
+
+    @property
+    def level(self) -> int:
+        self.reads = 1  #! attributes/no-defined-outside-init "created in `level`"
+        return self._level
+
+    @level.setter
+    def level(self, value: int) -> None:
+        self._level = max(0, value)
+        self._show()
+
+    def _show(self) -> None:
+        self.shown = True
+
+    @property
+    def colour(self) -> str:
+        return self._colour
+
+    @colour.setter
+    def colour(self, value: str) -> None:
+        self._colour = value  #! attributes/no-defined-outside-init "created in `colour`"
+```
+
+## A parent from a package that is not installed
+
+It may set the attribute, so nobody can be sure.
+
+```toml
+select = ["attributes/no-defined-outside-init"]
+```
+
+```python
+from gadgets import Screen
+
+
+class Plain:
+    pass
+
+
+class Clock(Plain, Screen):
+    def __init__(self) -> None:
+        self.hands = 2
+
+    def on_start(self) -> None:
+        self.hands = 3
+        self.title = "Clock"  #! attributes/no-defined-outside-init possible
+
+
+class Sundial(Plain):
+    def on_start(self) -> None:
+        self.title = "Sundial"  #! attributes/no-defined-outside-init
+```
+
+## Counting up what another method creates
+
+`+=` needs an attribute that is there already, and a type alone sets nothing.
+
+```toml
+select = ["attributes/no-defined-outside-init"]
+```
+
+```python
+class Tally:
+    def step(self) -> None:
+        self.count += 1
+        self.last: int
+
+    def start(self) -> None:
+        self.count = 0  #! attributes/no-defined-outside-init "created in `start`"
+        self.last: int = 0  #! attributes/no-defined-outside-init "created in `start`"
+```
+
+## Methods that a library runs before the object is used
+
+A descriptor learns its name in `__set_name__`. pytest does not collect a test class with an `__init__`, so fixtures take its place.
+
+```toml
+select = ["attributes/no-defined-outside-init"]
+```
+
+```python
+import attrs
+import pytest
+from pydantic import BaseModel
+
+
+class Column:
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+
+@attrs.define(slots=False)
+class Tile:
+    side: int
+
+    def __attrs_post_init__(self) -> None:
+        self.area = self.side**2
+
+
+class Room(BaseModel):
+    def model_post_init(self, context: object) -> None:
+        self.tiles = 4
+
+
+class TestTile:
+    @pytest.fixture(autouse=True)
+    def tile(self) -> None:
+        self.made = Tile(2)
+
+    @pytest.fixture
+    def other(self) -> None:
+        self.spare = Tile(3)  #! attributes/no-defined-outside-init
+```
+
+## A function inside a method that has its own `self`
+
+That `self` is whatever the function is called with. A function without one uses the object of the method.
+
+```toml
+select = ["attributes/no-defined-outside-init"]
+```
+
+```python
+class Suite:
+    def __init__(self, register) -> None:
+        @register(self.prepare())
+        def job(self) -> None:
+            self.result = 1
+            self.finish()
+
+    def prepare(self) -> None:
+        self.ready = True
+
+    def finish(self) -> None:
+        self.result = 2  #! attributes/no-defined-outside-init
+
+    def check(self, register) -> None:
+        @register
+        def job(self) -> None:
+            self.extra = 1
+
+        def note() -> None:
+            self.noted = True  #! attributes/no-defined-outside-init
+```
+
+## Filling a text with the variables of the function
+
+Without an argument, `vars()` is `locals()`, which has nothing to do with attributes.
+
+```toml
+select = ["attributes/no-dict-access"]
+```
+
+```python
+def fill(name: str, person: object) -> str:
+    greeting = "Hello"
+    return "%(greeting)s %(name)s" % vars() + str(vars(person))  #! attributes/no-dict-access
+```

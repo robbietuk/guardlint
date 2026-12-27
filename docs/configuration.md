@@ -61,6 +61,9 @@ are not checked.
 extend-select = ["comments/no-unfinished"]
 ```
 
+`max-instance-attributes` counts what methods set on `self`, and the fields of data classes, attrs classes and `NamedTuple`. It
+does not count the fields of pydantic models.
+
 **Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
 
