@@ -16,6 +16,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `paths` names and that has no rules is an error now, and one in a folder gives a warning. This runs code that did not run
   before, such as tests in there. Start the name of what is not a rule with `_`.
 
+### Fixed
+
+- **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
+  which finds no time zones on Windows without it.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade
