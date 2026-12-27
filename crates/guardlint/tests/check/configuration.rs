@@ -322,7 +322,12 @@ allow-in = ["tests/*_loader.py"]
 #[test]
 fn settings_that_switch_every_rule_off_are_an_error() {
     let ban = BAN.replace("select = []", "ignore = [\"all\"]");
-    for config in ["select = []\n", "ignore = [\"all\"]\n", &ban] {
+    for config in [
+        "select = ['python']\nignore = ['python']\n[python-plugins]\npaths = ['rules.py']",
+        "select = []\n",
+        "ignore = [\"all\"]\n",
+        &ban,
+    ] {
         let folder = project(&[("guardlint.toml", config), ("a.py", "getattr(1, 'a')\n")]);
         for command in ["check", "baseline", "exceptions"] {
             let outcome = run(folder.path(), &[command]);
