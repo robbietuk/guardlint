@@ -646,7 +646,8 @@ def show(price, name, width):
     e = f"{price:{width}}"
     f = f"{name}: "
     g = "{name}"
-    return a, b, c, d, e, f, g
+    h = f"{name=}"  #! local/use-str
+    return a, b, c, d, e, f, g, h
 ```
 
 ## A match statement with one real case
@@ -754,7 +755,7 @@ def both(items):
 
 ## A class with one base among others
 
-The pattern names one base. Others and the metaclass may be there, but not inside the brackets of a base.
+The first pattern names two bases, the second only the metaclass. Others and the metaclass may be there, but not inside the brackets of a base.
 
 ```toml
 select = []

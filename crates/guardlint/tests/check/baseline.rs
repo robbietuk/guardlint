@@ -1,6 +1,10 @@
 //! The record of old violations.
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::process::Command;
 
 use tempfile::TempDir;
 
@@ -524,4 +528,92 @@ fn violations_of_a_file_that_is_now_excluded_are_gone_whatever_is_checked() {
         "{}",
         outcome.err
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_that_cannot_be_written_completely_stays_as_it_was() {
+    let (folder, write) = recorded(BAN, "getattr(1, 'a')\n");
+    let path = folder.path().join("guardlint-baseline.json");
+    let before = fs::read_to_string(&path).unwrap();
+    let many: Vec<String> = (0..2000).map(|i| format!("getattr(1, 'a{i}')\n")).collect();
+    write(&format!("getattr(1, 'a')\n{}", many.concat()));
+    // A limit on the size of files stands for a full disk. Passing it gives an error if the signal
+    // (25) is ignored, and stops guardlint halfway if not.
+    for (signal, stopped) in [("trap '' 25", false), (":", true)] {
+        let script =
+            format!("{signal}; ulimit -c 0; ulimit -f 64; exec \"$0\" baseline --allow-more");
+        let output = Command::new("sh")
+            .args(["-c", &script, env!("CARGO_BIN_EXE_guardlint")])
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), (!stopped).then_some(2), "{err}");
+        let same = fs::read_to_string(&path).unwrap() == before;
+        assert!(same, "stopped: {stopped}, {err}");
+        if !stopped {
+            assert!(err.contains("guardlint-baseline.json"), "{err}");
+            // The configuration, the code and the record.
+            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_again_keeps_who_may_read_the_record() {
+    let (folder, write) = recorded(BAN, "getattr(1, 'a')\ngetattr(1, 'b')\n");
+    let mode = |name: &str| {
+        let data = fs::metadata(folder.path().join(name)).unwrap();
+        data.permissions().mode() & 0o777
+    };
+    let record = "guardlint-baseline.json";
+    // A new record is like any other new file.
+    assert_eq!(mode(record), mode("a.py"));
+    let permissions = fs::Permissions::from_mode(0o646);
+    fs::set_permissions(folder.path().join(record), permissions).unwrap();
+    write("getattr(1, 'a')\n");
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(mode(record), 0o646);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_record_stays_a_link() {
+    let (folder, write) = recorded(BAN, "getattr(1, 'a')\ngetattr(1, 'b')\n");
+    let link = folder.path().join("guardlint-baseline.json");
+    let elsewhere = TempDir::new().unwrap();
+    let record = elsewhere.path().join("record.json");
+    fs::copy(&link, &record).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&record, &link).unwrap();
+    write("getattr(1, 'a')\n");
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(fs::read_link(&link).unwrap(), record);
+    let text = fs::read_to_string(&record).unwrap();
+    assert!(!text.contains("'b'"), "{text}");
+}
+
+#[test]
+fn a_record_that_is_read_only_is_not_replaced() {
+    let (folder, write) = recorded(BAN, "getattr(1, 'a')\ngetattr(1, 'b')\n");
+    let path = folder.path().join("guardlint-baseline.json");
+    let before = fs::read_to_string(&path).unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    if fs::File::options().write(true).open(&path).is_ok() {
+        // An administrator may write to it on Linux and macOS.
+        return;
+    }
+    write("getattr(1, 'a')\n");
+    let outcome = run(folder.path(), &["baseline"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("guardlint-baseline.json"),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
 }

@@ -256,11 +256,6 @@ __all__ = ["price"]
 del price
 ```
 
-```python
-from shop.legacy import old_price
-old_price(1)
-```
-
 ## A function with several definitions
 
 It can depend on the system, stand in for a package that is missing, or have overloads.
