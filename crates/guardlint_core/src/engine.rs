@@ -1492,7 +1492,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         {
             let mut found: Vec<usize> = self
                 .missing_names(&dotted)
-                .filter(|(ids, import)| !ids.is_empty() && self.refers_to(&dotted, import))
+                .filter(|(ids, import)| !ids.is_empty() && self.may_hold(&dotted, import))
                 .flat_map(|(ids, _)| ids.to_vec())
                 .collect();
             found.sort_unstable();
@@ -1924,6 +1924,29 @@ impl<'a, 'db> Walk<'a, 'db> {
                     .is_ok()
             }),
         }
+    }
+
+    /// [`Self::refers_to`], for an import that leads to a package that is not installed.
+    fn may_hold(&self, dotted: &Dotted<'a>, import: &Import) -> bool {
+        if !import.is_star() || !self.resolver.reads_project(self.open, &import.stands_for) {
+            return self.refers_to(dotted, import);
+        }
+        // Star imports in the project can form a circle. There, working out types, as
+        // `may_come_from` does, can take all the memory.
+        let Bindings::Known {
+            imports,
+            others,
+            at_top_level,
+            ..
+        } = self.bindings(dotted)
+        else {
+            return true;
+        };
+        let mut stars = import.ranges.iter();
+        stars.any(|star| {
+            imports.contains(star)
+                || *at_top_level && !self.is_replaced_after(*star, others, imports)
+        })
     }
 
     /// Whether a name may come from `star`, an import such as `from package import *` that ty

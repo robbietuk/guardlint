@@ -81,9 +81,11 @@ not installed is different: that is a warning, and matching falls back to import
 folder with the package's name but no such module in it, such as `docker/` with a Dockerfile, or one
 part of a namespace package. A misspelt name in a namespace package is therefore only a warning.
 **Why not an error:** lint jobs often run without the project's dependencies, and functions are
-still found by import name there, also where one of the project's own modules re-exports them. Installed
-packages are not searched for re-exports, because that takes time and seldom finds any. Failing would make people drop the ban. The warning is shown where
-it was easy to miss instead: in pre-commit, and as an annotation on GitHub.
+still found by import name there, also where one of the project's own modules re-exports them.
+Installed packages are not searched for re-exports, because that takes time and seldom finds any. A
+star import that brings the name from the missing package counts even if a later star import
+replaces it, because star imports can form a circle. Failing would make people drop the ban. The
+warning is shown where it was easy to miss instead: in pre-commit, and as an annotation on GitHub.
 **To change:** easy.
 
 ## 11. The project's `.venv` comes before an activated environment

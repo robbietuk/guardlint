@@ -897,6 +897,15 @@ impl<'db> Resolver<'db> {
         found
     }
 
+    /// Whether `module` is a file of the project.
+    pub(crate) fn reads_project(&self, file: &OpenFile<'db>, module: &str) -> bool {
+        // What the name is does not matter here.
+        self.may_be_own(&file.model, module)
+            && self
+                .export(&file.model, &format!("{module}.*"), true)
+                .is_some_and(|export| export.name == "*")
+    }
+
     /// Whether `full_name` may be from a module of the project. Most names stop here.
     fn may_be_own(&self, model: &SemanticModel<'db>, full_name: &str) -> bool {
         let first = full_name.split('.').next().unwrap_or(full_name);

@@ -353,11 +353,12 @@ message = "Use json."
     );
 }
 
+const MISSING: &str = "select = []\n[[ban]]\nid = 'web'\nnames = ['nosuchpkg.get', 'nosuchpkg.api.post']\n\
+                       message = 'No.'\n";
+
 /// Checks `a.py` in a project whose other modules import from a package that is not installed.
 fn check_re_exports(modules: &[(&str, &str)], source: &str) {
-    let config = "select = []\n[[ban]]\nid = 'web'\nnames = ['nosuchpkg.get', 'nosuchpkg.api.post']\n\
-                  message = 'No.'\n";
-    let mut files = vec![("guardlint.toml", config)];
+    let mut files = vec![("guardlint.toml", MISSING)];
     files.extend(modules);
     files.push(("a.py", source));
     let expected: Vec<String> = marked_lines(source)
@@ -467,6 +468,62 @@ fn a_name_that_a_module_does_not_pass_on_is_not_from_the_missing_package() {
             &format!("from compat import *\n{code}"),
         );
     }
+}
+
+/// A project where `count` modules and their package import everything from each other. Each module
+/// uses `get`, and the first one starts with `first`, which brings it.
+fn modules_in_a_circle(count: usize, first: &str) -> tempfile::TempDir {
+    let stars: String = (0..count)
+        .map(|i| format!("from .m{i} import *\n"))
+        .collect();
+    let mut files = vec![
+        ("guardlint.toml".to_string(), MISSING.to_string()),
+        ("pkg/__init__.py".to_string(), stars),
+    ];
+    for i in 0..count {
+        let own: String = (0..20).map(|j| format!("def f{i}_{j}(): ...\n")).collect();
+        let first = if i == 0 { first } else { "" };
+        let source = format!("{first}from pkg import *\n{own}get()\n");
+        files.push((format!("pkg/m{i}.py"), source));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (&**path, &**text))
+        .collect();
+    project(&files)
+}
+
+#[test]
+fn a_name_is_followed_through_star_imports_in_a_circle() {
+    for first in ["from nosuchpkg import get\n", "from nosuchpkg import *\n"] {
+        let folder = modules_in_a_circle(8, first);
+        let outcome = run(folder.path(), &["check"]);
+        assert!(
+            outcome.out.contains("8 problems in 9 files"),
+            "{first}{}",
+            outcome.out
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn star_imports_in_a_circle_do_not_take_all_the_memory() {
+    // This took 3 GB when guardlint worked out the types in these files, and more than 13 GB for
+    // twice as many. Without that, it takes 0.5 GB.
+    let folder = modules_in_a_circle(80, "from nosuchpkg import get\n");
+    let output = std::process::Command::new("sh")
+        .args(["-c", "ulimit -v 2000000 && exec \"$0\" check"])
+        .arg(env!("CARGO_BIN_EXE_guardlint"))
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        out.contains("80 problems in 81 files"),
+        "{:?} {out}",
+        output.status
+    );
 }
 
 #[test]
