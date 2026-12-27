@@ -645,6 +645,26 @@ def run(loop):
 }
 
 #[test]
+fn changing_the_folder_back_by_hand_is_not_said_to_be_missing() {
+    let source = "\
+import os
+
+old = os.getcwd()
+os.chdir('build')
+try:
+    run()
+finally:
+    os.chdir(old)
+";
+    let message =
+        "`chdir` changes the folder for the whole program, and does not change it back by itself";
+    assert_eq!(
+        modern("no-os-chdir", "py311", source),
+        [format!("4 {message}"), format!("8 {message}")]
+    );
+}
+
+#[test]
 fn the_help_for_a_hash_with_settings_keeps_them() {
     let source = "\
 import hashlib
