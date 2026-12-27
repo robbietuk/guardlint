@@ -10,6 +10,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
   changes, such as those in Git LFS, may then count as changed. Nothing is different for a project that may run its rules in Python.
 
+### New and better
+
+- **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
+  that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
+
 ## 0.4.0 (2026-12-27)
 
 ### When you upgrade

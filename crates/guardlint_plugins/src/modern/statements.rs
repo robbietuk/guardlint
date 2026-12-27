@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 
-use guardlint_core::ast::visitor::{Visitor, walk_expr};
+use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
 use guardlint_core::ast::{
-    CmpOp, Expr, ExprCall, ExprDict, Number, PythonVersion, Stmt, StmtFunctionDef, UnaryOp,
+    CmpOp, Decorator, Expr, ExprCall, ExprDict, Number, PythonVersion, Stmt, StmtClassDef,
+    StmtFunctionDef, UnaryOp,
 };
-use guardlint_core::{FileContext, Reporter, Rule, RuleInfo};
+use guardlint_core::{FileContext, Ranged, Reporter, Rule, RuleInfo};
 
 use super::{Statements, newer, without_docstring};
 use crate::last_name;
@@ -28,6 +29,7 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
                     "from warnings import warn\ndef old() -> None:\n    warn('use new', category=PendingDeprecationWarning)",
                     "import warnings\nclass Old:\n    def __init__(self) -> None:\n        message = 'use New'\n        warnings.warn(message, DeprecationWarning)",
                     "import warnings\ndef old() -> None:\n    message: str = f'{__name__}.old does nothing'\n    warnings.warn(message, DeprecationWarning, stacklevel=2)",
+                    "import warnings\n@warnings.deprecated('use new', category=None)\ndef old() -> None:\n    warnings.warn('use new', DeprecationWarning, stacklevel=2)",
                 ],
                 &[
                     "import warnings\n@warnings.deprecated('use new')\ndef old() -> None: ...",
@@ -157,7 +159,7 @@ fn manual_deprecation(file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
                     if message.is_some_and(|message| is_fixed(message, &fixed))
                         && !(only_warns(body) && blames_further_up(call))
                     {
-                        report.report(call, deprecated(function));
+                        report.report(call, deprecated(file, function));
                     }
                     return;
                 }
@@ -224,13 +226,86 @@ fn is_fixed(message: &Expr, fixed: &HashSet<&str>) -> bool {
     !finder.varies
 }
 
-fn deprecated(function: &StmtFunctionDef) -> String {
-    match function.name.as_str() {
-        "__init__" | "__new__" | "__post_init__" => {
-            "only running the code shows that this class is deprecated".to_string()
-        }
-        name => format!("only running the code shows that `{name}` is deprecated"),
+fn deprecated(file: &FileContext, function: &StmtFunctionDef) -> String {
+    let is_constructor = matches!(
+        function.name.as_str(),
+        "__init__" | "__new__" | "__post_init__"
+    );
+    let own = format!("`{}`", function.name);
+    let (what, mark) = if let Some(mark) = marked_deprecated(file, &function.decorator_list) {
+        (own, Some(mark))
+    } else if is_constructor {
+        let around = class_around(file, function);
+        let mark = around.and_then(|around| marked_deprecated(file, &around.decorator_list));
+        ("this class".to_string(), mark)
+    } else {
+        (own, None)
+    };
+    match mark {
+        None => format!("only running the code shows that {what} is deprecated"),
+        Some(mark) if is_silent(mark) => format!(
+            "{what} has `@deprecated` and warns by hand too: remove `category=None` and this call"
+        ),
+        Some(_) => format!("{what} has `@deprecated`, which warns already: remove this call"),
     }
+}
+
+/// The call in `@warnings.deprecated("Use new() instead.")`.
+fn marked_deprecated<'a>(file: &FileContext, decorators: &'a [Decorator]) -> Option<&'a ExprCall> {
+    let mut calls = decorators
+        .iter()
+        .filter_map(|decorator| decorator.expression.as_call_expr());
+    calls.find(|call| {
+        file.full_names(&call.func).iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "warnings.deprecated" | "_warnings.deprecated" | "typing_extensions.deprecated"
+            )
+        })
+    })
+}
+
+/// With `category=None`, `@deprecated` only tells type checkers and doesn't warn.
+fn is_silent(mark: &ExprCall) -> bool {
+    let category = mark.arguments.find_keyword("category");
+    category.is_some_and(|category| category.value.is_none_literal_expr())
+}
+
+/// The class that a method is in.
+fn class_around<'a>(file: &FileContext<'a>, method: &StmtFunctionDef) -> Option<&'a StmtClassDef> {
+    struct Finder<'a, 'm> {
+        method: &'m StmtFunctionDef,
+        class: Option<&'a StmtClassDef>,
+    }
+    impl<'a> Visitor<'a> for Finder<'a, '_> {
+        fn visit_body(&mut self, body: &'a [Stmt]) {
+            let at = body.partition_point(|stmt| stmt.end() < self.method.end());
+            if let Some(stmt) = body.get(at) {
+                self.visit_stmt(stmt);
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if !stmt.range().contains_range(self.method.range) {
+                return;
+            }
+            match stmt {
+                Stmt::ClassDef(class) => self.class = Some(class),
+                Stmt::FunctionDef(function) if function.range == self.method.range => return,
+                Stmt::FunctionDef(_) => self.class = None,
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut finder = Finder {
+        method,
+        class: None,
+    };
+    finder.visit_body(&file.module().body);
+    finder.class
 }
 
 fn warns_of_deprecation(file: &FileContext, call: &ExprCall) -> bool {

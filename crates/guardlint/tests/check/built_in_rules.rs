@@ -645,6 +645,63 @@ def run(loop):
 }
 
 #[test]
+fn a_function_that_has_deprecated_and_warns_by_hand_is_told_what_to_remove() {
+    let source = "\
+import warnings
+import typing_extensions as te
+from warnings import deprecated as old
+
+@old('use new', category=None)
+def silent() -> None:
+    warnings.warn('use new', DeprecationWarning, stacklevel=2)
+
+class Some:
+    @property
+    @te.deprecated('use new')
+    def twice(self) -> int:
+        warnings.warn('use new', DeprecationWarning, stacklevel=2)
+        return 1
+
+@warnings.deprecated('use New', category=None)
+class Old:
+    if True:
+        def __init__(self) -> None:
+            warnings.warn('use New', DeprecationWarning, stacklevel=2)
+
+    class Inner:
+        def __init__(self) -> None:
+            warnings.warn('use New', DeprecationWarning, stacklevel=2)
+
+    def make(self) -> None:
+        def __init__() -> None:
+            warnings.warn('use New', DeprecationWarning, stacklevel=2)
+
+class Made:
+    @warnings.deprecated('use make()')
+    def __init__(self) -> None:
+        warnings.warn('use make()', DeprecationWarning, stacklevel=2)
+
+@other.deprecated('use new')
+def unknown() -> None:
+    warnings.warn('use new', DeprecationWarning, stacklevel=2)
+";
+    let silent = "has `@deprecated` and warns by hand too: remove `category=None` and this call";
+    let running = "only running the code shows that";
+    assert_eq!(
+        modern("no-manual-deprecation", "py313", source),
+        [
+            format!("7 `silent` {silent}"),
+            "13 `twice` has `@deprecated`, which warns already: remove this call".to_string(),
+            format!("20 this class {silent}"),
+            format!("24 {running} this class is deprecated"),
+            format!("28 {running} this class is deprecated"),
+            "33 `__init__` has `@deprecated`, which warns already: remove this call".to_string(),
+            format!("37 {running} `unknown` is deprecated"),
+        ]
+    );
+}
+
+#[test]
 fn a_whole_group_runs_only_what_the_python_of_the_project_has() {
     let folder = project(&[
         (
