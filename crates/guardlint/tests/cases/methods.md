@@ -1,0 +1,731 @@
+# Bans on methods, attributes and operators
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+```
+
+## A connection in a list, a dictionary or a tuple keeps its type
+
+Jobs often keep one connection for each shard. Loops, comprehensions, unpacking and helpers such as `zip` hand them on.
+
+```python
+import sqlite3
+from collections import deque
+from itertools import chain
+
+def close_day(shards: list[sqlite3.Connection], by_name: dict[str, sqlite3.Connection], names: list[str]) -> None:
+    for index, shard in enumerate(shards):
+        shard.commit()  #! local/no-commit
+    for name, shard in zip(names, reversed(shards)):
+        name.upper()
+        shard.commit()  #! local/no-commit
+    for name, shard in by_name.items():
+        shard.commit()  #! local/no-commit
+    first, *others = shards
+    others[0].commit()  #! local/no-commit
+    deque(shards).popleft().commit()  #! local/no-commit
+    by_name.get("main", first).commit()  #! local/no-commit
+    done = [shard.commit() for shard in chain(shards, by_name.values())]  #! local/no-commit
+    done.append(None)
+```
+
+## A narrowed value is known, and the other branch is left alone
+
+Functions take a connection or something else, and find out which with `isinstance`, a `match` or an early return.
+
+```python
+import sqlite3
+
+class Cloud:
+    def commit(self) -> None: ...
+
+def save(target: sqlite3.Connection | Cloud, given: object, maybe: sqlite3.Connection | None) -> None:
+    if isinstance(target, Cloud):
+        target.commit()
+    else:
+        target.commit()  #! local/no-commit
+    if isinstance(given, (sqlite3.Connection, str)):
+        given.commit()  #! local/no-commit
+    match given:
+        case Cloud() as cloud:
+            cloud.commit()
+        case {"db": sqlite3.Connection() as inner}:
+            inner.commit()  #! local/no-commit
+    if maybe is None:
+        return
+    maybe.commit()  #! local/no-commit
+```
+
+## A value that may be one of two classes is reported for the banned one
+
+One branch opens the real thing and the other a stand-in, and the code below is the same for both.
+
+```python
+import sqlite3
+
+class Memory:
+    def commit(self) -> None: ...
+
+def run(dry: bool) -> None:
+    store = Memory() if dry else sqlite3.connect("shop.db")
+    store.commit()  #! local/no-commit
+    only_memory = Memory()
+    only_memory.commit()
+    try:
+        late = sqlite3.connect("late.db")
+    except sqlite3.Error:
+        late = None
+    if late:
+        late.commit()  #! local/no-commit
+```
+
+## Awaited values and asynchronous loops
+
+A pool gives connections through `await`, `async with` and `async for`.
+
+```python
+import asyncio
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+class Pool:
+    async def take(self) -> sqlite3.Connection: ...
+    async def commit(self) -> None: ...
+    def __aiter__(self) -> AsyncIterator[sqlite3.Connection]: ...
+    @asynccontextmanager
+    async def lend(self) -> AsyncIterator[sqlite3.Connection]:
+        yield await self.take()
+
+async def flush(pool: Pool) -> None:
+    (await pool.take()).commit()  #! local/no-commit
+    one, two = await asyncio.gather(pool.take(), pool.take())
+    two.commit()  #! local/no-commit
+    task = asyncio.create_task(pool.take())
+    (await task).commit()  #! local/no-commit
+    async with pool.lend() as lent:
+        lent.commit()  #! local/no-commit
+    async for each in pool:
+        each.commit()  #! local/no-commit
+    await pool.commit()
+```
+
+## A context manager hands over its value
+
+`closing` and a generator with `@contextmanager` both give back what they hold.
+
+```python
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+
+@contextmanager
+def ledger() -> Iterator[sqlite3.Connection]:
+    with closing(sqlite3.connect("ledger.db")) as db:
+        yield db
+        db.commit()  #! local/no-commit
+
+with ledger() as first, ledger() as second:
+    second.commit()  #! local/no-commit
+with open("ledger.txt") as file:
+    file.close()
+```
+
+## Fields of a data class, a named tuple and a typed dictionary
+
+Settings objects carry the connection around under a name of their own.
+
+```python
+import sqlite3
+from dataclasses import dataclass, field
+from typing import NamedTuple, TypedDict
+
+@dataclass
+class Services:
+    db: sqlite3.Connection
+    backups: list[sqlite3.Connection] = field(default_factory=list)
+    commit: str = "abc123"
+
+    def finish(self) -> str:
+        self.db.commit()  #! local/no-commit
+        self.backups[0].commit()  #! local/no-commit
+        return self.commit
+
+class Link(NamedTuple):
+    db: sqlite3.Connection
+    label: str
+
+class Options(TypedDict):
+    db: sqlite3.Connection
+
+def end(link: Link, options: Options) -> None:
+    link.db.commit()  #! local/no-commit
+    link[0].commit()  #! local/no-commit
+    options["db"].commit()  #! local/no-commit
+```
+
+## An attribute that starts as None and is filled in later
+
+A window or a service makes its connection when it is first needed. With no type written, the value it gets later counts.
+
+```python
+import sqlite3
+
+class Archive:
+    def __init__(self, given, path: str) -> None:
+        self._db = None
+        self._given = given
+        self._path = path
+
+    def open(self) -> None:
+        self._db = sqlite3.connect(self._path)
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.commit()  #! local/no-commit
+        self._given.commit()  #! local/no-commit possible
+```
+
+## With unknown = "ignore", only what has a type is reported
+
+Half of a code base has type hints. The other half must stay quiet for a name as common as this one.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-close"
+names = ["socket.socket.close"]
+unknown = "ignore"
+message = "Use `with`."
+```
+
+```python
+import socket
+from somewhere import client
+
+def untyped(sock):
+    sock.close()
+    client.close()
+    if hasattr(sock, "close"):
+        sock.close()
+
+def typed(sock: socket.socket) -> None:
+    sock.close()  #! local/no-close
+    conn, address = sock.accept()
+    conn.close()  #! local/no-close
+    print(address)
+
+def tested(thing) -> None:
+    if isinstance(thing, socket.socket):
+        thing.close()  #! local/no-close
+    thing.close()
+```
+
+## A Path made by any of its own methods is a Path
+
+Scripts build paths with `/`, `parent` and `glob`, and read them where the loop ends up. `os.path` and strings are not paths.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-read-text"
+names = ["pathlib.Path.read_text", "pathlib.Path.exists"]
+message = "Call `files.load`."
+```
+
+```python
+import os
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+def notes(folder: str | Path) -> dict[str, str]:
+    folder = Path(folder)
+    found = {path.stem: path.read_text() for path in sorted(folder.glob("*.txt"))}  #! local/no-read-text
+    found["about"] = (HERE / "docs" / "about.txt").read_text()  #! local/no-read-text
+    if any(path.exists() for path in HERE.parent.iterdir()):  #! local/no-read-text
+        found["here"] = str(HERE)
+    if os.path.exists(str(folder)):
+        found["there"] = os.fspath(folder)
+    return found
+```
+
+## What subprocess gives back, as an attribute and not as a call
+
+Reading `returncode` by hand is easy to forget to do. The error that `check=True` raises has one too, and is another class.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-returncode"
+names = ["subprocess.CompletedProcess.returncode"]
+message = "Pass `check=True`."
+```
+
+```python
+import subprocess
+
+def tag() -> str:
+    result = subprocess.run(["git", "describe"], capture_output=True, text=True)
+    if result.returncode != 0:  #! local/no-returncode
+        return "none"
+    try:
+        subprocess.run(["git", "fetch"], check=True)
+    except subprocess.CalledProcessError as error:
+        return f"failed with {error.returncode}"
+    process = subprocess.Popen(["git", "gc"])
+    process.wait()
+    return f"{process.returncode} {result.stdout}"
+```
+
+## A logger from any place, but not the functions of the module
+
+`logging.warning` is a function that uses the root logger. It is not `Logger.warning`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-warning"
+names = ["logging.Logger.warning"]
+message = "Raise, or use `info`."
+```
+
+```python
+import logging
+
+log = logging.getLogger(__name__)
+
+class Printer:
+    def __init__(self, logger: logging.Logger | None = None) -> None:
+        self.log = logger or logging.getLogger("printer")
+        self.child = self.log.getChild("tray")
+
+    def warning(self, text: str) -> None:
+        self.child.warning(text)  #! local/no-warning
+
+    def jam(self) -> None:
+        self.warning("paper jam")
+        self.log.warning("paper jam")  #! local/no-warning
+        logging.warning("paper jam")
+        logging.getLogger().warning("paper jam")  #! local/no-warning
+
+log.warning("loaded")  #! local/no-warning
+```
+
+## A method that is passed on without a call
+
+Callbacks, `partial` and `map` use the method just as a call does.
+
+```python
+import atexit
+import sqlite3
+from functools import partial
+
+class Undo:
+    def commit(self) -> None: ...
+
+def wire(db: sqlite3.Connection, undo: Undo, buttons: dict[str, object]) -> None:
+    atexit.register(db.commit)  #! local/no-commit
+    later = partial(db.commit)  #! local/no-commit
+    buttons["save"] = lambda: db.commit()  #! local/no-commit
+    buttons["undo"] = undo.commit
+    list(map(sqlite3.Connection.commit, [db]))  #! local/no-commit
+    later()
+```
+
+## Chained calls that return Self are followed to the end
+
+Each step of a builder is a use of its own. A subclass that has its own version of a method replaces it for the whole chain.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-raw"
+names = ["a.Query.raw"]
+message = "Use `where`."
+```
+
+```python
+from typing import Self
+
+class Query:
+    def where(self, text: str) -> Self:
+        return self
+
+    def raw(self, text: str) -> Self:
+        return self
+
+class Paged(Query):
+    def page(self, number: int) -> Self:
+        return self
+
+class Checked(Query):
+    def raw(self, text: str) -> Self:
+        return self
+
+Paged().where("a").page(2).raw("b")  #! local/no-raw
+Paged().raw("a").page(2).raw("b")  #! local/no-raw #! local/no-raw
+Checked().where("a").raw("b").raw("c")
+```
+
+## Class methods and static methods, through a class, an object and type()
+
+A factory is called in all of these ways. A class of the same shape has nothing to do with it.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-guess"
+names = ["a.Reader.guess", "a.Reader.sniff"]
+message = "Name the format."
+```
+
+```python
+class Reader:
+    @classmethod
+    def guess(cls, name: str) -> "Reader": ...
+    @staticmethod
+    def sniff(data: bytes) -> str: ...
+
+class TableReader(Reader):
+    @classmethod
+    def standard(cls) -> Reader:
+        return cls.guess("table")  #! local/no-guess
+
+    def again(self, data: bytes) -> str:
+        type(self).guess("table")  #! local/no-guess
+        return self.__class__.sniff(data)  #! local/no-guess
+
+class Dog:
+    @classmethod
+    def sniff(cls, data: bytes) -> str: ...
+
+def pick(kind: type[Reader], reader: TableReader) -> None:
+    kind.guess("a")  #! local/no-guess
+    reader.sniff(b"")  #! local/no-guess
+    Dog.sniff(b"")
+```
+
+## A class that replaces the method ends the ban for its own objects
+
+What the new method calls with `super()`, or by naming the class, is still the banned one.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-start"
+names = ["threading.Thread.start"]
+message = "Submit it to the pool."
+```
+
+```python
+import threading
+
+class Quiet(threading.Thread):
+    def run(self) -> None: ...
+
+class Counted(threading.Thread):
+    started = 0
+
+    def start(self) -> None:
+        self.started += 1
+        super().start()  #! local/no-start
+
+class Named(Counted):
+    def begin(self) -> None:
+        self.start()
+        threading.Thread.start(self)  #! local/no-start
+
+Quiet().start()  #! local/no-start
+Counted().start()
+Named().start()
+threading.Timer(5, print).start()  #! local/no-start
+```
+
+## A class that joins a mixin with the class that has the method
+
+```python
+import sqlite3
+
+class Audited:
+    def note(self) -> None: ...
+
+class AuditedDb(Audited, sqlite3.Connection):
+    def finish(self) -> None:
+        self.note()
+        self.commit()  #! local/no-commit
+```
+
+## Type parameters with an upper bound, new types and aliases
+
+All of these are ways to give one class another name in a type hint.
+
+```python
+import sqlite3
+from typing import Annotated, NewType, Optional, TypeAlias
+
+Main = NewType("Main", sqlite3.Connection)
+Db: TypeAlias = "sqlite3.Connection | None"
+type Store = sqlite3.Connection
+
+class Holder[T: sqlite3.Connection]:
+    def __init__(self, value: T) -> None:
+        self.value = value
+
+    def end(self) -> None:
+        self.value.commit()  #! local/no-commit
+
+def one(db: Main) -> None: db.commit()  #! local/no-commit
+def two(db: Db) -> None: db.commit()  #! local/no-commit
+def three(db: Store) -> None: db.commit()  #! local/no-commit
+def four(db: Optional[Store]) -> None: db.commit()  #! local/no-commit
+def five(db: Annotated[sqlite3.Connection, "main"]) -> None: db.commit()  #! local/no-commit
+def six[T: str](text: T) -> None: text.commit()
+```
+
+## A result behind a decorator depends on the types of the decorator
+
+`functools.cache` and a decorator with a `ParamSpec` keep the type. One without type hints hides it.
+
+```python
+import sqlite3
+from collections.abc import Callable
+from functools import cache
+
+def timed[**P, R](work: Callable[P, R]) -> Callable[P, R]: ...
+def traced(work): ...
+
+@cache
+def main() -> sqlite3.Connection: ...
+@timed
+def spare() -> sqlite3.Connection: ...
+@traced
+def lost() -> sqlite3.Connection: ...
+@timed
+def number() -> int: ...
+
+main().commit()  #! local/no-commit
+spare().commit()  #! local/no-commit
+lost().commit()  #! local/no-commit possible
+number().bit_length()
+```
+
+## A property and a cached property, read and assigned
+
+A property looks like a plain attribute where it is used. The property of another class with the same name is not it.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-size"
+names = ["a.Image.size", "a.Image.pixels"]
+message = "Use `shape`."
+```
+
+```python
+from functools import cached_property
+
+class Image:
+    @property
+    def size(self) -> int: ...
+    @cached_property
+    def pixels(self) -> bytes: ...
+
+class Photo(Image):
+    def area(self) -> int:
+        return self.size * len(self.pixels)  #! local/no-size #! local/no-size
+
+class Font:
+    @property
+    def size(self) -> int: ...
+
+def show(photo: Photo, font: Font) -> str:
+    return f"{photo.size} {font.size}"  #! local/no-size
+```
+
+## The members of an enum lead to its methods
+
+Members come from the class, from a loop over it, from a lookup by value and from a comparison.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-label"
+names = ["a.Season.label"]
+message = "Translate it."
+```
+
+```python
+from enum import Enum
+
+class Season(Enum):
+    WET = "wet"
+    DRY = "dry"
+
+    def label(self) -> str:
+        return self.value.title()
+
+class Tide(Enum):
+    LOW = 1
+
+    def label(self) -> str: ...
+
+names = [season.label() for season in Season]  #! local/no-label
+Season("wet").label()  #! local/no-label
+Season["DRY"].label()  #! local/no-label
+Tide.LOW.label()
+
+def tell(season: Season) -> str:
+    return "rain" if season is Season.WET else season.label()  #! local/no-label
+```
+
+## Percent formatting on every kind of string, and not on numbers
+
+Old code formats with `%` on literals, on strings joined over several lines and on results of calls.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-percent"
+names = ["builtins.str.__mod__"]
+unknown = "ignore"
+message = "Use an f-string."
+```
+
+```python
+import time
+
+WIDTH = 5
+
+def report(name: str, count: int, rows) -> str:
+    text = ("%s has "  #! local/no-percent
+            "%d rows") % (name, count)
+    text += ", ".join(["%s"] * count) % tuple(rows)  #! local/no-percent
+    text += time.strftime("%H:%M %%s") % name  #! local/no-percent
+    data = b"%d" % count
+    if count % WIDTH == 0 or rows % 2:
+        text += str(len(data) % 3)
+    return text
+```
+
+## Reading and writing a key are two methods
+
+A ban on assigning by key leaves reading alone. A target of `for`, of an unpacking and of `+=` is an assignment too.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-set-item"
+names = ["builtins.dict.__setitem__"]
+unknown = "ignore"
+message = "Make a new dictionary."
+```
+
+```python
+from collections import OrderedDict
+
+def fill(prices: dict[str, int], order: OrderedDict[str, int], sizes: list[int]) -> int:
+    prices["pear"] = 3  #! local/no-set-item
+    prices["pear"] += 1  #! local/no-set-item
+    prices["fig"], sizes[0] = 4, 5  #! local/no-set-item
+    for prices["last"] in range(3):  #! local/no-set-item
+        pass
+    order.move_to_end("fig")
+    del prices["fig"]
+    copy: dict[str, int] = {**prices, "plum": 1}
+    return copy["plum"] + sizes[0] + prices["pear"]
+```
+
+## A with statement around one of several things
+
+`with db:` ends the transaction but does not close the connection, which surprises people.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-with-connection"
+names = ["sqlite3.Connection.__enter__"]
+message = "Use `closing(...)` too."
+```
+
+```python
+import sqlite3
+from contextlib import closing
+
+def copy(db: sqlite3.Connection, spare: sqlite3.Connection | None) -> None:
+    with (
+        open("log.txt") as log,
+        db as same,  #! local/no-with-connection
+    ):
+        log.write(str(same.total_changes))
+    with closing(db) as same:
+        same.total_changes
+    with spare or db:  #! local/no-with-connection
+        pass
+```
+
+## Objects of another file, through a re-export and an import for types only
+
+A package gives its class a new name, a second file imports it only for the hints, and a third holds a shared object.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-save"
+names = ["shop.store.Store.save"]
+unknown = "ignore"
+message = "Use the queue."
+```
+
+```python shop/store.py
+class Store:
+    def save(self) -> "Store": ...
+
+current = Store()
+by_name: dict[str, Store] = {}
+```
+
+```python shop/__init__.py
+from .store import Store as Shelf, current
+```
+
+```python shop/basket.py
+class Basket:
+    def save(self) -> None: ...
+```
+
+```python app/page.py
+from __future__ import annotations
+from typing import TYPE_CHECKING
+import shop
+from shop.basket import Basket
+from shop.store import by_name
+if TYPE_CHECKING:
+    from shop.store import Store
+
+shop.Shelf().save()  #! local/no-save
+shop.current.save()  #! local/no-save
+by_name["a"].save()  #! local/no-save
+
+def render(store: Store, basket: Basket) -> None:
+    store.save().save()  #! local/no-save #! local/no-save
+    basket.save()
+```

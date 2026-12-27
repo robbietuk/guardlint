@@ -1,0 +1,495 @@
+# Errors that are caught and hidden
+
+```toml
+select = ["exceptions/no-swallowed-errors", "exceptions/no-silent-fallback", "exceptions/no-error-hiding-helper"]
+```
+
+## A package that may be missing
+
+Optional imports are the most common fallback in libraries.
+
+```python
+try:
+    import lzma
+except ImportError:  #! exceptions/no-silent-fallback "`ImportError` may be replaced by a fallback"
+    lzma = None
+
+try:
+    from fastyaml import load
+except ImportError:  #! exceptions/no-silent-fallback
+    from slowyaml import load
+
+try:
+    import colours
+except ImportError:  #! exceptions/no-silent-fallback
+    def paint(text: str) -> str:
+        raise RuntimeError("install colours")
+
+try:
+    import plots
+except ImportError as error:
+    raise SystemExit("install plots") from error
+```
+
+## A file that is deleted if it is there
+
+`missing_ok=True` is the better way. A handler for a missing file that lets other errors out is still a handler that does nothing.
+
+```python
+import contextlib
+import os
+from contextlib import suppress as quiet
+
+def clean(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:  #! exceptions/no-swallowed-errors "`FileNotFoundError` is caught and ignored"
+        pass
+    with contextlib.suppress(FileNotFoundError):  #! exceptions/no-swallowed-errors
+        os.remove(path)
+    with quiet(FileNotFoundError), open(path) as file:  #! exceptions/no-swallowed-errors
+        file.read()
+```
+
+## Another function called suppress
+
+Projects have their own `suppress` and `suppress_warnings`, which hide no error.
+
+```python
+import warnings
+from contextlib import contextmanager
+
+@contextmanager
+def suppress(*kinds: type[Warning]):
+    with warnings.catch_warnings():
+        for kind in kinds:
+            warnings.simplefilter("ignore", kind)
+        yield
+
+with suppress(DeprecationWarning):
+    run()
+```
+
+## An error that is only expected with one number
+
+`raise` at the end lets every other error out, and the decision reads the error.
+
+```python
+import errno
+
+def size(path):
+    try:
+        return stat(path).size
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            return 0
+        raise
+
+def size_or_zero(path, strict):
+    try:
+        return stat(path).size
+    except OSError:  #! exceptions/no-silent-fallback
+        if strict:
+            raise
+        return 0
+```
+
+## A key error that becomes a default only if one was given
+
+The method raises for some callers and gives others the default without a word.
+
+```python
+MISSING = object()
+
+class Shelf:
+    def book(self, key, default=MISSING):
+        try:
+            return self.books[key]
+        except KeyError:  #! exceptions/no-silent-fallback
+            if default is not MISSING:
+                return default
+            else:
+                raise
+```
+
+## An error that a match decides about
+
+```python
+def fetch(kind):
+    try:
+        return load()
+    except TimeoutError:
+        match kind:
+            case "strict":
+                raise
+            case _:
+                raise LookupError(kind)
+
+def fetch_or_none(kind):
+    try:
+        return load()
+    except TimeoutError:  #! exceptions/no-silent-fallback
+        match kind:
+            case "strict":
+                raise
+            case "loose":
+                return None
+```
+
+## Cleaning up before the error goes on
+
+Undoing half of the work and raising again hides nothing, wherever the `raise` stands.
+
+```python
+def save(db, row):
+    try:
+        db.insert(row)
+    except BaseException:
+        db.pending = None
+        with db.lock:
+            db.dirty = False
+            raise
+
+def close(door):
+    try:
+        door.shut()
+    except OSError:
+        try:
+            door.unlock()
+        finally:
+            raise
+```
+
+## A second try inside the handler
+
+The outer error is lost once the second way fails too. Each handler is judged by itself.
+
+```python
+def number(text):
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-silent-fallback
+        try:
+            return float(text)
+        except ValueError:  #! exceptions/no-silent-fallback
+            return None
+
+def shut(pump):
+    try:
+        pump.stop()
+    except OSError as error:
+        note(error)
+        try:
+            pump.kill()
+        except OSError:  #! exceptions/no-swallowed-errors
+            pass
+```
+
+## Only one of several handlers is quiet
+
+```python
+def ask(url):
+    try:
+        answer = get(url)
+    except ConnectionError as error:
+        log.warning("no answer from %s: %s", url, error)
+        return None
+    except (KeyError, ValueError):  #! exceptions/no-silent-fallback "`(KeyError, ValueError)` may be"
+        return None
+    except Exception:
+        log.exception("asking failed")
+        raise
+    else:
+        return answer
+    finally:
+        close(url)
+```
+
+## Values that are tested by trying
+
+The result of a test such as `is_iterable` is an answer, but the rule can't know that.
+A flag in `else` changes nothing about the handler.
+
+```python
+def is_iterable(value: object) -> bool:
+    try:
+        iter(value)
+    except TypeError:  #! exceptions/no-silent-fallback
+        return False
+    return True
+
+try:
+    probe()
+except RuntimeError:  #! exceptions/no-silent-fallback
+    works = False
+else:
+    works = True
+```
+
+## The error is kept for later
+
+A thread or a loop collects errors and reports them at the end.
+
+```python
+import sys
+
+def work(jobs, failures):
+    for job in jobs:
+        try:
+            job.run()
+        except Exception as error:
+            failures[job.name] = error
+
+def run_in_thread(future, job):
+    try:
+        future.set_result(job())
+    except BaseException as error:
+        future.set_exception(error)
+
+def capture(job):
+    try:
+        job()
+    except ValueError:
+        kind, value, trace = sys.exc_info()
+        return kind, value, trace
+```
+
+## The name of the error is deleted or used by something else
+
+```python
+def first(items):
+    try:
+        return items[0]
+    except IndexError as error:  #! exceptions/no-silent-fallback
+        del error
+        return None
+
+def second(items):
+    try:
+        return items[1]
+    except IndexError as error:  #! exceptions/no-silent-fallback
+        error = "none"
+        return None
+```
+
+## Waiting for a task that was cancelled
+
+Code with `asyncio` cancels a task and then waits for it.
+
+```python
+import asyncio
+
+async def stop(task):
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:  #! exceptions/no-swallowed-errors "`asyncio.CancelledError` is caught"
+        pass
+
+async def ask(queue, seconds):
+    try:
+        async with asyncio.timeout(seconds):
+            return await queue.get()
+    except TimeoutError:  #! exceptions/no-silent-fallback
+        return None
+
+async def tell(queue, item):
+    try:
+        await queue.put(item)
+    except RuntimeError:
+        await report("the queue is closed")
+        return False
+```
+
+## A stream that ends when the other side hangs up
+
+`break` gives no value, so the message is about the loop.
+
+```python
+def lines(socket):
+    while True:
+        try:
+            chunk = socket.read(1024)
+        except ConnectionResetError:  #! exceptions/no-silent-fallback "ends the loop, and nothing records it"
+            break
+        except TimeoutError:  #! exceptions/no-swallowed-errors
+            continue
+        yield chunk
+    try:
+        yield socket.rest()
+    except OSError:  #! exceptions/no-silent-fallback "may be replaced by a fallback"
+        yield b""
+```
+
+## A group of errors
+
+```python
+def run_all(jobs):
+    try:
+        run(jobs)
+    except* ConnectionError as group:
+        for error in group.exceptions:
+            print(error)
+    except* TimeoutError:  #! exceptions/no-silent-fallback
+        late = True
+    except* KeyError:  #! exceptions/no-swallowed-errors
+        pass
+```
+
+## A handler on the same line as except
+
+Small scripts put it all on one line, and formatters split long lists of errors.
+
+```python
+try: x = int(text)
+except ValueError: x = 0  #! exceptions/no-silent-fallback
+
+try:
+    y = int(text)
+except (  #! exceptions/no-silent-fallback "`( TypeError, ValueError, )` may be"
+    TypeError,
+    ValueError,
+):
+    y = 0
+```
+
+## A message in the handler that nobody sees
+
+A comment, a string or an empty function in a handler tells nobody about the error.
+
+```python
+def draw(shape):
+    try:
+        shape.draw()
+    except AttributeError:  #! exceptions/no-swallowed-errors
+        # happens while the window closes
+        "nothing to draw"
+
+def undo(shape):
+    try:
+        shape.undo()
+    except AttributeError:  #! exceptions/no-silent-fallback
+        def later():
+            print("no undo")
+```
+
+## Errors that may have a fallback are still not ignored
+
+`allow` is for `no-silent-fallback` alone, and compares the spelling.
+
+```toml
+select = ["exceptions/no-swallowed-errors", "exceptions/no-silent-fallback"]
+[rules."exceptions/no-silent-fallback"]
+allow = ["ImportError", "queue.Empty"]
+```
+
+```python
+import queue
+from queue import Empty
+
+try:
+    import numpy
+except ImportError:
+    numpy = None
+
+try:
+    import scipy
+except ModuleNotFoundError:  #! exceptions/no-silent-fallback
+    scipy = None
+
+try:
+    import torch
+except ImportError:  #! exceptions/no-swallowed-errors
+    pass
+
+def take(jobs):
+    try:
+        return jobs.get_nowait()
+    except queue.Empty:
+        return None
+
+def take_other(jobs):
+    try:
+        return jobs.get_nowait()
+    except Empty:  #! exceptions/no-silent-fallback
+        return None
+```
+
+## Asking an object that may not know the answer
+
+A wrapper around a C library asks for many optional values through one helper.
+
+```python
+from collections.abc import Callable
+
+def maybe(ask: Callable[[], float]) -> float | None:
+    try:
+        return ask()
+    except Exception:  #! exceptions/no-silent-fallback
+        return None
+
+def describe(camera):
+    lens = maybe(lambda: camera.lens())  #! exceptions/no-error-hiding-helper "`maybe` hides errors"
+    return {
+        "zoom": maybe(lambda: lens.zoom()) or 1.0,  #! exceptions/no-error-hiding-helper
+        "names": [maybe(getter) for getter in camera.getters],  #! exceptions/no-error-hiding-helper
+    }
+
+answers = map(maybe, [])
+```
+
+## A helper that waits for a function with a time limit
+
+The function is called inside another call, and the helper is used before it is defined.
+
+```python
+import asyncio
+
+async def main():
+    await within(connect, 1)  #! exceptions/no-error-hiding-helper
+    await asyncio.gather(
+        within(load, 2),  #! exceptions/no-error-hiding-helper
+        within(show, 3),  #! exceptions/no-error-hiding-helper
+    )
+
+async def within(step, seconds):
+    try:
+        return await asyncio.wait_for(step(), seconds)
+    except (Exception, asyncio.CancelledError):  #! exceptions/no-silent-fallback
+        return None
+```
+
+## Helpers that say what went wrong
+
+They print, return or pass on the error, so a caller can find out.
+
+```python
+def printed(step):
+    try:
+        return step()
+    except Exception:
+        print("a step failed")
+
+def returned(step):
+    try:
+        return step(), None
+    except Exception as error:
+        return None, error
+
+def told(step, on_error):
+    try:
+        return step()
+    except Exception as error:
+        return on_error(error)
+
+def ignored_in_tests(step):
+    try:
+        return step()
+    except ArithmeticError:  #! exceptions/no-silent-fallback
+        return 0
+
+printed(a)
+returned(a)
+told(a, print)
+ignored_in_tests(a)
+```

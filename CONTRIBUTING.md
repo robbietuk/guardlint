@@ -48,6 +48,10 @@ in the file that matches what would be broken if it failed. To run one group:
 cargo test --test check bans::
 ```
 
+Most behaviour is easier to show than to describe. For that, add an example to a Markdown file in
+[`crates/guardlint/tests/cases/`](crates/guardlint/tests/cases/README.md): Python code with a mark on
+each line that guardlint must report. No Rust is needed, and `cargo test --test check cases::` runs them.
+
 Put what depends on the system, such as line endings, links and how paths are written, in `systems.rs`. Tests marked
 `#[cfg(windows)]` or `macos` don't run on a pull request, so [start the full run by hand](#merging) for those.
 
