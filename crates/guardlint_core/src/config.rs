@@ -273,6 +273,27 @@ impl Config {
         }
     }
 
+    /// Fails when `include` leaves `path` out and has an entry that does not exist, which may be the one
+    /// that was meant for it.
+    pub fn check_left_out(&self, path: &Path) -> Result<()> {
+        let include = self.include.iter();
+        let include: Vec<PathBuf> = include
+            .map(|entry| crate::files::absolute(&self.root, entry))
+            .collect();
+        if include.iter().any(|entry| path.starts_with(entry)) {
+            return Ok(());
+        }
+        if let Some(missing) = include.iter().find(|entry| !entry.exists()) {
+            bail!(
+                "`include` names something that does not exist: {}. So nobody can tell whether \
+                 it should cover {}. It takes files and folders, not patterns.",
+                missing.display(),
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Folders that imports start from, as absolute paths that exist, which `is_dir` tells.
     pub(crate) fn source_roots(&self, is_dir: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
         if self.src.is_empty() {

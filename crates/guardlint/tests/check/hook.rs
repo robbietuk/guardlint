@@ -922,6 +922,53 @@ fn a_hook_says_nothing_about_files_that_are_not_included() {
 }
 
 #[test]
+fn a_hook_tells_the_person_when_include_leads_nowhere() {
+    let bad = "getattr(1, 'a')\n";
+    for (include, name) in [
+        ("src/**", "src/a.py"),
+        ("scr", "src/a.py"),
+        (".github/script", ".github/scripts/a.py"),
+    ] {
+        let settings = format!("include = [\"{include}\"]\n{BAN}");
+        let folder = repository(&[("guardlint.toml", &settings)]);
+        let file = folder.path().join(name);
+        for (code, err) in both_ways(folder.path(), folder.path(), &file, bad) {
+            assert_eq!(code, 1, "{include}: {err}");
+            assert!(err.contains("`include` names"), "{err}");
+        }
+        // The file was not checked yet, so it is once the settings are right.
+        let right = settings.replace(include, name.rsplit_once('/').unwrap().0);
+        fs::write(folder.path().join("guardlint.toml"), right).unwrap();
+        let (code, err) = hook(folder.path(), None, COMMAND);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains(&format!("{name}:1:1")), "{err}");
+    }
+}
+
+#[test]
+fn an_include_that_leads_nowhere_does_not_hide_what_is_in_the_others() {
+    let settings = format!("include = [\"src\", \"tset\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[("guardlint.toml", &settings), ("src/a.py", "")]);
+    let at = |name: &str| folder.path().join(name);
+    // This file is checked whatever the other folder is called.
+    for (code, err) in both_ways(folder.path(), folder.path(), &at("src/a.py"), bad) {
+        assert_eq!(code, 2, "{err}");
+        assert!(!err.contains("`include` names"), "{err}");
+    }
+    fs::write(at("src/a.py"), "getattr(1, 'b')\n").unwrap();
+    fs::create_dir(at("test")).unwrap();
+    fs::write(at("test/b.py"), bad).unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("src/a.py:1:1"), "{err}");
+    assert!(
+        err.contains("warning: ") && err.contains("`include` names"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_hook_leaves_recorded_violations_out_after_a_command() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
     let outcome = super::run(folder.path(), &["baseline", "--allow-more"]);

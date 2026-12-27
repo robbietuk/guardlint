@@ -277,6 +277,12 @@ impl Engines {
         for path in paths {
             match Self::settings_for(project, top, path) {
                 Ok(found) if path.starts_with(&found.config.root) => {
+                    // A run on the project fails then. Here, the file would only seem to be clean.
+                    if let Err(error) = found.config.check_left_out(path) {
+                        outcome.unchecked.push(path.clone());
+                        outcome.problem = Some(error);
+                        continue;
+                    }
                     if is_left_out(path, &found.config, top, &standing) {
                         outcome.unchecked.push(path.clone());
                         continue;
