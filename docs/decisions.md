@@ -632,7 +632,8 @@ those. It is off by default, because most rules are meant to be judged by whoeve
 them out with a warning, so that such a run can't look complete. `baseline` does not have it, because it
 would drop their records. guardlint doesn't ask before it runs them, since pre-commit and CI can't answer.
 **Programs that git's settings name** are treated the same, because git starts them as whoever runs it. In a project
-that may run its rules they stay on, or files in Git LFS would all count as changed.
+that may run its rules they stay on, or files in Git LFS would all count as changed. Only the hook keeps them off in the
+other worktrees of the agent's project.
 **To change:** easy.
 
 ## 54. The project's own typed rules come first, and Ruff could make guardlint unnecessary
@@ -718,7 +719,8 @@ scripts.
   looked at again after the next command.
 - **Two hooks at once wait for each other**, so that a finding is said once.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
-  another project brings. Its bans and patterns still run. Asking git whether both are in one repository was the alternative, but an
+  another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
+  repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
   unpacked archive has no repository of its own. So a project below a starting folder without settings loses its Python rules in the hook, and so does every
   project when `CLAUDE_PROJECT_DIR` is missing. The folder where the agent is now may be anywhere.
 - **Checking when the agent wants to finish** was the alternative. It needs no record, but the findings come late,
@@ -783,4 +785,37 @@ alone in four, on two branches.
 **What this misses:** a mistake that only shows on macOS or Windows reaches main first. The *Main is failing* workflow then
 opens an issue, and nothing is released, because a release runs everything again. For a change that could behave differently
 there, start CI by hand on the branch before merging.
+**To change:** easy.
+
+## 62. Hidden files are checked once git tracks them
+
+**Why:** pre-commit names every changed Python file, hidden ones too, but a run on the whole project left them out. So their old violations
+failed a commit and could not be recorded, and CI never saw them. Tracking them says that they are the project's own, as for files
+that `.gitignore` lists. What git does not track, such as `.tox`, mostly belongs to tools.
+**Instead of** skipping hidden files that are named. That would also make both agree, but nothing would check the scripts in `.github`.
+**To change:** easy.
+
+## 63. A folder of Python rules includes the folders inside it
+
+**Why:** `paths = ["lint"]` looked at one level only, so a rule in `lint/api` never ran, and nothing said so. A file without a rule is
+probably a forgotten `@rule`, so it is an error when `paths` names it. In a folder it can also be a helper, so it
+is a warning, and a name that starts with `_` says that it is one.
+A file in a folder inside is loaded as a part of the folder that `paths` names, so it can use helpers from above, and a rule that a
+file further up imports from it runs once.
+**What this can break:** tests or examples kept in a folder of rules are loaded now, and so is the `__init__.py` of a subfolder with rules. Start the name of
+a folder without rules with `_`.
+**To change:** easy.
+
+## 64. The hook sees the project as `guardlint check` does
+
+**Why:** Claude Code can work in a worktree in `.claude/worktrees`, and still names the folder where the session started. The hook then used the
+settings and the record of that folder, so `include` and `only-in` matched nothing, and it said nothing about any file. It also told the
+agent about files that a run on the project skips, such as throwaway scripts in a folder that git ignores.
+
+- **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
+  settings follows those around it, as before.
+- **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
+- **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
+
+**What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.

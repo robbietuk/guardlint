@@ -1456,3 +1456,99 @@ fn a_ban_on_equality_alone_warns_about_the_opposite() {
         );
     }
 }
+
+#[test]
+#[should_panic(expected = "threading.Thread.nam")]
+fn a_misspelled_ban_fails_a_test_that_expects_no_finding() {
+    check_marks("threading.Thread.nam", "", "x = 1\n");
+}
+
+#[test]
+fn a_ban_on_a_name_in_typing_is_not_about_the_one_it_was_made_from() {
+    // The type stubs define these once, but Python has two objects.
+    let pairs = [
+        ("typing.Callable", "collections.abc.Callable"),
+        ("typing.Mapping", "collections.abc.Mapping"),
+        ("typing.Awaitable", "collections.abc.Awaitable"),
+        ("typing.AbstractSet", "collections.abc.Set"),
+        ("typing.Pattern", "re.Pattern"),
+        ("typing.Match", "re.Match"),
+        ("typing.ContextManager", "contextlib.AbstractContextManager"),
+        (
+            "typing.AsyncContextManager",
+            "contextlib.AbstractAsyncContextManager",
+        ),
+    ];
+    for (one, other) in pairs {
+        for (banned, allowed) in [(one, other), (other, one)] {
+            let (module, name) = banned.rsplit_once('.').unwrap();
+            let (other_module, other_name) = allowed.rsplit_once('.').unwrap();
+            let source = format!(
+                r#"import {module} as m
+import {other_module} as o
+from {module} import {name}
+from {other_module} import {other_name} as Other
+from compat import Bad, Good
+def a(x: {name}): ...  # bad
+def b(x: m.{name}): ...  # bad
+def c(x: "{name}"): ...  # bad
+def d(x: Bad): ...  # bad
+def e(x: Other): ...
+def f(x: o.{other_name}): ...
+def g(x: "Other"): ...
+def h(x: r"Other"): ...
+def i(x: Good): ...
+def j():
+    from {other_module} import {other_name}
+    return {other_name}
+"#
+            );
+            let compat = format!(
+                "from {module} import {name} as Bad\nfrom {other_module} import {other_name} as Good\n"
+            );
+            check_marks_among(banned, &[("compat.py", &compat)], &source);
+        }
+    }
+}
+
+#[test]
+fn a_name_that_may_come_from_typing_is_the_one_in_typing_too() {
+    let either = r"try:
+    from collections.abc import Mapping
+except ImportError:
+    from typing import Mapping
+def a(x: Mapping): ...  # bad
+";
+    let star = r"from collections.abc import *
+def a(x: Mapping): ...
+def b():
+    from typing_extensions import Mapping
+    return Mapping  # bad
+";
+    let assigned = r"import typing
+import collections.abc
+class Old:
+    Mapping = typing.Mapping  # bad
+Mapping = collections.abc.Mapping
+def a(x: Mapping): ...
+";
+    for source in [either, star, assigned] {
+        check_marks_among("typing.Mapping", &[], source);
+    }
+    // typing_extensions has the very same object here.
+    let source = "from typing_extensions import Buffer\ndef a(x: Buffer): ...  # bad\n";
+    check_marks_among("collections.abc.Buffer", &[], source);
+}
+
+#[test]
+fn a_method_is_the_same_whether_its_class_comes_from_typing_or_not() {
+    let source = r"import collections.abc
+import typing
+def a(x: collections.abc.Mapping[str, int], y: typing.Mapping[str, int]):
+    x.get('a')  # bad
+    y.get('a')  # bad
+";
+    for name in ["typing.Mapping.get", "collections.abc.Mapping.get"] {
+        check_marks_among(name, &[], source);
+    }
+}

@@ -20,11 +20,16 @@ pub(super) fn rules() -> Vec<Box<dyn Rule>> {
             &[
                 "class A:\n    def __init__(self) -> None:\n        self._x = None\n    @property\n    def x(self):\n        '''X.'''\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "class A:\n    _x: int | None = None\n    @property\n    def x(self) -> int:\n        if self._x is not None:\n            return self._x\n        self._x = work()\n        return self._x",
+                // Another class starts its own attribute.
+                "class A:\n    class B:\n        def __init__(self):\n            self._x = None\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
             ],
             &[
                 "from functools import cached_property\nclass A:\n    @cached_property\n    def x(self): ...",
                 // It is worked out again later.
                 "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    def reset(self):\n        self._x = None",
+                // So it is here, by a function that `__init__` only defines.
+                "class A:\n    def __init__(self, bus):\n        self._x = None\n        def reset():\n            self._x = None\n        bus.append(reset)\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
+                "class A:\n    _x = None\n    if DEBUG:\n        def reset(self):\n            self._x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 // The value may be given.
                 "class A:\n    def __init__(self, x=None):\n        self._x = x\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x",
                 "class A:\n    _x = None\n    @property\n    def x(self):\n        if self._x is None:\n            self._x = work()\n        return self._x\n    @x.setter\n    def x(self, x): ...",
@@ -211,6 +216,7 @@ fn is_used_elsewhere(class: &StmtClassDef, property: &StmtFunctionDef, attribute
 }
 
 /// Whether the code reads or sets the attribute, also by its name in a string as `setattr` does.
+/// `skip_none` leaves out setting it to `None`, except in a function that may run later.
 fn uses(body: &[Stmt], attribute: &str, skip_none: bool) -> bool {
     struct Finder<'n> {
         attribute: &'n str,
@@ -227,9 +233,16 @@ fn uses(body: &[Stmt], attribute: &str, skip_none: bool) -> bool {
                     .is_none_or(|value| value.is_none_literal_expr()),
                 _ => false,
             };
-            if !(self.skip_none && says_nothing) {
-                walk_stmt(self, stmt);
+            if self.skip_none && says_nothing {
+                return;
             }
+            let outer = self.skip_none;
+            // What a function in here sets, it sets when it is called: that is no longer the start.
+            if let Stmt::FunctionDef(function) = stmt {
+                self.skip_none &= is_start(function);
+            }
+            walk_stmt(self, stmt);
+            self.skip_none = outer;
         }
 
         fn visit_expr(&mut self, expr: &'a Expr) {

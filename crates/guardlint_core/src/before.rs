@@ -575,22 +575,9 @@ impl Before {
             folders.any(|folder| path.starts_with(self.follow(&folder)))
         };
         let old = &self.within(&then.root, old);
-        let is_hidden = |path: &Path, config: &Config| {
-            // Outside the project, a hidden folder that holds the whole repository does not count.
-            let is_inside = path.starts_with(&config.root);
-            let root = if is_inside {
-                &config.root
-            } else {
-                &self.places.shown
-            };
-            files::display_path(root, path)
-                .split('/')
-                .any(|part| part.starts_with('.') && part != "..")
-        };
-        // A file that is outside `include` or hidden is checked when it is named.
+        // A file that is outside `include` is checked when it is named.
         !excluded.matches(&files::display_path(&then.root, old))
             && (is_included(old, then) || !is_included(new, now))
-            && (!is_hidden(old, then) || is_hidden(new, now))
     }
 }
 
