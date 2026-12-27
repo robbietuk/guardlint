@@ -25,6 +25,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
+- **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
+  until the new one is complete. For that, it must be able to create a file in the record's folder.
 
 ## 0.4.0 (2026-12-27)
 
