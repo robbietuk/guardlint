@@ -205,7 +205,22 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
   functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
 
+## Text without an encoding
+
+On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, huggingface_hub, MkDocs, Nox, pip-tools, Poetry and Sphinx,
+769 files. It made 112 findings, most of them in aider and none in Nox, Poetry and Sphinx. One was only possible.
+
+- **Ruff's `PLW1514` found 72 of them,** and nothing else. It missed 34 calls that open, read or write a file, mostly on an attribute, an item of a
+  loop or a path made with `/`, four calls in `subprocess`, one log file and one temporary file whose mode is an argument.
+- **Claude read 30, picked at random.** 7 handle text that can hold any character, such as a user's shell settings, a log and the
+  output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
+  on every system, which is why the rule is off by default.
+
 ## Known gaps
+
+- `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
+  `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,
+  `subprocess.getoutput`, `fileinput`, `compression.zstd`, and files inside a package or zip file, as in `importlib.resources.files("shop")`.
 
 - `no-object` misses the bare `Alias = object`, which looks like any other value, and the fields in `NamedTuple("Boat", [("cargo", object)])` and
   the same for `TypedDict`, unless the type is in quotes. It also misses `Table[object]` outside an annotation when `Table` is a generic

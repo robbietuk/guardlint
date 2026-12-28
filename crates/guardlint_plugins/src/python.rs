@@ -140,6 +140,7 @@ impl Plugin for Python {
                         help: rule.help,
                         default: true,
                         needs_python: None,
+                        until_python: None,
                         bad: rule.bad,
                         good: rule.good,
                     },

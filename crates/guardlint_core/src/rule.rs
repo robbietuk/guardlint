@@ -36,6 +36,9 @@ pub struct RuleInfo {
     /// The oldest Python that has what the rule asks for instead. In a project that supports an
     /// older one, the rule does not run.
     pub needs_python: Option<PythonVersion>,
+    /// The first Python that does by itself what the rule asks for. In a project that supports no
+    /// older one, the rule does not run.
+    pub until_python: Option<PythonVersion>,
     /// Snippets the rule must flag.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.

@@ -70,6 +70,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
+- **`select = ["guesses"]` and `"all"` now include the new `guesses/no-default-encoding`,** so expect its findings, or put it in `ignore`.
+- **`guesses/no-default-encoding`, off by default, bans reading or writing text without an encoding,** as in `path.read_text()`, `open(name)`
+  and `subprocess.run(command, text=True)`. That uses the encoding of the system, so it can fail on Windows only. The rule does not run in projects
+  for Python 3.15 or newer, which uses UTF-8 everywhere.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To

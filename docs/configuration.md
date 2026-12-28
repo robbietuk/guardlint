@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Seven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -59,6 +59,7 @@ are not checked.
 | `structure/max-instance-attributes` | Code with few large data classes |
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
+| `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
@@ -76,6 +77,15 @@ Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules
 ```toml
 extend-select = ["typing/no-any", "typing/no-object"]
 ```
+
+`guesses/no-default-encoding` reports what Python itself warns about under `python -X warn_default_encoding`, without running the code: `open`, the
+methods of `Path`, `subprocess` with `text=True`, `gzip`, `tempfile`, log files and a few more. A path without a known type is reported as
+possible, and so is a mode that is not written in the call. Two things to know:
+
+- **Ruff's `PLW1514` finds part of it** and can fix that, but only with `preview = true`. It misses paths that are attributes, come out of a
+  loop or are made with `/`, and `subprocess`, `gzip` and `logging`. On eight packages it found 72 of the 112 findings.
+- **Python 3.15 uses UTF-8 everywhere,** unless it is started with `PYTHONUTF8=0`. So the rule does not run when the oldest Python that
+  the project supports is 3.15 or newer, by `target-version` or `requires-python`, and guardlint says so.
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:

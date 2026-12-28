@@ -956,3 +956,17 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
+
+**Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in
+eight packages, and nothing that guardlint missed. See [how well it works](evaluation.md#text-without-an-encoding).
+
+- **What counts is what Python warns about** under `-X warn_default_encoding`. That gives a line to draw, and a way to check the rule.
+- **`subprocess` counts too.** UTF-8 can be wrong there, because the other program decides, so the advice is to name the encoding that it uses.
+- **Off by default.** Much of it is only ever ASCII, or runs only on systems that use UTF-8.
+- **It stops at Python 3.15,** which uses UTF-8 by itself. A project that still supports an older Python needs the rule for that one.
+- **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
+
+**What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
+**To change:** easy.
