@@ -38,6 +38,8 @@ pub struct Config {
     pub ignore: Vec<String>,
     /// Settings by rule id.
     pub rules: BTreeMap<String, RuleOptions>,
+    /// Parts of the project that may only import some of each other.
+    pub layer: Vec<Layer>,
     /// Why the rules in Python are left out, so that nothing in the project is run. `None` runs them.
     #[serde(skip)]
     pub no_python_plugins: Option<String>,
@@ -66,6 +68,23 @@ pub struct RuleOptions {
     pub message: Option<String>,
     #[serde(flatten)]
     pub own: toml::Table,
+}
+
+/// A part of the project, and the other parts that it may import.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Layer {
+    pub id: String,
+    /// Files and folders, not patterns.
+    pub paths: Vec<String>,
+    pub may_import: Vec<String>,
+}
+
+impl Layer {
+    /// Whether this layer may not import `other`.
+    pub fn refuses(&self, other: &Self) -> bool {
+        self.id != other.id && !self.may_import.contains(&other.id)
+    }
 }
 
 /// Where the project's Python lives. Plugins that run Python need it.
@@ -254,6 +273,7 @@ impl Config {
         }
         let mut config: Self = table.try_into()?;
         config.sections = sections;
+        config.limit_layers()?;
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
         if config.target_version.is_none()
@@ -265,6 +285,24 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// Has the rule of each layer run only in that layer.
+    fn limit_layers(&mut self) -> Result<()> {
+        for layer in &self.layer {
+            if !self.layer.iter().any(|other| layer.refuses(other)) {
+                continue;
+            }
+            let id = format!("local/{}", layer.id);
+            let options = self.rules.entry(id.clone()).or_default();
+            if !options.only_in.is_empty() {
+                bail!(
+                    "[rules.\"{id}\"] has `only-in`, but `paths` of the layer says where it runs"
+                );
+            }
+            options.only_in.clone_from(&layer.paths);
+        }
+        Ok(())
     }
 
     /// The same settings, but with every rule running whatever Python it needs.
@@ -569,6 +607,58 @@ impl PluginConfig<'_> {
             .try_into()
             .map(Some)
             .with_context(|| format!("bad value for `{key}` in [rules.\"{id}\"]"))
+    }
+
+    /// Every `[[layer]]`.
+    pub fn layers(&self) -> &[Layer] {
+        &self.config.layer
+    }
+
+    /// The full name that a file or folder of the project is imported by, such as `app.view` for `src/app/view`.
+    pub fn module_of(&self, path: &str) -> Result<String> {
+        let full = crate::files::absolute(&self.config.root, Path::new(path));
+        if !full.exists() {
+            bail!("`{path}` does not exist. Write files and folders, not patterns.");
+        }
+        let roots = self.config.source_roots(Path::is_dir)?;
+        let inside = roots
+            .iter()
+            .filter_map(|root| full.strip_prefix(root).ok())
+            .min_by_key(|inside| inside.components().count())
+            .with_context(|| {
+                format!(
+                    "`{path}` is outside `src`. Add the folder where its imports start to `src`."
+                )
+            })?;
+        let is_file = full.is_file();
+        let module = if is_file {
+            inside.with_extension("")
+        } else {
+            inside.to_path_buf()
+        };
+        let parts: Vec<String> = module
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect();
+        let is_name = |part: &String| {
+            !part.starts_with(|c: char| c.is_ascii_digit())
+                && part.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        if parts.is_empty() {
+            bail!(
+                "imports start in `{path}`, so it has no name of its own. Name what is inside it."
+            );
+        }
+        if is_file && (!crate::files::is_python(&full) || module.ends_with("__init__")) {
+            bail!("`{path}` is not a module of its own. Name a folder or another Python file.");
+        }
+        if !parts.iter().all(is_name) {
+            bail!(
+                "`{path}` can't be imported, because `{}` is not a name in Python.",
+                parts.join(".")
+            );
+        }
+        Ok(parts.join("."))
     }
 
     /// A top-level section, such as every `[[ban]]`.

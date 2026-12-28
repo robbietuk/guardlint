@@ -600,6 +600,216 @@ fn a_rule_can_be_limited_to_some_folders() {
     );
 }
 
+const LAYERS: &str = r#"
+select = []
+
+[[layer]]
+id = "model"
+paths = ["src/app/model", "src/app/units.py"]
+may-import = []
+
+[[layer]]
+id = "viewmodel"
+paths = ["src/app/viewmodel"]
+may-import = ["model"]
+
+[[layer]]
+id = "view"
+paths = ["src/app/view"]
+may-import = ["viewmodel"]
+"#;
+
+/// A project with a folder for each layer, `window` in the view, and `page` in the model.
+fn layered(config: &str, window: &str, page: &str) -> tempfile::TempDir {
+    project(&[
+        ("guardlint.toml", config),
+        ("src/app/__init__.py", ""),
+        ("src/app/units.py", "MM = 1\n"),
+        (
+            "src/app/main.py",
+            "import app.model.page\nimport app.view.window\n",
+        ),
+        ("src/app/model/__init__.py", ""),
+        ("src/app/model/page.py", page),
+        ("src/app/viewmodel/__init__.py", ""),
+        (
+            "src/app/viewmodel/book.py",
+            "from app.model.page import Page\nfrom app.units import MM\n",
+        ),
+        ("src/app/view/__init__.py", ""),
+        ("src/app/view/window.py", window),
+    ])
+}
+
+#[test]
+fn a_layer_imports_only_the_layers_it_names() {
+    let good = "import app.viewmodel.book\nfrom ..viewmodel import book\nfrom . import window\n\
+                import app.models\n";
+    let folder = layered(LAYERS, good, "class Page: ...\n");
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    let tested = run(folder.path(), &["test"]);
+    assert_eq!(tested.code, 0, "{}{}", tested.out, tested.err);
+    assert!(!tested.out.contains("warning"), "{}", tested.out);
+
+    for line in [
+        "import app.model",
+        "import app.model.page as p",
+        "from app.model.page import Page",
+        "from app import model",
+        "from ..model import page",
+        "from .. import model as m",
+        "from ..model.page import *",
+        "from app.units import MM",
+        "from app import units",
+        "import src.app.model.page",
+        "import importlib; importlib.import_module('app.model.page')",
+        "import app; app.model",
+    ] {
+        let folder = layered(LAYERS, &format!("{line}\n"), "class Page: ...\n");
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 1, "{line}: {}{}", outcome.out, outcome.err);
+        assert!(
+            outcome.out.contains("view/window.py:1:")
+                && outcome
+                    .out
+                    .contains("is in the layer `model`, which `view` may not import")
+                && outcome.out.contains("1 problem in"),
+            "{line}: {}",
+            outcome.out
+        );
+    }
+
+    let folder = layered(LAYERS, "", "from app.view.window import x\n");
+    let outcome = run(folder.path(), &["check", "src/app/model/page.py"]);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("may import none of the others"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn the_layers_in_the_guide_work() {
+    let guide = include_str!("../../../../docs/configuration.md").replace("\r\n", "\n");
+    let (_, section) = guide.split_once("### Layers").unwrap();
+    let blocks: Vec<&str> = section
+        .split("```toml\n")
+        .skip(1)
+        .take(2)
+        .map(|block| block.split("```").next().unwrap())
+        .collect();
+    let config = format!("select = []\n{}", blocks.concat());
+    let window = "import PySide6\nimport app.viewmodel\nimport app.model\n";
+    let folder = layered(&config, window, "from PySide6 import QtCore\n");
+    let tested = run(folder.path(), &["test"]);
+    assert_eq!(tested.code, 0, "{}{}", tested.out, tested.err);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.out.contains("2 problems in"), "{}", outcome.out);
+    for expected in [
+        "view/window.py:3:1: local/view",
+        "model/page.py:1:1: local/toolkit-only-in-view",
+    ] {
+        assert!(outcome.out.contains(expected), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn a_layer_is_a_rule_like_any_other() {
+    let window = "import app.model  # guardlint: ignore[local/view] only for the version\n";
+    let folder = layered(LAYERS, window, "");
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+
+    let window = "import app.model\n";
+    let allowed =
+        format!("{LAYERS}\n[rules.\"local/view\"]\nallow-in = ['src/app/view/window.py']\n");
+    for (config, expected) in [
+        (LAYERS.replace("select = []", "ignore = ['local/view']"), 0),
+        (allowed, 0),
+        (LAYERS.to_string(), 1),
+    ] {
+        let folder = layered(&config, window, "");
+        let outcome = run(folder.path(), &["check", "src/app/view/window.py"]);
+        assert_eq!(outcome.code, expected, "{}{}", outcome.out, outcome.err);
+    }
+}
+
+#[test]
+fn a_layer_that_may_import_everything_keeps_others_from_importing_it() {
+    let config = LAYERS.replace("[\"viewmodel\"]", "[\"viewmodel\", \"model\"]");
+    let folder = layered(&config, "import app.model\n", "import app.view\n");
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("model/page.py:1:"), "{}", outcome.out);
+    assert!(outcome.out.contains("1 problem in"), "{}", outcome.out);
+    let tested = run(folder.path(), &["test"]);
+    assert!(!tested.out.contains("warning"), "{}", tested.out);
+}
+
+#[test]
+fn a_mistake_in_a_layer_is_an_error() {
+    for (from, to, expected) in [
+        (
+            "app/view\"",
+            "app/vieww\"",
+            "`src/app/vieww` does not exist",
+        ),
+        ("app/view\"", "app/v*\"", "not patterns"),
+        ("app/view\"", "app\"", "overlap at `app`"),
+        ("[\"src/app/view\"]", "[]", "`view` has no paths"),
+        ("src/app/view\"", "src\"", "no name of its own"),
+        (
+            "app/view\"",
+            "app/view/__init__.py\"",
+            "not a module of its own",
+        ),
+        ("app/view\"", "app/view/a-b\"", "is not a name in Python"),
+        (
+            "[\"viewmodel\"]",
+            "[\"viewmodle\"]",
+            "`viewmodle`, which is not a layer",
+        ),
+        (
+            "id = \"view\"",
+            "id = \"model\"",
+            "two layers are called `model`",
+        ),
+        ("id = \"view\"", "id = \"the view\"", "is not a rule id"),
+        (
+            "id = \"view\"",
+            "id = \"view\"\nmay-improt = []",
+            "may-improt",
+        ),
+        ("may-import = [\"viewmodel\"]", "", "may-import"),
+        ("select = []", "src = ['src/app/view']", "is outside `src`"),
+        (
+            "select = []",
+            "rules.\"local/view\".only-in = ['src']",
+            "has `only-in`, but `paths` of the layer",
+        ),
+    ] {
+        let config = LAYERS.replacen(from, to, 1);
+        assert_ne!(config, LAYERS, "{from}");
+        let folder = layered(&config, "", "");
+        fs::create_dir(folder.path().join("src/app/view/a-b")).unwrap();
+        // Also when only one file is checked, as pre-commit does.
+        let outcome = run(folder.path(), &["check", "src/app/main.py"]);
+        assert_eq!(outcome.code, 2, "{to}: {}{}", outcome.out, outcome.err);
+        assert!(outcome.err.contains(expected), "{to}: {}", outcome.err);
+    }
+
+    let config = "[[layer]]\nid = 'app'\npaths = ['src/app']\nmay-import = []\n";
+    let outcome = run(layered(config, "", "").path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("would never find anything"),
+        "{}",
+        outcome.err
+    );
+}
+
 #[test]
 fn a_rule_limited_to_folders_that_are_not_checked_is_an_error() {
     for (only_in, more, expected) in [

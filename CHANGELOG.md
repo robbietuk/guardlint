@@ -78,6 +78,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **`[[layer]]` says which part of a project may import which,** as between the model, view model and view in MVVM. Name the folders of each part and
+  the parts that it may import. A folder that does not exist is an error. See
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#layers-which-part-may-import-which).
+
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

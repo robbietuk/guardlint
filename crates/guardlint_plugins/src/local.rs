@@ -1,10 +1,10 @@
-//! Rules written in the configuration file: `[[ban]]`, `[[pattern]]` and `[[text]]`.
+//! Rules written in the configuration file: `[[ban]]`, `[[pattern]]`, `[[text]]` and `[[layer]]`.
 
 use anyhow::{Context, Result, bail};
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
-    FileContext, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution, Rule, RuleInfo,
-    Target, TextRange, UnknownObject, Use,
+    FileContext, Layer, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution, Rule,
+    RuleInfo, Target, TextRange, UnknownObject, Use,
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -37,6 +37,9 @@ impl Plugin for Local {
             .unwrap_or_default()
         {
             rules.push(Box::new(text.into_rule()?));
+        }
+        for layer in layer_rules(config)? {
+            rules.push(Box::new(layer));
         }
         Ok(rules)
     }
@@ -352,6 +355,154 @@ impl Rule for TextRule {
             if wanted {
                 self.search(file, token.range(), report);
             }
+        }
+    }
+}
+
+/// The rule of each layer that may not import all the others.
+fn layer_rules(config: &PluginConfig) -> Result<Vec<LayerRule>> {
+    let layers = config.layers();
+    let mut modules: Vec<Vec<String>> = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
+        check_id(&layer.id)?;
+        if layers[..index].iter().any(|other| other.id == layer.id) {
+            bail!("two layers are called `{}`", layer.id);
+        }
+        if layer.paths.is_empty() {
+            bail!("the layer `{}` has no paths", layer.id);
+        }
+        for name in &layer.may_import {
+            if !layers.iter().any(|other| other.id == *name) {
+                bail!(
+                    "the layer `{}` may import `{name}`, which is not a layer",
+                    layer.id
+                );
+            }
+        }
+        let own = layer
+            .paths
+            .iter()
+            .map(|path| config.module_of(path))
+            .collect::<Result<Vec<_>>>()
+            .with_context(|| format!("in the layer `{}`", layer.id))?;
+        for (other, theirs) in layers.iter().zip(&modules) {
+            let shared = own.iter().find(|mine| {
+                theirs
+                    .iter()
+                    .any(|it| is_inside(it, mine) || is_inside(mine, it))
+            });
+            if let Some(module) = shared {
+                bail!(
+                    "the layers `{}` and `{}` overlap at `{module}`, so nobody can tell which one it is in",
+                    other.id,
+                    layer.id
+                );
+            }
+        }
+        modules.push(own);
+    }
+    let mut rules = Vec::new();
+    for layer in layers {
+        let others = || layers.iter().zip(&modules);
+        let (refused, allowed): (Vec<_>, Vec<_>) = others()
+            .filter(|(other, _)| other.id != layer.id)
+            .partition(|(other, _)| layer.refuses(other));
+        if refused.is_empty() {
+            continue;
+        }
+        rules.push(LayerRule::new(layer, &refused, &allowed)?);
+    }
+    if rules.is_empty() && !layers.is_empty() {
+        bail!("every layer may import all the others, so `[[layer]]` would never find anything");
+    }
+    Ok(rules)
+}
+
+/// Whether `module` is `package` or in it.
+fn is_inside(module: &str, package: &str) -> bool {
+    module
+        .strip_prefix(package)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+struct LayerRule {
+    info: RuleInfo,
+    /// The modules of the layers that this one may not import.
+    targets: Vec<Target>,
+    /// The layer of each target.
+    owners: Vec<String>,
+}
+
+impl LayerRule {
+    fn new(
+        layer: &Layer,
+        refused: &[(&Layer, &Vec<String>)],
+        allowed: &[(&Layer, &Vec<String>)],
+    ) -> Result<Self> {
+        let names = |layers: &[(&Layer, &Vec<String>)]| {
+            let names: Vec<&str> = layers.iter().map(|(it, _)| it.id.as_str()).collect();
+            format!("`{}`", names.join("`, `"))
+        };
+        let imports = |layers: &[(&Layer, &Vec<String>)]| {
+            let modules = layers.iter().flat_map(|(_, modules)| modules.iter());
+            modules.map(|module| format!("import {module}")).collect()
+        };
+        let summary = format!("Keeps `{}` from importing {}.", layer.id, names(refused));
+        let may = if allowed.is_empty() {
+            "import none of the others".to_string()
+        } else {
+            format!("only import {}", names(allowed))
+        };
+        let help = format!(
+            "The layer `{}` may {may}. Move the code to the layer it belongs in, or have the caller \
+             pass in what this needs.",
+            layer.id
+        );
+        let (owners, targets) = refused
+            .iter()
+            .flat_map(|(other, modules)| {
+                modules
+                    .iter()
+                    .map(|module| (other.id.clone(), Target::new(module)))
+            })
+            .unzip();
+        Ok(Self {
+            info: info(
+                layer.id.clone(),
+                summary,
+                help,
+                imports(refused),
+                imports(allowed),
+            )?,
+            targets,
+            owners,
+        })
+    }
+}
+
+impl Rule for LayerRule {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
+        let owner = self
+            .targets
+            .iter()
+            .zip(&self.owners)
+            .find(|(target, _)| *target == found.target);
+        if let Some((target, owner)) = owner {
+            report.report(
+                found.range,
+                format!(
+                    "`{}` is in the layer `{owner}`, which `{}` may not import",
+                    target.name, self.info.name
+                ),
+            );
         }
     }
 }

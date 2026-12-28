@@ -39,6 +39,7 @@ old violations is for the project's owner to decide.
 | A function, class, method or module, under any alias | [`[[ban]]`](#a-ban) | `local/your-id` |
 | A shape of code, such as a call with a certain argument | [`[[pattern]]`](#a-pattern) | `local/your-id` |
 | Wording in comments, strings or the file as a whole | [`[[text]]`](#a-text-rule) | `local/your-id` |
+| Imports of one part of the project in another, as in MVVM | [`[[layer]]`](configuration.md#layers-which-part-may-import-which) | `local/your-id` |
 | Anything that depends on types, or needs logic | [Python](#a-rule-in-python) | `python/your-function` |
 
 Prefer a ban to a pattern when both would work: a ban follows aliases, and a pattern compares

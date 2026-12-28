@@ -956,3 +956,21 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 75. Layers say which part of a project may import which
+
+**Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
+a table for each layer, which name each folder again as a module. A misspelt folder in `only-in` then goes unnoticed when only
+some files are checked, as in pre-commit. `[[layer]]` names each folder once, and one that does not exist is always an error.
+
+- **Any layers, not only MVVM.** The project that the issue names has five. A `[mvvm]` table would have fitted three of them, and would need as
+  much explaining.
+- **Each layer lists what it may import,** and there is no order from top to bottom. In MVVM the view may not reach past the view model, which an
+  order would allow.
+- **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
+- **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
+- **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
+  have to prove themselves in that project first.
+
+**What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
+**To change:** hard once projects use it, because it is a setting.

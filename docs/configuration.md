@@ -360,6 +360,52 @@ message = "Remove the banner. Split the module if it needs sections."
   but `^([A-Za-z]*["']+)?SELECT` does. An f-string is searched in the parts between its brackets, which have no quotes, and
   strings joined by standing side by side are searched one by one. For text around a value, as in `f"SELECT {x} FROM y"`, search the file.
 
+### Layers: which part may import which
+
+Name the parts of your project, and which others each of them may import. This keeps the model, view model and view of an MVVM
+project apart:
+
+```toml
+[[layer]]
+id = "model"
+paths = ["src/app/model"]
+may-import = []
+
+[[layer]]
+id = "viewmodel"
+paths = ["src/app/viewmodel"]
+may-import = ["model"]
+
+[[layer]]
+id = "view"
+paths = ["src/app/view"]
+may-import = ["viewmodel"]
+```
+
+An import of a layer that is not in `may-import` is then reported, however it is written: `from ..model import page` in the view, or
+`import app.model`. So is one under `if TYPE_CHECKING:`. Each layer is a rule, here `local/view`, with exceptions, `allow-in` and `message`
+like any other. A layer that may import all the others has no rule. `guardlint test` makes the examples itself: an import of each other layer.
+
+- **`paths`** takes files and folders, not patterns. One that does not exist is an error, also when only some files are checked, so
+  renaming a folder can't switch the rule off. Layers can't overlap.
+- **Code in no layer**, such as the file that starts the program, may import everything and be imported everywhere. Something that
+  every layer may use, such as shared enums, can stay out of them too. What it imports is not looked at, so a layer can still reach another through it.
+- **Only imports count.** Objects that arrive in another way are not seen, such as `self.vm.image` where the view model keeps an object of the model.
+  Nor is `from app.viewmodel.book import Page`, where `Page` comes from the model.
+
+To keep a package in one layer, such as the GUI toolkit in the view, a ban is enough:
+
+```toml
+[[ban]]
+id = "toolkit-only-in-view"
+names = ["PySide6", "pyqtgraph"]
+message = "Only the view may use the GUI toolkit."
+bad = ["from PySide6.QtWidgets import QWidget"]
+
+[rules."local/toolkit-only-in-view"]
+allow-in = ["src/app/view"]
+```
+
 For anything these can't express, [write a rule in Python](python-plugins.md).
 
 ## Exceptions
