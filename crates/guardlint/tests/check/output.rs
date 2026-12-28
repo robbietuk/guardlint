@@ -172,6 +172,7 @@ fn every_problem_with_an_exception_says_how_to_fix_it() {
     let folder = project(&[("guardlint.toml", ""), ("a.py", source)]);
     let out = run(folder.path(), &["check"]).out;
     assert!(out.contains("Correct the name"), "{out}");
+    assert!(out.contains("at least four letters"), "{out}");
     assert!(
         out.contains("run guardlint again to see what the rule finds"),
         "{out}"
