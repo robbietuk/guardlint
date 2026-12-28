@@ -72,6 +72,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `typing/no-any` no longer suggests `object`.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
+- **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
+  leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
+  "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.
+  If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
+  Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
 ### Fixed
 
@@ -191,11 +196,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
   pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
   [How to use it](docs/configuration.md#github-actions).
-- **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
-  leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
-  "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.
-  If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
-  Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
 ## 0.4.0 (2026-12-27)
 
