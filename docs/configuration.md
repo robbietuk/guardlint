@@ -252,7 +252,8 @@ and deleting it are uses too. Some details:
   the right side for `in`: not `__radd__` and the like. In code with few type hints, use
   `unknown = "ignore"`, because `a % b` may be about numbers. Other methods that Python calls by itself,
   such as `__len__` for `len(x)`, are only found where they are named, and guardlint warns about the usual
-  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`, so ban both.
+  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`. Ban both if the class or a parent defines
+  `__ne__`. If not, its `__ne__` is that of `object`, and a ban on it reports `!=` on almost every class.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
@@ -292,11 +293,14 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
 - **One argument.** In a call and among the bases of a class, `$X` takes any one argument, however it is given:
   `f($X)` matches `f(1)`, `f(k=1)`, `f(*a)` and `f(**a)`. In a `case`, it takes no named part: `C($X)` does not match
   `C(x=1)`.
+- **Dictionaries.** Entries match in order, and `**$$$X` takes any number of them. So `{**$$$_, "debug": $X, **$$$_}` finds
+  the key `"debug"` wherever it is.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
   write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
-- **Blanks** stand for something whole, not for part of a name or of the text in a string.
+- **Blanks** stand for something whole, not for part of a name, of the path in an import, or of the text in a string.
+  Their own names have only capital letters, digits and `_`. So `$NAME_view()`, `import $X.testing` and `$Func()` are errors.
 
 ### Text: a regular expression
 

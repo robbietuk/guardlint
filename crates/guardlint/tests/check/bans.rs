@@ -1679,15 +1679,18 @@ fn a_ban_on_equality_alone_warns_about_the_opposite() {
         ("'a.V.__eq__', 'a.V.__ne__'", false),
     ] {
         let config = format!("select = []\n[[ban]]\nid = 'x'\nnames = [{names}]\nmessage = 'm'\n");
-        let source = "class V:\n    def __eq__(self, other): return True\n    def __ne__(self, other): return True\n";
+        let source = "class V:\n    def __eq__(self, other): return True\n    def __ne__(self, other): return True\nV() == 1\nV() != 1\n";
         let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
         let outcome = run(folder.path(), &["check"]);
+        assert!(outcome.out.contains("a.py:4:1"), "{}", outcome.out);
+        assert_eq!(outcome.out.contains("a.py:5:1"), !warns, "{}", outcome.out);
         assert_eq!(
-            outcome.err.contains("as for `x != 1`"),
+            outcome.err.contains("finds `x == 1`, but not `x != 1`"),
             warns,
             "{}",
             outcome.err
         );
+        assert!(!outcome.err.contains("only finds"), "{}", outcome.err);
     }
 }
 
