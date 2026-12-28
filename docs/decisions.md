@@ -691,6 +691,8 @@ as recorded violations are.
 - **Only files with findings are read again,** so a clean run takes no longer. On a project of 78
   files with about 120 findings, `--since` took 0.4 s instead of 0.15 s.
 - **A commit that is missing is an error** that says what to fetch, since CI often clones only the latest one.
+- **`exceptions --since` compares what the exceptions silence** in the same way. The lines around a comment would not do: an exception
+  for a whole file would be new whenever the first import changes. Another reason for the same code is not new.
 
 **Checked:** for 24 pairs of commits of that project, with every rule on, the result was the same as
 recording the old version's violations and checking the new version against them.
