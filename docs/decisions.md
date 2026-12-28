@@ -846,3 +846,16 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
+
+## 68. Releases on GitHub carry the programs from the wheels
+
+**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
+tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
+runs it on every package that it builds.
+
+- **It comes after everything else,** so a failure there leaves PyPI and the release's notes as they are. Running the job again replaces the files with the same ones.
+- **The names have the system as Rust spells it, and no version.** mise and ubi recognise that, and a link to the newest release stays the same.
+- **GitHub signs where the files were built.** `gh attestation verify FILE --repo robbietuk/guardlint` checks it.
+
+**What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
+**To change:** easy, but other projects may rely on the names.

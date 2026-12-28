@@ -104,6 +104,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   of your own function or class, or a literal such as `None` under that name. Where the import may still be what runs, as with a
   fallback in `except ImportError`, a decorator or a call, it is reported as before.
   An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
+- **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
+  where it was built. So guardlint can be installed without pip, also by tools such as mise.
 
 ## 0.4.0 (2026-12-27)
 
