@@ -27,6 +27,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
   until the new one is complete. For that, it must be able to create a file in the record's folder.
+- **A pattern with `$$$` in a dictionary no longer takes a value for a key.** `{**$$$_, "debug": $X, **$$$_}` matched
+  `{"mode": "debug", 1: 2}`. A blank that is used twice also tells `{a: b}` from `{**a, **b}` now, and `{$K: $V, $$$_: $$$_}` no longer
+  matches a dictionary that starts with `**`.
 - **A ban on `typing.Callable` no longer reports `collections.abc.Callable`**, or the other way around. The same goes for the other
   names that `typing` shares with `collections.abc`, `re` and `contextlib`. To ban both, list both.
 - **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.

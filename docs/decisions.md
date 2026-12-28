@@ -222,8 +222,7 @@ says nothing about it: `f"{$X}"` accepts `f"{x!r}"`, a plain `$A` accepts `*args
 misses, as in decision 22. A format such as `:>10` does have to be in the pattern.
 **What this still ignores:** the bare `*` and `/` between parameters, `lazy` on an import, and
 whether a type parameter has a bound or a default. The text inside an f-string is compared as it
-is spelled, without its `r` prefix. `$$$X` in a dictionary can also stop between a key and its
-value (issue 40).
+is spelled, without its `r` prefix.
 **To change:** easy now, hard once projects have written patterns.
 
 ## 26. A rule in Python gets 60 seconds for the whole project
