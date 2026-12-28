@@ -186,7 +186,8 @@ An agent can make a failing test pass by emptying or skipping it. Much of this i
 
 These two find what is left. Both go in a [file for Python rules](#a-rule-in-python).
 
-**A test with nothing in it** counts as passed. The rule leaves out tests that are skipped, because those don't:
+**A test with nothing in it** counts as passed. The rule leaves out tests that are skipped, because those don't, whether
+the skip is on the test, on its class or in `pytestmark`:
 
 ```python
 import ast
@@ -201,34 +202,57 @@ from guardlint import File, file_rule
     bad=[
         "def test_a():\n    pass",
         "class TestA:\n    async def test_a(self):\n        '''Checks a.'''\n        ...",
+        "import pytest\n@pytest.mark.usefixtures('db')\ndef test_a():\n    return",
     ],
     good=[
         "def test_a():\n    assert f() == 1",
         "import pytest\n@pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    pass",
+        "import unittest\n@unittest.skip('needs a GPU')\nclass TestA:\n    def test_a(self):\n        pass",
+        "import pytest\npytestmark = pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    pass",
+        "import pytest\n@pytest.fixture\ndef test_client():\n    pass",
         "class FakeFile:\n    def close(self):\n        pass",
     ],
 )
 def no_empty_test(file: File) -> Iterator[tuple[ast.AST, str]]:
     """Bans tests that do nothing, and so always pass."""
-    scopes = [file.tree, *(node for node in file.tree.body if isinstance(node, ast.ClassDef))]
-    for test in (node for scope in scopes for node in scope.body):
-        if (
-            isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and test.name.startswith("test")
-            and not any("skip" in ast.dump(decorator) for decorator in test.decorator_list)
-            and all(
-                isinstance(line, ast.Pass)
-                or (isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant))
-                for line in test.body
-            )
-        ):
-            yield test, f"`{test.name}` does nothing"
+    if is_left_out(file.tree):
+        return
+    classes = [node for node in file.tree.body if isinstance(node, ast.ClassDef)]
+    for scope in [file.tree, *(node for node in classes if not is_left_out(node))]:
+        for test in scope.body:
+            if (
+                isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and test.name.startswith("test")
+                and not is_left_out(test)
+                and all(does_nothing(line) for line in test.body)
+            ):
+                yield test, f"`{test.name}` does nothing"
+
+
+def is_left_out(node: "ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef") -> bool:
+    """Whether it is skipped, by a decorator or by `pytestmark`, or is a fixture."""
+    marks = [] if isinstance(node, ast.Module) else [ast.dump(mark) for mark in node.decorator_list]
+    for line in node.body:
+        if isinstance(line, ast.Assign) and "'pytestmark'" in ast.dump(line.targets[0]):
+            marks.append(ast.dump(line.value))
+    return any("skip" in mark or "'fixture'" in mark for mark in marks)
+
+
+def does_nothing(line: ast.stmt) -> bool:
+    """Whether it is `pass`, `...`, a docstring or a `return` of nothing."""
+    if isinstance(line, (ast.Expr, ast.Return)):
+        return line.value is None or isinstance(line.value, ast.Constant)
+    return isinstance(line, ast.Pass)
 ```
+
+It misses an empty test inside an `if` or a class within a class. If code outside of your tests has functions whose names start
+with `test`, such as `test_connection`, set [`only-in`](configuration.md#settings-for-one-rule) to the folder with the tests.
 
 **A test that is skipped, or expected to fail, without a reason.** The rule can't judge a reason that is given, so read
 those in review:
 
 ```python
+import re
 from collections.abc import Iterator
 
 from guardlint import Use, rule
@@ -244,6 +268,7 @@ from guardlint import Use, rule
         "from pytest import mark\n@mark.xfail(strict=True)\ndef test_a():\n    assert f() == 1",
         "import pytest\nCASE = pytest.param(1, marks=pytest.mark.xfail)",
         "import pytest\ndef test_a():\n    pytest.skip('')",
+        "import pytest\n@pytest.mark.skip(reason=None)\ndef test_a():\n    assert f() == 1",
     ],
     good=[
         "import pytest\n@pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    assert f() == 1",
@@ -256,20 +281,21 @@ def no_unexplained_skip(use: Use) -> Iterator[str]:
     if not use.certain or not (use.is_call or ".mark." in use.name):
         return
     given = [argument for argument in use.arguments if argument.keyword in (None, "reason")]
-    if not any(argument.text.strip("'\"") for argument in given):
+    if all(re.fullmatch(r"None|[a-zA-Z]*['\"\s]+", argument.text) for argument in given):
         yield f"`{use.text}` gives no reason"
 ```
 
-For `unittest`, a type checker reports `@unittest.skip` without a reason.
+For `unittest`, Pyrefly reports `@unittest.skip` without a reason, but only in a project that has settings for it: the `basic`
+preset, which it uses otherwise, does not.
 
 **How often they are right.** We tried both on about 2,000 test files from 51 packages, and read every finding:
 
 | Lint | Findings | Right | The others |
 | --- | --- | --- | --- |
-| `no-empty-test` | 32 | 22 | Nine in pytest's own examples and test data, empty on purpose, and a test of a decorator |
+| `no-empty-test` | 26 | 16 | Nine in pytest's own examples and test data, empty on purpose, and a test of a decorator |
 | `no-unexplained-skip` | 30 | 28 | Two short names, as in `xfail = pytest.mark.xfail`, that are given a reason where they are used |
 
-Nine of the 22 empty tests switch off one from a base class, which a skip with a reason does too, and visibly. Some of the 28
+Nine of the 16 empty tests switch off one from a base class, which a skip with a reason does too, and visibly. Some of the 28
 have the reason in a comment beside them. In `reason=`, pytest prints it.
 
 ## If something goes wrong
