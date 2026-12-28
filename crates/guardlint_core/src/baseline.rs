@@ -43,6 +43,8 @@ pub struct Compared {
     pub gone: usize,
     /// How many findings were there before the change, when only a change was asked about.
     pub older: Option<Older>,
+    /// What the user should know about the record.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -294,7 +296,25 @@ impl Baseline {
                 checked.insert(path.clone());
             }
         }
-        self.take_out(report.into_findings(), &checked, &ran)
+        Compared {
+            notes: self.removed_rules(engine),
+            ..self.take_out(report.into_findings(), &checked, &ran)
+        }
+    }
+
+    /// Says which rules in the record guardlint no longer has.
+    fn removed_rules(&self, engine: &Engine) -> Vec<String> {
+        let rules: BTreeSet<&str> = self.each().map(|(_, rule, _, _)| rule).collect();
+        rules
+            .into_iter()
+            .filter_map(|rule| {
+                let instead = engine.instead_of_removed(rule)?;
+                Some(format!(
+                    "{FILE} has violations of `{rule}`, a rule that was removed from guardlint. Run \
+                     `guardlint baseline` to take them out. {instead}"
+                ))
+            })
+            .collect()
     }
 
     /// `checked` holds the files, and `ran` the rules, that `findings` says everything about.
