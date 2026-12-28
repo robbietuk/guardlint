@@ -271,6 +271,28 @@ Windows, and for legacy windowsill code."""
 }
 
 #[test]
+fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
+    let rule = "comments/no-unfinished";
+    let source = "x = 1  # TODO: ask\ny = 2  # a HACK\nz = 3  # in a temporary directory\n";
+    for (allow, left) in [
+        (
+            "\"temporary directory\", \"placeholder\", \"not implemented\"",
+            2,
+        ),
+        ("\"todo\"", 1),
+        ("\"hack\", \"todo\"", 0),
+    ] {
+        let found = messages(rule, &format!("allow = [{allow}]"), source);
+        assert_eq!(found.len(), left, "{allow}: {found:?}");
+    }
+    let error = refused(rule, "allow = [\"temporry directory\"]");
+    assert!(
+        error.contains("has no wording that this rule reports"),
+        "{error}"
+    );
+}
+
+#[test]
 fn an_allowed_phrase_can_start_or_end_with_punctuation() {
     let rule = "comments/no-unfinished";
     for (allow, comment) in [

@@ -40,7 +40,7 @@ impl Plugin for Comments {
                 &["# compares two versions\nx = 1", "x = 'legacy'"],
             ),
         );
-        let unfinished = Phrases::new(
+        let mut unfinished = Phrases::new(
             // In lower case, a to-do counts where a comment starts with it. Elsewhere it is mostly a word
             // of the program, as "hack" and "xxx" are. `docs/evaluation.md` has the numbers.
             r"\b(?:TODOs?|FIXME|XXX|HACK)\b|^#[#\s]*(?:[Tt]o[Dd]o[:(]|@todo\b|[Ff]ixme\b)|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix|hack|solution|implementation|work-?around))\b)",
@@ -65,6 +65,10 @@ impl Plugin for Comments {
                 ],
             ),
         );
+        // The wording until 0.4.0, in any case.
+        unfinished.formerly = Some(Regex::new(
+            r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
+        )?);
         let mut change_notes = Phrases::new(
             r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
             "may describe a change, not the code",
@@ -109,6 +113,8 @@ struct Phrases {
     /// the wording, so this saves looking for their comments.
     anywhere: Regex,
     problem: &'static str,
+    /// What an earlier version reported. Settings may still allow it, which does no harm.
+    formerly: Option<Regex>,
     /// Wording that the project allows.
     allowed: Vec<Regex>,
     /// Whether to pass over the parts of a docstring that say in which version something changed.
@@ -123,6 +129,7 @@ impl Phrases {
             anywhere: Regex::new(&regex.replace('^', "").replace(r"\b", ""))
                 .expect("built-in patterns are valid without what they start and end at"),
             problem,
+            formerly: None,
             allowed: Vec::new(),
             skips_versions: false,
         }
@@ -136,9 +143,9 @@ impl Phrases {
             // A phrase that allows nothing would be a mistake that nobody notices.
             let comment = format!("# {phrase} ");
             let ranges = ranges(&allowed, &comment);
-            if !self
-                .regex
-                .find_iter(&comment)
+            if !std::iter::once(&self.regex)
+                .chain(&self.formerly)
+                .flat_map(|regex| regex.find_iter(&comment))
                 .any(|found| is_inside(&wording(&found), &ranges))
             {
                 bail!(

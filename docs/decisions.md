@@ -423,7 +423,7 @@ took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it
 after a trial on three projects where 4 of their 26 findings were worth a change. Findings that
 are nearly always excepted teach people and agents to except without looking. Two of the rules
 had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
-`no-unfinished` useful on mature libraries. It is on again, with fewer words, since decision 65.
+`no-unfinished` useful on mature libraries. It is on again, with fewer words, since decision 66.
 The rules still report every match when they are on. guardlint turns them on for its own code.
 Looking up one name, such as `vars(x)["name"]`, has since moved from `no-dict-access` to `no-dynamic-access`: it
 does the same as `getattr`, so leaving it out was a way around that rule.
@@ -839,7 +839,7 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
 
-## 65. The rule against unfinished work is on, for clear wording only
+## 66. The rule against unfinished work is on, for clear wording only
 
 **Why:** agents leave a `TODO` or "for now" behind and then say that the task is done. The owner chose to turn `no-unfinished` on again, without the
 words that often mean something else, such as "stubbed", "temporary" and "placeholder". A phrase stayed when at least about nine in ten of its
@@ -849,7 +849,8 @@ there the word has only one meaning.
 middle of a comment, and know no phrases, which are what is left when an agent avoids the word `TODO`. `TD` is about how a `TODO` is written.
 Both are off until a project selects them. The four words are repeated here so that the rule works without that, and because
 guardlint asks for a reason, or a link to an issue, on the line. A project that uses `FIX` can allow the words here.
-**What this breaks:** projects get new findings. In a project that had the rule on, exceptions for the dropped words are unused, and phrases with them in
-`allow` are refused. Both fail until they are removed, as after any change that finds less.
+**What this breaks:** projects get new findings. In a project that had the rule on, exceptions for the dropped words are unused, which fails until
+they are removed, as after any change that finds less. Phrases with those words in `allow` are still accepted, though they do nothing:
+settings that worked must not stop a run.
 **What this misses:** "# Placeholder." above an empty function. A `[[text]]` rule can ban the word where it is not normal.
 **To change:** easy. It is one pattern.
