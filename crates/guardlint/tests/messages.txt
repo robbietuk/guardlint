@@ -749,6 +749,20 @@ guesses/no-cause-from-error-text
                 g()
 3:22 to 3:33 this decides by the words of an error, or of what a program wrote to stderr
 
+    def f(p):
+        match (p.returncode, p.stderr):
+            case (1, text) if 'x' in text:
+                g()
+3:27 to 3:38 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean((p.stderr or '').strip()).lower()
+2:12 to 2:58 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean(text=p.stderr).lower()
+2:12 to 2:47 this decides by the words of an error, or of what a program wrote to stderr
+
 guesses/no-number-for-unknown
 =============================
 
