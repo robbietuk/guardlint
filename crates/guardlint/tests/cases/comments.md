@@ -254,6 +254,8 @@ shelves = 3  # FIXED: was one too few  #! comments/no-change-notes "“FIXED” 
 # Fixed width of a column
 width = 12
 # New: a customer who has not ordered yet  #! comments/no-change-notes "“New” may"
+# Old: /tea
+# New: /drinks/tea
 # new: the till counted again
 # fixed: nothing changes
 # New customers pay first

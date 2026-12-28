@@ -209,6 +209,8 @@ it compares the code with an earlier version. A wording stayed if at most about 
 | "this now returns", "uses", "calls" and so on, anywhere and also in docstrings | 8 | 8 |
 
 21 of the 33 notes with "New" come from two packages. Of the 12 others, 11 are about an edit.
+In a second set of 1,431 packages with such names, `New:` was wrong 26 of 70 times, always in one package that lists paths as `# Old: /path` and
+`# New: /path`. So a path that starts with `/` doesn't count. In that set the new wordings added 3.1% to the findings, or 1.7% without the package with the most.
 
 | Left out | Read | About an edit |
 | --- | --- | --- |

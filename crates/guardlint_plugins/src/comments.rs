@@ -80,7 +80,9 @@ impl Plugin for Comments {
             concat!(
                 r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
                 // In lower case, "new:" and "fixed:" are labels, as in "# new: the node ran again".
-                r"|^#\s*((?-i:Fixed|FIXED|New|NEW)):",
+                r"|^#\s*((?-i:Fixed|FIXED)):",
+                // "New: /items" is the new one of two paths. (`anywhere` can't hold a `^` in brackets.)
+                r"|^#\s*((?-i:New|NEW)):\s*(?:[\S--/]|$)",
                 r"|^#\s*(formerly)[:,\s]",
                 // "Originally contributed by" and the like say where the code is from.
                 r"|^#\s*(originally)(?:,|\s(?:i|there|this|we)\b)",
@@ -100,8 +102,8 @@ impl Plugin for Comments {
                     "# This is no longer needed\nx = 1",
                     "# .. versionchanged:: 2.0 no longer sorts\nx = 1",
                     "# Fixed: handle empty input\nx = 1",
-                    "x = 1  # NEW: validated",
-                    "x = 1  # formerly 2",
+                    "# NEW: validated\nx = 1",
+                    "# Formerly 2\nx = 1",
                     "# Originally, this was a list\nx = 1",
                     "def f():\n    \"\"\"Sort. This now returns a tuple.\"\"\"",
                 ],
@@ -120,7 +122,7 @@ impl Plugin for Comments {
         // Allowing "now returns" is enough for "This now returns", and the words that count only in
         // some forms can be allowed by themselves.
         change_notes.formerly = Some(Regex::new(
-            r"(?i)\bnow\s+\w+$|^(?:# )?(?:fixed|new|originally)(?:[:,]|\s*$)",
+            r"(?i)\bnow\s+\w+$|^(?:# )?(?:(?:fixed|new)(?::|\s*$)|originally(?:,|\s*$))",
         )?);
         [compat, unfinished, change_notes]
             .into_iter()

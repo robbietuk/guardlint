@@ -314,10 +314,33 @@ fn a_note_on_a_change_can_be_allowed_by_its_words() {
             .collect();
         assert_eq!(lines, left, "{allow}");
     }
+    for allow in [
+        "Fixed",
+        "new:",
+        "formerly",
+        "originally",
+        "this now returns",
+        "now returns",
+        "now uses",
+        "changed",
+        "previously",
+        "no longer",
+    ] {
+        let config = format!("[rules.\"{rule}\"]\nallow = [\"{allow}\"]\n");
+        let folder = project(&[("guardlint.toml", &config)]);
+        let outcome = run(folder.path(), &["test"]);
+        assert_eq!(outcome.code, 0, "{allow}: {}{}", outcome.out, outcome.err);
+    }
     let wrapped = "\"\"\"Of all shops, this now\n    returns a list.\"\"\"\n";
     assert_eq!(messages(rule, "", wrapped).len(), 1);
     assert!(messages(rule, "allow = [\"now returns\"]", wrapped).is_empty());
-    for wrong in ["new rows", "a fixed width", "originally by", "what now"] {
+    for wrong in [
+        "new rows",
+        "a fixed width",
+        "originally by",
+        "originally: x",
+        "what now",
+    ] {
         let error = refused(rule, &format!("allow = [\"{wrong}\"]"));
         assert!(
             error.contains("has no wording that this rule reports"),

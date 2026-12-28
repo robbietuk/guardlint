@@ -78,8 +78,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 - **`comments/no-change-notes` finds more notes about an edit:** comments that start with "Fixed:", "New:", "Formerly" or "Originally, ...", and "this
-  now returns", "this now uses" and the like anywhere. In lower case, "fixed:" and "new:" don't count. In real code this added under
-  one finding to every hundred. [The evaluation](docs/evaluation.md#wording-that-narrates-an-edit) says which wordings were left out.
+  now returns", "this now uses" and the like anywhere. In lower case, "fixed:" and "new:" don't count. Findings
+  rose by under 1% in well-known packages, and by about 3% in small ones for AI agents. [The
+  evaluation](docs/evaluation.md#wording-that-narrates-an-edit) says which wordings were left out.
 
 ### Fixed
 
