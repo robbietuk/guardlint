@@ -312,7 +312,7 @@ impl Engine {
         if !config.wants_python_plugins(select) {
             config.no_python_plugins = Some(NOT_SELECTED.to_string());
         }
-        let (environment, python) = find_environment(&config)?;
+        let (environment, packages) = find_environment(&config)?;
         let removed = Removed::of(plugins);
         let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
@@ -323,7 +323,8 @@ impl Engine {
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let project = Project::open(&config, python, &borrowed, None)?;
+        let conda = packages.conda_prefix().map(Path::to_path_buf);
+        let project = Project::open(&config, packages, &borrowed, None)?;
         names.group_by_kind(&project.kinds);
         if !names.classes.is_empty() {
             let resolver = project.resolver()?;
@@ -345,10 +346,16 @@ impl Engine {
             })
             .filter_map(|name| name.split('.').next())
             .collect();
-        let place = environment.prefix.as_ref().map_or_else(
+        let mut place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
             |prefix| format!("looked in {}", prefix.display()),
         );
+        if let Some(conda) = conda {
+            place = format!(
+                "{place} and in the active conda environment {}",
+                conda.display()
+            );
+        }
         let hidden = project.hidden.iter().map(|name| {
             let module = name.split('.').next().unwrap_or(name);
             format!(
@@ -797,8 +804,8 @@ impl Engine {
         }
         let mut names = Names::wanted(&self.checker.rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let (_, python) = find_environment(&self.config)?;
-        let project = Project::open(&self.config, python, &borrowed, Some(Arc::new(before)))?;
+        let (_, packages) = find_environment(&self.config)?;
+        let project = Project::open(&self.config, packages, &borrowed, Some(Arc::new(before)))?;
         names.group_by_kind(&project.kinds);
         let checker = Checker {
             root: root.clone(),
