@@ -1,11 +1,12 @@
 //! Errors that are caught and then hidden.
 
 use anyhow::{Result, bail};
+use guardlint_core::ast::comparable::ComparableExpr;
 use guardlint_core::ast::helpers::{Truthiness, any_over_stmt, map_callable};
 use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
-    BoolOp, CmpOp, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprLambda,
+    BoolOp, CmpOp, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprDict, ExprLambda,
     InterpolatedStringElement, Number, Operator, Stmt, StmtFunctionDef, StmtTry, UnaryOp,
 };
 use guardlint_core::{
@@ -285,7 +286,7 @@ fn fails_next(file: &FileContext, handler: &ExceptHandlerExceptHandler, next: &S
 
 /// The names that these statements set to `True`, `False` or `None`, or `None` if they do anything but set
 /// names to something plain. Any other value, such as `port = 80`, is a fallback and no flag.
-fn flags_of(body: &[Stmt]) -> Option<Vec<(&str, Option<bool>)>> {
+fn flags_of(body: &[Stmt]) -> Option<Vec<(&str, &Expr)>> {
     let mut flags = Vec::new();
     for stmt in body {
         let (targets, value) = match stmt {
@@ -296,30 +297,26 @@ fn flags_of(body: &[Stmt]) -> Option<Vec<(&str, Option<bool>)>> {
             ),
             _ => return None,
         };
-        let is_empty_dict = value.as_dict_expr().is_some_and(|dict| dict.is_empty());
+        let is_empty_dict = value.as_dict_expr().is_some_and(ExprDict::is_empty);
         if !(only_mentions(value) || is_nothing(value) || is_empty_dict) {
             return None;
         }
         for target in targets {
             let name = target.as_name_expr()?.id.as_str();
             flags.retain(|(known, _)| *known != name);
-            flags.extend(singleton(value).map(|value| (name, value)));
+            flags.extend(is_singleton(value).then_some((name, value)));
         }
     }
     Some(flags)
 }
 
-/// The value of `True`, `False` and `None`.
-fn singleton(value: &Expr) -> Option<Option<bool>> {
-    match value {
-        Expr::NoneLiteral(_) => Some(None),
-        Expr::BooleanLiteral(literal) => Some(Some(literal.value)),
-        _ => None,
-    }
+/// `True`, `False` and `None`.
+fn is_singleton(value: &Expr) -> bool {
+    value.is_none_literal_expr() || value.is_boolean_literal_expr()
 }
 
 /// Whether a condition is true with these flags, or `None` when something else has a say in it.
-fn holds(test: &Expr, flags: &[(&str, Option<bool>)]) -> Option<bool> {
+fn holds(test: &Expr, flags: &[(&str, &Expr)]) -> Option<bool> {
     let flag = |expr: &Expr| {
         let name = expr.as_name_expr()?.id.as_str();
         let (_, value) = flags.iter().find(|(flag, _)| *flag == name)?;
@@ -335,14 +332,20 @@ fn holds(test: &Expr, flags: &[(&str, Option<bool>)]) -> Option<bool> {
             let ([op], [left, right]) = (&*compare.ops, &*compare.operands) else {
                 return None;
             };
-            let is_equal = flag(left)? == singleton(right)?;
+            if !is_singleton(right) {
+                return None;
+            }
+            let is_equal = ComparableExpr::from(flag(left)?) == ComparableExpr::from(right);
             match op {
                 CmpOp::Is | CmpOp::Eq => Some(is_equal),
                 CmpOp::IsNot | CmpOp::NotEq => Some(!is_equal),
                 _ => None,
             }
         }
-        _ => Some(flag(test)? == Some(true)),
+        _ => {
+            let value = flag(test)?.as_boolean_literal_expr();
+            Some(value.is_some_and(|literal| literal.value))
+        }
     }
 }
 
