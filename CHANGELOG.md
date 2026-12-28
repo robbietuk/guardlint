@@ -28,6 +28,13 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   an exception in a comment. The message says what to use instead, and
   [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
   warning says so until you run `guardlint baseline`.
+- **`select = ["typing"]` and `"all"` now include the new `typing/no-object`,** so expect its findings, or put it in `ignore`.
+
+### New
+
+- **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
+  under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
+  `typing/no-any` no longer suggests `object`.
 
 ### Fixed
 
