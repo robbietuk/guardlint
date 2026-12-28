@@ -611,6 +611,104 @@ def fine(db: Fine, loop: Loop, given: Given, *args: P.args, **kwargs: P.kwargs) 
     args.commit()
 ```
 
+## A class that a type variable stands for, before and after a check
+
+Factories take a class, such as `type[T]`, and pick another way for one of them.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-create"
+names = ["a.Local.create"]
+message = "Use `open_local`."
+
+[[ban]]
+id = "no-fill"
+names = ["a.Pile.fill"]
+message = "Use `extend`."
+```
+
+```python
+class Local:
+    @classmethod
+    def create(cls) -> None: ...
+
+class Remote:
+    @classmethod
+    def create(cls) -> None: ...
+
+class Near(Local): ...
+
+class Own(Local):
+    @classmethod
+    def create(cls) -> None: ...
+
+class Pile[X]:
+    @classmethod
+    def fill(cls) -> None: ...
+
+def asked[T: (Local, Remote)](kind: type[T]) -> None:
+    kind.create()  #! local/no-create
+    if issubclass(kind, Remote):
+        kind.create()
+    else:
+        kind.create()  #! local/no-create
+    if not issubclass(kind, Local):
+        kind.create()
+    if kind is Remote:
+        kind.create()
+    if kind is Local:
+        kind.create()  #! local/no-create
+    if kind:
+        kind.create()  #! local/no-create
+
+def left[T: Local | Remote](kind: type[T]) -> None:
+    if issubclass(kind, Local):
+        kind.create()  #! local/no-create
+        return
+    kind.create()
+
+def children[T: (Near, Own, Remote)](kind: type[T], maybe: type[T] | None) -> None:
+    kind.create()  #! local/no-create
+    if maybe is not None:
+        maybe.create()  #! local/no-create
+    if issubclass(kind, Local):
+        kind.create()  #! local/no-create
+    if issubclass(kind, Own):
+        kind.create()
+    if not issubclass(kind, (Near, Own)):
+        kind.create()
+
+def generic[T: (Pile[int], Remote)](kind: type[T]) -> None:
+    if not issubclass(kind, Pile):
+        kind.fill()
+    else:
+        kind.fill()  #! local/no-fill
+
+def objects[T: (Local, Remote)](given: T) -> None:
+    type(given).create()  #! local/no-create
+    if isinstance(given, Remote):
+        type(given).create()
+        given.__class__.create()
+    else:
+        type(given).create()  #! local/no-create
+
+def named[T: type[Local] | type[Remote]](kind: T) -> None:
+    if issubclass(kind, Remote):
+        kind.create()
+    else:
+        kind.create()  #! local/no-create
+
+class Shop[T: (Local, Remote)]:
+    kind: type[T]
+
+    def open(self) -> None:
+        self.kind.create()  #! local/no-create
+        if issubclass(self.kind, Remote):
+            self.kind.create()
+```
+
 ## A result behind a decorator depends on the types of the decorator
 
 `functools.cache` and a decorator with a `ParamSpec` keep the type. One without type hints hides it.

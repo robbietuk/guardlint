@@ -40,7 +40,9 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
-use ty_python_semantic::types::{SpecialFormType, Type, TypeDefinition, TypeVarKind, UnionType};
+use ty_python_semantic::types::{
+    IntersectionType, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind, UnionType,
+};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
@@ -1294,16 +1296,15 @@ impl<'db> Resolver<'db> {
         let object = self.builtin(&Name::new_static("object"));
         let object = object.iter().find_map(ResolvedDefinition::definition);
         let mut added = Vec::new();
-        // `type[T]` holds a class, and so does a `T` that stands for `type[Thing]`.
-        let is_class = matches!(receiver, Type::SubclassOf(_));
-        for part in file.in_variables(receiver) {
+        for Part { held, is_class } in file.in_variables(receiver) {
             let mut classes = Vec::new();
-            let held = class_of(&file.model, part);
-            match held {
+            // A `T` can stand for `type[Thing]` too.
+            let class = class_of(&file.model, held);
+            match class {
                 Some(class) => classes.push(class),
-                None => file.add_classes(&attribute.value, part, &mut classes),
+                None => file.add_classes(&attribute.value, held, &mut classes),
             }
-            let on_instance = !is_class && held.is_none();
+            let on_instance = !is_class && class.is_none();
             for class in classes {
                 let own = self
                     .ancestors(class)
@@ -1685,7 +1686,7 @@ impl<'db> OpenFile<'db> {
                 self.class_of_self(&attribute.value, object)
             }
             Type::TypeVar(_) => match *self.in_variables(object) {
-                [only] => self.class_of_object(attribute, only),
+                [only] => self.class_of_object(attribute, only.held),
                 _ => None,
             },
             _ => None,
@@ -1709,7 +1710,9 @@ impl<'db> OpenFile<'db> {
                     }
                 }
                 for part in self.in_variables(held) {
-                    self.add_classes(expr, part, classes);
+                    if !part.is_class {
+                        self.add_classes(expr, part.held, classes);
+                    }
                 }
             }
             Type::TypeAlias(alias) => self.add_classes(expr, alias.value_type(db), classes),
@@ -1726,7 +1729,9 @@ impl<'db> OpenFile<'db> {
             }
             Type::TypeVar(_) => {
                 for part in self.in_variables(held) {
-                    self.add_classes(expr, part, classes);
+                    if !part.is_class {
+                        self.add_classes(expr, part.held, classes);
+                    }
                 }
             }
             // ty has a class for `Any`, which says nothing about the value.
@@ -1753,7 +1758,7 @@ impl<'db> OpenFile<'db> {
     }
 
     /// The types that the type variables in `held` stand for. The rest of `held` is left out.
-    fn in_variables(&self, held: Type<'db>) -> Vec<Type<'db>> {
+    fn in_variables(&self, held: Type<'db>) -> Vec<Part<'db>> {
         let db = self.model.db();
         match held {
             Type::Union(union) => {
@@ -1764,46 +1769,25 @@ impl<'db> OpenFile<'db> {
                 let (variables, others): (Vec<_>, Vec<_>) = both
                     .iter_positive(db)
                     .partition(|&part| variable_definition(&self.model, part).is_some());
-                let mut parts: Vec<Type> = variables
+                variables
                     .into_iter()
-                    .flat_map(|variable| self.in_variables(variable))
-                    .collect();
-                // Next to something unknown, nothing tells which of the others are ruled out, so what
-                // is left is only a guess.
-                if parts.iter().any(|&part| may_be_dynamic(db, part)) {
-                    parts.retain(|&part| may_be_dynamic(db, part));
-                    return parts;
-                }
-                if parts.len() > MOST_NARROWED {
-                    return parts;
-                }
-                // `isinstance` and the like leave only some of them. One is ruled out when the others
-                // cover all that `held` can be. ty knows that, but only tells by leaving something out
-                // of a union, and compares part by part there. A tuple makes one part of them all.
-                let environment = self.model.program_environment();
-                let covers = |parts: &[Type<'db>], part: Type<'db>| {
-                    let all = UnionType::from_elements(db, &environment, parts.iter().copied());
-                    let [all, part] =
-                        [all, part].map(|held| Type::homogeneous_tuple(db, &environment, held));
-                    UnionType::from_two_elements(db, &environment, all, part) == all
-                };
-                let mut at = 0;
-                while at < parts.len() {
-                    let part = parts.remove(at);
-                    if !covers(&parts, held) {
-                        parts.insert(at, part);
-                        at += 1;
-                    }
-                }
-                // A subclass in `held` may have a method of its own in place of this one.
-                parts.retain(|&part| !others.iter().any(|&other| covers(&[part], other)));
-                parts
+                    .flat_map(|variable| {
+                        let mut parts = self.in_variables(variable);
+                        if matches!(variable, Type::SubclassOf(_)) {
+                            self.narrow_classes(both, &others, &mut parts);
+                        } else {
+                            self.narrow_objects(both, &others, &mut parts);
+                        }
+                        parts
+                    })
+                    .collect()
             }
             _ => {
                 let mut parts = Vec::new();
                 let Some(variable) = variable_definition(&self.model, held) else {
                     return parts;
                 };
+                let is_class = matches!(held, Type::SubclassOf(_));
                 let mut left = bound_or_constraints(db, variable);
                 left.reverse();
                 let mut seen = HashSet::new();
@@ -1816,11 +1800,114 @@ impl<'db> OpenFile<'db> {
                         Type::TypeAlias(alias) => left.push(alias.value_type(db)),
                         // Python's typing rules allow no type variable here.
                         _ if variable_definition(&self.model, part).is_some() => {}
-                        _ => parts.push(part),
+                        _ => parts.push(Part {
+                            held: part,
+                            is_class,
+                        }),
                     }
                 }
                 parts
             }
+        }
+    }
+
+    /// Leaves out the types that `isinstance` and the like rule out. `parts` is what a variable in
+    /// `narrowed` stands for, and `others` what else the value is.
+    fn narrow_objects(
+        &self,
+        narrowed: IntersectionType<'db>,
+        others: &[Type<'db>],
+        parts: &mut Vec<Part<'db>>,
+    ) {
+        let db = self.model.db();
+        // Next to something unknown, nothing tells which of the others are ruled out, so what is
+        // left is only a guess.
+        if parts.iter().any(|part| may_be_dynamic(db, part.held)) {
+            parts.retain(|part| may_be_dynamic(db, part.held));
+            return;
+        }
+        if parts.len() > MOST_NARROWED {
+            return;
+        }
+        // One is ruled out when the others cover all that is left. ty knows that, but only tells by
+        // leaving something out of a union, and compares part by part there. A tuple makes one part
+        // of them all.
+        let environment = self.model.program_environment();
+        let covers = |parts: &[Part<'db>], part: Type<'db>| {
+            let all = UnionType::from_elements(db, &environment, parts.iter().map(|it| it.held));
+            let [all, part] =
+                [all, part].map(|held| Type::homogeneous_tuple(db, &environment, held));
+            UnionType::from_two_elements(db, &environment, all, part) == all
+        };
+        let mut at = 0;
+        while at < parts.len() {
+            let part = parts.remove(at);
+            if !covers(parts, Type::Intersection(narrowed)) {
+                parts.insert(at, part);
+                at += 1;
+            }
+        }
+        // A subclass may have a method of its own in place of this one.
+        parts.retain(|&part| !others.iter().any(|&other| covers(&[part], other)));
+    }
+
+    /// Like [`Self::narrow_objects`], for a variable in `type[T]` and checks such as `issubclass`.
+    /// ty can't compare these, because `parts` holds the objects of the classes.
+    fn narrow_classes(
+        &self,
+        narrowed: IntersectionType<'db>,
+        others: &[Type<'db>],
+        parts: &mut Vec<Part<'db>>,
+    ) {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        let class_in = |part: &Part<'db>| {
+            let found = part.held.definition(db, &environment)?.definition()?;
+            found.kind(db).as_class().map(|_| found)
+        };
+        // Only the text of the type says what it is not, as in `type[T@make] & ~type[Local]`. It
+        // comes with the class behind each name.
+        let shown = Type::Intersection(narrowed)
+            .display(db, &environment)
+            .to_string_parts();
+        let mut classes = shown.targets.iter().zip(&shown.details);
+        let excluded: Vec<Definition> = shown
+            .label
+            .match_indices("~type[")
+            .filter_map(|(at, before)| {
+                // The first one in the brackets, as in `~type[Top[Pile[Unknown]]]`.
+                let inside = at + before.len();
+                classes.find_map(|(range, detail)| match detail {
+                    TypeDetail::Type(class @ Type::ClassLiteral(_))
+                        if range.start().to_usize() >= inside =>
+                    {
+                        class_of(&self.model, *class)
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        parts.retain(|part| {
+            class_in(part)
+                .is_none_or(|class| !excluded.iter().any(|&other| inherits(db, class, other)))
+        });
+        for &other in others {
+            let Some(wanted) = class_of(&self.model, other) else {
+                continue;
+            };
+            // `kind is Remote` leaves one class. After `issubclass`, a class may inherit from two,
+            // which adds nothing when the variable can be the other one itself.
+            let is_enough = !matches!(other, Type::SubclassOf(_))
+                || parts
+                    .iter()
+                    .any(|part| class_in(part).is_some_and(|class| inherits(db, wanted, class)));
+            parts.retain(|part| {
+                let Some(class) = class_in(part) else {
+                    return true;
+                };
+                // Of a class and its parent, the parent's method may be replaced.
+                inherits(db, class, wanted) || (!is_enough && !inherits(db, wanted, class))
+            });
         }
     }
 
@@ -2247,7 +2334,7 @@ impl FileTypeSource for OpenFile<'_> {
                 || self
                     .in_variables(found)
                     .into_iter()
-                    .any(|part| may_be_dynamic(db, part))
+                    .any(|part| may_be_dynamic(db, part.held))
         })
     }
 
@@ -2628,6 +2715,32 @@ fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definiti
             .filter(|definition| definition.kind(db).as_class().is_some()),
         _ => None,
     }
+}
+
+/// One of the types that a type variable stands for.
+#[derive(Clone, Copy)]
+struct Part<'db> {
+    held: Type<'db>,
+    /// Whether the value is a class of that type, as with `type[T]`, and not an object of it.
+    is_class: bool,
+}
+
+/// Whether a class is `other` or inherits from it.
+fn inherits<'db>(db: &'db dyn SemanticDb, class: Definition<'db>, other: Definition<'db>) -> bool {
+    let mut seen = HashSet::new();
+    let mut left = vec![class];
+    while let Some(class) = left.pop() {
+        if class == other {
+            return true;
+        }
+        if seen.insert(class) {
+            left.extend(bases_of(db, class).iter().filter_map(|base| match base {
+                Ancestor::Known(base) => Some(*base),
+                Ancestor::Unknown => None,
+            }));
+        }
+    }
+    false
 }
 
 /// Where a type variable is declared, also when `held` is `type[T]`. `None` for all other types,
