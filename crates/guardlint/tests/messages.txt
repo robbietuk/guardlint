@@ -235,6 +235,30 @@ exceptions/no-silent-fallback
     def f():
         try:
             return a()
+        except OSError as error:
+            _: object = error
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            _ = error, 1
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            error.args
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
         except KeyError as error:
             return lambda: error
 4:5 to 4:29 `KeyError` may be replaced by a fallback, and nothing records it

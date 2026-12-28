@@ -133,6 +133,9 @@ impl SilentFallback {
                 "def f():\n    try:\n        yield a()\n    except OSError:\n        yield dict()",
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        _ = error\n        return None",
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        error\n        return None",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        _: object = error\n        return None",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        _ = error, 1\n        return None",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        error.args\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
@@ -148,6 +151,9 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: error)",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: (lambda error=error: error))",
                 "try:\n    a()\nexcept Exception:\n    pass",
+                "def f():\n    try:\n        return a()\n    except OSError:\n        return self.fail('x')",
+                "def f():\n    try:\n        return a()\n    except OSError:\n        return sys.exit(1)",
+                "def f():\n    try:\n        return a()\n    except OSError:\n        x = sys.exception()\n        return x",
                 "try:\n    a()\nexcept OSError:\n    if not missing_ok:\n        raise",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
@@ -853,7 +859,7 @@ impl<'a> Visitor<'a> for Reaction<'_> {
                 self.found |= self.in_call && self.error.is_some_and(|name| uses(lambda, name));
                 return;
             }
-            Expr::Call(call) => !self.in_value || reads_current_error(&call.func),
+            Expr::Call(call) => !self.in_value || reads_or_passes_on_error(&call.func),
             Expr::Name(name) => name.ctx.is_load() && self.error == Some(name.id.as_str()),
             _ => false,
         };
@@ -864,15 +870,26 @@ impl<'a> Visitor<'a> for Reaction<'_> {
     }
 }
 
-/// `error` on a line of its own, or `_ = error`. Both mention a name and do nothing with it.
+/// `error` or `error.args` on a line of its own, or `_ = error`. All mention a name and do nothing with it.
 fn drops_a_name(stmt: &Stmt) -> bool {
+    let is_ignored = |target: &Expr| target.as_name_expr().is_some_and(|name| name.id == "_");
     match stmt {
-        Stmt::Expr(stmt) => stmt.value.is_name_expr(),
-        Stmt::Assign(stmt) => {
-            let ignored = |target: &Expr| target.as_name_expr().is_some_and(|name| name.id == "_");
-            stmt.value.is_name_expr() && stmt.targets.iter().all(ignored)
+        Stmt::Expr(stmt) => only_mentions(&stmt.value),
+        Stmt::Assign(stmt) => stmt.targets.iter().all(is_ignored) && only_mentions(&stmt.value),
+        Stmt::AnnAssign(stmt) => {
+            is_ignored(&stmt.target) && stmt.value.as_deref().is_none_or(only_mentions)
         }
         _ => false,
+    }
+}
+
+/// Names, their attributes and plain values, also several of them. Reading those does nothing.
+fn only_mentions(value: &Expr) -> bool {
+    match value {
+        Expr::Name(_) => true,
+        Expr::Attribute(attribute) => only_mentions(&attribute.value),
+        Expr::Tuple(tuple) => tuple.iter().all(only_mentions),
+        _ => value.is_literal_expr(),
     }
 }
 
@@ -913,9 +930,13 @@ fn uses(lambda: &ExprLambda, name: &str) -> bool {
     finder.found && !is_own
 }
 
-/// `traceback.format_exc()` and `sys.exc_info()` use the error without naming it.
-fn reads_current_error(function: &Expr) -> bool {
-    matches!(last_name(function), Some("format_exc" | "exc_info"))
+/// `traceback.format_exc()`, `sys.exc_info()` and `sys.exception()` use the error without naming it.
+/// `return sys.exit(1)` and `return self.fail("why")` make no fallback either: they raise.
+fn reads_or_passes_on_error(function: &Expr) -> bool {
+    matches!(
+        last_name(function),
+        Some("format_exc" | "exc_info" | "exception" | "exit" | "fail")
+    )
 }
 
 fn handlers(stmt: &Stmt) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {

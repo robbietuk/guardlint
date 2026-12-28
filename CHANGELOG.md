@@ -34,10 +34,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `typing/no-any` no longer suggests `object`.
 - **`typing/no-unexplained-ignore` reads more settings of Pyright and Pylint as settings and not as a reason,** as in
   `# pyright: basic, reportMissingImports=false` and `# pylint: disable=no-member disable=no-name-in-module`. Such comments are now reported.
+- **`exceptions/no-silent-fallback` also finds a handler that only mentions the error,** as in `_: object = error`, `_ = error, 1` or
+  `error.args`, and then goes on with a fallback. It already found `_ = error`.
 
 ### Fixed
 
 - **`typing/no-unexplained-ignore` accepts a reason above a `# pyright:` setting for the whole file.** Pyright refuses one on the same line.
+- **`exceptions/no-silent-fallback` leaves out `return sys.exit(1)` and `return self.fail("why")`,** which raise, and `x = sys.exception()`,
+  which keeps the error.
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
 
