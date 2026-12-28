@@ -547,7 +547,10 @@ For all changes:
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.
 - When guardlint can't run, for example because of a mistake in the settings, it exits with 1. Claude
-  Code then tells you, and the agent carries on. So keep the check in pre-commit and in CI.
+  Code then tells you, and the agent carries on. It does the same for a file outside `include` when something
+  that `include` names does not exist, unless `exclude` covers the file or git ignores it. After shell commands it
+  says so each time, as long as the file differs from the last commit. So put a folder that is generated later in `include` only
+  once it exists. Keep the check in pre-commit and in CI.
 
 ## Commands
 
@@ -575,6 +578,7 @@ Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exac
 Python files at all is a 2, unless the paths given were single files.
 
 A file that guardlint can't read is a finding, `guardlint/syntax-error`. Files are read in the
-encoding they declare, as in `# coding: latin-1`, apart from a few that are rare, such as `cp437`.
+encoding they declare, as in `# coding: latin-1`, apart from a few that are rare, such as `cp437`, which are read as UTF-8 if they can be.
+A file that declares an encoding in which plain text can be other code, such as `utf-7`, `unicode_escape` or `utf-16`, can't be read.
 Code with more than 1,000 brackets or 10,000 operators inside each other can't be read. Python
 3.13 can't run that either, and 3.14 gives up at a few times more.

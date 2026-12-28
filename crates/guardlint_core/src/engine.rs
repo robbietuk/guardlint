@@ -763,7 +763,8 @@ impl Checker {
                 1,
                 format!("could not read: {error:#}"),
                 if job.path.to_str().is_some() {
-                    "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`."
+                    "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to \
+                      list it in `exclude`."
                 } else {
                     "Rename the file or folder whose name is not valid Unicode, or ask a person to list it in \
                      `exclude`, with `*` for what can't be read in the name, as in `caf*.py`."
