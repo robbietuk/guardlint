@@ -153,10 +153,13 @@ for some forms: Ruff finds `getattr(x, "name")` but not `getattr(x, name)` or `h
 On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
-They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
+They were off and not deleted at first, so that this was easy to undo. On 28 December 2026 the owner decided to delete
+`no-cast` and `no-defined-outside-init`, which leaves less to maintain. `no-any` stays, because a rule that bans `Any` and
+`object` as types may need it. Pyrefly also reports attributes created in `setUp` or in a helper of `__init__`, which
+`no-defined-outside-init` accepted. A project that still names a deleted rule is told what to use instead.
 `no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
 `S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
-**To change:** easy: remove `off_by_default` from the rule.
+**To change:** easy: remove `off_by_default` from the rule. A deleted rule has to come back from git's history.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -834,6 +837,9 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
   settings follows those around it, as before.
 - **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
+- **`--config` chooses the settings of the agent's own project only,** since the same command hears about files of others. In another worktree
+  it means the file at the same place there, and it is an error if that is missing, as it is for `check`. It is no permission to run Python from elsewhere: rules
+  in Python run only if the file is in the agent's project and in the same repository.
 - **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.

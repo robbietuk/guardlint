@@ -279,11 +279,11 @@ if sys.platform == "nowhere":
     subprocess.run("x")
 def f():
     return 1
-    t.cast(int, 1)
+    y: t.Any = 1
 "#;
     assert_eq!(
         findings(&[("guardlint.toml", config), ("a.py", source)]),
-        ["4 typing/no-any", "6 local/no-run", "9 typing/no-cast"]
+        ["4 typing/no-any", "6 local/no-run", "9 typing/no-any"]
     );
 }
 

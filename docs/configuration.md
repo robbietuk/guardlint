@@ -41,7 +41,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -61,17 +61,25 @@ are not checked.
 extend-select = ["comments/no-unfinished"]
 ```
 
-**Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+**Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
 
 | Off by default | Use instead |
 | --- | --- |
 | `typing/no-any` | Pyrefly's `explicit-any` |
-| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
-| `typing/no-cast` | Ruff's `TID251` |
 | `exceptions/no-swallowed-errors` | Ruff's `S110` and `S112`, and `TID251` for `contextlib.suppress` |
 
-Those checks are off in Pyrefly and Ruff too, until you ask for them:
+Two more such rules were removed from guardlint, and settings that still name them are an error:
+
+| Removed | Use instead |
+| --- | --- |
+| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
+| `typing/no-cast` | Ruff's `TID251` |
+
+Pyrefly is stricter than the removed rule: it also reports attributes that are created in `setUp`, `setup_method` or a method that
+`__init__` calls.
+
+All these checks are off in Pyrefly and Ruff too, until you ask for them:
 
 ```toml
 [tool.pyrefly.errors]
@@ -86,6 +94,7 @@ check-typed-exception = true    # otherwise only a broad `except`, such as `exce
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Narrow the type with isinstance or an assert."
+"typing_extensions.cast".msg = "Narrow the type with isinstance or an assert."
 "contextlib.suppress".msg = "Handle the error, or let it propagate."
 ```
 
@@ -564,6 +573,11 @@ For all changes:
   unless `include` names their folder.
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
+- If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
+  relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
+  the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
+  place in that worktree, and has to have it, unless you name a file outside the repository. Other
+  projects, and other repositories inside this one, keep their own settings.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
@@ -573,10 +587,12 @@ For all changes:
   run. That also goes for a project in a subfolder when the folder that the agent was started in
   has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
+  With `--config`, they run only if that file is in the project and in the same repository. There, a link counts as the file that it
+  leads to, unless the project uses that file without `--config` too.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.
-- When guardlint can't run, for example because of a mistake in the settings, it exits with 1. Claude
+- When guardlint can't run, for example because of a mistake in the settings or the options, it exits with 1. Claude
   Code then tells you, and the agent carries on. It does the same for a file outside `include` when something
   that `include` names does not exist, unless `exclude` covers the file or git ignores it. After shell commands it
   says so each time, as long as the file differs from the last commit. So put a folder that is generated later in `include` only

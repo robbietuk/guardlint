@@ -4,7 +4,7 @@ Measured on December 23 and 24, 2026, on 4 cores, with version 0.1.0 before rele
 
 ## Speed
 
-`python benchmark/run.py path/to/guardlint path/to/code` runs the same four checks in
+`python benchmark/run.py path/to/guardlint path/to/code` runs the same checks in
 guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in Pylint is
 [a small checker](../benchmark/pylint_getattr.py) that infers what is called.
 
@@ -17,7 +17,8 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 The speeds are from December 24. guardlint was 23 to 35 times faster on the same checks, over
 three runs of the benchmark on each of the first two. The default rules were timed when ten
 were on, and three of those are now off. They can take less time than the four checks, because
-`no-defined-outside-init` is one of the four and was already off.
+`no-defined-outside-init` is one of the four and was already off. That rule has since been removed, so the
+benchmark now runs the other three.
 
 ## Does it find everything?
 
@@ -75,6 +76,8 @@ means that a careful reviewer would want it changed or explained.
 | `no-silent-fallback` | 2 | 8 | 0 |
 | `no-dict-access` | 2 | 8 | 0 |
 | `no-change-notes` | 0 | 1 | 13 |
+
+`no-defined-outside-init` and `no-cast` have since been removed: see [decision 18](decisions.md).
 
 These are mature libraries, not code that an agent just wrote, so the share that is useful on new
 code may be different. `no-change-notes` was narrowed because of this table.

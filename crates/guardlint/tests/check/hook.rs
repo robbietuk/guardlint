@@ -592,6 +592,399 @@ fn a_hook_runs_the_python_rules_of_a_worktree_of_its_project() {
     }
 }
 
+/// Two answers of the hook with `--config`, as in [`both_ways`].
+fn both_ways_with(config: &str, project: &Path, file: &Path, text: &str) -> [(i32, String); 2] {
+    let options = ["--config", config];
+    fs::write(file, text).unwrap();
+    let edited = hook_with(project, Some(project), &edit(file), &options);
+    fs::write(file, format!("{text}# again\n")).unwrap();
+    let here = file.parent().unwrap();
+    [edited, hook_with(here, Some(project), COMMAND, &options)]
+}
+
+/// Settings in Python and a ban on `name`, for a file in `tools`.
+fn chosen_settings(name: &str) -> String {
+    let settings = format!("[python-plugins]\npaths = ['lint']\n{BAN}");
+    settings
+        .replace("select = []\n", "")
+        .replace("getattr", name)
+}
+
+#[test]
+fn a_hook_uses_the_settings_that_the_user_chose() {
+    let chosen = format!(
+        "include = [\"../src\", \"../.ci\"]\n{}",
+        chosen_settings("setattr")
+    );
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("tools/ci.toml", &chosen),
+        ("tools/lint/rules.py", PYTHON_RULE),
+        ("src/guardlint.toml", BAN),
+        ("src/a.py", ""),
+        ("other/b.py", ""),
+    ]);
+    let main = folder.path();
+    fs::create_dir(main.join(".ci")).unwrap();
+    let bad = "setattr(1, 'a', 2)\n";
+    for name in ["src/a.py", ".ci/new.py"] {
+        // The path is relative to the project, wherever the agent is.
+        for (code, err) in both_ways_with("tools/ci.toml", main, &main.join(name), bad) {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("local/dynamic"), "{err}");
+            assert!(err.contains("python/no-code"), "{err}");
+            let err = err.replace('\\', "/");
+            assert!(err.contains("tools/ci.toml. Paths are relative"), "{err}");
+        }
+    }
+    let answers = both_ways_with("tools/ci.toml", main, &main.join("other/b.py"), bad);
+    assert_eq!(answers, [NOTHING, NOTHING]);
+    // Also from a folder inside the project, but not from one that is a project of its own.
+    for (started_in, is_own) in [("other", true), ("src", false)] {
+        let (code, err) = hook_with(
+            main,
+            Some(&main.join(started_in)),
+            &edit(&main.join("src/a.py")),
+            &["--config", "../tools/ci.toml"],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("local/dynamic"), "{err}");
+        assert_eq!(err.contains("python/no-code"), is_own, "{err}");
+        assert_eq!(err.contains(LEFT_OUT), !is_own, "{err}");
+    }
+}
+
+#[test]
+fn chosen_settings_that_include_what_does_not_exist_are_a_problem() {
+    let settings = |up: &str, exclude: &str| {
+        format!("include = [\"{up}src\", \"{up}scr\"]\nexclude = [\"{exclude}\"]\n{BAN}")
+    };
+    // The settings that would be found have no such mistake.
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("ci.toml", &settings("", "left/out")),
+        ("tools/ci.toml", &settings("../", "**/left/out")),
+        ("src/a.py", ""),
+        ("tests/b.py", ""),
+        ("left/out/c.py", ""),
+    ]);
+    let main = folder.path();
+    let bad = "getattr(1, 'a')\n";
+    for config in ["ci.toml", "tools/ci.toml"] {
+        for (name, expected) in [("src/a.py", 2), ("tests/b.py", 1), ("left/out/c.py", 0)] {
+            for (code, err) in both_ways_with(config, main, &main.join(name), bad) {
+                assert_eq!(code, expected, "{config} {name}: {err}");
+                assert_eq!(err.contains("`include` names"), code == 1, "{err}");
+            }
+            // Clean again, for the next one.
+            fs::write(main.join(name), "").unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_hook_tells_the_person_when_the_chosen_settings_cannot_be_read() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let file = folder.path().join("a.py");
+    for (code, err) in both_ways_with("no.toml", folder.path(), &file, "getattr(1, 'a')\n") {
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("no.toml"), "{err}");
+    }
+    let options = ["--config", "no.toml"];
+    assert_eq!(hook_with(folder.path(), None, "{}", &options), NOTHING);
+}
+
+#[test]
+fn a_mistake_in_the_options_of_the_hook_is_for_the_person() {
+    let folder = project(&[]);
+    for options in [&["--confg", "x.toml"][..], &["--config"], &["a.py"]] {
+        let (code, err) = hook_with(folder.path(), None, "{}", options);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.starts_with("error: "), "{err}");
+    }
+    let outcome = super::run(folder.path(), &["hook", "--help"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    // Other commands are as they were.
+    assert_eq!(super::run(folder.path(), &["check", "--confg"]).code, 2);
+}
+
+#[test]
+fn chosen_settings_are_not_for_other_projects() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    fs::create_dir(own.join("inner")).unwrap();
+    fs::write(own.join("inner/guardlint.toml"), BAN).unwrap();
+    git(&own.join("inner"), &["init", "-q"]);
+    git(&own, &["init", "-q"]);
+    git(&other, &["init", "-q"]);
+    fs::write(own.join("ci.toml"), chosen_settings("setattr")).unwrap();
+    for file in [own.join("inner/a.py"), other.join("sub/a.py")] {
+        for (code, err) in both_ways_with("ci.toml", &own, &file, "getattr(1, 'a')\n") {
+            assert_eq!(code, 2, "{err}");
+            let theirs = err.split_once("using the settings in").unwrap().1;
+            assert!(theirs.contains("local/dynamic"), "{err}");
+            assert!(!theirs.contains("python/no-code"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn choosing_the_settings_of_another_project_does_not_run_its_python() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    let inner = own.join("inner");
+    fs::create_dir_all(inner.join("lint")).unwrap();
+    for name in ["guardlint.toml", "lint/rules.py"] {
+        fs::copy(other.join(name), inner.join(name)).unwrap();
+    }
+    git(&inner, &["init", "-q"]);
+    git(&own, &["init", "-q"]);
+    let file = own.join("sub/a.py");
+    for config in ["../other/guardlint.toml", "inner/guardlint.toml"] {
+        for (code, err) in both_ways_with(config, &own, &file, "getattr(1, 'a')\n") {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("local/dynamic"), "{err}");
+            assert!(!err.contains("python/no-code"), "{err}");
+            assert!(err.contains(LEFT_OUT), "{err}");
+        }
+    }
+    // Nor does it when nobody says where the agent was started.
+    let options = ["--config", "guardlint.toml"];
+    let (_, err) = hook_with(&own, None, &edit(&file), &options);
+    assert!(err.contains("local/dynamic"), "{err}");
+    assert!(!err.contains("python/no-code"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_that_are_links_belong_to_the_folder_of_their_file() {
+    use std::os::unix::fs::symlink;
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    let lint = other.join("lint");
+    let absolute = chosen_settings("getattr").replace("'lint'", &format!("'{}'", lint.display()));
+    fs::write(other.join("guardlint.toml"), absolute).unwrap();
+    fs::create_dir(own.join("config")).unwrap();
+    fs::write(own.join("config/own.toml"), chosen_settings("getattr")).unwrap();
+    git(&own, &["init", "-q"]);
+    symlink(other.join("sub"), own.join("lsub")).unwrap();
+    symlink(other.join("guardlint.toml"), own.join("theirs.toml")).unwrap();
+    symlink("config/own.toml", own.join("ours.toml")).unwrap();
+    commit(&own);
+    let tree = folder.path().join("tree");
+    git(&own, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let bad = "getattr(1, 'a')\n";
+    let expect = |answers: [(i32, String); 2], runs: bool| {
+        for (code, err) in answers {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("local/dynamic"), "{err}");
+            assert_eq!(err.contains("python/no-code"), runs, "{err}");
+            assert_eq!(err.contains(LEFT_OUT), !runs, "{err}");
+        }
+    };
+    for (config, runs) in [
+        ("ours.toml", true),
+        ("theirs.toml", false),
+        ("lsub/../guardlint.toml", false),
+    ] {
+        for place in [&own, &tree] {
+            let answers = both_ways_with(config, &own, &place.join("sub/a.py"), bad);
+            expect(answers, runs);
+        }
+    }
+    // Not the file that the project uses without a choice.
+    fs::remove_file(own.join("guardlint.toml")).unwrap();
+    symlink("theirs.toml", own.join("guardlint.toml")).unwrap();
+    for config in ["guardlint.toml", "theirs.toml"] {
+        for place in [&own, &tree] {
+            let answers = both_ways_with(config, &own, &place.join("sub/a.py"), bad);
+            // In the worktree, `guardlint.toml` is still a file of its own.
+            expect(answers, true);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_that_are_found_may_be_links_to_anywhere() {
+    use std::os::unix::fs::symlink;
+    let settings = chosen_settings("getattr");
+    let folder = repository(&[
+        ("shared.toml", &settings),
+        ("pkg/lint/rules.py", PYTHON_RULE),
+        ("pkg/a.py", ""),
+    ]);
+    let main = folder.path();
+    let elsewhere = project(&[("shared.toml", &settings)]);
+    symlink("../shared.toml", main.join("pkg/guardlint.toml")).unwrap();
+    commit(main);
+    let trees = [main.join(".trees/one"), elsewhere.path().join("two")];
+    for (tree, branch) in trees.iter().zip(["one", "two"]) {
+        let path = tree.to_str().unwrap();
+        git(main, &["worktree", "add", "-q", path, "-b", branch]);
+    }
+    let pkg = main.join("pkg");
+    let check = |place: &Path| {
+        let file = place.join("pkg/a.py");
+        for (code, err) in both_ways(place, &pkg, &file, "getattr(1, 'a')\n") {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("python/no-code"), "{err}");
+        }
+    };
+    check(main);
+    for tree in &trees {
+        check(tree);
+        // Another branch may use another file.
+        fs::remove_file(tree.join("pkg/guardlint.toml")).unwrap();
+        let shared = elsewhere.path().join("shared.toml");
+        symlink(shared, tree.join("pkg/guardlint.toml")).unwrap();
+        check(tree);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn chosen_settings_have_their_record_when_the_agent_started_through_a_link() {
+    let settings = format!("include = [\"../src\"]\n{BAN}");
+    let folder = repository(&[
+        ("p/tools/ci.toml", &settings),
+        ("p/src/a.py", "getattr(1, 'a')\n"),
+        ("links/readme.txt", ""),
+    ]);
+    let src = folder.path().join("p/src");
+    let link = folder.path().join("links/src");
+    std::os::unix::fs::symlink(&src, &link).unwrap();
+    let options = ["--config", "../tools/ci.toml"];
+    let recorded = super::run(
+        &src,
+        &[&["baseline", "--allow-more"][..], &options].concat(),
+    );
+    assert!(recorded.out.contains("recorded 1"), "{}", recorded.err);
+    for file in [&src, &link] {
+        let input = edit(&file.join("a.py"));
+        assert_eq!(hook_with(&src, Some(&link), &input, &options), NOTHING);
+    }
+    fs::write(src.join("a.py"), "getattr(1, 'a')\ngetattr(1, 'b')\n").unwrap();
+    let (code, err) = hook_with(&src, Some(&link), COMMAND, &options);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("1 problem in 1 file"), "{err}");
+}
+
+#[test]
+fn a_repository_inside_the_project_is_known_by_its_history() {
+    let folder = two_projects_with_python_rules();
+    let (own, inner) = (folder.path().join("own"), folder.path().join("own/inner"));
+    fs::rename(folder.path().join("other"), &inner).unwrap();
+    let file = own.join("sub/a.py");
+    let check = || {
+        for (code, err) in both_ways_with("inner/guardlint.toml", &own, &file, "getattr(1, 'a')\n")
+        {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("local/dynamic"), "{err}");
+            assert!(!err.contains("python/no-code"), "{err}");
+            assert!(err.contains(LEFT_OUT), "{err}");
+        }
+    };
+    git(&own, &["init", "-q"]);
+    git(&inner, &["init", "-q"]);
+    for setting in [["core.worktree", "../.."], ["core.bare", "true"]] {
+        git(&inner, &["config", setting[0], setting[1]]);
+        check();
+        git(&inner, &["config", "--unset", setting[0]]);
+    }
+    // Also when the project itself is in no repository.
+    fs::remove_dir_all(own.join(".git")).unwrap();
+    git(&inner, &["config", "core.bare", "true"]);
+    let options = ["--config", "inner/guardlint.toml"];
+    let (_, err) = hook_with(&own, Some(&own), &edit(&file), &options);
+    assert!(err.contains("local/dynamic"), "{err}");
+    assert!(!err.contains("python/no-code"), "{err}");
+    // A bare one has its files where others have `.git`.
+    for name in ["HEAD", "objects", "refs", "config"] {
+        fs::rename(inner.join(".git").join(name), inner.join(name)).unwrap();
+    }
+    fs::remove_dir_all(inner.join(".git")).unwrap();
+    let (_, err) = hook_with(&own, Some(&own), &edit(&file), &options);
+    assert!(err.contains("local/dynamic"), "{err}");
+    assert!(!err.contains("python/no-code"), "{err}");
+}
+
+#[test]
+fn chosen_settings_work_when_the_default_ones_have_a_mistake() {
+    let bad = "getattr(1, 'a')\n";
+    let chosen = chosen_settings("getattr");
+    for (default, pyproject, config) in [
+        (chosen.as_str(), "[tool.guardlint]\n", "guardlint.toml"),
+        ("selct = []\n", "", "tools/../ci.toml"),
+        ("not TOML", "", "ci.toml"),
+    ] {
+        let folder = repository(&[
+            ("guardlint.toml", default),
+            ("pyproject.toml", pyproject),
+            ("ci.toml", &chosen),
+            ("lint/rules.py", PYTHON_RULE),
+            ("tools/b.py", ""),
+            ("src/a.py", ""),
+        ]);
+        let main = folder.path();
+        let from_tools = format!("../{config}");
+        for (started_in, config) in [
+            (main.to_path_buf(), config),
+            (main.join("tools"), from_tools.as_str()),
+        ] {
+            for (code, err) in both_ways_with(config, &started_in, &main.join("src/a.py"), bad) {
+                assert_eq!(code, 2, "{err}");
+                assert!(err.contains("local/dynamic"), "{err}");
+                assert!(err.contains("python/no-code"), "{err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_worktree_has_its_own_copy_of_the_chosen_settings() {
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("tools/ci.toml", &chosen_settings("setattr")),
+        ("tools/lint/rules.py", PYTHON_RULE),
+        ("src/a.py", ""),
+    ]);
+    let main = folder.path();
+    let elsewhere = project(&[]);
+    let trees = [main.join(".trees/one"), elsewhere.path().join("two")];
+    for (tree, branch) in trees.iter().zip(["one", "two"]) {
+        let path = tree.to_str().unwrap();
+        git(main, &["worktree", "add", "-q", path, "-b", branch]);
+        fs::write(tree.join("tools/ci.toml"), chosen_settings("delattr")).unwrap();
+        for (own, other, bad) in [
+            (main, tree.as_path(), "delattr(1, 'a')\n"),
+            (tree.as_path(), main, "setattr(1, 'a', 2)\n"),
+        ] {
+            for own in [own, &own.join("src")] {
+                let config = if own.ends_with("src") {
+                    "../tools/ci.toml"
+                } else {
+                    "tools/ci.toml"
+                };
+                for (code, err) in both_ways_with(config, own, &other.join("src/a.py"), bad) {
+                    assert_eq!(code, 2, "{err}");
+                    assert!(err.contains("local/dynamic"), "{err}");
+                    assert!(err.contains("python/no-code"), "{err}");
+                    assert!(err.contains("using the settings in"), "{err}");
+                }
+                fs::write(other.join("src/a.py"), "").unwrap();
+            }
+        }
+        // As `guardlint check --config` there would.
+        fs::remove_file(tree.join("tools/ci.toml")).unwrap();
+        let answers = both_ways_with("tools/ci.toml", main, &tree.join("src/a.py"), "x = 1\n");
+        for (code, err) in answers {
+            assert_eq!(code, 1, "{err}");
+            assert!(err.contains("ci.toml"), "{err}");
+        }
+    }
+}
+
 #[test]
 fn a_clone_inside_the_project_does_not_get_its_python_rules_run() {
     let settings =
