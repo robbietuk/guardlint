@@ -1076,7 +1076,8 @@ impl Checker {
                 });
             };
             let form = "Delete this comment, run guardlint again to see what the rule finds, and fix \
-                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
+                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`. The \
+                        reason needs at least four letters.";
             // Then a reason would not help either.
             let takes_none = ignore.rules.iter().all(|rule| {
                 active

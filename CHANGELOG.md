@@ -32,8 +32,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
+- **`typing/no-unexplained-ignore` reads more settings of Pyright and Pylint as settings and not as a reason,** as in
+  `# pyright: basic, reportMissingImports=false` and `# pylint: disable=no-member disable=no-name-in-module`. Such comments are now reported.
 
 ### Fixed
+
+- **`typing/no-unexplained-ignore` accepts a reason above a `# pyright:` setting for the whole file.** Pyright refuses one on the same line.
+- **A comment with thousands of opening brackets no longer takes minutes.**
+- **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.

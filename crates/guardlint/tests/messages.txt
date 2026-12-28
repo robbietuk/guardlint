@@ -1311,6 +1311,15 @@ typing/no-unexplained-ignore
     # pyright: basic
 1:1 to 1:17 `pyright: basic` gives no reason
 
+    # pyright: basic, reportMissingImports=false
+1:1 to 1:45 `pyright: basic, reportMissingImports=false` gives no reason
+
+    # pyright: strict, reportMissingImports=false
+1:1 to 1:46 `pyright: strict, reportMissingImports=false` gives no reason
+
+    # pylint: disable=no-member disable=no-name-in-module
+1:1 to 1:54 `pylint: disable=no-member disable=no-name-in-module` gives no reason
+
     # pyre-ignore-all-errors
 1:1 to 1:25 `pyre-ignore-all-errors` gives no reason
 

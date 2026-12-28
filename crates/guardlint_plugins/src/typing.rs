@@ -94,8 +94,8 @@ impl Plugin for Typing {
                      leave the comment out. If the code is meant to be like this, such as a \
                      re-export, or the checker is wrong, name the exact code and add the reason: \
                      `# type: ignore[arg-type]  # the stub is out of date`. The reason for a `# \
-                     mypy:` setting goes in a comment on the line above, and so does an exception \
-                     from this rule.",
+                     mypy:` or `# pyright:` setting goes in a comment on the line above, and so does \
+                     an exception from this rule.",
                     &[
                         "x = 1  # type: ignore",
                         "x = 1  # type: ignore[arg-type]",
@@ -120,6 +120,9 @@ impl Plugin for Typing {
                         "# pylint: disable = no-member , no-name-in-module",
                         "x = 1  # noqa E501",
                         "# pyright: basic",
+                        "# pyright: basic, reportMissingImports=false",
+                        "# pyright: strict, reportMissingImports=false",
+                        "# pylint: disable=no-member disable=no-name-in-module",
                         "# pyre-ignore-all-errors",
                         "x = 1  # type: ignore[arg-type]  # x",
                         "x = 1  # type: ignore[arg-type] the stub is out of date",
@@ -149,6 +152,7 @@ impl Plugin for Typing {
                         "x = 1  # mypy: ignore[assignment]  # the stub is out of date",
                         "# This module is licensed code that protoc made.\n# mypy: ignore-errors",
                         "# The code is older than its types.\n# mypy: ignore-errors\n# mypy: no-strict-optional",
+                        "# The code is older than its types.\n# pyright: basic\n# pyright: reportMissingImports=false",
                         "x = 1  # nosec B602 the command is a constant",
                         "x = 1  # a comment about noqa",
                         "x = '# type: ignore'",
@@ -285,7 +289,7 @@ impl Rule for UnexplainedIgnore {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        // Whether the comment in the line above gives a reason. It counts for all settings for mypy below it.
+        // Whether the comment in the line above gives a reason. It counts for all settings for the whole file below it.
         let mut is_explained = false;
         let mut end = None;
         for token in file.tokens() {
@@ -316,8 +320,12 @@ impl Rule for UnexplainedIgnore {
                 }
                 continue;
             }
+            let what = directives::switched_off(comment);
+            if is_explained && what.is_some_and(directives::is_pyright_setting) {
+                continue;
+            }
             is_explained = directives::is_reason_for_below(comment);
-            let Some(what) = directives::switched_off(comment) else {
+            let Some(what) = what else {
                 continue;
             };
             if !directives::gives_reason(comment) {

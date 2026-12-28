@@ -463,6 +463,29 @@ j = 1  # noqa  # noinspection PyUnresolvedReferences
 }
 
 #[test]
+fn more_settings_of_a_checker_are_not_a_reason() {
+    let source = r#"# pyright: strict, reportAny = none, reportMissingImports=error
+a = 1  # pylint: disable=no-member, disable=no-name-in-module
+b = 1  # pylint: disable=no-member; enable=no-name-in-module
+c = 1  # pylint: disable=no-member; made at run time
+# pyright: basic, or it finds too much
+# pyright: strict, reportMissingImports=error
+"#;
+    let rule = "typing/no-unexplained-ignore";
+    let expected = [1, 2, 3].map(|line| format!("{line} {rule}"));
+    assert_eq!(built_in(rule, source), expected);
+}
+
+#[test]
+fn many_unclosed_brackets_in_a_comment_are_read_quickly() {
+    let source = format!("x = 1  {}\n", "# type: ignore [".repeat(40_000));
+    let start = Instant::now();
+    let rule = "typing/no-unexplained-ignore";
+    assert_eq!(built_in(rule, &source), [format!("1 {rule}")]);
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
 fn every_phrase_in_every_docstring_is_found() {
     let source = r#"def f(): """Placeholder."""
 class A: "TODO"

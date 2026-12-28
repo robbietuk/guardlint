@@ -4,18 +4,21 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// Type checkers and linters. The codes belong to the comment, not to a reason.
+/// Type checkers and linters. The codes belong to the comment, not to a reason. No code has a `[` in it, so
+/// one that is never closed ends the search there, and many of them take no longer than their length.
 static CHECKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)\#\s*(?<what>
-            (?:type|pyright|basedpyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\]]*\])?
-            | pyre-(?:ignore-all-errors|ignore|fixme)(?:\s*\[[^\]]*\])?
-            | (?:based)?pyright:\s*(?:basic|standard)\b
-            | (?:based)?pyright:\s*report\w+\s*=\s*(?:false|none)
+            (?:type|pyright|basedpyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\[\]]*\])?
+            | pyre-(?:ignore-all-errors|ignore|fixme)(?:\s*\[[^\[\]]*\])?
+            | (?:based)?pyright:\s*(?:(?:strict|report\w+\s*=\s*\w+)\s*,\s*)*
+              (?:(?:basic|standard)\b|report\w+\s*=\s*(?:false|none))
+              (?:\s*,\s*(?:(?:strict|basic|standard)\b|report\w+\s*=\s*\w+))*
             | nosec\b(?:[:,\s]*(?:B\d+|[a-z]+(?:_[a-z]+)+)\b)*
-            | ruff:\s*(?:disable|ignore|file-ignore)\s*\[[^\]]*\]
+            | ruff:\s*(?:disable|ignore|file-ignore)\s*\[[^\[\]]*\]
             | (?i:(?:ruff:\s*|flake8:\s*)?noqa)(?:(?:\s*:\s*|\s+)(?:ALL\b|[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*))?
-            | (?:pylint|pytype):\s*(?:disable|skip-file)(?:-next)?(?:\s*=\s*[a-zA-Z0-9-]+(?:\s*,\s*[a-zA-Z0-9-]+)*)?
+            | (?:pylint|pytype):\s*(?:disable|skip-file)(?:-next)?(?:\s*=\s*[a-zA-Z0-9-]+
+              (?:(?:\s*,\s*(?:(?:dis|en)able(?:-next)?\s*=\s*)?|[\s;]+(?:dis|en)able(?:-next)?\s*=\s*)[a-zA-Z0-9-]+)*)?
         )",
     )
     .expect("the pattern is valid")
@@ -73,6 +76,14 @@ pub fn switched_off(comment: &str) -> Option<&str> {
         .captures(comment)
         .and_then(|found| found.name("what"))
         .map(|what| what.as_str())
+}
+
+/// Whether this, from [`switched_off`], is a setting of Pyright for the whole file. Pyright refuses
+/// a reason behind one, also after another `#`.
+pub fn is_pyright_setting(what: &str) -> bool {
+    what.split_once(':').is_some_and(|(tool, setting)| {
+        tool.ends_with("pyright") && !setting.trim_start().starts_with("ignore")
+    })
 }
 
 /// Whether mypy takes the reason in a comment for a mistake, and so ignores the comment.
