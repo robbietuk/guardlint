@@ -30,7 +30,14 @@ impl Plugin for Local {
             .section::<Vec<PatternConfig>>("pattern")?
             .unwrap_or_default()
         {
-            rules.push(Box::new(pattern.into_rule()?));
+            let rule = pattern.into_rule()?;
+            if rule.patterns.is_empty() {
+                config.note(format!(
+                    "`match` of the pattern `{}` is empty, so it never finds anything",
+                    rule.info.name
+                ));
+            }
+            rules.push(Box::new(rule));
         }
         for text in config
             .section::<Vec<TextConfig>>("text")?
