@@ -643,6 +643,10 @@ does. A command doesn't say what it changed, so guardlint asks git:
   file again only after another change, so the agent hears about a file once after each change, and nothing after a
   command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
 - The first time, that includes what you changed yourself and have not committed.
+- When several agents work in one checkout, including subagents, only the first one whose hook runs after a command changed a file hears about it. That
+  may not be the one that made the change. To avoid that, start each agent in its own git worktree, for example with `claude --worktree`. A subagent in a
+  worktree, or an agent that moved into one, also hears what changed in the folder where the session started, so don't let anyone change files there with
+  shell commands meanwhile. An agent always hears about its own edits with the edit tools, and the check in pre-commit or CI finds the rest.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
 - What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. You can delete it.
