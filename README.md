@@ -217,8 +217,11 @@ oldest Python that the project supports has what it asks for. If neither `target
 | `modern/no-os-chdir` | `os.chdir` | `contextlib.chdir` |
 
 **Expect findings that need no change.** On three real projects, partly written by coding agents,
-Claude judged 20 of 49 findings from the lints that were on by default then to be worth a code change. That
-leaves out `no-unexplained-ignore`, which made 93 more.
+Claude judged 20 of 49 findings from `no-dynamic-access`, `no-silent-fallback` and `no-change-notes` to be worth a code change.
+Another 93 were from `no-unexplained-ignore`, and at least 31 of those comments suppressed nothing. On code that is already there, the first run can
+report a lot: 176 findings in requests and 113 in click.
+[What they were](https://github.com/robbietuk/guardlint/blob/main/docs/evaluation.md#the-first-run-on-six-packages)
+shows which lints make the most.
 
 ## Try it
 
@@ -235,6 +238,9 @@ and Rust 1.98 or newer.
 Without pip, from the first release after 0.4.0 on, download the program from the [newest release](https://github.com/robbietuk/guardlint/releases/latest), or run
 `mise use github:robbietuk/guardlint`. On other kinds of Linux, take a file with `musl` in its name. The programs are not signed for macOS, which
 refuses one that a browser downloaded until you run `xattr -d com.apple.quarantine guardlint`. Rules in Python still need a Python.
+
+On GitHub, this page can describe changes that are not released yet. The [changelog](https://github.com/robbietuk/guardlint/blob/main/CHANGELOG.md)
+lists them under "Unreleased", and `guardlint rules` shows what your version has.
 
 Then, in your own project:
 
