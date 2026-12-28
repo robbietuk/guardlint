@@ -173,6 +173,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   folder further up, or the defaults. It still does, and the exit code is the same.
 - **A ban on a comparison that `@dataclass` writes is about that class.** With `app.Money.__eq__` banned, `==` on other data classes, enums
   and nearly everything else was reported too, as certain. A ban on `app.Money.__lt__` with `order=True` was refused as "does not exist".
+- **`exceptions/no-silent-fallback` leaves out a handler that only counts the attempts and raises after the last,** as in `tries += 1` and
+  then `if tries > 9: raise`.
 - **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
   could come first, and the paths of the agent's own then looked like a part of that one.
 - **The warning for a ban on `__eq__` alone is true now.** It said that `==` is not found, although it is. What it misses is `!=`, and the

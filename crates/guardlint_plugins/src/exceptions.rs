@@ -137,6 +137,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
                 "try:\n    a()\nexcept OSError:\n    if strict:\n        pass",
+                "try:\n    a()\nexcept OSError:\n    i += 1",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -151,6 +152,7 @@ impl SilentFallback {
                 "try:\n    a()\nexcept OSError:\n    if not missing_ok:\n        raise",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
+                "while True:\n    try:\n        a()\n    except OSError:\n        i += 1\n        if i > 9:\n            raise",
                 "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
                 "async def f():\n    try:\n        x = a()\n    except Exception:\n        if verbose():\n            await log('failed')\n        x = []",
             ],
@@ -1029,6 +1031,8 @@ fn only_raises(body: &[Stmt]) -> bool {
                 one_only_raises(std::iter::once(&*branches.body).chain(others))
             }
             Stmt::Match(choice) => one_only_raises(choice.cases.iter().map(|case| &*case.body)),
+            // Counting the attempts, as in `tries += 1`, makes nothing up.
+            Stmt::AugAssign(count) if count.value.is_number_literal_expr() => Some(false),
             _ => does_nothing(std::slice::from_ref(stmt)).then_some(false),
         };
         let Some(raises_here) = raises_here else {

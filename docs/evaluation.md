@@ -229,6 +229,8 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error.
+- `no-silent-fallback` doesn't report `if missing_ok: return None` with a `raise` below it, but does report the reverse, `if strict: raise`
+  with a `return None` below it.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
