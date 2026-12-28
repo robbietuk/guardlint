@@ -1,7 +1,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
-use ruff_source_file::LineIndex;
+use ruff_source_file::{LineIndex, UniversalNewlines};
 use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
@@ -172,7 +172,7 @@ impl<'a> FileContext<'a> {
     }
 
     pub fn line_count(&self) -> usize {
-        self.source.lines().count()
+        self.source.universal_newlines().count()
     }
 
     pub fn span(&self, range: TextRange) -> Span {

@@ -396,7 +396,7 @@ allow-in = ["off/**"]
     // `include` leaves files out, but pre-commit can still name them.
     let config = r#"
 include = ["src"]
-exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log", ".github/scripts/*.py"]
+exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log", ".github/scripts/*.py", "build/gen_*.py", "build/sub/**", "**/build/*.py"]
 [rules."attributes/no-dynamic-access"]
 allow-in = ["tests/*_loader.py"]
 "#;
@@ -405,13 +405,22 @@ allow-in = ["tests/*_loader.py"]
         ("src/a.py", ""),
         ("tests/gen_a.py", ""),
         ("tests/a_loader.py", ""),
-        (".gitignore", "node_modules\n*.log\n"),
+        (".gitignore", "node_modules\n*.log\nbuild\n"),
         (".github/scripts/a.py", ""),
+        ("build/a.py", ""),
         ("web/node_modules/a.py", ""),
         ("web/.venv/a.py", ""),
         ("web/a.log", ""),
     ]);
     assert_eq!(run(folder.path(), &["check"]).err, "");
+    // A folder that only starts the same is another one.
+    fs::write(
+        folder.path().join("guardlint.toml"),
+        "exclude = ['builds/*.py']\n",
+    )
+    .unwrap();
+    let err = run(folder.path(), &["check"]).err;
+    assert!(err.contains("`builds/*.py`"), "{err}");
 }
 
 #[test]
@@ -478,6 +487,33 @@ fn two_places_with_settings_in_one_folder_are_an_error() {
     fs::write(folder.path().join("sub/pyproject.toml"), pyproject).unwrap();
     let outcome = run(folder.path(), &["check", "sub"]);
     assert!(outcome.err.contains("are not used"), "{}", outcome.err);
+}
+
+#[test]
+fn a_broken_pyproject_beside_the_settings_is_mentioned() {
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("pyproject.toml", "[project\n"),
+        ("a.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("pyproject.toml can't be read")
+            && outcome.err.contains("`requires-python`"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_pattern_without_anything_to_match_is_mentioned() {
+    let pattern = "[[pattern]]\nid = 'a'\nmatch = []\nmessage = 'No.'\n";
+    let folder = project(&[("guardlint.toml", pattern), ("a.py", "x = 1\n")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    let note = "`match` of the pattern `a` is empty, so it never finds anything";
+    assert!(outcome.err.contains(note), "{}", outcome.err);
 }
 
 #[cfg(unix)]
