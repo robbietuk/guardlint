@@ -43,6 +43,7 @@ const fn opener(name: &'static str, text: Text, encoding: Option<usize>) -> Open
 /// What gives an `EncodingWarning` under `python -X warn_default_encoding`, apart from a few that are rare.
 const OPENERS: &[Opener] = &[
     opener("builtins.open", Text::UnlessBinary(1), Some(3)),
+    opener("io.open", Text::UnlessBinary(1), Some(3)),
     opener("pathlib.Path.open", Text::UnlessBinary(0), Some(2)),
     opener("pathlib.Path.read_text", Text::Always, Some(0)),
     opener("pathlib.Path.write_text", Text::Always, Some(1)),
