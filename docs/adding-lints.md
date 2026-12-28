@@ -6,6 +6,58 @@ a coding agent, and work as well for a person. Commands and settings call a lint
 If guardlint is not on your `PATH`, put `uv run` in front of each command, or activate the
 project's environment.
 
+If a review comment sent you here, start with the next section. Otherwise go to the [steps](#steps).
+
+## From review comment to rule
+
+A review finds a mistake once. A rule finds it each time it comes back. Say a review of `walk.py` had this comment:
+
+> `seen` holds the `id()` of nodes that nothing else keeps. Python gives the `id()` of an object that is gone to a
+> new one, so this skips nodes that it never visited.
+
+1. **Decide whether it can be a rule at all.** Most comments about wrong behaviour can't. Ask: could someone who
+   does not know what the program is for point at the wrong line?
+
+   | The comment | A rule? |
+   | --- | --- |
+   | "Don't use `id()` to tell objects apart" | Yes: a name to ban |
+   | "This call needs a `timeout`" | Yes: a call with something missing |
+   | "Only `storage` may write files" | Yes: names to ban, and a folder where they are allowed |
+   | "The total leaves out the tax" | No: the code looks fine and does the wrong thing. Write a test |
+   | "This function is hard to follow" | No: a matter of judgement. Fix it, and leave it at that |
+
+   If it can't be one, say so in your answer to the comment, and stop here. A rule that only resembles the comment is
+   worse than none.
+2. **Say it without the place.** Not "line 12 of `walk.py`" but "`id()` to tell objects apart". What the reviewer asked
+   for instead becomes the `message`.
+3. **Take the examples from the review.** The code it was about is the first `bad` example, and the fix is the first
+   `good` one. Cut both down to a few lines that make sense alone, with their imports. An example can import the
+   project's own modules.
+4. **Write the rule** with steps 2 to 6 [below](#steps). The one for this comment is the first of the
+   [rules to copy](#rules-from-review-comments).
+5. **Check that it finds the original place**, before you fix that:
+
+   ```sh
+   guardlint check --select local/no-id walk.py
+   ```
+
+   The line from the review has to be in the output. An example can pass while the real code is missed, for
+   instance because nothing there says what type an object has. If so, make the `bad` example more like the real code until
+   `guardlint test` fails. Then change the rule, or add the missing type hint to the code.
+
+   If the code is fixed already, and `git status` shows no change to the file, bring the old version back for a moment.
+   `<commit>` is the last one before the fix:
+
+   ```sh
+   git restore --source <commit> walk.py
+   guardlint check --select local/no-id walk.py
+   git restore walk.py
+   ```
+6. **Look at what else it finds**, with `guardlint check --select local/no-id` on the whole project. Read each finding
+   as in step 7 below. The same mistake in other places shows that the rule is worth having. If most findings are
+   fine as they are, narrow the rule or limit it to [some folders](configuration.md#settings-for-one-rule). If that does not help, drop it.
+7. **Commit the rule together with the fix**, and name the rule in your answer to the comment. Say too what it can't find.
+
 ## Steps
 
 1. **Say what is banned and what to do instead**, in one sentence each. If you can't say what
@@ -138,6 +190,87 @@ The function runs once for each use of a name in `uses`. Yield a message for eac
 name of the function becomes the name of the lint, here `python/no-naive-now`, and the docstring
 is required. [Rules in Python](python-plugins.md) lists what a rule is given, and how to check
 whole files.
+
+## Rules from review comments
+
+Each belongs to a comment that a review might have. Copy one that fits, or start your own from it.
+
+**"Don't use `id()` to tell objects apart."** The `id()` of an object that is gone can belong to a new one. While something
+keeps the objects, as in a search for cycles, `id()` is right, and needs an exception that says what keeps them:
+
+```toml
+[[ban]]
+id = "no-id"
+names = ["builtins.id"]
+message = "Compare with `is`, or keep the objects themselves, in a list or as keys. `id()` can be the same for a new object once the old one is gone."
+bad = [
+    "def visit(node, seen):\n    if id(node) not in seen:\n        seen.add(id(node))",
+    "def same(a, b):\n    return id(a) == id(b)",
+    "def in_order(nodes):\n    return sorted(nodes, key=id)",
+]
+good = [
+    "def visit(node, seen):\n    if not any(node is other for other in seen):\n        seen.append(node)",
+    "def find(id: int) -> int:\n    return id",
+]
+```
+
+**"This changes an object that every caller shares."** `logging.getLogger()` without a name gives the same logger to the whole program,
+so changing it changes what every other module logs:
+
+```toml
+[[pattern]]
+id = "no-root-logger-change"
+match = [
+    "logging.getLogger().setLevel($$$_)",
+    "logging.getLogger().addHandler($$$_)",
+    "$ROOT = logging.getLogger()",
+]
+message = "Change the logger of this module, `logging.getLogger(__name__)`. Only the start of the program sets up logging for all of it."
+bad = [
+    "import logging\nlogging.getLogger().setLevel(logging.DEBUG)",
+    "import logging\nroot = logging.getLogger()\nroot.setLevel(logging.DEBUG)",
+]
+good = ["import logging\nlogging.getLogger(__name__).setLevel(logging.DEBUG)"]
+
+[rules."local/no-root-logger-change"]
+allow-in = ["src/shop/__main__.py"]
+```
+
+Put the file that starts your program in `allow-in`. A pattern compares spelling, so add `getLogger().setLevel($$$_)` and
+the like if your code has `from logging import getLogger`.
+
+For a function of your own that gives every caller the same object, such as a
+cached `load_settings()`, match `load_settings().update($$$_)` and `load_settings()[$_] = $_`. A pattern
+looks at one statement, so it misses `settings = load_settings()` followed by `settings.update(...)`. If the
+object has a class of its own, ban the method of that class instead. That follows the object from
+one statement to the next.
+
+**"This call needs a `timeout`."** A pattern can't say that something is missing. A rule in Python can:
+
+```python
+from collections.abc import Iterator
+
+from guardlint import Use, rule
+
+
+@rule(
+    uses=["subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output"],
+    help="Pass `timeout=`, and decide what happens when the time is up.",
+    bad=["import subprocess\nsubprocess.run(['git', 'fetch'], check=True)"],
+    good=[
+        "import subprocess\nsubprocess.run(['git', 'fetch'], check=True, timeout=60)",
+        "import subprocess\ndef run(*args, **options):\n    return subprocess.run(*args, **options)",
+    ],
+)
+def no_missing_timeout(use: Use) -> Iterator[str]:
+    """Bans waiting for another program without a time limit."""
+    given = any(argument.keyword == "timeout" or argument.text.startswith("**") for argument in use.arguments)
+    if use.is_call and not given:
+        yield "this waits for ever if the program hangs"
+```
+
+It goes in a file that [`[python-plugins]`](#a-rule-in-python) names. It leaves out calls that pass on `**options`, because the
+time limit may be in there.
 
 ## Lints to copy
 

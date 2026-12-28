@@ -86,6 +86,9 @@ Nothing in `save.py` says that `db` is a connection. guardlint knows it from the
 guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`. Do that for a common
 method name, such as `get`, in code with few type hints.
 
+Your next rule can come from your next review:
+[from review comment to rule](https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md#from-review-comment-to-rule) shows an agent how, with rules to copy.
+
 ## What it can do
 
 **Find what you ban**
@@ -320,9 +323,8 @@ in the pull request.
 
 ## Add your own lints
 
-When the same review comment keeps coming back, turn it into a lint. Most need only a few lines in
-`guardlint.toml`, as in [the example above](https://github.com/robbietuk/guardlint#an-example). `guardlint test` checks that every `bad`
-snippet is reported and no `good` one is.
+Most need only a few lines in `guardlint.toml`, as in [the example above](https://github.com/robbietuk/guardlint#an-example).
+`guardlint test` checks that every `bad` snippet is reported and no `good` one is.
 
 A lint can also match a shape of code, match text, or be a Python function.
 **[Adding a lint](https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md)** covers each kind, step by step, with examples to copy.
@@ -332,7 +334,7 @@ It is written for coding agents. To have yours use it, put this in your project'
 ```markdown
 Run `guardlint check` before you finish. For each finding, fix the code, or add
 `# guardlint: ignore[plugin/rule] reason` on the line above if the rule does not apply there.
-To add a lint, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
+To add a lint, or turn a review comment into one, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
 ```
 
 ## Known gaps

@@ -78,6 +78,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **A guide for turning a review comment into a rule,** in [Adding a lint](docs/adding-lints.md#from-review-comment-to-rule), with three rules to
+  copy: against `id()` for telling objects apart, against changing the logger that the whole program shares, and against waiting for another
+  program without a time limit.
+
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

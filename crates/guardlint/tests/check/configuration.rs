@@ -716,6 +716,8 @@ fn blocks(page: &str, language: &str) -> Vec<String> {
 
 #[test]
 fn the_examples_in_the_guides_work() {
+    const LOGGING: &str = "import logging\nlogging.getLogger().setLevel(logging.DEBUG)\n";
+    const WALK: &str = "def walk(node, seen):\n    if id(node) in seen:\n        return\n";
     let settings = blocks("adding-lints.md", "toml").join("\n\n");
     let rules = blocks("adding-lints.md", "python").join("\n\n");
     let folder = project(&[
@@ -723,18 +725,28 @@ fn the_examples_in_the_guides_work() {
         ("lint/rules.py", &rules),
         ("infra/__init__.py", ""),
         ("src/domain/a.py", "import infra\n"),
+        ("src/shop/__main__.py", LOGGING),
+        ("walk.py", WALK),
+        ("setup_logs.py", LOGGING),
+        ("fetch.py", "import subprocess as s\ns.run(['git', 'fetch'])\n"),
     ]);
     let outcome = run(folder.path(), &["test", "--select", "local,python"]);
     assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
     let outcome = run(folder.path(), &["check"]);
-    assert!(
-        outcome
-            .out
-            .contains("src/domain/a.py:1:8: local/domain-no-infra"),
-        "{}{}",
-        outcome.out,
-        outcome.err
-    );
+    for expected in [
+        "src/domain/a.py:1:8: local/domain-no-infra",
+        "walk.py:2:8: local/no-id",
+        "setup_logs.py:2:1: local/no-root-logger-change",
+        "fetch.py:2:1: python/no-missing-timeout",
+    ] {
+        assert!(
+            outcome.out.contains(expected),
+            "{expected}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+    assert!(!outcome.out.contains("__main__.py"), "{}", outcome.out);
 
     let settings = blocks("python-plugins.md", "toml").join("\n\n");
     let rules = blocks("python-plugins.md", "python").join("\n\n");
