@@ -70,7 +70,7 @@ spelled like the target or imported under another name from somewhere that leads
 Where the file also assigns to that name, as in `print = partial(print)`, what the name holds
 at each use decides. The same goes for an import whose name a definition, another import or an
 assignment takes over. guardlint keeps reporting where that isn't certain, as after an import in `try`,
-in a function that may run before the name is replaced, or when nothing says what a call gives back.
+in a function that may run before the name is replaced, or when nothing says what a call or a decorator gives back.
 **What this misses:** a target reached through an attribute with a different name, such as
 `compat.read` where `compat` renamed `getattr`. The place that created the other name is
 flagged when it is an assignment.

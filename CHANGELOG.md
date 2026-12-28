@@ -32,6 +32,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban no longer reports what replaced the banned name.** After `from json import JSONEncoder` and
   `class JSONEncoder(JSONEncoder): ...`, only the base class is `json.JSONEncoder`. The same goes for a function, another import or
   a value under that name. Where the import may still be what runs, as with a fallback in `except ImportError`, it is reported as before.
+  An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
 - **Rules in Python: `bad` or `good` given as one string is one example.** `guardlint test` used to try each letter by itself.
 - **`modern/no-manual-cached-property`** no longer reports a property whose value a function defined inside `__init__` resets, such as a
   callback. With `cached_property`, that reset would do nothing and the old value would stay.

@@ -767,12 +767,24 @@ fn an_imported_name_that_may_not_be_replaced_still_counts() {
         "from json import JSONEncoder\nJSONEncoder, x = JSONEncoder, 1  # bad\nJSONEncoder()  # bad\n",
         "import json, sys\nfrom json import JSONEncoder\nJSONEncoder = json.JSONEncoder if sys.argv else 1  # bad\n\
          JSONEncoder()  # bad\n",
+        // So may a decorator, here and in another module.
+        "from json import JSONEncoder\ndef prefer(native): return lambda own: native or own\n\
+         @prefer(JSONEncoder)  # bad\nclass JSONEncoder: ...\nJSONEncoder()  # bad\n\
+         def f(): JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ndef other(own): return JSONEncoder  # bad\n\
+         @other\ndef JSONEncoder(): ...\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom lib import Decorated as JSONEncoder\nJSONEncoder()  # bad\n",
+        // ty leaves out the second import.
+        "from lib import JSONEncoder\nfrom typing import TYPE_CHECKING\nimport sys\n\
+         if not TYPE_CHECKING:\n    from json import JSONEncoder\nif sys.argv:\n    JSONEncoder = 1\n\
+         JSONEncoder()  # bad\n",
         // ty gives the last `JSONEncoder` the type of the function.
         "def JSONEncoder(): ...\nfrom json import JSONEncoder\nJSONEncoder = JSONEncoder  # bad\n\
          JSONEncoder()  # bad\n",
         "from json import JSONEncoder\nfrom nosuchpkg import JSONEncoder\nJSONEncoder()  # bad\n",
     ];
-    let library = "class JSONEncoder: ...\n";
+    let library = "import json\nclass JSONEncoder: ...\n@(lambda own: json.JSONEncoder)\n\
+                   class Decorated: ...\n";
     for source in sources {
         check_marks("json.JSONEncoder", library, source);
     }
@@ -783,6 +795,12 @@ fn an_imported_name_that_may_not_be_replaced_still_counts() {
 
     let source = "from nosuchpkg import get\nget = undefined(get)  # bad\nget()  # bad\n";
     assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+    let source = "from nosuchpkg import get\n@undefined\ndef get(): ...\nget()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+    let library = "from nosuchpkg import get\nother = get\ndef own(): ...\n";
+    let source = "from nosuchpkg import get\nfrom lib import other as get\nget()  # bad\n\
+                  from lib import own as get\nget()\n";
+    check_marks("nosuchpkg.get", library, source);
 }
 
 /// The lines that a ban on `name` reports in `source`. Lines with "possible" have no certain type.
