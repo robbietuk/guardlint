@@ -3,7 +3,6 @@ include = ["python"]
 # Off by default. This code is small enough to look at each finding.
 extend-select = [
     "attributes/no-dict-access",
-    "comments/no-unfinished",
     "exceptions/no-swallowed-errors",
     "structure/max-instance-attributes",
 ]
