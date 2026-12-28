@@ -968,8 +968,8 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 - **Only in an environment that pre-commit or prek made,** known by its name or a file in it. A hook with `language: system` or `uv run` has
   the environment that somebody chose.
 - **Not conda's `base`,** which is often active by chance.
-- **No setting.** Without one, the hook misses what it promises to find, and only those who read the warning would turn it on. It
-  changes nothing for a project with `.venv` or `python`, or without conda.
+- **No setting to turn on.** Only those who read the warning would find it, and for the others the hook would go on missing what it
+  promises to find. It changes nothing for a project with `.venv` or `python`, or without conda.
 
 **What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
