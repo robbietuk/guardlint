@@ -27,8 +27,8 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, attribute_of,
-    find_environment,
+    Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver, TargetKind,
+    attribute_of, find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -1507,9 +1507,11 @@ impl<'a, 'db> Walk<'a, 'db> {
                     candidates.dedup();
                 }
                 if !candidates.is_empty() {
-                    for id in self
-                        .resolver
-                        .name_is(self.open, name, &candidates, || self.may_bind(name))
+                    for id in
+                        self.resolver
+                            .name_is(self.open, name, &candidates, self.read(), || {
+                                self.may_bind(name)
+                            })
                     {
                         self.send(id, expr.range(), Resolution::Definition, call);
                     }
@@ -1962,7 +1964,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         if import.is_star() {
             return self.may_come_from(dotted, import, &|expr| self.never_ends(expr));
         }
-        match self.bindings(dotted) {
+        let refers = match self.bindings(dotted) {
             Bindings::Unknown
             | Bindings::Known {
                 in_functions: true, ..
@@ -1973,6 +1975,21 @@ impl<'a, 'db> Walk<'a, 'db> {
                     .binary_search_by_key(&range.start(), Ranged::start)
                     .is_ok()
             }),
+        };
+        refers
+            && !self
+                .open
+                .is_replaced(dotted.root, &import.ranges, self.read())
+    }
+
+    /// When the code that is being visited runs.
+    fn read(&self) -> Read {
+        if self.in_string {
+            Read::Quoted
+        } else if self.in_type {
+            Read::AsType
+        } else {
+            Read::Here
         }
     }
 
