@@ -311,7 +311,7 @@ impl Project {
         let db = Database {
             storage: salsa::Storage::new(Some(Box::new({
                 let stopped = stopped.clone();
-                move |event| stop_endless(event, &stopped)
+                move |event| stop_endless(&event, &stopped)
             }))),
             stopped,
             files: Arc::new(Files::default()),
@@ -2476,14 +2476,14 @@ struct Endless;
 /// such a type out in rounds. For some type aliases that refer to each other, each round takes twice
 /// as long as the last or more, up to 200 rounds. In 6,500 files of installed packages, no type took
 /// more than 8. The time alone would also stop others on a slow machine.
-fn stop_endless(event: Event, stopped: &AtomicBool) {
+fn stop_endless(event: &Event, stopped: &AtomicBool) {
     const ROUNDS: u8 = 10;
     const TIME: Duration = Duration::from_secs(1);
     thread_local! {
         static STARTED: RefCell<HashMap<DatabaseKeyIndex, Instant>> = RefCell::default();
     }
-    match event.kind {
-        EventKind::WillIterateCycle {
+    match &event.kind {
+        &EventKind::WillIterateCycle {
             database_key,
             iteration,
         } => {
@@ -2501,7 +2501,7 @@ fn stop_endless(event: Event, stopped: &AtomicBool) {
             }
         }
         EventKind::DidFinalizeCycle { database_key, .. } => {
-            STARTED.with_borrow_mut(|started| started.remove(&database_key));
+            STARTED.with_borrow_mut(|started| started.remove(database_key));
         }
         _ => {}
     }
