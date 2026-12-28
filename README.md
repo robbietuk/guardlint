@@ -313,7 +313,9 @@ them find less. guardlint warns when a rule names a package that it can't see.
 If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
 that only new ones fail. Or have a pull request report only what it adds, with
 [`guardlint check --since origin/main`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#checking-only-what-a-change-adds). In CI, run
-`guardlint check` on the whole project, because a change in one file can affect another.
+`guardlint check` on the whole project, because a change in one file can affect another. On GitHub,
+[one step](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#github-actions) does that and shows the findings
+in the pull request.
 
 ## Add your own lints
 

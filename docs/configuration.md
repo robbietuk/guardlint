@@ -450,7 +450,7 @@ To keep agents from getting around the record:
 `origin/main`, and nothing has to be recorded first. Any commit works, as in `--since HEAD` for what is not
 committed yet. What has not been committed or added to git counts as part of the change.
 
-In GitHub Actions, for a pull request:
+In GitHub Actions, [the action](#github-actions) finds the commit by itself. Without it, for a pull request:
 
 ```yaml
 - uses: actions/checkout@v7
@@ -482,6 +482,41 @@ guardlint reads the old version of each file that has findings, and compares the
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.
+
+## GitHub Actions
+
+This workflow checks the whole project and shows the findings in the pull request:
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  guardlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Install the project's packages here, if your rules are about any.
+      - uses: robbietuk/guardlint@v0.5.0  # the first version with the action; take the newest
+```
+
+It installs guardlint from PyPI, in the version that the tag names. At a branch or a commit id, that is the version in
+`Cargo.toml` there: mostly the last release before it, without what was changed since. While
+a release is being made, that version may not be on PyPI yet, and the action fails. It runs on Linux, macOS and Windows, and
+needs Python with `venv` and `pip`, which GitHub's own runners have. All settings are optional:
+
+| Setting | What it does |
+| --- | --- |
+| `since` | Reports only [what is new](#checking-only-what-a-change-adds) since this commit. `auto` takes the base of a pull request or merge queue, or what was there before a push. For a new branch or a forced push, that is where it left the default branch. For a pushed tag, or if nothing says where the default branch was, it checks everything. For other events, name a commit. If the checkout has only the last commit, the action fetches the rest. When it can't, as with `persist-credentials: false` in a private repository, give `actions/checkout` `fetch-depth: 0` |
+| `environment` | The folder of [the environment with your packages](#bans-a-function-class-method-or-module). Not needed if that is `.venv`, active, or the Python that `actions/setup-python` set up. An environment that one step activates is not active in the next, so name it here. It is an error if `python` in guardlint's settings or a `.venv` next to them comes first. With `--config` in `args`, look at that yourself |
+| `working-directory` | Where to run guardlint. `environment` and paths in `args` are relative to it |
+| `args` | More arguments for `guardlint check`, such as `--exact-baseline`. Spaces separate them, also inside quotes |
+
+If guardlint is among your project's own dependencies, run that one instead, so that there is one version to upgrade:
+`uv run guardlint check --format github`.
 
 ## pre-commit
 
