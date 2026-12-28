@@ -1140,6 +1140,22 @@ def g(__import__): __import__("subprocess")
     assert_eq!(banned_lines("subprocess", source), marked_lines(source));
     let source = "__import__('nosuchpkg.api')  # bad\n";
     assert_eq!(banned_lines("nosuchpkg", source), marked_lines(source));
+
+    let source = r#"from importlib import import_module
+import_module(".etree", "xml")  # bad
+import_module(".etree", package="xml")  # bad
+import_module("..etree.ElementTree", "xml.dom")  # bad
+import_module(".", "xml.etree")  # bad
+import_module(".etree", "xml.dom")
+import_module("..etree", "xml")
+import_module(".etree", __package__)
+import_module(".etree")
+__import__("xml", fromlist=["dom", "etree"])  # bad
+__import__("xml", None, None, ("etree",))  # bad
+__import__("xml", fromlist=["dom"])
+__import__("xml", fromlist=names)
+"#;
+    assert_eq!(banned_lines("xml.etree", source), marked_lines(source));
 }
 
 #[test]

@@ -32,6 +32,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
+- **A ban on a module also finds `import_module(".etree", "xml")` and `__import__("xml", fromlist=["etree"])`.**
 - **`.wsgi` and `.tac` files are now checked, and `.cgi` files whose first line runs Python.** So are scripts that start with
   `env -Spython3`, a program in quotes, or `platform-python`. pre-commit names most of these, but a run on the whole project skipped them.
 - **`typing/no-unexplained-ignore` reads more settings of Pyright and Pylint as settings and not as a reason,** as in
@@ -54,6 +55,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   in a `[[pattern]]` gives a warning, because it never finds anything.
 - **A ban on a misspelt name in the project's own package no longer advises adding a folder to `src` that it already has.**
 - **`exclude = ["build/*.py"]` is no longer said to match nothing** when git ignores `build`.
+- **`structure/max-file-lines` counts lines that end with only a carriage return.**
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
 

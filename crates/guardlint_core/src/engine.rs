@@ -1373,22 +1373,46 @@ impl<'a, 'db> Walk<'a, 'db> {
         if self.in_string || (names.modules.is_empty() && names.by_import.is_empty()) {
             return;
         }
-        let Some(Expr::StringLiteral(module)) = call.arguments.find_argument_value("name", 0)
-        else {
+        let text_of = |name, position| match call.arguments.find_argument_value(name, position) {
+            Some(Expr::StringLiteral(text)) => Some(text.value.to_str()),
+            _ => None,
+        };
+        let Some(module) = text_of("name", 0) else {
             return;
         };
         let Some(function) = Dotted::read(&call.func) else {
             return;
         };
-        let builtin = function.root.id.as_str() == "__import__"
+        let is_builtin = (function.root.id.as_str() == "__import__"
             && function.rest.is_empty()
-            && matches!(self.bindings(&function), Bindings::Unknown);
-        if builtin
-            || self.is_imported(&function, "importlib.import_module")
+            && matches!(self.bindings(&function), Bindings::Unknown))
             || self.is_imported(&function, "importlib.__import__")
-            || self.is_imported(&function, "builtins.__import__")
-        {
-            self.see_module(module.value.to_str(), call.range());
+            || self.is_imported(&function, "builtins.__import__");
+        if is_builtin {
+            self.see_module(module, call.range());
+            // As in `from xml import etree`.
+            let from = call.arguments.find_argument_value("fromlist", 3);
+            let listed = match from {
+                Some(Expr::List(list)) => &*list.elts,
+                Some(Expr::Tuple(tuple)) => &*tuple.elts,
+                _ => &[],
+            };
+            for name in listed.iter().filter_map(Expr::as_string_literal_expr) {
+                self.see_module(&format!("{module}.{}", name.value.to_str()), call.range());
+            }
+        } else if self.is_imported(&function, "importlib.import_module") {
+            // Each dot after the first goes up from the package.
+            let inside = module.trim_start_matches('.');
+            let dots = module.len() - inside.len();
+            let mut package = text_of("package", 1).unwrap_or_default();
+            for _ in 1..dots {
+                package = package.rsplit_once('.').map_or("", |(parent, _)| parent);
+            }
+            if dots == 0 {
+                self.see_module(module, call.range());
+            } else if !package.is_empty() {
+                self.see_module(&format!("{package}.{inside}"), call.range());
+            }
         }
     }
 

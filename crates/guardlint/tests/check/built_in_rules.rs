@@ -343,6 +343,11 @@ def f():
             ["1 this file has 20 lines, and the limit is 9"]
         );
     }
+    let old_mac = source.replace('\n', "\r");
+    assert_eq!(
+        messages(rule, "max = 9", &old_mac),
+        ["1 this file has 20 lines, and the limit is 9"]
+    );
     let error = refused(rule, "count = \"lines\"");
     assert!(error.contains("bad value for `count`"), "{error}");
 }
