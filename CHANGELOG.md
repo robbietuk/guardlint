@@ -39,6 +39,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `# pyright: basic, reportMissingImports=false` and `# pylint: disable=no-member disable=no-name-in-module`. Such comments are now reported.
 - **`exceptions/no-silent-fallback` also finds a handler that only mentions the error,** as in `_: object = error`, `_ = error, 1` or
   `error.args`, and then goes on with a fallback. It already found `_ = error`.
+- **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
+  them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 
 ### Fixed
 
@@ -136,6 +138,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
 - **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
   where it was built. So guardlint can be installed without pip, also by tools such as mise.
+- **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
+  pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
+  [How to use it](docs/configuration.md#github-actions).
 
 ## 0.4.0 (2026-12-27)
 

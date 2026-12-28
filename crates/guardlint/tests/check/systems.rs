@@ -253,7 +253,7 @@ fn paths_may_be_written_with_either_slash() {
             let input = edit(&start.join("src/a.py"));
             let (code, err) = hook(folder.path(), Some(project), &input);
             assert_eq!(code, 2, "{err}");
-            assert!(err.starts_with("src/a.py:1:1: local/dynamic"), "{err}");
+            assert!(err.contains("\nsrc/a.py:1:1: local/dynamic"), "{err}");
         }
     }
 }

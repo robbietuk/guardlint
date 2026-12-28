@@ -71,8 +71,10 @@ fn a_hook_tells_the_agent_about_the_file_it_edited() {
     let at = |name: &str| edit(&folder.path().join(name));
     let (code, err) = hook(folder.path(), None, &at("a.py"));
     assert_eq!(code, 2);
-    assert!(err.starts_with("a.py:1:1: local/dynamic"), "{err}");
+    assert!(err.starts_with("1 problem in 1 file\n"), "{err}");
+    assert!(err.contains("\na.py:1:1: local/dynamic"), "{err}");
     assert!(err.contains("Use the attribute."), "{err}");
+    assert!(!err.contains("leaves out"), "{err}");
     assert!(!err.contains("other.py"), "{err}");
 
     for name in ["clean.py", "notes.txt", "deleted.py"] {
@@ -84,6 +86,186 @@ fn a_hook_tells_the_agent_about_the_file_it_edited() {
     // Wherever the agent is now.
     let (code, _) = hook(&folder.path().join("sub"), Some(folder.path()), &at("a.py"));
     assert_eq!(code, 2);
+}
+
+/// Claude Code cuts longer output to its first 2,000 characters.
+#[test]
+fn a_hook_says_first_how_to_fix_and_does_not_list_everything() {
+    let config = r#"
+select = []
+[[ban]]
+id = "dynamic"
+names = ["builtins.getattr"]
+message = "Use the attribute."
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Not commit."
+"#;
+    let certain = "getattr(1, 'a')\n".repeat(5000);
+    let possible = format!("def f(x):\n{}", "    x.commit()\n".repeat(30));
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("a.py", &certain),
+        ("both.py", &format!("{certain}{possible}")),
+    ]);
+    let (code, err) = hook(
+        folder.path(),
+        Some(folder.path()),
+        &edit(&folder.path().join("a.py")),
+    );
+    assert_eq!(code, 2);
+    assert!(err.starts_with("5000 problems in 1 file\nThis leaves out 4980 of them"));
+    assert!(err.contains(":\n  guardlint check a.py\n"), "{err}");
+    assert!(err.contains("local/dynamic: 4980 more\n"), "{err}");
+    let help = err.find("Use the attribute.").unwrap();
+    assert!(help < err.find("a.py:1:1:").unwrap(), "{err}");
+    assert_eq!(err.matches("\na.py:").count(), 20, "{err}");
+    assert!(err.len() < 10_000, "{}", err.len());
+
+    // As text, `guardlint check` shows only some of those that are possible.
+    let (_, err) = hook(
+        folder.path(),
+        Some(folder.path()),
+        &edit(&folder.path().join("both.py")),
+    );
+    assert!(err.contains("\nThis leaves out 4990 of them"), "{err}");
+    assert!(
+        err.contains("\n  guardlint check --format json both.py\n"),
+        "{err}"
+    );
+    assert!(err.contains("local/commit: 10 more that may"), "{err}");
+
+    // That one still lists everything that is certain.
+    let checked = super::run(folder.path(), &["check", "a.py"]).out;
+    assert!(checked.starts_with("a.py:1:1:"));
+    assert_eq!(checked.matches("a.py:").count(), 5000);
+}
+
+/// After a command, the agent does not know which files that were, and does not hear about them again.
+#[test]
+fn a_hook_names_the_files_with_findings_that_it_does_not_show() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    let folder = folder.path();
+    let write = |name: &str, uses: usize| {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "getattr(1, 'a')\n".repeat(uses)).unwrap();
+    };
+    write("a.py", 30);
+    write("b.py", 3);
+    write("sub dir/c'd.py", 25);
+    let (_, err) = hook(folder, Some(folder), COMMAND);
+    assert!(
+        err.starts_with("58 problems in 3 files\nThis leaves out 38 of them"),
+        "{err}"
+    );
+    let command = r"  guardlint check a.py 'sub dir/c'\''d.py'";
+    assert!(err.lines().any(|line| line == command), "{err}");
+    for (file, shown) in [("a.py", 9), ("b.py", 3), ("sub dir/c'd.py", 8)] {
+        assert_eq!(err.matches(&format!("\n{file}:")).count(), shown, "{err}");
+    }
+
+    // Too many to name.
+    commit(folder);
+    for number in 100..400 {
+        write(&format!("src/app/x{number}.py"), 2);
+    }
+    let (_, err) = hook(folder, Some(folder), COMMAND);
+    assert!(
+        err.starts_with("600 problems in 300 files\nThis leaves out 580 of them"),
+        "{err}"
+    );
+    assert!(err.contains(":\n  guardlint check src/app\n"), "{err}");
+    let unseen = "\nNothing is shown here of 280 files: src/app/x120.py src/app/x121.py ";
+    assert!(err.contains(unseen), "{err}");
+    assert!(err.contains(" src/app/x139.py and 260 more\n"), "{err}");
+    assert!(err.len() <= 8_000, "{}", err.len());
+    let checked = super::run(folder, &["check", "src/app"]).out;
+    assert!(checked.ends_with("600 problems in 300 files\n"));
+}
+
+#[test]
+fn long_advice_does_not_hide_findings() {
+    let config = BAN.replace("Use the attribute.", &"Use the attribute. ".repeat(500));
+    let source = "getattr(1, 'a')\n".repeat(30);
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
+    let (_, err) = hook(folder.path(), None, &edit(&folder.path().join("a.py")));
+    assert_eq!(err.matches("\na.py:").count(), 20, "{err}");
+}
+
+/// The command that the hook names, run where it says, with the arguments as a shell would pass them.
+fn run_named_command(err: &str) -> super::Outcome {
+    let (start, rest) = err.split_once(":\n  guardlint ").unwrap();
+    let folder = start.rsplit_once("run this in ").unwrap().1;
+    let arguments: Vec<_> = rest.lines().next().unwrap().split(' ').collect();
+    // On Windows, the colon of a drive is in quotes.
+    let arguments: Vec<_> = arguments
+        .iter()
+        .map(|text| text.trim_matches('\''))
+        .collect();
+    super::run(Path::new(folder), &arguments)
+}
+
+#[test]
+fn the_command_that_a_hook_names_uses_the_settings_that_the_user_chose() {
+    let folder = repository(&[
+        ("guardlint.toml", "select = []\n"),
+        ("tools/ci.toml", BAN),
+        ("src/a.py", ""),
+        ("tools/a.py", ""),
+    ]);
+    let main = folder.path();
+    let trees = project(&[]);
+    let tree = trees.path().join("tree");
+    let name = tree.to_str().unwrap();
+    git(main, &["worktree", "add", "-q", name, "-b", "tree"]);
+    let bad = "getattr(1, 'a')\n".repeat(30);
+    for top in [main, &tree] {
+        for (code, err) in both_ways_with("tools/ci.toml", main, &top.join("src/a.py"), &bad) {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("check --config ci.toml "), "{err}");
+            let out = run_named_command(&err).out;
+            assert!(out.ends_with("30 problems in 1 file\n"), "{err}{out}");
+        }
+        // Files on both sides of the settings, and too many to name.
+        for number in 0..30 {
+            for place in ["src", "tools"] {
+                let file = top.join(format!("{place}/b{number}.py"));
+                fs::write(file, "getattr(1, 'a')\n").unwrap();
+            }
+        }
+        let (_, err) = hook_with(top, Some(main), COMMAND, &["--config", "tools/ci.toml"]);
+        assert!(err.contains("To see more, "), "{err}");
+        let out = run_named_command(&err).out;
+        assert!(out.ends_with("90 problems in 62 files\n"), "{err}{out}");
+    }
+}
+
+#[test]
+fn a_hook_shows_less_of_each_rule_when_there_are_many() {
+    let mut config = "select = []\n".to_string();
+    let mut code = "import m\n".to_string();
+    for id in 0..30 {
+        config += &format!("[[ban]]\nid = \"b{id}\"\nnames = [\"m.f{id}\"]\nmessage = \"No.\"\n");
+        code += &format!("m.f{id}()\n").repeat(25);
+    }
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &code)]);
+    let (_, err) = hook(
+        folder.path(),
+        Some(folder.path()),
+        &edit(&folder.path().join("a.py")),
+    );
+    assert!(err.len() <= 10_000, "{}", err.len());
+    let shown = err.matches("\na.py:").count();
+    assert!((60..600).contains(&shown), "{shown}");
+    assert!(
+        err.contains(&format!("\nThis leaves out {} of them", 750 - shown)),
+        "{err}"
+    );
+    for id in 0..30 {
+        assert!(err.contains(&format!(": local/b{id}: ")), "{id}: {err}");
+    }
 }
 
 #[test]
@@ -310,6 +492,14 @@ fn a_hook_without_python_rules_names_the_option() {
     assert_eq!(code, 2, "{err}");
     assert!(!err.contains("python/no-code"), "{err}");
     assert!(err.contains("because of `--no-python-plugins`"), "{err}");
+
+    // So the command that it names must not run them either.
+    fs::write(own.join("sub/a.py"), "getattr(1, 'a')\n".repeat(21)).unwrap();
+    let (_, err) = hook_with(&own, None, &input, &["--no-python-plugins"]);
+    assert!(
+        err.contains("\n  guardlint check --no-python-plugins sub/a.py\n"),
+        "{err}"
+    );
 }
 
 /// What a hook gets after a shell command, which does not say what the command changed.
@@ -361,7 +551,7 @@ fn a_hook_tells_the_agent_once_about_files_that_a_command_changed() {
     fs::write(at("changed.py"), "getattr(1, 'b')\n").unwrap();
     let (code, err) = hook(folder.path(), None, COMMAND);
     assert_eq!(code, 2, "{err}");
-    assert!(err.ends_with("1 problem in 1 file\n"), "{err}");
+    assert!(err.starts_with("1 problem in 1 file\n"), "{err}");
 }
 
 #[test]
@@ -1231,6 +1421,7 @@ fn a_command_may_change_files_with_different_settings() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("local/dynamic: "), "{err}");
     assert!(err.contains("local/set: "), "{err}");
+    assert!(err.starts_with("2 problems in 2 projects"), "{err}");
     // Both files are called `a.py`, so each needs its project next to it.
     let err = err.replace('\\', "/");
     let parts = [
@@ -1280,7 +1471,7 @@ fn a_problem_in_one_project_does_not_hide_what_is_in_the_other() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("a.py:1:1"), "{err}");
     assert!(
-        err.contains("had a problem with the changed files"),
+        err.starts_with("warning: guardlint had a problem with the changed files"),
         "{err}"
     );
     // The other one was not checked yet, and the first one is not said again.
@@ -1450,7 +1641,7 @@ fn a_hook_finds_what_a_command_changed_through_a_link() {
         fs::write(real.join("a.py"), text).unwrap();
         let (code, err) = hook(here, Some(project), COMMAND);
         assert_eq!(code, 2, "{number}: {err}");
-        assert!(err.ends_with("1 problem in 1 file\n"), "{number}: {err}");
+        assert!(err.starts_with("1 problem in 1 file\n"), "{number}: {err}");
     }
     // The edit goes by another name.
     fs::write(real.join("a.py"), "getattr(1, 'b')\n").unwrap();

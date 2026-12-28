@@ -49,3 +49,7 @@ jobs:
           "$bin/guardlint" --version
           "$bin/guardlint" test
           "$bin/guardlint" check --format github
+      # It installs the version in Cargo.toml, which a trial release doesn't have.
+      - name: Use the action
+        if: ${{ !inputs.dev-number }}
+        uses: ./
