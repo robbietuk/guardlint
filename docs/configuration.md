@@ -297,11 +297,11 @@ from where it surely replaces the import. Some details:
   `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
   covers both.
 - **Values that may be of several types.** With `db: sqlite3.Connection | Cloud`, a ban on `sqlite3.Connection.commit` reports
-  `db.commit()`. The same goes for a type variable with several types, such as `AnyStr`, `TypeVar("Db", sqlite3.Connection, Cloud)`
-  or `[T: sqlite3.Connection | None]`. After a check such as `isinstance(db, Cloud)`, only the types that are left count.
-  For a class that a type variable stands for, such as `kind: type[T]` or `type(db)`, or when nothing is known about one of the types
-  or a class it inherits from, guardlint can't always tell what a check leaves. If only some of the types have the banned method, the use
-  is reported as possible, and `unknown` decides as above.
+  `db.commit()`. For a type variable with several types, such as `AnyStr`, `TypeVar("Db", sqlite3.Connection, Cloud)` or
+  `[T: sqlite3.Connection | None]`, guardlint can't always tell which of them a check leaves, such as `if db.kind == "cloud"`. If only
+  some of the types have the banned method, the use is reported as possible, and `unknown` decides as above. The same goes for a class
+  that it stands for, such as `kind: type[T]` or `type(db)`. After a check such as `isinstance(db, Cloud)`, only the types that are left
+  count.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 

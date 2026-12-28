@@ -151,7 +151,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   exceptions.
 - **A ban on a method or an operator also finds it on a value typed by a type variable with several types,** such as `AnyStr`,
   `TypeVar("Db", sqlite3.Connection, Cloud)` or `[T: sqlite3.Connection | None]`. It was missed, and not even reported as possible.
-  With `kind: type[Db]`, where only some of the types have the method, it is reported as possible.
+  If only some of the types have the method, it is reported as possible. That goes for a ban on a method of `object` too, which was
+  certain before for a variable with constraints, also when some of the types replace it.
 - **A ban on an operator no longer finds it on a class that has it for its objects,** when the class is one of several. After
   `kind = type(value)` with `value: int | str`, `kind == other` was reported for a ban on `str.__eq__`, but Python uses the method of `type`.
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the

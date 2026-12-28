@@ -497,8 +497,9 @@ def six[T: str](text: T) -> None: text.commit()
 
 ## A type variable that stands for one of several classes
 
-Helpers for two kinds of database, or for text and bytes, name both in a type variable. Any of them may have the
-banned method, as in a union. Checks with `isinstance` and `if` leave fewer.
+Helpers for two kinds of database, or for text and bytes, name both in a type variable. If only some of them have the
+banned method, a use is possible. Checks with `isinstance` and `if` leave fewer, and a use is certain when all that are
+left have it.
 
 ```toml
 select = []
@@ -553,21 +554,21 @@ P = ParamSpec("P")
 
 class Later(sqlite3.Connection): ...
 
-def one(text: AnyStr) -> None: text.upper()  #! local/no-upper
-def two(db: Db) -> None: db.commit()  #! local/no-commit
+def one(text: AnyStr) -> None: text.upper()  #! local/no-upper possible
+def two(db: Db) -> None: db.commit()  #! local/no-commit possible
 def three(db: Store) -> None:
     if db:
         db.commit()  #! local/no-commit
-def four(db: Quoted) -> None: db.commit()  #! local/no-commit
-def five[T: (sqlite3.Connection, Cloud)](db: T) -> None: db.commit()  #! local/no-commit
-def six[T: Either](db: T) -> None: db.commit()  #! local/no-commit
+def four(db: Quoted) -> None: db.commit()  #! local/no-commit possible
+def five[T: (sqlite3.Connection, Cloud)](db: T) -> None: db.commit()  #! local/no-commit possible
+def six[T: Either](db: T) -> None: db.commit()  #! local/no-commit possible
 def seven(db: Db | None, given: Db | sqlite3.Cursor) -> None:
     if db is not None:
-        db.commit()  #! local/no-commit
-    given.commit()  #! local/no-commit
+        db.commit()  #! local/no-commit possible
+    given.commit()  #! local/no-commit possible
 def eight(kind: type[Db], db: Db) -> None: kind.commit(db)  #! local/no-commit possible
-def nine[T: (str, bytes)](text: T) -> None: print(text % 1)  #! local/no-percent
-def ten[T: type[sqlite3.Connection] | type[Cloud]](kind: T) -> None: print(kind.commit)  #! local/no-commit
+def nine[T: (str, bytes)](text: T) -> None: print(text % 1)  #! local/no-percent possible
+def ten[T: type[sqlite3.Connection] | type[Cloud]](kind: T) -> None: print(kind.commit)  #! local/no-commit possible
 
 def narrowed(db: Db, text: AnyStr) -> None:
     if isinstance(db, Cloud):
@@ -584,8 +585,8 @@ def left[T: (sqlite3.Connection, str, None)](given: T, either: T | AnyStr) -> No
         given.commit()
     elif given:
         given.commit()  #! local/no-commit
-    either.commit()  #! local/no-commit
-    either.upper()  #! local/no-upper
+    either.commit()  #! local/no-commit possible
+    either.upper()  #! local/no-upper possible
 
 def missing[T: (sqlite3.Connection, Gone)](db: T) -> None:
     db.commit()  #! local/no-commit possible
@@ -609,6 +610,113 @@ def fine(db: Fine, loop: Loop, given: Given, *args: P.args, **kwargs: P.kwargs) 
     loop.commit()
     given.commit()
     args.commit()
+```
+
+## A check on a tag leaves fewer types of a type variable than anyone can tell
+
+Each class has a field that says which one it is, or a value is compared with a constant. Then a use is only possible,
+as it is for what a class makes that a type variable stands for.
+
+```toml
+select = []
+
+[[ban]]
+id = "go"
+names = ["a.Dog.go"]
+message = "Use `walk`."
+
+[[ban]]
+id = "go-if-sure"
+names = ["a.Dog.go"]
+unknown = "ignore"
+message = "Use `walk`."
+
+[[ban]]
+id = "any-go"
+names = ["a.Dog.go", "a.Cat.go"]
+unknown = "ignore"
+message = "Use `walk`."
+
+[[ban]]
+id = "cat"
+names = ["a.Cat.go"]
+message = "Use `walk`."
+
+[[ban]]
+id = "add"
+names = ["builtins.str.__add__"]
+message = "Use an f-string."
+```
+
+```python
+from typing import Literal, TypeVar
+
+class Dog:
+    kind: Literal["dog"]
+    def go(self) -> None: ...
+
+class Cat:
+    kind: Literal["cat"]
+    def go(self) -> None: ...
+
+class Bird:
+    def go(self) -> None: ...
+
+class Puppy(Dog): ...
+
+class Wolf(Dog):
+    def go(self) -> None: ...
+
+T = TypeVar("T", Dog, Cat)
+Size = TypeVar("Size", bound=str | int)
+Pet = TypeVar("Pet", bound=Dog | Cat)
+
+def early(x: T) -> T:
+    if x.kind == "dog":
+        x.go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+        return x
+    x.go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+    return x
+
+def compared(x: Size) -> None:
+    if x == 0:
+        print(x + x)  #! local/add possible
+    match x:
+        case 1 | 2:
+            print(x + x)  #! local/add possible
+        case str():
+            print(x + x)  #! local/add
+    if x in (1, 2):
+        print(x + x)  #! local/add possible
+
+def make(kind: type[Pet]) -> Pet:
+    if issubclass(kind, Dog):
+        return kind()
+    kind().go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+    thing = kind()
+    thing.go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+    return thing
+
+class Shop[P: (Dog, Cat)]:
+    kind: type[P]
+
+    def open(self) -> None:
+        self.kind().go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+
+def beside(x: T | Bird, y: T | Dog) -> None:
+    x.go()  #! local/go possible #! local/cat possible
+    y.go()  #! local/go #! local/go-if-sure #! local/any-go #! local/cat possible
+
+def replaced[W: (Wolf, Dog)](x: W) -> None:
+    if x:
+        x.go()  #! local/go possible
+
+def mixed(y: type[T] | Dog) -> None:
+    y.go()  #! local/go #! local/go-if-sure #! local/any-go #! local/cat possible
+
+def same[P: (Dog, Puppy), Q: Dog](x: P, y: Q) -> None:
+    x.go()  #! local/go #! local/go-if-sure #! local/any-go
+    y.go()  #! local/go #! local/go-if-sure #! local/any-go
 ```
 
 ## A class that a type variable stands for is only possible
@@ -874,7 +982,7 @@ def maybe[T: (Mine, Fake)](db: T | None) -> None:
     if db:
         db.commit()  #! local/commit possible #! local/commit-of-fake possible
 def only[T: Mine](db: T) -> None: db.commit()  #! local/commit possible #! local/commit-of-fake possible
-def beside[T: (Mine, Model)](given: T) -> None: print(given == 1)  #! local/object #! local/equal possible #! local/meta possible
+def beside[T: (Mine, Model)](given: T) -> None: print(given == 1)  #! local/object possible #! local/equal possible #! local/meta possible
 ```
 
 ## A result behind a decorator depends on the types of the decorator

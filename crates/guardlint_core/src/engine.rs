@@ -27,8 +27,8 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver, TargetKind,
-    attribute_of, find_environment,
+    AttributeUse, Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver,
+    TargetKind, attribute_of, find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -1495,23 +1495,28 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
-    /// Sends an attribute that may be any of the targets `ids`. `in_types` has those in each of the
-    /// types that a type variable stands for, when it is not certain which of them are left.
+    /// Sends an attribute that may be any of the targets `ids`. `found` has those in each of the types
+    /// that a type variable stands for, and those that were sent already, whose rules need no more.
     /// `is_unknown` says that the object may be something with no known type.
     fn send_possible(
         &mut self,
         ids: &[usize],
         object: &Expr,
-        in_types: &[Vec<usize>],
+        found: &AttributeUse,
         is_unknown: bool,
         range: TextRange,
         call: Option<&'a ExprCall>,
     ) {
         let wanted_by = &self.checker.names.wanted_by;
+        let in_types = &found.in_types;
         // A rule that bans it in every one of the types is right in any case.
         let is_certain = |rule: usize| {
             let wants = |&id: &usize| wanted_by[id].iter().any(|&(other, _)| other == rule);
             !in_types.is_empty() && in_types.iter().all(|ids| ids.iter().any(wants))
+        };
+        let has_sent = |rule: usize| {
+            let mut sent = found.targets.iter().flat_map(|&id| &wanted_by[id]);
+            sent.any(|&(other, _)| other == rule)
         };
         // A module is not an object of a class that has the method.
         let is_module = OnceCell::new();
@@ -1520,6 +1525,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             for &(rule, index) in &wanted_by[id] {
                 let target: &Target = &self.checker.rules[rule].rule.targets()[index];
                 let is_sent = self.active[rule]
+                    && !has_sent(rule)
                     && if is_certain(rule) {
                         in_types.iter().flatten().any(|&other| other == id)
                     } else {
@@ -1988,15 +1994,10 @@ impl<'a, 'db> Walk<'a, 'db> {
             || self.open.is_unknown(&attribute.value)
             || self.open.is_known_by_hasattr(&attribute.value);
         let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
-        let wanted_by = &self.checker.names.wanted_by;
-        let is_sent = |id: usize| {
-            let mut sent = found.targets.iter().flat_map(|&sent| &wanted_by[sent]);
-            sent.any(|(rule, _)| wanted_by[id].iter().any(|(other, _)| other == rule))
-        };
         let candidates: Vec<usize> = candidates
             .iter()
             .copied()
-            .filter(|&id| (is_unknown || is_in_types(id)) && !is_sent(id))
+            .filter(|&id| is_unknown || is_in_types(id))
             .collect();
         if candidates.is_empty() {
             return;
@@ -2020,7 +2021,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         self.send_possible(
             &unknown,
             &attribute.value,
-            &found.in_types,
+            &found,
             is_unknown,
             expr.range(),
             call,
