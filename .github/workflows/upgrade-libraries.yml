@@ -1,0 +1,68 @@
+name: Upgrade Ruff and ty
+
+# Once a month, tries the newest versions of the libraries that guardlint is built on. If it builds
+# with them, a pull request proposes them, and a person decides whether to merge it. If not, an issue
+# has the errors. When there is nothing newer, nothing happens.
+#
+# The new libraries run code while they are built and tested, so the first job can only read. The
+# second job can write, but only applies the changes. The script can also be run without GitHub.
+on:
+  schedule:
+    - cron: "23 5 3 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: upgrade-libraries
+
+jobs:
+  try:
+    name: Try the newest versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      newer: ${{ steps.upgrade.outputs.newer }}
+    env:
+      # As in ci.yml.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Upgrade, build and test
+        id: upgrade
+        run: |
+          python3 .github/upgrade_libraries.py --report "$RUNNER_TEMP/report"
+          if [ -e "$RUNNER_TEMP/report/result.json" ]; then echo newer=true >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.upgrade.outputs.newer
+        with:
+          name: library-upgrade
+          path: ${{ runner.temp }}/report
+
+  propose:
+    name: Open a pull request or an issue
+    needs: try
+    # Started by hand on another branch, it only tries.
+    if: needs.try.outputs.newer && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # To start CI on the branch, which GitHub doesn't do for a workflow's push.
+      contents: write # To push the branch. Rules on main keep it from going there.
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: library-upgrade
+          path: ${{ runner.temp }}/report
+      - run: python3 .github/upgrade_libraries.py --propose "$RUNNER_TEMP/report"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

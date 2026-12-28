@@ -956,3 +956,17 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 81. A monthly workflow proposes the newest Ruff and ty libraries
+
+**Why:** they are pinned (decision 2), so without a reminder nothing upgrades them, and it gets harder the longer it waits.
+**Instead of** Dependabot, which doesn't know that `salsa` must be the version that Ruff asks for, and doesn't write the licences.
+
+- **Failing tests still give a pull request,** because the upgrade is then mostly done and its branch is the place to go on. Only a
+  failed build gives an issue.
+- **No secret.** GitHub does not start CI for what a workflow pushes with its own token, so the workflow starts `ci.yml` itself.
+- **Two jobs.** The new libraries run code while they are built and tested, so that job can only read. The patch is made before that,
+  and the job that can write refuses one that changes anything but the versions, `Cargo.lock` and the licences.
+- **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
+
+**To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.

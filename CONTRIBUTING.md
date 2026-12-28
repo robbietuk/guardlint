@@ -38,6 +38,50 @@ Ruff's and ty's libraries change without notice, so they and `salsa` are pinned 
 in [`Cargo.toml`](Cargo.toml), and upgraded together. `Cargo.lock` fixes all the others.
 [Decision 2](docs/decisions.md) explains why guardlint is built on them.
 
+### Upgrading Ruff's and ty's libraries
+
+On the third of each month, the *Upgrade Ruff and ty* workflow looks for newer versions, and does nothing if there are none. It
+can also be started by hand on the Actions page. Nothing is merged by itself.
+
+- **If guardlint builds with them,** it opens a pull request with the new versions, `Cargo.lock` and the licences, and starts CI
+  on its branch, on every system. If tests fail, the pull request says which.
+- **If it does not build,** it opens an issue labelled `library-upgrade` with the errors. Later failures update that issue, so
+  close it after upgrading by hand.
+- **One setting:** *Allow GitHub Actions to create and approve pull requests* must be on in Settings › Actions › General.
+  Otherwise an issue links to the branch. It needs no secret.
+- GitHub switches scheduled workflows off in a public repository after 60 days without activity. The Actions page then has a
+  button to switch it on again.
+
+By hand, on a branch:
+
+```sh
+python3 .github/upgrade_libraries.py
+```
+
+It changes the same files, then builds and tests. These versions belong together:
+
+- All `ruff_*` and `ty_*` libraries have the same version, because each release needs the others at exactly its own.
+- `salsa` has the version that `ruff_db` asks for. With another one, the program would contain two that don't fit together.
+
+Then:
+
+1. Fix what doesn't build. Only `guardlint_core/src/semantic.rs` uses ty; Ruff's syntax tree is used everywhere. The changes are in
+   [Ruff's repository](https://github.com/astral-sh/ruff), which ty's libraries come from too.
+2. If the *Oldest supported Rust* check fails, the libraries need a newer Rust: raise `rust-version` in `Cargo.toml`, and the
+   version near the top of this page.
+3. If only the recorded messages differ, write them again as under [Adding a rule](#adding-a-rule), and read the diff.
+4. Compare findings with main. Build both with `cargo build --release`, run each on the same few projects, with their packages
+   installed, and read every line that differs:
+
+   ```sh
+   path/to/old/guardlint check --format json path/to/project > old.json
+   path/to/new/guardlint check --format json path/to/project > new.json
+   diff old.json new.json
+   ```
+
+5. Compare speed: run `python benchmark/run.py path/to/guardlint path/to/project` with each of the two programs.
+6. Add a line to `CHANGELOG.md` if findings, speed or the Python syntax that it reads have changed.
+
 ## Tests
 
 The tests that run the command are in `crates/guardlint/tests/check/`, one file for each part of
