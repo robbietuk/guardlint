@@ -166,7 +166,7 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
 
 - `no-object` misses the bare `Alias = object`, which looks like any other value, and the fields in `NamedTuple("Boat", [("cargo", object)])` and
   the same for `TypedDict`, unless the type is in quotes. It also misses `Table[object]` outside an annotation when `Table` is a generic
-  type alias or from a package that is not installed. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
+  type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
