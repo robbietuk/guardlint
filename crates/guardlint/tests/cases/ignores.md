@@ -377,3 +377,173 @@ def ship(order):
     # TODO: print the label
     # TODO: print the bill  #! comments/no-unfinished
 ```
+
+## A list of to-dos, each on a line of its own
+
+An exception at the end of a comment is about that comment. The next to-do, and the code below, need their own.
+
+```toml
+select = ["comments/no-unfinished", "comments/no-compat"]
+```
+
+```python
+# TODO: weigh the box  # guardlint: ignore[comments/no-unfinished] planned in issue 12
+# TODO: print the bill  #! comments/no-unfinished
+box = 1
+
+# A legacy box  # guardlint: ignore[comments/no-compat] the name of a product
+lid = 1  # legacy  #! comments/no-compat
+
+# noqa: ERA001  # guardlint: ignore[comments/no-compat] the name of a product
+tape = 1  # legacy
+```
+
+## A loop that ends with another loop
+
+Both end on the same line, and the exception gives a reason for the inner one only.
+
+```toml
+select = []
+[[pattern]]
+id = "no-loop"
+match = "for $X in $Y:\n    $$$_"
+message = "Use an array."
+```
+
+```python
+def paint(board):
+    for row in board:  #! local/no-loop
+        # guardlint: ignore[local/no-loop] a row has three cells
+        for cell in row: cell.fill()
+
+
+def wipe(board):
+    for row in board:  #! local/no-loop
+        for cell in row: cell.wipe()  # guardlint: ignore[local/no-loop] a row has three cells
+
+
+def frame(board):
+    for row in board:  #! local/no-loop
+        for cell in row:
+            cell.frame()  # guardlint: ignore[local/no-loop] a row has three cells
+
+
+def clear(row):
+    for cell in row:
+        cell.clear()  # guardlint: ignore[local/no-loop] a row has three cells
+```
+
+## A call around another call
+
+They are parts of one statement, so one exception at its end covers both.
+
+```toml
+select = []
+[[pattern]]
+id = "no-round"
+match = "round($$$_)"
+message = "Keep the digits."
+```
+
+```python
+total = round(
+    1 + round(2.5))  # guardlint: ignore[local/no-round] the till has no cents
+```
+
+## Instructions to other tools in place of a reason
+
+What only a tool reads says nothing to a person. A reason can still stand behind it.
+
+```python
+def read(row, name):
+    a = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: int  #! guardlint/bad-ignore
+    b = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # pragma: allowlist secret  #! guardlint/bad-ignore
+    c = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # cspell:ignore getattr  #! guardlint/bad-ignore
+    d = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # noinspection PyBroadException,PyPep8  #! guardlint/bad-ignore
+    e = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # NOSONAR  #! guardlint/bad-ignore
+    f = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: dict[str, int] | None  #! guardlint/bad-ignore
+    g = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: int  # name is a column
+    h = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # NOSONAR name is a column
+    return a, b, c, d, e, f, g, h
+```
+
+## A space in front of the rules
+
+Other tools allow `# type: ignore [code]`, so people write it here too.
+
+```python
+def read(row, name):
+    return getattr(row, name)  # guardlint: ignore [attributes/no-dynamic-access] name is a column
+```
+
+## Words in front of an exception that has a line to itself
+
+It covers the statement below, whatever stands in front, as long as its rule finds nothing in the comment itself.
+
+```toml
+select = ["attributes/no-dynamic-access", "comments/no-compat"]
+```
+
+```python
+def read(row, name):
+    # pragma: no mutate  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    a = getattr(row, name)
+    # mypy: disable-error-code="attr-defined"  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    b = getattr(row, name)
+    # region read  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    c = getattr(row, name)
+    # The name is a column.  # guardlint: ignore[attributes/no-dynamic-access] name is a column
+    d = getattr(row, name)
+    # A legacy row  # guardlint: ignore[attributes/no-dynamic-access, comments/no-compat] the name of a product
+    return a, b, c, d, getattr(row, name)  # legacy  #! comments/no-compat
+```
+
+## Instructions with more than a word, and reasons that name a tool
+
+```python
+def read(row, name):
+    a = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # type: "Row"  #! guardlint/bad-ignore
+    b = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # pragma: no mutate  #! guardlint/bad-ignore
+    c = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access]  # NOSONAR python:S100  #! guardlint/bad-ignore
+    d = getattr(row, name)  # guardlint: ignore[attributes/no-dynamic-access] codespell: the word list needs it
+    return a, b, c, d
+```
+
+## The same text in a line of code and in the comment behind it
+
+One exception at the end of the line covers both.
+
+```toml
+select = []
+[[text]]
+id = "no-old-till"
+regex = "old_till"
+message = "Use the new one."
+```
+
+```python
+import tills
+
+till = tills.old_till  # old_till is slow  # guardlint: ignore[local/no-old-till] the new one is not here yet
+```
+
+## The banned word in the exception itself
+
+The name of the rule and the reason are part of the exception, so they don't make it an exception for its own comment.
+
+```toml
+select = []
+[[text]]
+id = "no-print"
+regex = '\bprint\b'
+message = "Use the log."
+```
+
+```python
+# noqa: T201  # guardlint: ignore[local/no-print] the output of the command
+print("a")
+# é pragma: no cover  # guardlint: ignore[local/no-print] this must print
+print("b")
+# Don't print twice  # guardlint: ignore[local/no-print] the word in a note
+print("c")  #! local/no-print
+```

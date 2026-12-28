@@ -20,6 +20,44 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **Bans on methods find more.** These were missed without a word:
+  - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
+  - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
+  - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
+    rules in `modern`.
+- **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
+  - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
+  - `@area.setter` and the like on the function `area`, which is part of defining a banned property.
+- **Rules in Python: a file that the project's Python can't read no longer passes** when a rule only looks around uses, with
+  `file.node` or `file.parents`. It is reported as `guardlint/not-checked`, as it was for rules that read `file.tree`.
+- **Rules in Python: `argument.classes` finds more.** A named tuple is a `builtins.tuple` and a `TypedDict` a `builtins.dict`. Functions,
+  lambdas, methods, modules and classes are found as `types.FunctionType`, `types.MethodType`, `types.ModuleType` and
+  `builtins.type`. Before, it stayed empty for these, so a rule that names one of those classes can report more.
+- **A ban on a method of `tuple`, such as `builtins.tuple.__new__`,** also finds `super().__new__(...)` in a class that inherits from
+  a named tuple.
+- **`structure/max-instance-attributes` counts the fields of a `NamedTuple`,** so it can report classes that it missed. This rule is off
+  by default.
+- **Patterns find more.** `with open($$$_): $$$_` now also matches a `with` that has an `as` name, as the guide said, and a pattern for an `if`
+  also matches an `elif` with the branches after it. Name the `as` in the pattern to match only those that have one.
+- **Code that fits several patterns of one rule is one finding.** It could be two that were the same. If your record has both,
+  run `guardlint baseline`, or `check --exact-baseline` fails.
+- **A `[[text]]` rule reports where the text starts,** not the empty line above it, for a regex such as `^\s*print`. Violations of
+  such a rule that are in your record may then count as new. If so, record them again.
+- **A `*` or `/` among the parameters of a pattern counts.** `def $F($$$_, *, $X=True, **$$$_): $$$_` now finds only flags that must be given by
+  name, and `$$$_` right after a `*` or before a `/` takes only such parameters. Before, both signs were ignored. An exception for code that no longer matches has to go.
+- **An exception no longer hides a second finding that it says nothing about.** At the end of a comment, as in
+  `# TODO: a  # guardlint: ignore[...] why`, it also covered the to-do in the comment or code below. For a block that a pattern finds, it also covered the
+  block around it when both end on the same line. Give the second one a reason of its own, or fix it.
+- **Fewer things pass as a reason** for an exception and for `typing/no-unexplained-ignore`: more instructions to other tools, such as
+  `# NOSONAR`, `# type: int` and `isort:skip` behind a `# noqa`, and lines of a licence notice above a `# mypy:` setting. Write the reason.
+- **The rules in `comments` find wording that goes on in the next line of a docstring**, also when that line is indented.
+- **`exceptions/no-error-hiding-helper` finds more calls:** `Runner().safe(load)`, and calls that give a function to an argument with a
+  lambda as its default, as in `quiet(load)` after `def quiet(step=lambda: None)`.
+- **`guesses/no-cause-from-error-text` knows more places where the text of an error comes from:** `process.communicate()[1]`, `error.output`,
+  `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
+- **`modern/no-manual-file-digest` finds two more loops:** one that reads once before it starts, and one that ends with `return`.
+- **`modern/no-manual-deprecation` also finds a message that is a constant of a class,** such as `Messages.OLD`.
 - **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
   path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
   This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
@@ -54,6 +92,33 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `hashlib.blake2b(digest_size=8)`, it now says to pass `lambda: digest`. The name alone drops the settings without an error.
 - **`modern/no-future-annotations` warns when a file has imports under `if TYPE_CHECKING:`.** Without the `__future__` import,
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
+- **Bans find uses that they missed without a word:**
+  - Relative imports in a package that is itself called `src`.
+  - A function of a submodule that the file does not import itself, as in `import unittest` and then `unittest.mock.patch(...)`.
+  - Uses inside a module that has a stub, such as `tool.py` beside `tool.pyi`.
+  - Imports of a banned module under another name, such as `src.shop.db` for `shop.db`, or `db` in a script beside it. If you banned both
+    names for that reason, each import now gives two findings, so delete one ban.
+  - A method on an object with the type `object`, after `hasattr`. This is reported as possible.
+- **A ban on a name that a package imports only when needed**, with `__getattr__`, gives a warning and matches by import name.
+  Before, guardlint stopped and said that the name does not exist.
+- **Rules in Python check notebooks with commands such as `%time` or `!pip`**, instead of giving `guardlint/not-checked`. In
+  `file.tree`, each command is `...`, and `size?` is `size`.
+- **Rules in Python: `classes` takes a second name of a class**, such as `IOError`, or `Old` after `Old = New`, and a class made by
+  `namedtuple(...)` and assigned to one name. These stopped the run with "is not a class".
+- **The bound of a type parameter in a pattern no longer matches a default,** or the other way around: `class $C[$T: int]` and `class A[T = int]`.
+- **A `[[text]]` rule that finds only white space shows it,** as in "the white space `\t` is banned". The message was empty before.
+- **`# guardlint: ignore [rule] why`, with a space, is accepted.** It was refused with the message that it names no rule.
+- **`modern/no-manual-deprecation` leaves out tests and helpers such as `_warn_about_color()`,** which only warn about something else.
+  It said that they are deprecated themselves.
+- **`modern/no-type-checking-imports` leaves out imports from `_typeshed`.** That module does not exist when the code runs, so a lazy
+  import of it would fail.
+- **The help of `modern/no-import-fallback` says to keep what is in `else` or `finally`,** and `modern/no-os-walk` no longer says that
+  `Path.walk` gives a path for each file.
+- **A notebook for another language, such as R or Julia, is left out.** It was read as Python, and an agent that edited it was told to
+  correct the syntax. `guardlint check` says so when it leaves one out.
+- **A notebook that can't be read gets advice about notebooks**, not about UTF-8.
+- **After a file is renamed, a `check` of the whole project no longer advises a command that then refuses.** `guardlint baseline` can't take out recorded violations
+  while there are new ones, so the note now says to fix those first, and what a person can do when code only moved.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
@@ -67,6 +132,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
 - **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
   reports the same lines, and says that `os.chdir` does not change it back by itself.
+- **`structure/max-instance-attributes` counts a property and the attribute behind it once,** and leaves out what functions inside a
+  method set on their own `self`.
+- **`attributes/no-dict-access` no longer reports `vars()` without an argument,** which has the variables of the function.
 - **A file that can't be checked because its path is not valid Unicode gets advice that helps:** rename it, or exclude it with a pattern
   such as `caf*.py`. The advice was about the content of the file.
 - **`modern/no-object-sentinel` says to rename a variable that is called `sentinel`.** Its advice led to `sentinel = sentinel("sentinel")`,
@@ -78,6 +146,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   exceptions.
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
+- **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
+- **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
+  and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
+  lambda inside.
+- **`guesses/no-unproven-import`** accepts `assert module.__file__ == path`, unless `path` may be `None` too, and a `raise` after the block
+  around the check.
+- **`guesses/no-cause-from-error-text`** no longer takes punctuation for words, as in `message.endswith(".")`.
 - **A file whose encoding can hide code is reported.** One that declares `utf-7`, `unicode_escape` or another encoding of Python that is
   known to allow it passed with 0 problems, even with code in what looks like a comment. Now it is a `guardlint/syntax-error`, also
   when it hides nothing. To fix it, save the file as UTF-8 and remove the declaration. More of Python's names for Chinese, Japanese

@@ -101,7 +101,7 @@ impl<'a> SourceOrderVisitor<'a> for Builder<'_> {
     fn leave_node(&mut self, node: AnyNodeRef<'a>) {
         let tree = self.stack.last_mut().expect("the root is never popped");
         match node {
-            AnyNodeRef::Parameters(parameters) => mark_stars(tree, parameters),
+            AnyNodeRef::Parameters(parameters) => mark_parameters(tree, parameters),
             AnyNodeRef::ExprDict(dict) => mark_entries(tree, dict),
             _ => {}
         }
@@ -124,20 +124,77 @@ impl<'a> SourceOrderVisitor<'a> for Builder<'_> {
     }
 }
 
-/// `*args` and `**kwargs` are the only parameters that can't have a default, and only their list
-/// knows which is which.
-fn mark_stars(tree: &mut Tree, parameters: &Parameters) {
+/// How a parameter can be given: by position alone, either way, or by name alone.
+const POSITION: &str = "/";
+const EITHER: &str = "=";
+const NAME: &str = "*=";
+
+/// Only the list of parameters knows which one is `*args`, which is `**kwargs`, and where the `/` and
+/// the `*` between the others are.
+fn mark_parameters(tree: &mut Tree, parameters: &Parameters) {
     let double = parameters.kwarg.as_ref().map(|kwarg| kwarg.range());
+    let by_position = parameters.posonlyargs.len();
+    let by_either = by_position + parameters.args.len();
+    let mut at = 0;
     for child in &mut tree.children {
-        if child.kind == Kind::Node(NodeKind::Parameter) {
-            let stars = if double == Some(child.range) {
-                "**"
-            } else {
-                "*"
+        child.detail = if child.kind == Kind::Node(NodeKind::ParameterWithDefault) {
+            at += 1;
+            match at {
+                _ if at <= by_position => POSITION,
+                _ if at <= by_either => EITHER,
+                _ => NAME,
+            }
+        } else if double == Some(child.range) {
+            "**"
+        } else {
+            "*"
+        }
+        .to_string();
+    }
+}
+
+/// How a parameter can be given is only compared as far as the pattern has a `/` or a `*` alone. Without
+/// them, `def $F($X=[])` is about any parameter. What is left is every way that the pattern takes.
+fn keep_written_marks(tree: &mut Tree) {
+    if tree.kind == Kind::Node(NodeKind::Parameters) {
+        let has = |tree: &Tree, detail: &str| tree.children.iter().any(|it| it.detail == detail);
+        let has_slash = has(tree, POSITION);
+        let has_star = has(tree, NAME) && !has(tree, "*");
+        for child in &mut tree.children {
+            if child.kind != Kind::Node(NodeKind::ParameterWithDefault) {
+                continue;
+            }
+            if is_many(child) {
+                // `$$$X` takes `**kwargs` too. Before a `*` or after a `/` it stays open, so that there may
+                // be others next to the parameter that the pattern is about.
+                child.detail = match child.detail.as_str() {
+                    NAME if has_star => format!("{NAME} **"),
+                    POSITION => POSITION.to_string(),
+                    _ => String::new(),
+                };
+                continue;
+            }
+            let ways: &[&str] = match (child.detail.as_str(), has_slash, has_star) {
+                (_, false, false) => &[],
+                (NAME, _, true) => &[NAME],
+                (POSITION, true, _) => &[POSITION],
+                (_, true, true) => &[EITHER],
+                (_, true, false) => &[EITHER, NAME],
+                (_, false, true) => &[POSITION, EITHER],
             };
-            child.detail = stars.to_string();
+            child.detail = ways.join(" ");
         }
     }
+    tree.children.iter_mut().for_each(keep_written_marks);
+}
+
+/// Whether a parameter can be given in a way that the pattern takes.
+fn given_alike(pattern: &Tree, node: &Tree) -> bool {
+    pattern.detail.is_empty()
+        || pattern
+            .detail
+            .split(' ')
+            .any(|way| way == node.detail.as_str())
 }
 
 fn mark_entries(tree: &mut Tree, dict: &ExprDict) {
@@ -210,6 +267,12 @@ fn detail(node: AnyNodeRef, source: &str) -> String {
         AnyNodeRef::Comprehension(part) => marker(part.is_async),
         AnyNodeRef::StmtTry(stmt) => marker(stmt.is_star),
         AnyNodeRef::StmtImportFrom(import) => import.level.to_string(),
+        // `:=` for `T: int = str`.
+        AnyNodeRef::TypeParamTypeVar(variable) => {
+            let bound = variable.bound.as_ref().map(|_| ':');
+            let default = variable.default.as_ref().map(|_| '=');
+            bound.into_iter().chain(default).collect()
+        }
         _ => String::new(),
     }
 }
@@ -256,6 +319,7 @@ impl Pattern {
             bail!("a pattern must be exactly one statement or expression");
         }
         let mut tree = root.children.remove(0);
+        keep_written_marks(&mut tree);
         if tree.kind == Kind::Node(NodeKind::StmtExpr) {
             tree = tree.children.remove(0);
         }
@@ -282,7 +346,7 @@ impl Pattern {
         let mut texts = Texts::new(source);
         let mut left_in_file = MOST_STEPS_IN_FILE;
         while let Some(node) = waiting.pop() {
-            if node.kind == self.tree.kind {
+            for (range, parts) in self.places(node) {
                 let mut search = Search {
                     texts: &mut texts,
                     lists: HashMap::new(),
@@ -290,12 +354,18 @@ impl Pattern {
                     steps: 0,
                     most_steps: left_in_file.clamp(FEWEST_STEPS, MOST_STEPS),
                 };
-                let ways = search.same(&self.tree, node, &Held::new());
+                let ways = match parts {
+                    None => search.same(&self.tree, node, &Held::new()),
+                    Some(parts) => {
+                        let patterns: Vec<&Tree> = self.tree.children.iter().collect();
+                        search.list(&patterns, &parts, false, &Held::new())
+                    }
+                };
                 left_in_file = left_in_file.saturating_sub(search.steps);
                 // Code that was not fully compared must not look like code that is fine.
                 if !ways.is_empty() || search.gave_up() {
                     found.push(Match {
-                        range: node.range,
+                        range,
                         certain: !ways.is_empty(),
                     });
                 }
@@ -303,6 +373,29 @@ impl Pattern {
             waiting.extend(node.children.iter().rev());
         }
         found
+    }
+
+    /// The code in a node that may match as a whole: the node itself, and for an `if` also each `elif` with
+    /// the branches after it, which come with their parts. Python takes `elif` for an `if` in an `else`.
+    fn places<'t>(&self, node: &'t Tree) -> Vec<(TextRange, Option<Vec<&'t Tree>>)> {
+        if node.kind != self.tree.kind {
+            return Vec::new();
+        }
+        let mut places = vec![(node.range, None)];
+        if node.kind == Kind::Node(NodeKind::StmtIf) {
+            for (index, branch) in node.children.iter().enumerate() {
+                let after = &node.children[index + 1..];
+                // An `else` has a body alone.
+                if branch.kind == Kind::Node(NodeKind::ElifElseClause)
+                    && branch.children.len() == 2
+                    && branch.children.len() + after.len() == self.tree.children.len()
+                {
+                    let range = TextRange::new(branch.range.start(), node.range.end());
+                    places.push((range, Some(branch.children.iter().chain(after).collect())));
+                }
+            }
+        }
+        places
     }
 }
 
@@ -524,7 +617,18 @@ impl<'t> Search<'t, '_> {
             Kind::Node(NodeKind::InterpolatedElement) if shows_alike(pattern, node) => {
                 self.list(&patterns, &nodes, false, held)
             }
+            Kind::Node(NodeKind::ParameterWithDefault) if given_alike(pattern, node) => {
+                self.list(&patterns, &nodes, false, held)
+            }
+            // `$T: $$$_` leaves open what comes after the name.
+            Kind::Node(NodeKind::TypeParamTypeVar) if patterns.iter().any(|part| is_many(part)) => {
+                self.list(&patterns, &nodes, false, held)
+            }
             _ if pattern.detail != node.detail => Vec::new(),
+            // What the pattern does not say is fine: `with $X:` is also about `with a as b:`.
+            Kind::Node(NodeKind::WithItem) if patterns.len() == 1 => {
+                self.list(&patterns, &nodes[..1], false, held)
+            }
             // `$$$_` also stands for nothing, but a pattern with `else` is about loops that have one.
             Kind::Node(NodeKind::StmtFor | NodeKind::StmtWhile)
                 if patterns
@@ -922,9 +1026,11 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
         Kind::Node(NodeKind::StmtExpr) => is_statement(kind),
         Kind::Node(NodeKind::ExprName) => is_expression(kind) || kind == NodeKind::Keyword,
         Kind::Key | Kind::Unpacked => is_expression(kind),
-        Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) => {
+        Kind::Node(parameter @ (NodeKind::Parameter | NodeKind::ParameterWithDefault)) => {
+            // `**$$$X` is any number of parameters of every kind.
+            let is_open = takes_many && parameter == NodeKind::Parameter;
             matches!(kind, NodeKind::Parameter | NodeKind::ParameterWithDefault)
-                && (takes_many || pattern.detail.is_empty() || pattern.detail == node.detail)
+                && (is_open || given_alike(pattern, node))
         }
         Kind::Node(NodeKind::PatternMatchAs) => {
             format!("{kind:?}").starts_with("PatternMatch")

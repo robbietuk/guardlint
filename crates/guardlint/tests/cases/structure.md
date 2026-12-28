@@ -277,3 +277,93 @@ def stay() -> int:
     return a + \
         b
 ```
+
+## A property and the attribute behind it
+
+They hold one value, so they count once. A property that only gives a value does not count at all.
+
+```python
+class Lens:
+    def __init__(self) -> None:
+        self.zoom = 1
+        self.angle = 0
+
+    @property
+    def zoom(self) -> int:
+        return self._zoom
+
+    @zoom.setter
+    def zoom(self, value: int) -> None:
+        self._zoom = value
+
+    @property
+    def angle(self) -> int:
+        return self._angle
+
+    @angle.setter
+    def angle(self, value: int) -> None:
+        self._angle = value
+
+    @property
+    def double(self) -> int:
+        return 2 * self._zoom
+
+
+class Mirror:  #! structure/max-instance-attributes "`Mirror` has 4 attributes"
+    def __init__(self) -> None:
+        self.tilt = 1
+        self.width = self.height = self.depth = 1
+
+    @property
+    def tilt(self) -> int:
+        return self._tilt
+
+    @tilt.setter
+    def tilt(self, value: int) -> None:
+        self._tilt = value
+```
+
+## A named tuple with many fields
+
+The fields of a `NamedTuple` are attributes. The keys of a `TypedDict` are not.
+
+```python
+import typing
+from typing import NamedTuple, TypedDict
+
+
+class Parcel(NamedTuple):  #! structure/max-instance-attributes "`Parcel` has 4 attributes"
+    sender: str
+    receiver: str
+    weight: float
+    price: float = 1.0
+
+
+class Letter(typing.NamedTuple):
+    sender: str
+    receiver: str
+    stamp: str
+
+    @property
+    def is_free(self) -> bool:
+        return not self.stamp
+
+
+class Labels(TypedDict):
+    red: str
+    green: str
+    blue: str
+    white: str
+```
+
+## Functions inside a method that have their own `self`
+
+```python
+class Maker:
+    def make(self, kind: type) -> None:
+        def start(self) -> None:
+            self.a = self.b = self.c = self.d = 1
+
+        kind.start = start
+        self.made = 1
+```
