@@ -17,11 +17,15 @@ rows = 3  #FIXME: count them  #! comments/no-unfinished "“FIXME”"
 # See the TODOs in the manual  #! comments/no-unfinished "“TODOs”"
 # Todo: ask who wrote this  #! comments/no-unfinished "“Todo”"
 # fixme later  #! comments/no-unfinished "“fixme”"
-# todo strict mode  #! comments/no-unfinished "“todo”"
-# todo for now  #! comments/no-unfinished "“todo”" #! comments/no-unfinished "“for now”"
+# FixMe: broken  #! comments/no-unfinished "“FixMe”"
+# todo: for now  #! comments/no-unfinished "“todo”" #! comments/no-unfinished "“for now”"
+# todo (ann): ask again  #! comments/no-unfinished "“todo”"
+# todo -- ask again  #! comments/no-unfinished "“todo”"
+# todo—ask again  #! comments/no-unfinished "“todo”"
 # Todo - ask again  #! comments/no-unfinished "“Todo”"
 # todo : ask again  #! comments/no-unfinished "“todo”"
 size = 4  # noqa: E501  # todo: ask  #! comments/no-unfinished "“todo”"
+size = 5  # noqa: E501  # todo  #! comments/no-unfinished "“todo”"
 # The FIXMEs, HACKS and temporary fixes  #! comments/no-unfinished "“FIXMEs”" #! comments/no-unfinished "“HACKS”" #! comments/no-unfinished "“temporary fixes”"
 ```
 
@@ -56,6 +60,8 @@ Names that only hold the word, and text that the program uses, are not comments 
 # TodoList keeps todo_items in the order of my_todo
 # Todo list, with every todo: done or not
 # todo-list and todo.txt are names of files
+# todo items are sorted by date
+# todo el texto means "all the text" in Spanish
 class TodoList:
     title = "TODO"
     hint: str = """TODO: buy milk"""

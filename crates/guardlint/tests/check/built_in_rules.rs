@@ -273,14 +273,14 @@ Windows, and for legacy windowsill code."""
 #[test]
 fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
     let rule = "comments/no-unfinished";
-    let source = "x = 1  # TODO: ask\ny = 2  # a HACK\nz = 3  # in a temporary directory\n";
+    let source = "x = 1  # TODO: ask\ny = 2  # a HACK\nz = 3  # in a temporary directory\nt = 4  # Temporary fix\n";
     for (allow, left) in [
         (
             "\"temporary directory\", \"placeholder\", \"not implemented\"",
-            2,
+            3,
         ),
-        ("\"todo\"", 1),
-        ("\"hack\", \"todo\"", 0),
+        ("\"todo\"", 2),
+        ("\"hack\", \"todo\", \"temporary\"", 0),
     ] {
         let found = messages(rule, &format!("allow = [{allow}]"), source);
         assert_eq!(found.len(), left, "{allow}: {found:?}");

@@ -45,8 +45,7 @@ impl Plugin for Comments {
             concat!(
                 r"(?m)\b(?:TODOs?|FIXMEs?|XXX|HACK[Ss]?)\b",
                 // In lower case it is often a word of the program, so what stands around it counts.
-                r"|\B#[# \t]*(?:([Tt]o[Dd]o)(?:[ \t]*:|\(|[ \t]+[-–—][ \t])|(@todo|[Ff]ixme)\b)",
-                r"|^#[# \t]*(todo|ToDo)(?:[ \t]+\b|[ \t]*$)",
+                r"|\B#[# \t]*(?:([Tt]o[Dd]o)(?:[ \t]*(?:[:(–—]|$)|[ \t]+-)|(@todo|[Ff]ix[Mm]e)\b)",
                 // A section of a docstring. In lower case it describes a parameter.
                 r#"|^(?:[ \t]*|["']{1,3}[ \t]*)(To[Dd]o)[ \t]*:|(?i:\.\. (todo)::)"#,
                 r"|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix(?:es)?|hacks?|solutions?|implementations?|work-?arounds?))\b)",
@@ -184,7 +183,12 @@ impl Phrases {
                 break;
             }
             let ranges = ranges(allowed, text);
-            found.retain(|(_, words)| !is_inside(words, &ranges));
+            found.retain(|(_, words)| {
+                // Settings from before may allow a word that is only reported as part of a phrase now.
+                let next = ranges.partition_point(|range| range.start < words.start);
+                let holds_one = ranges.get(next).is_some_and(|range| range.end <= words.end);
+                !holds_one && !is_inside(words, &ranges)
+            });
         }
         found
     }
