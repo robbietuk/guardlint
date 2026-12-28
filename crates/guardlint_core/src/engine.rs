@@ -62,6 +62,11 @@ impl RuleEntry {
         self.rule.info()
     }
 
+    /// See [`Rule::compares`].
+    pub fn compares(&self) -> bool {
+        self.rule.compares()
+    }
+
     fn applies_to(&self, path: &str) -> bool {
         let is_inside = self.only_in.as_ref().is_none_or(|only| only.matches(path));
         is_inside && !self.allow_in.matches(path)
@@ -85,6 +90,10 @@ pub(crate) struct Job {
     /// Run just these rules, whatever `allow-in` says. `None` is every rule that may run there.
     pub only: Option<Vec<usize>>,
 }
+
+/// What rules that compare set aside in the older version of each file that is not the same now, by its
+/// path now: the rule, and its item.
+pub(crate) type Older = HashMap<String, Vec<(usize, Deferred)>>;
 
 /// What a run found.
 #[derive(Debug, Default)]
@@ -483,8 +492,14 @@ impl Engine {
         found
     }
 
-    /// Checks `paths`, or the project when there are none.
+    /// Checks `paths`, or the project when there are none. Rules that compare find nothing.
     pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
+        self.check_after(paths, None)
+    }
+
+    /// The same, and rules that compare do so with the code at `commit`. What the others found there is
+    /// not taken out: see [`crate::Compared::since`].
+    pub fn check_after(&self, paths: &[PathBuf], commit: Option<&Commit>) -> Result<Report> {
         // Without this, one line of settings would make every check pass.
         if self.checker.rules.is_empty() {
             let why = self.config.no_python_plugins.as_deref();
@@ -529,7 +544,14 @@ impl Engine {
                  configuration, and at .gitignore."
             );
         }
-        let mut report = self.run(&jobs)?;
+        let older = commit
+            .filter(|_| self.checker.rules.iter().any(RuleEntry::compares))
+            .map(|commit| {
+                self.read_before(commit, &jobs)
+                    .with_context(|| format!("while reading the code at `{}`", commit.name))
+            })
+            .transpose()?;
+        let mut report = self.run(&jobs, older.as_ref())?;
         report.is_whole = is_whole;
         report.notes = found.notes;
         // Only a run on the whole project can tell that a pattern matches nothing in it.
@@ -597,8 +619,69 @@ impl Engine {
         Ok(notes)
     }
 
-    pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
-        self.run_on(&self.project, &self.checker, jobs, false)
+    /// Without `older`, rules that compare find nothing.
+    pub(crate) fn run(&self, jobs: &[Job], older: Option<&Older>) -> Result<Report> {
+        self.run_on(&self.project, &self.checker, jobs, older, false)
+    }
+
+    /// What rules that compare need to know about the code before a change.
+    fn read_before(&self, commit: &Commit, now: &[Job]) -> Result<Older> {
+        let paths: Vec<&Path> = now.iter().map(|job| job.path.as_path()).collect();
+        let before = Before::read(commit, &paths)?;
+        let compares = self.checker.rules.iter().enumerate();
+        let compares = compares.filter(|(_, rule)| rule.compares());
+        let compares: Vec<usize> = compares.map(|(rule, _)| rule).collect();
+        let mut older = Older::new();
+        let mut shown = Vec::new();
+        let mut jobs = Vec::new();
+        for path in paths {
+            let old = before.old_path(path, &self.config, &self.exclude);
+            if old.as_deref() == Some(path) && before.is_same(path) {
+                continue;
+            }
+            let now = files::display_path(&self.config.root, path);
+            older.insert(now.clone(), Vec::new());
+            if let Some(path) = old {
+                shown.push(now);
+                jobs.push(Job {
+                    path,
+                    only: Some(compares.clone()),
+                });
+            }
+        }
+        if !jobs.is_empty() {
+            let (project, checker) = self.open_before(before)?;
+            for (now, result) in shown.iter().zip(Self::read_all(&project, &checker, &jobs)?) {
+                older.insert(now.clone(), set_aside(now, result.deferred));
+            }
+        }
+        Ok(older)
+    }
+
+    /// What a rule sets aside in one snippet of its own, for [`Self::run`] on another one at `path`.
+    pub(crate) fn read_older(&self, job: Job, path: &Path) -> Result<Older> {
+        let now = files::display_path(&self.config.root, path);
+        let read = Self::read_all(&self.project, &self.checker, &[job])?;
+        let items = read
+            .into_iter()
+            .flat_map(|result| set_aside(&now, result.deferred));
+        let items = items.collect();
+        Ok(Older::from([(now, items)]))
+    }
+
+    /// The project as it was, with today's settings and rules.
+    fn open_before(&self, before: Before) -> Result<(Project, Checker)> {
+        let mut names = Names::wanted(&self.checker.rules);
+        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
+        let (_, python) = find_environment(&self.config)?;
+        let project = Project::open(&self.config, python, &borrowed, Some(Arc::new(before)))?;
+        names.group_by_kind(&project.kinds);
+        let checker = Checker {
+            root: self.config.root.clone(),
+            rules: self.checker.rules.clone(),
+            names,
+        };
+        Ok((project, checker))
     }
 
     /// When `goes_on`, a rule that fails is a note and not an error.
@@ -607,10 +690,11 @@ impl Engine {
         project: &Project,
         checker: &Checker,
         jobs: &[Job],
+        older: Option<&Older>,
         goes_on: bool,
     ) -> Result<Report> {
         let mut results = Self::read_all(project, checker, jobs)?;
-        let failed = checker.finish(&mut results, goes_on)?;
+        let failed = checker.finish(&mut results, older, goes_on)?;
         let known: BTreeSet<&str> = checker
             .rules
             .iter()
@@ -757,17 +841,8 @@ impl Engine {
         if jobs.is_empty() {
             return Ok((Vec::new(), notes));
         }
-        let mut names = Names::wanted(&self.checker.rules);
-        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let (_, python) = find_environment(&self.config)?;
-        let project = Project::open(&self.config, python, &borrowed, Some(Arc::new(before)))?;
-        names.group_by_kind(&project.kinds);
-        let checker = Checker {
-            root: root.clone(),
-            rules: self.checker.rules.clone(),
-            names,
-        };
-        let report = self.run_on(&project, &checker, &jobs, true)?;
+        let (project, checker) = self.open_before(before)?;
+        let report = self.run_on(&project, &checker, &jobs, None, true)?;
         let mut findings = Vec::new();
         for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
             for path in paths {
@@ -970,7 +1045,12 @@ impl Checker {
     }
 
     /// Gives each rule the chance to decide on what it set aside.
-    fn finish(&self, results: &mut [FileResult], goes_on: bool) -> Result<Vec<String>> {
+    fn finish(
+        &self,
+        results: &mut [FileResult],
+        older: Option<&Older>,
+        goes_on: bool,
+    ) -> Result<Vec<String>> {
         let mut failed = Vec::new();
         let mut waiting: BTreeMap<usize, (Vec<usize>, Vec<Deferred>)> = BTreeMap::new();
         for (index, result) in results.iter_mut().enumerate() {
@@ -986,10 +1066,19 @@ impl Checker {
         }
         for (rule, (files, items)) in waiting {
             let entry = &self.rules[rule];
-            let found = entry
-                .rule
-                .finish(&items)
-                .with_context(|| format!("the rule `{}` failed", entry.id));
+            let found = if !entry.compares() {
+                entry.rule.finish(&items)
+            } else if let Some(older) = older {
+                let same = items.iter().filter(|item| !older.contains_key(&item.path));
+                let changed = results.iter().filter_map(|result| older.get(&result.path));
+                let changed = changed.flatten().filter(|(of, _)| *of == rule);
+                let before = changed.map(|(_, item)| item).chain(same);
+                let before: Vec<Deferred> = before.cloned().collect();
+                entry.rule.compare(&before, &items)
+            } else {
+                continue;
+            };
+            let found = found.with_context(|| format!("the rule `{}` failed", entry.id));
             let found = match found {
                 Err(error) if goes_on => {
                     failed.push(format!("{error:#}"));
@@ -1173,7 +1262,11 @@ impl Checker {
                             "Take the rule out of the exception, or delete it if that is the only one. {ASK}"
                         ),
                     );
-                } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
+                } else if active
+                    .get(rule.as_str())
+                    .is_some_and(|entry| !entry.compares())
+                    && !used.contains(rule.as_str())
+                {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
@@ -1185,6 +1278,21 @@ impl Checker {
         findings.sort();
         findings
     }
+}
+
+fn set_aside(path: &str, items: Vec<(usize, Span, serde_json::Value)>) -> Vec<(usize, Deferred)> {
+    let item = |(rule, span, payload)| {
+        let path = path.to_string();
+        (
+            rule,
+            Deferred {
+                path,
+                span,
+                payload,
+            },
+        )
+    };
+    items.into_iter().map(item).collect()
 }
 
 /// A broken rule, before exceptions are applied.

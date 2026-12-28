@@ -414,6 +414,11 @@ impl Before {
         Old::Same(self.places.shown(&path))
     }
 
+    /// Whether the file at `path` is the same as it was there.
+    pub(crate) fn is_same(&self, path: &Path) -> bool {
+        matches!(self.at(path), Old::Same(_))
+    }
+
     /// Where a file was. `None` when it is new, or was not checked there. `config` has today's settings.
     pub(crate) fn old_path(
         &self,

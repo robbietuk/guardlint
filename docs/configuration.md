@@ -47,7 +47,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -362,6 +362,30 @@ message = "Remove the banner. Split the module if it needs sections."
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
 
+**The plugin `changes` looks at what a change takes away.** It only works in
+[`check --since`](#checking-only-what-a-change-adds), because the code as it is now doesn't show what is missing:
+
+| Off by default | It reports |
+| --- | --- |
+| `changes/no-removed-handling` | A function that lost all its `except`, or every `raise` that depended on an `if`, and still uses what these were about |
+| `changes/no-weaker-test` | A test that lost assertions, is skipped now, or is gone while the code that it called is still there |
+
+```toml
+extend-select = ["changes"]
+```
+
+- **A plain `guardlint check` runs none of them,** and a note says so. If no other rule is selected, that is an error. `guardlint hook`
+  runs none of them either.
+- **They go by the names of functions,** with the class around them, in the same file or one that git sees as renamed. Nothing is said about a
+  function that is new or has another name, or about a file that is gone.
+- **What moved is left out:** handling that is now in a function that this one calls, or around a call of it, and tests in whose file
+  or for whose code the change adds or extends another test.
+- **Expect questions, not only mistakes.** Many changes take such code away on purpose: see [how often](evaluation.md#what-a-change-takes-away).
+- **Exceptions** go on the line of the `def` that is left. For a test that is gone, that is the line of its class, or the
+  top of the file if it had none. After the change is merged, nothing is left to report. So these exceptions are never reported as
+  unused, and can be deleted then. While one stays, it also covers the next change of that kind there.
+- **Name all the files, or none.** With only some, guardlint can't see that something moved to another.
+
 ## Exceptions
 
 guardlint's rules are simple on purpose and report everything they match. Someone, often an
@@ -512,6 +536,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 - Settings in a file that git ignores are taken to be unchanged.
+- The rules in [`changes`](#rules-that-are-off-by-default) report what the change took away, which no other rule can see.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.

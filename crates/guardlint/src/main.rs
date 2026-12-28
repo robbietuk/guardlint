@@ -213,7 +213,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let since = since
                 .map(|name| Commit::find(engine.root(), &name, trust))
                 .transpose()?;
-            let report = engine.check(&paths)?;
+            if since.is_none() {
+                say_what_needs_since(&engine)?;
+            }
+            let report = engine.check_after(&paths, since.as_ref())?;
             warn(format, &report.notes);
             let files = report.paths.len();
             let is_unreadable = report.unreadable().next().is_some();
@@ -373,6 +376,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         ExitCode::from(BROKEN)
     })
+}
+
+/// Says which rules find nothing without an older version to compare with.
+fn say_what_needs_since(engine: &Engine) -> Result<()> {
+    let rules = engine.rules().iter();
+    let rules: Vec<&str> = rules
+        .filter(|rule| rule.compares())
+        .map(|rule| rule.id.as_str())
+        .collect();
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let need = "compare the code with an older version, so they only work with `--since`, as in \
+                `guardlint check --since origin/main`";
+    // A run that can't find anything must not pass.
+    if rules.len() == engine.rules().len() {
+        bail!("nothing was checked: the rules that are running {need}.");
+    }
+    eprintln!(
+        "note: these rules did not run, because they {need}: {}",
+        rules.join(", ")
+    );
+    Ok(())
 }
 
 /// Takes out the violations that were recorded.

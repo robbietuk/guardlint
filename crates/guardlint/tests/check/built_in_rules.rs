@@ -6,9 +6,10 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use guardlint_core::{Config, Engine};
+use guardlint_core::{Config, Engine, before_and_after};
 use serde_json::Value;
 
+use super::since::repository;
 use super::{built_in, findings, project, run};
 
 #[test]
@@ -64,6 +65,7 @@ fn what_the_built_in_rules_say() -> String {
 
     // Each snippet is seen by its own rule only, as in `guardlint test`.
     let mut settings = "select = [\"all\"]\n".to_string();
+    let mut changes = Vec::new();
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
         settings += &format!(
@@ -71,13 +73,18 @@ fn what_the_built_in_rules_say() -> String {
             rule.id
         );
         for (number, snippet) in rule.info().bad.iter().enumerate() {
+            if rule.compares() {
+                changes.extend(findings_of_change(&rule.id, snippet, &path(index, number)));
+                continue;
+            }
             fs::write(folder.path().join(path(index, number)), snippet).unwrap();
         }
     }
     fs::write(folder.path().join("guardlint.toml"), settings).unwrap();
     let outcome = run(folder.path(), &["check", "--format", "json"]);
     assert_eq!(outcome.code, 1, "{}", outcome.err);
-    let findings: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+    let mut findings: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+    findings.extend(changes);
 
     let mut said =
         "What each built-in rule says about its own bad snippets. A test writes this file: see \
@@ -115,6 +122,17 @@ fn what_the_built_in_rules_say() -> String {
         }
     }
     said
+}
+
+/// What a rule that compares says about a snippet with both versions of a file.
+fn findings_of_change(rule: &str, snippet: &str, path: &str) -> Vec<Value> {
+    let (before, after) = before_and_after(snippet).unwrap();
+    let folder = repository(&[("guardlint.toml", ""), (path, before)]);
+    fs::write(folder.path().join(path), after).unwrap();
+    let options = ["--select", rule, "--since", "HEAD", "--format", "json"];
+    let outcome = run(folder.path(), &[&["check"], &options[..]].concat());
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    serde_json::from_str(&outcome.out).unwrap()
 }
 
 #[test]

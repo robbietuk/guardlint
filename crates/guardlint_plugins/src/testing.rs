@@ -266,7 +266,7 @@ fn tests<'a>(file: &FileContext<'a>) -> impl Iterator<Item = &'a StmtFunctionDef
 }
 
 /// `test_that_it_works`, and `testThatItWorks` for `unittest`.
-fn is_test(name: &str) -> bool {
+pub(crate) fn is_test(name: &str) -> bool {
     name.strip_prefix("test")
         .is_some_and(|rest| rest.starts_with(|next: char| next == '_' || next.is_uppercase()))
 }
@@ -280,13 +280,13 @@ fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
 
 /// Everything that a block runs itself, so without the functions and classes in it.
 #[derive(Default)]
-struct Parts<'a> {
-    stmts: Vec<&'a Stmt>,
-    exprs: Vec<&'a Expr>,
+pub(crate) struct Parts<'a> {
+    pub(crate) stmts: Vec<&'a Stmt>,
+    pub(crate) exprs: Vec<&'a Expr>,
 }
 
 impl<'a> Parts<'a> {
-    fn of(body: &'a [Stmt]) -> Self {
+    pub(crate) fn of(body: &'a [Stmt]) -> Self {
         let mut parts = Self::default();
         parts.visit_body(body);
         parts
@@ -309,7 +309,7 @@ impl<'a> Parts<'a> {
             .chain(calls.flat_map(|call| &*call.arguments.args))
     }
 
-    fn calls(&self) -> impl Iterator<Item = &'a ExprCall> + '_ {
+    pub(crate) fn calls(&self) -> impl Iterator<Item = &'a ExprCall> + '_ {
         self.exprs.iter().filter_map(|expr| expr.as_call_expr())
     }
 
@@ -343,12 +343,12 @@ impl<'a> Visitor<'a> for Parts<'a> {
     }
 }
 
-fn is_call_to(call: &ExprCall, name: &str) -> bool {
+pub(crate) fn is_call_to(call: &ExprCall, name: &str) -> bool {
     last_name(&call.func) == Some(name)
 }
 
 /// `self.assertEqual(...)`, and `mock.assert_called_once()`.
-fn is_assertion(call: &ExprCall) -> bool {
+pub(crate) fn is_assertion(call: &ExprCall) -> bool {
     last_name(&call.func).is_some_and(|name| name.starts_with("assert"))
 }
 
@@ -1101,7 +1101,7 @@ impl Rule for ExistenceTest {
 }
 
 /// Whether a function may check something, going by its name.
-fn may_check(name: &str) -> bool {
+pub(crate) fn may_check(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
         "assert", "check", "verify", "expect", "raises", "warns", "fail", "validate", "compare",
@@ -1183,7 +1183,7 @@ fn is_text(expr: &Expr, any_of: &[&str]) -> bool {
 }
 
 /// `tests/helpers.py`, `test_app.py`, `app_test.py` and `conftest.py`.
-fn is_for_tests(path: &str) -> bool {
+pub(crate) fn is_for_tests(path: &str) -> bool {
     path.split('/').any(|part| {
         let name = part.strip_suffix(".py").unwrap_or(part);
         matches!(name, "test" | "tests" | "testing" | "conftest")

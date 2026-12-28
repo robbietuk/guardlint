@@ -36,7 +36,8 @@ pub struct RuleInfo {
     /// The oldest Python that has what the rule asks for instead. In a project that supports an
     /// older one, the rule does not run.
     pub needs_python: Option<PythonVersion>,
-    /// Snippets the rule must flag.
+    /// Snippets the rule must flag. For a rule that [compares](Rule::compares), each has the code before
+    /// and after a change, with the line [`crate::CHANGE`] between them.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.
     pub good: Vec<String>,
@@ -162,6 +163,20 @@ pub trait Rule: Send + Sync {
     fn on_expr(&self, _file: &FileContext, _expr: &Expr, _report: &mut Reporter) {}
 
     fn on_file(&self, _file: &FileContext, _report: &mut Reporter) {}
+
+    /// Whether the rule is about what a change does, and so works only when there is an older version to
+    /// compare with. [`Rule::compare`] is then called in place of [`Rule::finish`]. Nothing says later
+    /// that the change was made, so its exceptions are never reported as unused.
+    fn compares(&self) -> bool {
+        false
+    }
+
+    /// Called once after every file, with what the rule set aside in the whole project before and after
+    /// the change. The items of a renamed file have its new path in both. A file that is gone has
+    /// none, nor does one that could not be read. Decisions are about the items in `now`.
+    fn compare(&self, _before: &[Deferred], _now: &[Deferred]) -> Result<Vec<Decision>> {
+        Ok(Vec::new())
+    }
 
     /// Called once after every file, with what the rule set aside through [`Reporter::defer`].
     fn finish(&self, _deferred: &[Deferred]) -> Result<Vec<Decision>> {
