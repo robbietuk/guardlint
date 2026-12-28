@@ -3,7 +3,7 @@
 //! ty's libraries change without notice, so everything the rest of guardlint needs from
 //! them goes through here: opening a project, resolving names, and naming types.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
@@ -29,10 +29,12 @@ use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::place::ScopedPlaceId;
 use ty_python_core::platform::PythonPlatform;
 use ty_python_core::program::ProgramSettings;
-use ty_python_core::scope::{NodeWithScopeRef, ScopeKind};
+use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
+use ty_python_core::scope::{NodeWithScopeKind, NodeWithScopeRef, ScopeKind};
 use ty_python_core::static_dunder_all::static_dunder_all;
 use ty_python_core::{
-    Db as CoreDb, FileScopeId, Program, ProgramFile, receiver_attribute_places, semantic_index,
+    BindingWithConstraintsIterator, Db as CoreDb, EnclosingSnapshotResult, FileScopeId, Program,
+    ProgramFile, SemanticIndex, receiver_attribute_places, semantic_index,
 };
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
@@ -47,15 +49,16 @@ use ty_python_semantic::{
 
 use crate::ast::name::Name;
 use crate::ast::token::Tokens;
+use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
-    AnyNodeRef, AtomicNodeIndex, Expr, ExprAttribute, ExprContext, ExprName, ExprStringLiteral,
-    Identifier, ModExpression, PythonVersion, StmtImportFrom,
+    AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprContext, ExprName,
+    ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt, StmtImportFrom,
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
 use crate::imports::{Source, Sources, binding, words_in_imports};
 use crate::source::PythonFiles;
-use crate::{Ranged, TextRange, standard_library};
+use crate::{Ranged, TextRange, TextSize, standard_library};
 
 /// ty's mark for a type that is defined by itself. Where it appears depends on which thread got
 /// there first, so a rule that sees it could differ from run to run. A class of the user's own with
@@ -656,6 +659,24 @@ pub(crate) struct OpenFile<'db> {
     pub module: ParsedModuleRef,
     pub source: SourceText,
     pub lines: LineIndex,
+    /// The `finally` blocks, once something asked for them.
+    last_blocks: OnceCell<Vec<TextRange>>,
+}
+
+/// Collects the `finally` blocks.
+struct LastBlocks(Vec<TextRange>);
+
+impl<'a> Visitor<'a> for LastBlocks {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::Try(attempt) = stmt
+            && let [first, .., last] | [first @ last] = &*attempt.finalbody
+        {
+            self.0.push(first.range().cover(last.range()));
+        }
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
 impl<'db> Resolver<'db> {
@@ -672,6 +693,7 @@ impl<'db> Resolver<'db> {
             module: parsed_module(self.db, model.python_file()).load(self.db),
             source,
             lines: line_index(self.db, model.file()),
+            last_blocks: OnceCell::new(),
             model,
         })
     }
@@ -706,6 +728,7 @@ impl<'db> Resolver<'db> {
         file: &OpenFile<'db>,
         name: &ExprName,
         targets: &[usize],
+        read: Read,
         is_bound: impl FnOnce() -> bool,
     ) -> Vec<usize> {
         // Working out the scopes of a file is slow. A name that nothing in it binds needs none:
@@ -718,13 +741,11 @@ impl<'db> Resolver<'db> {
         }
         let mut found = definitions_of_name(&file.model, name);
         let matched = self.matching(&found, targets);
-        let without_twins =
-            |matched| self.without_twins(matched, || twins_of_name(&file.model, name, name.into()));
         // Once a file assigns to `print`, that lookup gives only the assignment. The type still
         // tells what the name holds here, such as the builtin in `print = partial(print)`. Working
         // it out is slow, and has nothing to add when every target matched already.
         if matched.len() == targets.len() {
-            return without_twins(matched);
+            return self.without_replaced(file, name, matched, read);
         }
         if let Some(held) = name.inferred_type(&file.model) {
             if held == Type::Never {
@@ -732,7 +753,92 @@ impl<'db> Resolver<'db> {
             }
             add_definitions_of_value(&file.model, held, &mut found);
         }
-        without_twins(self.matching(&found, targets))
+        self.without_replaced(file, name, self.matching(&found, targets), read)
+    }
+
+    /// Leaves out the targets that a name had before something else surely took it.
+    fn without_replaced(
+        &self,
+        file: &OpenFile<'db>,
+        name: &ExprName,
+        mut matched: Vec<usize>,
+        read: Read,
+    ) -> Vec<usize> {
+        if matched.is_empty() {
+            return matched;
+        }
+        let reaching = file.reaching(name, read);
+        if let Some(reaching) = &reaching {
+            matched.retain(|&target| {
+                let mut reaching = reaching.iter();
+                reaching.any(|&definition| self.may_give(file, definition, target))
+            });
+        }
+        self.without_twins(matched, || {
+            let Some(reaching) = reaching else {
+                return twins_of_name(&file.model, name, name.into());
+            };
+            let mut search = TwinSearch::new(self.db);
+            search.add_definitions(file.model.program_file(), &name.id, reaching);
+            search.found
+        })
+    }
+
+    /// Whether a name may be `target` after `definition`. Also true when that is not certain.
+    fn may_give(&self, file: &OpenFile<'db>, definition: Definition<'db>, target: usize) -> bool {
+        let found = match definition.kind(self.db) {
+            DefinitionKind::Function(_) | DefinitionKind::Class(_) => {
+                vec![ResolvedDefinition::Definition(definition)]
+            }
+            // This gives a module.
+            DefinitionKind::Import(_) => {
+                let mut targets = self.targets[target].iter();
+                return targets.any(|target| target.definition().is_none());
+            }
+            DefinitionKind::ImportFrom(import) => {
+                let name = import.alias(&file.module).name.as_str();
+                file.imported(import.import(&file.module), name)
+            }
+            DefinitionKind::StarImport(import) => {
+                let name = definition.name(self.db).unwrap_or_default();
+                file.imported(import.import(&file.module), &name)
+            }
+            _ => file
+                .assigned_value(definition)
+                .map_or_default(|value| definitions(&file.model, value)),
+        };
+        if !self.matching(&found, &[target]).is_empty() {
+            return true;
+        }
+        let is_made_there = |resolved: &ResolvedDefinition<'db>| {
+            resolved.definition().is_some_and(|definition| {
+                matches!(
+                    definition.kind(self.db),
+                    DefinitionKind::Function(_) | DefinitionKind::Class(_)
+                )
+            })
+        };
+        if !found.is_empty() && found.iter().all(is_made_there) {
+            return false;
+        }
+        let Some(held) = file.assigned_object(definition) else {
+            return true;
+        };
+        // `object` and `Callable` may be a function, for example.
+        let environment = file.model.program_environment();
+        self.targets[target].iter().any(|resolved| {
+            let Some(definition) = resolved.definition() else {
+                return true;
+            };
+            let model = SemanticModel::new(self.db, definition.program_file(self.db));
+            let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
+            let banned = match definition.kind(self.db) {
+                DefinitionKind::Function(function) => function.node(&module).inferred_type(&model),
+                DefinitionKind::Class(class) => class.node(&module).inferred_type(&model),
+                _ => None,
+            };
+            banned.is_none_or(|banned| banned.is_assignable_to(self.db, &environment, held))
+        })
     }
 
     /// Like [`Self::name_is`], for a name inside a string that ty did not read as a type.
@@ -1383,6 +1489,17 @@ impl<'db> Resolver<'db> {
     }
 }
 
+/// When the code that names something runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// Where it stands, or when the function around it is called.
+    Here,
+    /// Where it stands or later, as in an annotation.
+    AsType,
+    /// Later, as in an annotation in quotes.
+    Quoted,
+}
+
 /// What stands in the brackets of `thing[...]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Brackets {
@@ -1646,6 +1763,256 @@ impl<'db> OpenFile<'db> {
         }
     }
 
+    /// The definitions that may give `name` its value where it is read. `None` when that is not
+    /// certain, or when there is only one.
+    fn reaching(&self, name: &ExprName, read: Read) -> Option<Vec<Definition<'db>>> {
+        let db = self.model.db();
+        let index = semantic_index(db, self.model.program_file());
+        let start = self.model.scope(AnyNodeRef::ExprName(name))?;
+        let (scope, id) = index
+            .visible_ancestor_scopes(start)
+            .find_map(|(scope, _)| {
+                let table = index.place_table(scope);
+                let id = table.symbol_id(name.id.as_str())?;
+                let symbol = table.symbol(id);
+                let is_named =
+                    symbol.is_bound() || symbol.is_declared() || symbol.has_scope_declaration();
+                is_named.then_some((scope, id))
+            })?;
+        let symbol = index.place_table(scope).symbol(id);
+        // Any function may assign to the name of another scope, at any time.
+        if symbol.has_scope_declaration() {
+            return None;
+        }
+        let uses = index.use_def_map(db, scope);
+        let all: Vec<Definition> = uses
+            .reachable_symbol_bindings(id)
+            .filter_map(|binding| binding.binding.definition())
+            .collect();
+        let is_from_function = |definition: &Definition<'db>| {
+            matches!(definition.kind(db), DefinitionKind::NestedBindings(_))
+        };
+        if all.len() < 2 || all.iter().any(is_from_function) {
+            return None;
+        }
+        // A generator runs when something asks it for a value.
+        let is_generator = index
+            .ancestor_scopes(start)
+            .take_while(|(ancestor, _)| *ancestor != scope)
+            .any(|(_, inner)| matches!(inner.node(), NodeWithScopeKind::GeneratorExpression(_)));
+        let mut here = None;
+        if read == Read::Here && !is_generator {
+            if start == scope {
+                here = index
+                    .try_expression_use_id(name.into())
+                    .and_then(|at| certain_definitions(db, uses.bindings_at_use(at)));
+            } else if let EnclosingSnapshotResult::FoundBindings(bindings) =
+                index.enclosing_snapshot(db, scope, symbol.into(), start)
+            {
+                here = certain_definitions(db, bindings);
+            }
+        }
+        // ty takes `TYPE_CHECKING` for true and leaves out the other branch, which is the one that
+        // runs.
+        let place = |definition: &Definition<'db>| definition.kind(db).target_range(&self.module);
+        let here = here.filter(|found| {
+            let last = found.iter().map(|found| place(found).start()).max();
+            !found
+                .iter()
+                .any(|found| index.is_in_type_checking_block(scope, place(found)))
+                && !all.iter().any(|other| {
+                    let at = place(other).start();
+                    // The value of an assignment is worked out before the name gets it.
+                    let is_later = || {
+                        let value = self.assigned_value(*other);
+                        value.is_some_and(|value| value.range().contains(name.start()))
+                    };
+                    Some(at) > last && at < name.start() && !is_later()
+                })
+                && !self.is_in_finally(name.start())
+        });
+        // After `del`, the name means what it does outside the file.
+        let is_kept = || {
+            uses.end_of_scope_symbol_bindings(id)
+                .all(|binding| binding.binding.definition().is_some())
+        };
+        here.or_else(|| {
+            (scope.is_global() && is_kept())
+                .then(|| self.since_replaced(index, name, start, read, &all))
+                .flatten()
+        })
+    }
+
+    /// Whether this is in a `finally` block. There, ty leaves out what the code before it did if an
+    /// exception ended it.
+    fn is_in_finally(&self, at: TextSize) -> bool {
+        let blocks = self.last_blocks.get_or_init(|| {
+            let mut blocks = LastBlocks(Vec::new());
+            blocks.visit_body(&self.module.syntax().body);
+            blocks.0
+        });
+        blocks.iter().any(|block| block.contains(at))
+    }
+
+    /// What may give a name of the module its value, from the last statement on that surely
+    /// replaces it and runs before `name` is read. `None` without such a statement.
+    fn since_replaced(
+        &self,
+        index: &SemanticIndex<'db>,
+        name: &ExprName,
+        start: FileScopeId,
+        read: Read,
+        all: &[Definition<'db>],
+    ) -> Option<Vec<Definition<'db>>> {
+        let db = self.model.db();
+        let place =
+            |definition: &Definition<'db>| definition.kind(db).target_range(&self.module).start();
+        let body = &self.module.syntax().body;
+        let last = all
+            .iter()
+            .filter(|definition| {
+                let kind = definition.kind(db);
+                let at = place(definition);
+                let next = body.partition_point(|stmt| stmt.end() <= at);
+                // Not one inside an `if` or `try`, which may not run.
+                let is_sure = body.get(next).is_some_and(|stmt| match kind {
+                    DefinitionKind::Function(_) => stmt.is_function_def_stmt(),
+                    DefinitionKind::Class(_) => stmt.is_class_def_stmt(),
+                    DefinitionKind::Import(_) => stmt.is_import_stmt(),
+                    DefinitionKind::ImportFrom(_) => stmt.is_import_from_stmt(),
+                    DefinitionKind::Assignment(_) => stmt.is_assign_stmt(),
+                    DefinitionKind::AnnotatedAssignment(assignment) => {
+                        assignment.has_value() && stmt.is_ann_assign_stmt()
+                    }
+                    _ => false,
+                });
+                is_sure
+                    && (body[next].end() <= name.start()
+                        || body[next].range().contains(name.start())
+                            && self.runs_after(index, kind, start, read))
+            })
+            .map(place)
+            .max()?;
+        let since = all.iter().filter(|definition| {
+            definition.kind(db).is_user_visible() && place(definition) >= last
+        });
+        Some(since.copied().collect())
+    }
+
+    /// Whether code in the scope `start`, inside the function or class that `kind` defines, runs
+    /// after that has its name.
+    fn runs_after(
+        &self,
+        index: &SemanticIndex<'db>,
+        kind: &DefinitionKind<'db>,
+        start: FileScopeId,
+        read: Read,
+    ) -> bool {
+        if read == Read::Quoted {
+            return true;
+        }
+        let mut around: Vec<FileScopeId> = index.ancestor_scopes(start).map(|(id, _)| id).collect();
+        // The module.
+        around.pop();
+        match kind {
+            // A decorator may call it before that.
+            DefinitionKind::Function(function) => {
+                let own = NodeWithScopeRef::Function(function.node(&self.module));
+                !function.has_decorators() && around.pop() == index.try_node_scope(own)
+            }
+            DefinitionKind::Class(class) => {
+                let class = class.node(&self.module);
+                let own = index.try_node_scope(NodeWithScopeRef::Class(class));
+                if !class.decorator_list.is_empty() || own.is_none() || around.pop() != own {
+                    return false;
+                }
+                let (Some(own), Some(method)) = (own, around.pop()) else {
+                    return false;
+                };
+                // The body of a class can call its methods.
+                let NodeWithScopeKind::Function(method) = index.scope(method).node() else {
+                    return false;
+                };
+                let method = method.node(&self.module);
+                // Other decorators may call it.
+                let is_known = |decorator: &Decorator| {
+                    let known = ["property", "classmethod", "staticmethod"];
+                    let name = decorator.expression.as_name_expr();
+                    name.is_some_and(|name| known.contains(&name.id.as_str()))
+                };
+                if !method.decorator_list.iter().all(is_known) {
+                    return false;
+                }
+                let method = method.name.range();
+                let uses = index.use_def_map(self.model.db(), own);
+                !uses
+                    .definitions_with_usage()
+                    .any(|(_, definition, is_used)| {
+                        let kind = definition.kind(self.model.db());
+                        is_used && kind.target_range(&self.module) == method
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// What `name` is in the module that `import` reads from.
+    fn imported(&self, import: &StmtImportFrom, name: &str) -> Vec<ResolvedDefinition<'db>> {
+        definitions_for_imported_symbol(
+            &self.model,
+            import,
+            name,
+            ImportAliasResolution::ResolveAliases,
+        )
+    }
+
+    /// The value that an assignment gives to a name. `None` for other definitions, and for a value
+    /// that is taken apart.
+    fn assigned_value(&self, definition: Definition<'db>) -> Option<&Expr> {
+        let kind = definition.kind(self.model.db());
+        if let DefinitionKind::Assignment(assignment) = kind
+            && assignment.unpack().is_some()
+        {
+            return None;
+        }
+        kind.value(&self.module)
+    }
+
+    /// The type of what an assignment gives to a name, if that is surely an object of some class, and
+    /// not a function or class. ty gives a name the type of a function with that name in the same
+    /// scope, whatever it holds.
+    fn assigned_object(&self, definition: Definition<'db>) -> Option<Type<'db>> {
+        let value = self.assigned_value(definition)?;
+        if self.is_in_finally(value.start()) {
+            return None;
+        }
+        let held = value.inferred_type(&self.model)?;
+        is_object(self.model.db(), held).then_some(held)
+    }
+
+    /// Whether something surely replaced what one of the `imports` gave to `name`, a name from a
+    /// package that is not installed. `imports` are in the order of the file.
+    pub(crate) fn is_replaced(&self, name: &ExprName, imports: &[TextRange], read: Read) -> bool {
+        let db = self.model.db();
+        let Some(reaching) = self.reaching(name, read) else {
+            return false;
+        };
+        !reaching.into_iter().any(|definition| {
+            let kind = definition.kind(db);
+            match kind {
+                DefinitionKind::Function(_) | DefinitionKind::Class(_) => false,
+                DefinitionKind::ImportFrom(_) => imports
+                    .binary_search_by_key(&kind.target_range(&self.module).start(), Ranged::start)
+                    .is_ok(),
+                // `import package.other` keeps what `import package` gave.
+                _ => !matches!(
+                    self.assigned_object(definition),
+                    Some(Type::LiteralValue(_) | Type::KnownInstance(_))
+                ),
+            }
+        })
+    }
+
     /// Reads a string that ty takes for a type. The code in it is not part of the file's tree, so
     /// only the `OpenFile` that comes with it can answer questions about that code.
     pub(crate) fn enter_type(
@@ -1658,6 +2025,7 @@ impl<'db> OpenFile<'db> {
             module: self.module.clone(),
             source: self.source.clone(),
             lines: self.lines.clone(),
+            last_blocks: OnceCell::new(),
         };
         Some((inside, file))
     }
@@ -1818,6 +2186,38 @@ fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     }
 }
 
+/// Whether ty knows of what class this is an object, or each thing that it may be.
+fn is_object<'db>(db: &'db dyn SemanticDb, held: Type<'db>) -> bool {
+    match held {
+        Type::Union(union) => union.elements(db).iter().all(|&part| is_object(db, part)),
+        Type::ModuleLiteral(_)
+        | Type::NominalInstance(_)
+        | Type::KnownInstance(_)
+        | Type::LiteralValue(_) => true,
+        _ => false,
+    }
+}
+
+/// The definitions in `bindings`, or `None` if the name may also come from somewhere else.
+fn certain_definitions<'db>(
+    db: &'db dyn SemanticDb,
+    bindings: BindingWithConstraintsIterator<'_, 'db>,
+) -> Option<Vec<Definition<'db>>> {
+    let found: Option<Vec<Definition>> = bindings
+        .map(|binding| {
+            // ty does not follow what happens in `if False:`.
+            let runs =
+                binding.reachability_constraint != ScopedReachabilityConstraintId::ALWAYS_FALSE;
+            binding.binding.definition().filter(|_| runs)
+        })
+        .collect();
+    // Another round of a loop may have bound it.
+    found.filter(|found| {
+        let mut kinds = found.iter().map(|definition| definition.kind(db));
+        !found.is_empty() && kinds.all(DefinitionKind::is_user_visible)
+    })
+}
+
 fn definitions<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Vec<ResolvedDefinition<'db>> {
     match expr {
         Expr::Name(name) => definitions_of_name(model, name),
@@ -1949,12 +2349,24 @@ impl<'db> TwinSearch<'db> {
         let Some(symbol) = index.place_table(scope).symbol_id(name.as_str()) else {
             return;
         };
-        let model = SemanticModel::new(db, file);
-        let parsed = parsed_module(db, file.python_file(db)).load(db);
         let bindings = index
             .use_def_map(db, scope)
             .reachable_symbol_bindings(symbol);
-        for definition in bindings.filter_map(|binding| binding.binding.definition()) {
+        let definitions = bindings.filter_map(|binding| binding.binding.definition());
+        self.add_definitions(file, name, definitions);
+    }
+
+    /// Adds everything that these definitions in one file give to `name`.
+    fn add_definitions(
+        &mut self,
+        file: ProgramFile<'db>,
+        name: &Name,
+        definitions: impl IntoIterator<Item = Definition<'db>>,
+    ) {
+        let db = self.db;
+        let model = SemanticModel::new(db, file);
+        let parsed = parsed_module(db, file.python_file(db)).load(db);
+        for definition in definitions {
             if !self.seen.insert(definition) {
                 continue;
             }

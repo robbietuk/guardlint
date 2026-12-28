@@ -681,6 +681,110 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
     }
 }
 
+#[test]
+fn what_replaced_an_imported_name_is_not_the_banned_one() {
+    let sources = [
+        r#"import json
+from json import JSONEncoder
+class JSONEncoder(JSONEncoder):  # bad
+    first = JSONEncoder  # bad
+    def default(self, o): return super(JSONEncoder, self).default(o)
+    def copy(self) -> "JSONEncoder": return JSONEncoder()
+    def other(self) -> JSONEncoder: ...  # bad
+json.dumps(1, cls=JSONEncoder)
+def dump(x: JSONEncoder, y: "JSONEncoder"): return json.dumps(1, cls=JSONEncoder)
+"#,
+        "from json import JSONEncoder\nfrom lib import JSONEncoder\nJSONEncoder()\ndef f(): JSONEncoder()\n",
+        "from json import *\nfrom lib import JSONEncoder\nJSONEncoder()\n",
+        "from json import JSONEncoder as E\ndef E(): ...\nE()\nx = [E() for _ in 'a']\n",
+        "def f():\n    from json import JSONEncoder\n    class JSONEncoder: ...\n    JSONEncoder()\n    return lambda: JSONEncoder()\n",
+        "class JSONEncoder: ...\nJSONEncoder()\nfrom json import JSONEncoder\nJSONEncoder()  # bad\n",
+        "from functools import partial\nfrom json import JSONEncoder\nJSONEncoder = partial(JSONEncoder)  # bad\nJSONEncoder()\n",
+        "from json import JSONEncoder\ndef mine(): ...\nJSONEncoder = mine\nJSONEncoder()\ndef f(): JSONEncoder()\n",
+    ];
+    let library = "class JSONEncoder: ...\n";
+    for source in sources {
+        check_marks("json.JSONEncoder", library, source);
+    }
+
+    // The same without the package.
+    let source = r"from nosuchpkg import get
+get()  # bad
+def get(): ...
+get()
+def f(): get()  # bad
+get = undefined(get)
+get()  # bad
+";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+    let source = "import nosuchpkg\nimport nosuchpkg.other\nnosuchpkg.get()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+
+    let source = "from typing import Callable\ndef a(x: Callable): ...  # bad\n\
+                  from collections.abc import Callable\nx: Callable\n";
+    assert_eq!(
+        banned_lines("typing.Callable", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn an_imported_name_that_may_not_be_replaced_still_counts() {
+    let sources = [
+        "try:\n    from json import JSONEncoder\nexcept ImportError:\n    class JSONEncoder: ...\n\
+         JSONEncoder()  # bad\ndef f(): JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ntry:\n    from lib import JSONEncoder\nexcept ImportError: ...\n\
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nimport sys\nif sys.version_info > (3, 0):\n    \
+         class JSONEncoder: ...\n    JSONEncoder()\nJSONEncoder()  # bad\n",
+        // The type says what is there for a type checker, not what runs.
+        "from json import JSONEncoder\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    \
+         class JSONEncoder: ...\nJSONEncoder()  # bad\n",
+        "from typing import TYPE_CHECKING\nclass JSONEncoder: ...\nif not TYPE_CHECKING:\n    \
+         from json import JSONEncoder\n    while JSONEncoder:  # bad\n        JSONEncoder = 1\n\
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom contextlib import suppress\nwith suppress(ImportError):\n    \
+         from lib import JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ntry:\n    print()\n    JSONEncoder = 1\nfinally:\n    \
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfor _ in 'ab':\n    JSONEncoder()  # bad\n    def JSONEncoder(): ...\n",
+        // Both functions may be called before the name is replaced, or after it is imported again.
+        "from json import JSONEncoder\ndef f(): JSONEncoder()  # bad\nf()\nclass JSONEncoder: ...\n",
+        "class JSONEncoder: ...\ndef f(): JSONEncoder()  # bad\nx = (JSONEncoder for _ in 'a')  # bad\n\
+         from json import JSONEncoder\n",
+        "from json import JSONEncoder\ndef load():\n    global JSONEncoder\n    \
+         from json import JSONEncoder\nclass JSONEncoder: ...\nload()\ndef f(): return JSONEncoder  # bad\n",
+        "from json import JSONEncoder\nclass JSONEncoder:\n    def make(): return JSONEncoder()  # bad\n    \
+         x = make()\n    @undefined\n    def other(): return JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\n@undefined\ndef JSONEncoder(): return JSONEncoder()  # bad\n",
+        // A method does not see what the body of its class binds.
+        "from json import JSONEncoder\nclass A:\n    JSONEncoder()  # bad\n    \
+         def JSONEncoder(self): return JSONEncoder()  # bad\n    JSONEncoder()\n",
+        // These may give back what they get.
+        "from json import JSONEncoder\nJSONEncoder = undefined(JSONEncoder)  # bad\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ndef same(x: object) -> object: return x\n\
+         JSONEncoder = same(JSONEncoder)  # bad\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nJSONEncoder, x = JSONEncoder, 1  # bad\nJSONEncoder()  # bad\n",
+        "import json, sys\nfrom json import JSONEncoder\nJSONEncoder = json.JSONEncoder if sys.argv else 1  # bad\n\
+         JSONEncoder()  # bad\n",
+        // ty gives the last `JSONEncoder` the type of the function.
+        "def JSONEncoder(): ...\nfrom json import JSONEncoder\nJSONEncoder = JSONEncoder  # bad\n\
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom nosuchpkg import JSONEncoder\nJSONEncoder()  # bad\n",
+    ];
+    let library = "class JSONEncoder: ...\n";
+    for source in sources {
+        check_marks("json.JSONEncoder", library, source);
+    }
+
+    let source = "from builtins import print\ndef print(): ...\nprint()\ndel print\nprint()  # bad\n\
+                  def f(): print()  # bad\n";
+    assert_eq!(banned_lines("builtins.print", source), marked_lines(source));
+
+    let source = "from nosuchpkg import get\nget = undefined(get)  # bad\nget()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+}
+
 /// The lines that a ban on `name` reports in `source`. Lines with "possible" have no certain type.
 fn banned_lines(name: &str, source: &str) -> Vec<String> {
     let folder = project(&[("guardlint.toml", &bans(&[name])), ("a.py", source)]);

@@ -229,7 +229,8 @@ good = ["{}.get('key')"]
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
 other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
-and deleting it are uses too. Some details:
+and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
+from where it surely replaces the import. Some details:
 
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
