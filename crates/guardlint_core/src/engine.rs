@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
     Expr, ExprAttribute, ExprBinOp, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Operator,
-    PythonVersion, Stmt, StmtImportFrom, TypeParam,
+    PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
 use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
@@ -312,7 +312,9 @@ impl Engine {
             let resolver = project.resolver()?;
             for (name, &id) in &names.classes {
                 if project.kinds[id] != TargetKind::ImportName && !resolver.is_class(id) {
-                    bail!("`{name}` is not a class, so no value would be an instance of it.");
+                    bail!(
+                        "`{name}` is not a class that guardlint can recognize, so a rule would never find it."
+                    );
                 }
             }
         }
@@ -320,7 +322,10 @@ impl Engine {
         let missing: BTreeSet<&str> = names
             .by_import
             .keys()
-            .filter(|name| !project.hidden.contains(name) && !project.only_folders.contains(name))
+            .filter(|name| {
+                let explained = [&project.hidden, &project.only_folders, &project.on_demand];
+                !explained.iter().any(|names| names.contains(name))
+            })
             .filter_map(|name| name.split('.').next())
             .collect();
         let place = environment.prefix.as_ref().map_or_else(
@@ -333,6 +338,13 @@ impl Engine {
                 "the project has its own module `{module}`, which hides the one in the standard \
                  library, so rules about `{name}` only match by import name, and its spelling is not \
                  fully checked"
+            )
+        });
+        let on_demand = project.on_demand.iter().map(|name| {
+            format!(
+                "`{name}` is not defined in its module, which has a `__getattr__` that may import it, so \
+                 rules about it only match by import name and miss methods. If the project defines it, \
+                 name the place where it does as well, to find it there too"
             )
         });
         let mut only_folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -385,6 +397,7 @@ impl Engine {
                 )
             })
             .chain(only_folders)
+            .chain(on_demand)
             .chain(hidden)
             .chain(python_note)
             .chain(left_out)
@@ -797,12 +810,15 @@ impl Checker {
                 SYNTAX_ERROR,
                 1,
                 format!("could not read: {error:#}"),
-                if job.path.to_str().is_some() {
-                    "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to \
-                      list it in `exclude`."
-                } else {
+                if job.path.to_str().is_none() {
                     "Rename the file or folder whose name is not valid Unicode, or ask a person to list it in \
                      `exclude`, with `*` for what can't be read in the name, as in `caf*.py`."
+                } else if job.path.extension().is_some_and(|kind| kind == "ipynb") {
+                    "If Jupyter can't open the notebook either, repair it. If it is in an old format, save it \
+                     again in Jupyter. Otherwise ask a person to list it in `exclude`."
+                } else {
+                    "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to \
+                     list it in `exclude`."
                 },
             ),
             Err(_) => result.problem(
@@ -885,6 +901,7 @@ impl Checker {
             bound: OnceCell::new(),
             call: None,
             needs: None,
+            in_setter: None,
             in_type: false,
             wants_types,
             in_string: false,
@@ -908,6 +925,8 @@ impl Checker {
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
             result.runs = ignores::runs(source, file.tokens(), |range| file.span(range));
+            result.statement_ends =
+                ignores::statement_ends(file.tokens(), |range| file.span(range));
         }
         if !found.is_empty() || !result.deferred.is_empty() || !result.ignores.is_empty() {
             let mut places = Places::of(&file);
@@ -1030,12 +1049,45 @@ impl Checker {
     ) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
         let mut findings = result.problems;
-        for found in result.found {
+        let lines: Vec<_> = result
+            .found
+            .iter()
+            .map(|found| ignores::places(&found.span, &result.runs))
+            .collect();
+        let covers = |ignore: &Ignore, found: &Found, lines: &[usize]| {
             let entry = &self.rules[found.rule];
-            let lines = ignores::places(&found.span, &result.runs);
+            entry.can_except && ignore.covers(&entry.id, &found.span, lines)
+        };
+        // The findings whose exceptions are about a statement in them.
+        let is_about_inner = |ignore: &Ignore, outer: &Found| {
+            let mut all = result.found.iter().zip(&lines);
+            outer.span.line != outer.span.end_line
+                && all.any(|(inner, lines)| {
+                    inner.rule == outer.rule
+                        && ignore.is_only_about(&inner.span, &outer.span, &result.statement_ends)
+                        && covers(ignore, inner, lines)
+                })
+        };
+        // The exceptions that are about a rule's finding in their own comment, and so not about others.
+        let is_about_comment: Vec<BTreeSet<usize>> = result
+            .ignores
+            .iter()
+            .map(|ignore| {
+                let own = result.found.iter();
+                own.filter(|found| ignore.is_about(&found.span))
+                    .map(|found| found.rule)
+                    .collect()
+            })
+            .collect();
+        for (found, lines) in result.found.iter().zip(&lines) {
+            let entry = &self.rules[found.rule];
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
-                if entry.can_except && ignore.covers(&entry.id, &found.span, &lines) {
+                if covers(ignore, found, lines)
+                    && !is_about_inner(ignore, found)
+                    && (!is_about_comment[index].contains(&found.rule)
+                        || ignore.is_in_comment(&found.span))
+                {
                     used[index].insert(entry.id.as_str());
                     ignored = true;
                 }
@@ -1045,10 +1097,10 @@ impl Checker {
                     path: result.path.clone(),
                     span: found.span,
                     rule: entry.id.clone(),
-                    message: found.message,
+                    message: found.message.clone(),
                     certain: found.certain,
                     help: entry.help(),
-                    place: found.place,
+                    place: found.place.clone(),
                     can_except: entry.can_except,
                 });
             }
@@ -1154,6 +1206,8 @@ struct FileResult {
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
     runs: Vec<Run>,
+    /// Only when there are exceptions, as with `runs`.
+    statement_ends: Vec<usize>,
     /// Only when a rule found or set aside something.
     places: Option<Places>,
     problems: Vec<Finding>,
@@ -1222,6 +1276,8 @@ struct Walk<'a, 'db> {
     /// An expression that is awaited or the like, and the method that what it gives needs for that: one of
     /// [`crate::semantic::WAITED_FOR`].
     needs: Option<(TextRange, &'static str)>,
+    /// The first name in the last `@size.setter`. That is a part of defining `size`, not a use of it.
+    in_setter: Option<TextRange>,
     /// Whether a string here is a type in quotes, going by the syntax alone. Without `wants_types`, that is
     /// all it says: brackets without a string in them, as in `list[object]`, don't change it.
     in_type: bool,
@@ -1275,7 +1331,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                     // reported already.
                     for &id in &names.modules {
                         let banned = &names.all[id];
-                        if covers_module(banned, &full) && !covers_module(banned, module) {
+                        if self.imports_module(banned, &full)
+                            && !self.imports_module(banned, module)
+                        {
                             self.send(id, alias.range(), Resolution::Definition, None);
                         }
                     }
@@ -1400,10 +1458,15 @@ impl<'a, 'db> Walk<'a, 'db> {
             .values()
             .map(|id| (id, Resolution::ImportName));
         for (&id, resolution) in installed.chain(missing) {
-            if covers_module(&names.all[id], module) {
+            if self.imports_module(&names.all[id], module) {
                 self.send(id, range, resolution, None);
             }
         }
+    }
+
+    /// Whether importing `module` here imports `banned`, also when `banned` is another name of its file.
+    fn imports_module(&self, banned: &str, module: &str) -> bool {
+        covers_module(banned, module) || self.resolver.is_other_name(self.open, module, banned)
     }
 
     fn send(
@@ -1433,11 +1496,14 @@ impl<'a, 'db> Walk<'a, 'db> {
     }
 
     /// Sends an attribute that may be any of the targets `ids`. `in_types` has those in each of the
-    /// types that the object may have, and is empty if it has no known type.
+    /// types that a type variable stands for, when it is not certain which of them are left.
+    /// `is_unknown` says that the object may be something with no known type.
     fn send_possible(
         &mut self,
         ids: &[usize],
+        object: &Expr,
         in_types: &[Vec<usize>],
+        is_unknown: bool,
         range: TextRange,
         call: Option<&'a ExprCall>,
     ) {
@@ -1447,17 +1513,25 @@ impl<'a, 'db> Walk<'a, 'db> {
             let wants = |&id: &usize| wanted_by[id].iter().any(|&(other, _)| other == rule);
             !in_types.is_empty() && in_types.iter().all(|ids| ids.iter().any(wants))
         };
+        // A module is not an object of a class that has the method.
+        let is_module = OnceCell::new();
         let mut wanted: BTreeMap<usize, Vec<&Target>> = BTreeMap::new();
         for &id in ids {
             for &(rule, index) in &wanted_by[id] {
                 let target: &Target = &self.checker.rules[rule].rule.targets()[index];
                 let is_sent = self.active[rule]
-                    && (is_certain(rule)
-                        || match target.unknown {
+                    && if is_certain(rule) {
+                        in_types.iter().flatten().any(|&other| other == id)
+                    } else {
+                        match target.unknown {
                             UnknownObject::Ignore => false,
-                            UnknownObject::Likely => self.is_likely(id, call),
+                            UnknownObject::Likely => {
+                                self.is_likely(id, call)
+                                    && !is_module.get_or_init(|| self.is_imported_module(object))
+                            }
                             UnknownObject::Report => true,
-                        });
+                        }
+                    };
                 if is_sent {
                     wanted.entry(rule).or_default().push(target);
                 }
@@ -1466,7 +1540,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         for (rule, candidates) in wanted {
             let resolution = if is_certain(rule) {
                 Resolution::Definition
-            } else if in_types.is_empty() {
+            } else if is_unknown {
                 Resolution::Unknown
             } else {
                 Resolution::SomeTypes
@@ -1519,6 +1593,9 @@ impl<'a, 'db> Walk<'a, 'db> {
     fn look_up(&mut self, expr: &'a Expr, call: Option<&'a ExprCall>) {
         if let Some(unread) = self.unread {
             self.look_up_unread(expr, unread);
+            return;
+        }
+        if self.in_setter == Some(expr.range()) {
             return;
         }
         let names = &self.checker.names;
@@ -1864,6 +1941,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             bound: OnceCell::new(),
             call: None,
             needs: None,
+            in_setter: None,
             in_type: true,
             wants_types: self.wants_types,
             in_string: true,
@@ -1901,18 +1979,23 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !found.targets.is_empty() {
             return;
         }
-        let in_types: BTreeSet<usize> = found.in_types.iter().flatten().copied().collect();
-        if !in_types.is_empty() {
-            let ids: Vec<usize> = in_types.into_iter().collect();
-            self.send_possible(&ids, &found.in_types, expr.range(), call);
-            return;
-        }
         let unreachable = self.open.is_unreachable(&attribute.value);
-        if !unreachable && !found.may_be_inherited && !self.open.is_unknown(&attribute.value) {
+        let is_unknown = unreachable
+            || found.may_be_inherited
+            || self.open.is_unknown(&attribute.value)
+            || self.open.is_known_by_hasattr(&attribute.value);
+        let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
+        let candidates: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&id| is_unknown || is_in_types(id))
+            .collect();
+        if candidates.is_empty() {
             return;
         }
-        // ty gives code that never runs no type, but its imports still say what it means.
-        let dotted = if unreachable {
+        // ty gives code that never runs no type, but its imports still say what it means. The same
+        // goes for `unittest.mock.patch` when this file only imports `unittest`.
+        let dotted = if unreachable || self.may_be_in_module(&attribute.value) {
             Dotted::read(expr)
         } else {
             None
@@ -1926,7 +2009,38 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        self.send_possible(&unknown, &[], expr.range(), call);
+        self.send_possible(
+            &unknown,
+            &attribute.value,
+            &found.in_types,
+            is_unknown,
+            expr.range(),
+            call,
+        );
+    }
+
+    /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
+    /// a module that this file does not import.
+    fn may_be_in_module(&self, object: &Expr) -> bool {
+        let Expr::Attribute(attribute) = object else {
+            return false;
+        };
+        let inner = &attribute.value;
+        self.open.is_module(attribute, "").is_none()
+            && (inner.is_name_expr() || self.may_be_in_module(inner))
+    }
+
+    /// Whether this is a name that only statements such as `import plots as p` bind.
+    fn is_imported_module(&self, object: &Expr) -> bool {
+        object.as_name_expr().is_some_and(|name| {
+            matches!(
+                self.open.bindings(name),
+                Bindings::Known {
+                    only_modules: true,
+                    ..
+                }
+            )
+        })
     }
 
     /// Looks for banned modules that are reached through their package, as in `os.path.join`.
@@ -2241,6 +2355,10 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                 }
                 self.visit_body(&class.body);
             }
+            Stmt::FunctionDef(function) => {
+                self.in_setter = extended_property(function).or(self.in_setter);
+                walk_stmt(self, stmt);
+            }
             Stmt::TypeAlias(alias) => {
                 self.visit_type(&alias.value);
                 if let Some(params) = &alias.type_params {
@@ -2308,6 +2426,16 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
         }
         self.walk_inside(expr);
     }
+}
+
+/// The name in `@size.setter`, `@size.deleter` or `@size.getter` on a function called `size`.
+fn extended_property(function: &StmtFunctionDef) -> Option<TextRange> {
+    function.decorator_list.iter().find_map(|decorator| {
+        let attribute = decorator.expression.as_attribute_expr()?;
+        let name = attribute.value.as_name_expr()?;
+        let extends = ["setter", "deleter", "getter"].contains(&attribute.attr.as_str());
+        (extends && name.id == function.name.id).then_some(name.range())
+    })
 }
 
 fn last_part(name: &str) -> &str {

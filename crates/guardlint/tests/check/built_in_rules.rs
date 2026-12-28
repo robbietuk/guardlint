@@ -1010,7 +1010,8 @@ print(user.__dict__['a'], user.__dict__)
         .iter()
         .filter_map(|found| found.strip_suffix(" attributes/no-dict-access"))
         .collect();
-    assert_eq!(dict, ["5", "6", "7", "10"]);
+    // Line 7 is about the variables of the function.
+    assert_eq!(dict, ["5", "6", "10"]);
 }
 
 #[test]
@@ -1073,7 +1074,7 @@ class Meta(type):
         "{}",
         outcome.out
     );
-    // The other rule has the rest, and nothing twice.
+    // The other rule has the rest, and nothing twice. `vars()` on line 9 has the variables of a function.
     let both = built_in(
         "attributes/no-dynamic-access\", \"attributes/no-dict-access",
         source,
@@ -1085,7 +1086,7 @@ class Meta(type):
     assert_eq!(
         dict,
         [
-            "9", "10", "11", "12", "15", "16", "17", "19", "20", "22", "23", "26"
+            "10", "11", "12", "15", "16", "17", "19", "20", "22", "23", "26"
         ]
     );
 }

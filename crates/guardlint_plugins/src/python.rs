@@ -19,9 +19,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, Result, anyhow, bail};
+use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
-    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo,
-    Span, Target, TextRange, TextSize, UnknownObject, Use,
+    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule,
+    RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -560,6 +561,8 @@ struct Shared {
 #[derive(Default)]
 struct Waiting {
     source: String,
+    /// The source as Python can read it, for a notebook with commands such as `!ls`.
+    code: Option<String>,
     /// The names of the rules that check it, each with the uses it asked for.
     rules: BTreeMap<String, Vec<Value>>,
 }
@@ -597,7 +600,7 @@ impl Shared {
             let mut sent = Vec::new();
             let mut paths = Vec::new();
             for (index, (path, file)) in batch.into_iter().enumerate() {
-                sent.push(json!({ "path": path, "source": file.source }));
+                sent.push(json!({ "path": path, "source": file.source, "code": file.code }));
                 paths.push(path);
                 for (rule, uses) in file.rules {
                     let asked = json!({ "file": index, "uses": uses });
@@ -642,6 +645,33 @@ impl Shared {
             }
         }
     }
+}
+
+/// The source of a notebook as Python can read it, or `None` if it has no special commands. Python has
+/// no syntax for those. `%time` and the `!ls` in `x = !ls` become `...`, and `size?` becomes `size`.
+///
+/// Every line stays where it is, and so does all code on it: a command takes the rest of its line,
+/// and a question mark becomes a space.
+fn without_commands(file: &FileContext) -> Option<String> {
+    let mut code = String::new();
+    let mut end = file.text_range().start();
+    for token in file.tokens() {
+        let is_question = token.kind() == TokenKind::Question;
+        if !is_question && token.kind() != TokenKind::IpyEscapeCommand {
+            continue;
+        }
+        code += file.text(TextRange::new(end, token.start()));
+        code += if is_question { " " } else { "..." };
+        // A command that goes on after a backslash has several lines.
+        let ends = |letter: &char| matches!(letter, '\n' | '\r');
+        code.extend(file.text(token.range()).chars().filter(ends));
+        end = token.end();
+    }
+    if code.is_empty() {
+        return None;
+    }
+    code += file.text(TextRange::new(end, file.text_range().end()));
+    Some(code)
 }
 
 struct PythonRule {
@@ -731,6 +761,7 @@ impl Rule for PythonRule {
             let waiting = shared.files.entry(file.path().to_string()).or_default();
             if waiting.source.is_empty() {
                 waiting.source = file.text(file.text_range()).to_string();
+                waiting.code = without_commands(file);
             }
             // Also without a use: a rule may be about what is missing.
             waiting.rules.entry(self.info.name.clone()).or_default();
