@@ -403,6 +403,32 @@ file or folder. To let only a person change that, have them approve changes to t
 [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
 Otherwise an agent can edit those too.
 
+### Reviewing new exceptions
+
+`guardlint exceptions --since origin/main` lists only the exceptions that are new since the current branch left
+`origin/main`. In GitHub Actions, this shows each one as a notice on its line in the pull request:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0  # without this, the older commit is missing, and guardlint stops with exit code 2
+- run: guardlint exceptions --since "origin/$GITHUB_BASE_REF" --format github
+```
+
+The exit code is 0 however many there are, since an exception is allowed. Put this before the step that runs `guardlint check`,
+or it is skipped when that one fails. GitHub shows only the first few notices of a step in the pull request, and the log has them all.
+`--format json` gives a list with the `path`, `line`, `rules` and `reason` of each.
+
+Exceptions are compared like [the findings of `check --since`](#checking-only-what-a-change-adds): by rule, file, function
+and the code that they silence. So:
+
+- An exception that only moved within its function is not new, and neither is one with only another reason.
+- When the code it silences is edited, or moves to another function or file, it is listed again. A renamed file is
+  recognised if git sees the rename.
+- When one statement gets one more exception for the same rule, all of those are listed.
+- What the settings switch off is not compared, and not listed with `--since` or in JSON. Have a person review
+  changes to the settings.
+
 ## Starting on code that already has violations
 
 `guardlint baseline --allow-more` writes today's violations to `guardlint-baseline.json`.
@@ -616,7 +642,7 @@ For all changes:
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
-| `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off |
+| `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off. `--since origin/main` lists only [the new ones](#reviewing-new-exceptions). `--format json` or `github` changes the output |
 
 guardlint runs the rules in Python that the settings name, and so code of the project. `check`, `rules`, `test`,
 `exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are

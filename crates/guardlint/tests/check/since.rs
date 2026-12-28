@@ -1,4 +1,4 @@
-//! `check --since`, which leaves out what was there before a change.
+//! `check --since` and `exceptions --since`, which leave out what was there before a change.
 
 use std::fs;
 use std::path::Path;
@@ -267,6 +267,135 @@ fn an_exception_that_was_unused_before_is_not_new() {
         &format!("{}{}", unused("second reason"), unused("first reason")),
     );
     assert_new(folder.path(), &["a.py:1"]);
+}
+
+/// Checks that the new exceptions since the first commit are at these places, given as `path:line`.
+fn assert_new_exceptions(folder: &Path, expected: &[&str]) {
+    let outcome = run(folder, &["exceptions", "--since", "main"]);
+    let found: Vec<String> = outcome
+        .out
+        .lines()
+        .filter(|line| line.contains(".py:"))
+        .map(|line| line.split(':').take(2).collect::<Vec<_>>().join(":"))
+        .collect();
+    assert_eq!(found, expected, "{}{}", outcome.out, outcome.err);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+}
+
+const IGNORE: &str = "# guardlint: ignore[local/dynamic]";
+
+#[test]
+fn only_a_new_exception_is_listed() {
+    let old = format!("getattr(1, 'a')  {IGNORE} old one\n");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &old)]);
+    let folder = folder.path();
+    let list = || run(folder, &["exceptions", "--since", "main"]);
+    assert_eq!(
+        list().out,
+        "0 new exceptions in 1 file, and 1 not new since main\n"
+    );
+    let new = format!("{IGNORE} new one\ngetattr(1, 'b')\n");
+    write(folder, "a.py", &format!("x = 1\n{new}{old}"));
+    assert_eq!(
+        list().out,
+        "a.py:3: local/dynamic: new one\n1 new exception in 1 file, and 1 not new since main\n"
+    );
+    // On the same code, with another place for the comment, layout and reason.
+    let moved = format!("{IGNORE} better words\ngetattr(\n    1, \"a\"\n)\n");
+    write(folder, "a.py", &moved);
+    assert_new_exceptions(folder, &[]);
+    // In a function, it is about other code, as for findings.
+    write(folder, "a.py", &format!("def f():\n    {old}"));
+    assert_new_exceptions(folder, &["a.py:2"]);
+    // One more on the same code.
+    write(folder, "a.py", &format!("{old}{old}"));
+    assert_new_exceptions(folder, &["a.py:1", "a.py:2"]);
+    write(folder, "a.py", &old);
+    write(folder, "b.py", &old);
+    assert_new_exceptions(folder, &["b.py:1"]);
+}
+
+#[test]
+fn an_exception_for_a_finding_that_was_there_is_new() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let excepted = format!("getattr(1, 'a')  {IGNORE} needed\n");
+    write(folder.path(), "a.py", &excepted);
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn an_exception_for_one_more_rule_is_new() {
+    let config = BAN.replace("select = []", "select = ['typing/no-unexplained-ignore']");
+    let code = |rules: &str| {
+        format!("getattr(1, 'a')  # type: ignore # guardlint: ignore[{rules}] needed\n")
+    };
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("a.py", &code("local/dynamic")),
+    ]);
+    let both = code("local/dynamic, typing/no-unexplained-ignore");
+    write(folder.path(), "a.py", &both);
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn an_exception_in_a_renamed_file_is_not_new() {
+    let old = format!("getattr(1, 'a')  {IGNORE} old one\nx = 1\ny = 2\nz = 3\n");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &old), ("b.py", "")]);
+    git(folder.path(), &["mv", "a.py", "c.py"]);
+    assert_new_exceptions(folder.path(), &[]);
+}
+
+/// The first code changes often, and says nothing about an exception for the whole file or a comment.
+#[test]
+fn an_exception_is_compared_by_what_it_silences() {
+    let config = "select = ['structure/max-file-lines', 'comments/no-unfinished']\n\
+                  [rules.\"structure/max-file-lines\"]\nmax = 2\n";
+    let code = |todo: &str, first: &str| {
+        format!(
+            "# guardlint: ignore[structure/max-file-lines] made by a tool\n\
+             # guardlint: ignore[comments/no-unfinished] tracked in #1\n# TODO: {todo}\n{first}\n"
+        )
+    };
+    let folder = repository(&[("guardlint.toml", config), ("a.py", &code("a", "import a"))]);
+    write(folder.path(), "a.py", &code("a", "import b\nimport a"));
+    assert_new_exceptions(folder.path(), &[]);
+    write(folder.path(), "a.py", &code("b", "import a"));
+    assert_new_exceptions(folder.path(), &["a.py:4"]);
+}
+
+#[test]
+fn exceptions_for_rules_that_do_not_run_are_compared_by_their_code() {
+    let config = "select = ['comments', 'python']\n[python-plugins]\npaths = [\"rules.py\"]\n";
+    let rules = "from guardlint import file_rule\nopen('ran', 'w').close()\n\
+                 @file_rule(help='No.')\ndef no_x(file):\n    'Bans x.'\n    \
+                 for number, line in enumerate(file.lines, 1):\n        \
+                 if line.startswith('x'): yield number, 'x'\n";
+    let old = "x = 1  # guardlint: ignore[python/no-x] needed\n";
+    let folder = repository(&[
+        ("guardlint.toml", config),
+        ("rules.py", rules),
+        ("a.py", old),
+    ]);
+    let new = old.replace('1', "2");
+    write(folder.path(), "a.py", &format!("{new}{old}"));
+    let arguments = ["exceptions", "--since", "main", "--no-python-plugins"];
+    let outcome = run(folder.path(), &arguments);
+    let expected =
+        "a.py:1: python/no-x: needed\n1 new exception in 2 files, and 1 not new since main\n";
+    assert_eq!(outcome.out, expected, "{}", outcome.err);
+    assert!(!folder.path().join("ran").exists());
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn new_exceptions_need_a_commit_to_compare_with() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let arguments = ["exceptions", "--since", "origin/main", "--format", "github"];
+    let outcome = run(folder.path(), &arguments);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.starts_with("::error "), "{}", outcome.err);
+    assert!(outcome.err.contains("fetch-depth: 0"), "{}", outcome.err);
 }
 
 #[test]

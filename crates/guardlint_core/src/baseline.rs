@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::before::Commit;
 use crate::config::picks;
-use crate::engine::{Engine, Report, could_not_check};
+use crate::engine::{Engine, Exception, Report, could_not_check};
 use crate::finding::Finding;
 use crate::place::key;
 
@@ -60,14 +60,14 @@ impl Compared {
     /// Takes out what was found at an earlier commit too, in the same way as recorded violations.
     pub fn since(mut self, engine: &Engine, commit: &Commit) -> Result<Self> {
         let paths: BTreeSet<&str> = self.new.iter().map(|found| found.path.as_str()).collect();
-        // Most runs find nothing, and then there is no need to read anything twice.
-        let (old, notes) = if paths.is_empty() {
-            Default::default()
-        } else {
-            engine
-                .check_before(commit, &paths)
-                .with_context(|| format!("while checking the code at `{}`", commit.name))?
-        };
+        let mut old = before(
+            engine,
+            commit,
+            &paths,
+            "What such a rule finds is reported as new.",
+        )?;
+        let notes = std::mem::take(&mut old.notes);
+        let old = old.into_findings();
         let (before, now) = (places(&old), places(&self.new));
         let is_new: Vec<bool> = self
             .new
@@ -93,6 +93,62 @@ impl Compared {
         });
         Ok(self)
     }
+}
+
+impl Report {
+    /// Takes out the exceptions that were there at an earlier commit too. They are compared by what they
+    /// silence, in the same way as findings, so another reason alone does not make one new.
+    pub fn take_out_older_exceptions(&mut self, engine: &Engine, commit: &Commit) -> Result<Older> {
+        let all = std::mem::take(&mut self.exceptions);
+        let paths: BTreeSet<&str> = all.iter().map(|found| found.path.as_str()).collect();
+        let old = before(
+            engine,
+            commit,
+            &paths,
+            "Exceptions for such a rule may be listed as new when they are old.",
+        )?;
+        let (before, now) = (silenced(&old.exceptions), silenced(&all));
+        let (new, older): (Vec<_>, Vec<_>) = all.iter().partition(|exception| {
+            each_silenced(exception).any(|place| now.get(&place) > before.get(&place))
+        });
+        let count = older.len();
+        self.exceptions = new.into_iter().cloned().collect();
+        Ok(Older {
+            since: commit.name.clone(),
+            count,
+            notes: old.notes,
+        })
+    }
+}
+
+/// What `paths` had at an earlier commit. See [`Engine::check_before`].
+fn before(
+    engine: &Engine,
+    commit: &Commit,
+    paths: &BTreeSet<&str>,
+    if_failed: &str,
+) -> Result<Report> {
+    // Most runs find nothing, and then there is no need to read anything twice.
+    if paths.is_empty() {
+        return Ok(Report::default());
+    }
+    engine
+        .check_before(commit, paths, if_failed)
+        .with_context(|| format!("while checking the code at `{}`", commit.name))
+}
+
+fn each_silenced(exception: &Exception) -> impl Iterator<Item = (&str, &str, String)> {
+    let silences = exception.silences.iter();
+    silences.map(|(rule, place)| (exception.path.as_str(), rule.as_str(), key(place)))
+}
+
+/// How many exceptions there are for each rule and place.
+fn silenced(exceptions: &[Exception]) -> Counts<'_> {
+    let mut counts = Counts::new();
+    for place in exceptions.iter().flat_map(each_silenced) {
+        *counts.entry(place).or_default() += 1;
+    }
+    counts
 }
 
 /// The file, the rule, what is wrong if that is with an exception, and [`key`] of the place.

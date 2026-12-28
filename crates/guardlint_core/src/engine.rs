@@ -107,6 +107,10 @@ pub struct Exception {
     pub line: usize,
     pub rules: Vec<String>,
     pub reason: String,
+    /// Each rule, with [`Finding::place`] of what the exception silences. For a rule that it silences nothing
+    /// of, as when that rule does not run, that is the code it is about.
+    #[serde(skip)]
+    pub(crate) silences: BTreeSet<(String, String)>,
 }
 
 impl Report {
@@ -604,31 +608,16 @@ impl Engine {
             .chain(&self.unselected)
             .map(|entry| entry.id.as_str())
             .collect();
-        // An exception that has no effect is a finding, and not one to review.
-        let refused = |rule: &String| {
-            let options = self.config.rules.get(rule);
-            options.is_some_and(|options| options.inline_exceptions == Some(false))
-        };
-        let exceptions = results
-            .iter()
-            .flat_map(|result| {
-                result
-                    .ignores
-                    .iter()
-                    .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
-                    .filter(|ignore| !ignore.rules.iter().all(refused))
-                    .map(|ignore| Exception {
-                        path: result.path.clone(),
-                        line: ignore.line,
-                        rules: ignore.rules.clone(),
-                        reason: ignore.reason.clone(),
-                    })
-            })
-            .collect();
         let paths = results.iter().map(|result| result.path.clone()).collect();
+        let mut exceptions = Vec::new();
         let findings = results
             .into_iter()
-            .map(|result| checker.settle(result, &known, &self.removed, &self.config))
+            .map(|result| {
+                let (findings, excepted) =
+                    checker.settle(result, &known, &self.removed, &self.config);
+                exceptions.extend(excepted);
+                findings
+            })
             .collect();
         Ok(Report {
             paths,
@@ -703,13 +692,15 @@ impl Engine {
             .collect()
     }
 
-    /// What `paths`, given relative to the project root, had before a change. The findings of a
-    /// renamed file are given with its new path. The settings and rules are today's.
+    /// What `paths`, given relative to the project root, had before a change. The findings and exceptions of a
+    /// renamed file are given with its new path. The settings and rules are today's. `if_failed` tells the
+    /// user what it means when a rule fails on the old code.
     pub(crate) fn check_before(
         &self,
         commit: &Commit,
         paths: &BTreeSet<&str>,
-    ) -> Result<(Vec<Finding>, Vec<String>)> {
+        if_failed: &str,
+    ) -> Result<Report> {
         let root = &self.config.root;
         let new: Vec<PathBuf> = paths
             .iter()
@@ -742,7 +733,10 @@ impl Engine {
             .collect();
         let mut notes = std::mem::take(&mut before.notes);
         if jobs.is_empty() {
-            return Ok((Vec::new(), notes));
+            return Ok(Report {
+                notes,
+                ..Report::default()
+            });
         }
         let mut names = Names::wanted(&self.checker.rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
@@ -755,22 +749,40 @@ impl Engine {
             names,
         };
         let report = self.run_on(&project, &checker, &jobs, true)?;
-        let mut findings = Vec::new();
-        for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
+        let mut old = Report::default();
+        let mut excepted: HashMap<String, Vec<Exception>> = HashMap::new();
+        for exception in report.exceptions {
+            let same_file = excepted.entry(exception.path.clone()).or_default();
+            same_file.push(exception);
+        }
+        let files = report.paths.iter().zip(report.findings);
+        for ((then, found), paths) in files.zip(new_paths.values()) {
             for path in paths {
-                findings.extend(found.iter().map(|finding| Finding {
+                old.paths.push((*path).to_string());
+                old.findings.push(
+                    found
+                        .iter()
+                        .map(|finding| Finding {
+                            path: (*path).to_string(),
+                            ..finding.clone()
+                        })
+                        .collect(),
+                );
+                let exceptions = excepted.get(then).into_iter().flatten();
+                old.exceptions.extend(exceptions.map(|exception| Exception {
                     path: (*path).to_string(),
-                    ..finding.clone()
+                    ..exception.clone()
                 }));
             }
         }
-        notes.extend(report.notes.into_iter().map(|why| {
-            format!(
-                "on the code at `{}`, {why}\nWhat such a rule finds is reported as new.",
-                commit.name
-            )
-        }));
-        Ok((findings, notes))
+        notes.extend(
+            report
+                .notes
+                .into_iter()
+                .map(|why| format!("on the code at `{}`, {why}\n{if_failed}", commit.name)),
+        );
+        old.notes = notes;
+        Ok(old)
     }
 }
 
@@ -1020,15 +1032,18 @@ impl Checker {
         Ok(failed)
     }
 
-    /// Applies inline exceptions and turns what is left into findings.
+    /// Applies inline exceptions and turns what is left into findings. Also gives the exceptions to review.
     fn settle(
         &self,
         mut result: FileResult,
         known: &BTreeSet<&str>,
         removed: &Removed,
         config: &Config,
-    ) -> Vec<Finding> {
-        let mut used = vec![BTreeSet::new(); result.ignores.len()];
+    ) -> (Vec<Finding>, Vec<Exception>) {
+        // By rule, the places of what each exception silences.
+        let mut used: Vec<BTreeMap<&str, BTreeSet<String>>> =
+            vec![BTreeMap::new(); result.ignores.len()];
+        let mut exceptions = Vec::new();
         let mut findings = result.problems;
         for found in result.found {
             let entry = &self.rules[found.rule];
@@ -1036,7 +1051,8 @@ impl Checker {
             let mut ignored = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
                 if entry.can_except && ignore.covers(&entry.id, &found.span, &lines) {
-                    used[index].insert(entry.id.as_str());
+                    let places = used[index].entry(entry.id.as_str()).or_default();
+                    places.insert(found.place.clone());
                     ignored = true;
                 }
             }
@@ -1058,7 +1074,35 @@ impl Checker {
             .iter()
             .map(|&rule| (self.rules[rule].id.as_str(), &self.rules[rule]))
             .collect();
+        // An exception that has no effect is a finding, and not one to review.
+        let refused = |rule: &String| {
+            let options = config.rules.get(rule);
+            options.is_some_and(|options| options.inline_exceptions == Some(false))
+        };
         for (ignore, used) in result.ignores.iter().zip(used) {
+            if !ignore.rules.is_empty()
+                && !ignore.reason.is_empty()
+                && !ignore.rules.iter().all(refused)
+            {
+                let mut silences = BTreeSet::new();
+                for rule in &ignore.rules {
+                    let places = used.get(rule.as_str()).cloned().unwrap_or_else(|| {
+                        let places = result.places.as_mut();
+                        places
+                            .map(|places| places.describe(&ignore.code()))
+                            .into_iter()
+                            .collect()
+                    });
+                    silences.extend(places.into_iter().map(|place| (rule.clone(), place)));
+                }
+                exceptions.push(Exception {
+                    path: result.path.clone(),
+                    line: ignore.line,
+                    rules: ignore.rules.clone(),
+                    reason: ignore.reason.clone(),
+                    silences,
+                });
+            }
             let code = match &mut result.places {
                 Some(places) => places.describe(&ignore.span),
                 None => String::new(),
@@ -1121,7 +1165,7 @@ impl Checker {
                             "Take the rule out of the exception, or delete it if that is the only one. {ASK}"
                         ),
                     );
-                } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
+                } else if active.contains_key(rule.as_str()) && !used.contains_key(rule.as_str()) {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
@@ -1131,7 +1175,7 @@ impl Checker {
             }
         }
         findings.sort();
-        findings
+        (findings, exceptions)
     }
 }
 

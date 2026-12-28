@@ -40,6 +40,16 @@ pub(crate) struct Ignore {
 }
 
 impl Ignore {
+    /// The lines of code that it is about.
+    pub(crate) fn code(&self) -> Span {
+        Span {
+            line: self.line,
+            column: 1,
+            end_line: self.last_line,
+            end_column: 2,
+        }
+    }
+
     /// An exception covers a finding that starts or ends on its line. One above the code covers
     /// what starts in the statement below it, and the comment right below it, which may have no
     /// other place for one.
