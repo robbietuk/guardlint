@@ -950,3 +950,14 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 72. A wording counts as a note about an edit only if it nearly always is one
+
+**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
+and "this now returns" were added because at most about one in five in real code was about something else:
+[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
+**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
+write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
+these where they are not normal.
+**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
+**To change:** easy. It is one pattern.
