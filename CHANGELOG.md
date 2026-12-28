@@ -70,6 +70,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `object.__setattr__(self, "name", 1)` and `super().__setattr__("name", 1)`, which frozen classes need. On 26 packages it adds 2%
   to what the rule finds. `attributes/no-dict-access` no longer reports these places when both rules are on, so rename their
   exceptions.
+- **A ban on a method or an operator also finds it on a value typed by a type variable with several types,** such as `AnyStr`,
+  `TypeVar("Db", sqlite3.Connection, Cloud)` or `[T: sqlite3.Connection | None]`. It was missed, and not even reported as possible.
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
 - **A file whose encoding can hide code is reported.** One that declares `utf-7`, `unicode_escape` or another encoding of Python that is

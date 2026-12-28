@@ -272,6 +272,9 @@ from where it surely replaces the import. Some details:
   `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
   `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
   covers both.
+- **Values that may be of several types.** With `db: sqlite3.Connection | Cloud`, a ban on `sqlite3.Connection.commit` reports
+  `db.commit()`. The same goes for a type variable with several types, such as `AnyStr`, `TypeVar("Db", sqlite3.Connection, Cloud)`
+  or `[T: sqlite3.Connection | None]`. After a check such as `isinstance(db, Cloud)`, only the types that are left count.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 

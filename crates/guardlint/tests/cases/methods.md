@@ -495,6 +495,122 @@ def five(db: Annotated[sqlite3.Connection, "main"]) -> None: db.commit()  #! loc
 def six[T: str](text: T) -> None: text.commit()
 ```
 
+## A type variable that stands for one of several classes
+
+Helpers for two kinds of database, or for text and bytes, name both in a type variable. Any of them may have the
+banned method, as in a union. Checks with `isinstance` and `if` leave fewer.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "no-upper"
+names = ["builtins.str.upper"]
+message = "Use `casefold`."
+
+[[ban]]
+id = "no-percent"
+names = ["builtins.str.__mod__"]
+message = "Use an f-string."
+
+[[ban]]
+id = "no-add"
+names = ["builtins.list.__add__"]
+message = "Use `extend`."
+
+[[ban]]
+id = "no-equal"
+names = ["builtins.object.__eq__"]
+message = "Compare a field."
+```
+
+```python
+import sqlite3
+from typing import Any, AnyStr, ParamSpec, TypeVar
+
+from not_installed import Gone
+
+class Cloud:
+    def commit(self) -> None: ...
+    def upper(self) -> str: ...
+
+class Quiet(sqlite3.Connection):
+    def commit(self) -> None: ...
+
+type Either = sqlite3.Connection | Cloud
+Db = TypeVar("Db", sqlite3.Connection, Cloud)
+Store = TypeVar("Store", bound=sqlite3.Connection | None)
+Quoted = TypeVar("Quoted", bound="Later | None")
+Fine = TypeVar("Fine", Quiet, Cloud)
+Loop = TypeVar("Loop", bound="Loop")
+Given = TypeVar("Given", default=sqlite3.Connection)
+P = ParamSpec("P")
+
+class Later(sqlite3.Connection): ...
+
+def one(text: AnyStr) -> None: text.upper()  #! local/no-upper
+def two(db: Db) -> None: db.commit()  #! local/no-commit
+def three(db: Store) -> None:
+    if db:
+        db.commit()  #! local/no-commit
+def four(db: Quoted) -> None: db.commit()  #! local/no-commit
+def five[T: (sqlite3.Connection, Cloud)](db: T) -> None: db.commit()  #! local/no-commit
+def six[T: Either](db: T) -> None: db.commit()  #! local/no-commit
+def seven(db: Db | None, given: Db | sqlite3.Cursor) -> None:
+    if db is not None:
+        db.commit()  #! local/no-commit
+    given.commit()  #! local/no-commit
+def eight(kind: type[Db], db: Db) -> None: kind.commit(db)  #! local/no-commit
+def nine[T: (str, bytes)](text: T) -> None: print(text % 1)  #! local/no-percent
+def ten[T: type[sqlite3.Connection] | type[Cloud]](kind: T) -> None: print(kind.commit)  #! local/no-commit
+
+def narrowed(db: Db, text: AnyStr) -> None:
+    if isinstance(db, Cloud):
+        db.commit()
+    else:
+        db.commit()  #! local/no-commit
+    if isinstance(text, str):
+        text.upper()  #! local/no-upper
+        return
+    text.upper()
+
+def left[T: (sqlite3.Connection, str, None)](given: T, either: T | AnyStr) -> None:
+    if not isinstance(given, sqlite3.Connection):
+        given.commit()
+    elif given:
+        given.commit()  #! local/no-commit
+    either.commit()  #! local/no-commit
+    either.upper()  #! local/no-upper
+
+def missing[T: (sqlite3.Connection, Gone)](db: T) -> None:
+    db.commit()  #! local/no-commit
+    if not isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/no-commit possible
+
+def same(text: AnyStr, other: AnyStr, db: Db) -> None:
+    print(text == other)
+    print(db == other)  #! local/no-equal
+
+def anything[T: Any](given: T) -> None:
+    print(given == 1)  #! local/no-equal possible
+    given.commit()  #! local/no-commit possible
+
+def added[T: (list[int], list[str])](items: T, more: T) -> None:
+    items += more
+    print(items + more)  #! local/no-add
+
+def fine(db: Fine, loop: Loop, given: Given, *args: P.args, **kwargs: P.kwargs) -> None:
+    db.commit()
+    loop.commit()
+    given.commit()
+    args.commit()
+```
+
 ## A result behind a decorator depends on the types of the decorator
 
 `functools.cache` and a decorator with a `ParamSpec` keep the type. One without type hints hides it.
