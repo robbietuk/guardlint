@@ -344,6 +344,14 @@ allow-in = ["plugins"]
          not running: attributes/no-dict-access, comments/no-compat, comments/no-unfinished, \
          comments/no-change-notes\n  attributes/no-dynamic-access is not running in: plugins\n"
     );
+    // One that `--select` turns on does run, and `include` leaves out everything else.
+    let config = "include = ['a.py']\nignore = ['attributes/no-dynamic-access']\n";
+    std::fs::write(folder.path().join("guardlint.toml"), config).unwrap();
+    let rule = "attributes/no-dynamic-access";
+    assert_eq!(
+        run(folder.path(), &["exceptions", "--select", rule]).out,
+        "0 exceptions in 1 file\n\nIn the settings:\n  only checked: a.py\n"
+    );
 }
 
 #[test]

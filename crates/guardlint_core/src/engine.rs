@@ -374,7 +374,12 @@ impl Engine {
             names.push(format!("`{name}`"));
         }
         let not_found = missing.iter().chain(only_folders.keys()).copied().collect();
-        let own = files::folders_of_packages(&config.root, &not_found);
+        let mut own = files::folders_of_packages(&config.root, &not_found);
+        // To add a folder to `src` that is in it already would change nothing.
+        let sources = config.source_roots(Path::is_dir)?;
+        own.retain(|_, folder| {
+            !sources.contains(&files::absolute(&config.root, Path::new(folder)))
+        });
         let only_folders = only_folders.into_iter().map(|(package, names)| {
             format!(
                 "there is a folder `{package}`, but nothing in it is called {} ({place}), so rules \
@@ -467,16 +472,26 @@ impl Engine {
     /// What the settings keep from being reported: a line for each kind.
     pub fn exceptions_in_settings(&self) -> Vec<String> {
         let mut found = Vec::new();
+        if !self.config.include.is_empty() {
+            let paths: Vec<_> = self
+                .config
+                .include
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            found.push(format!("only checked: {}", paths.join(", ")));
+        }
         if !self.config.exclude.is_empty() {
             let paths = self.config.exclude.join(", ");
             found.push(format!("not checked: {paths}"));
         }
-        let rules = || self.checker.rules.iter().chain(&self.unselected);
-        let off: Vec<&str> = rules()
+        // Not one that the settings turn off and `--select` turned on.
+        let mut off: Vec<&str> = self
+            .unselected
+            .iter()
             .filter(|rule| self.config.turns_off(&rule.id, rule.info().default))
             .map(|rule| rule.id.as_str())
             .collect();
-        let mut off = off;
         if self.leaves_out_python() && picked(&self.config.ignore, PYTHON) {
             off.push(PYTHON);
         }
@@ -617,12 +632,21 @@ impl Engine {
         for rule in self.checker.rules.iter() {
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
+        let mut skipped = Vec::new();
         if lists
             .iter()
             .any(|(_, list)| list.unused(root).next().is_some())
         {
             // A pattern can be about something that was not looked at, for several reasons.
-            for path in files::with_skipped(root) {
+            let (paths, folders) = files::with_skipped(root);
+            skipped = folders;
+            for folder in &skipped {
+                for (_, list) in &lists {
+                    // For patterns such as `**/build/*.py`.
+                    list.matches(&format!("{folder}/_.py"));
+                }
+            }
+            for path in paths {
                 for (_, list) in &lists {
                     list.matches(&path);
                     // What is in it was not listed, and `folder/**` is about that.
@@ -630,8 +654,15 @@ impl Engine {
                 }
             }
         }
+        // Nobody looked into a folder that git ignores, so nothing is known about a pattern for that.
+        let is_known = |pattern: &&str| {
+            !skipped.iter().any(|folder| {
+                let inside = pattern.strip_prefix(folder.as_str());
+                inside.is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
         notes.extend(lists.iter().flat_map(|(name, list)| {
-            list.unused(root).map(move |pattern| {
+            list.unused(root).filter(is_known).map(move |pattern| {
                 format!(
                     "{name} has `{pattern}`, which matches nothing in the project. Check the \
                      spelling."
@@ -1285,7 +1316,8 @@ impl Checker {
                 });
             };
             let form = "Delete this comment, run guardlint again to see what the rule finds, and fix \
-                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
+                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`. The \
+                        reason needs at least four letters.";
             // Then a reason would not help either.
             let takes_none = ignore.rules.iter().all(|rule| {
                 active
@@ -1575,22 +1607,55 @@ impl<'a, 'db> Walk<'a, 'db> {
         if self.in_string || (names.modules.is_empty() && names.by_import.is_empty()) {
             return;
         }
-        let Some(Expr::StringLiteral(module)) = call.arguments.find_argument_value("name", 0)
-        else {
+        let text_of = |name, position| match call.arguments.find_argument_value(name, position) {
+            Some(Expr::StringLiteral(text)) => Some(text.value.to_str()),
+            _ => None,
+        };
+        let Some(module) = text_of("name", 0) else {
             return;
         };
+        // `__import__("xml", {}, {}, [], 1)` is about a module beside this file.
+        let level = call.arguments.find_argument_value("level", 4);
+        if level.is_some_and(|level| self.file.text(level) != "0") {
+            return;
+        }
         let Some(function) = Dotted::read(&call.func) else {
             return;
         };
-        let builtin = function.root.id.as_str() == "__import__"
+        let is_builtin = (function.root.id.as_str() == "__import__"
             && function.rest.is_empty()
-            && matches!(self.bindings(&function), Bindings::Unknown);
-        if builtin
-            || self.is_imported(&function, "importlib.import_module")
+            && matches!(self.bindings(&function), Bindings::Unknown))
             || self.is_imported(&function, "importlib.__import__")
-            || self.is_imported(&function, "builtins.__import__")
-        {
-            self.see_module(module.value.to_str(), call.range());
+            || self.is_imported(&function, "builtins.__import__");
+        if is_builtin {
+            // As in `from xml import etree`.
+            let from = call.arguments.find_argument_value("fromlist", 3);
+            let listed = match from {
+                Some(Expr::List(list)) => &*list.elts,
+                Some(Expr::Tuple(tuple)) => &*tuple.elts,
+                _ => &[],
+            };
+            let listed = listed.iter().filter_map(Expr::as_string_literal_expr);
+            let inside: Vec<String> = listed
+                .map(|name| format!("{module}.{}", name.value.to_str()))
+                .collect();
+            let all: Vec<&str> = std::iter::once(module)
+                .chain(inside.iter().map(String::as_str))
+                .collect();
+            self.see_modules(&all, call.range());
+        } else if self.is_imported(&function, "importlib.import_module") {
+            // Each dot after the first goes up from the package.
+            let inside = module.trim_start_matches('.');
+            let dots = module.len() - inside.len();
+            let mut package = text_of("package", 1).unwrap_or_default();
+            for _ in 1..dots {
+                package = package.rsplit_once('.').map_or("", |(parent, _)| parent);
+            }
+            if dots == 0 {
+                self.see_module(module, call.range());
+            } else if !package.is_empty() {
+                self.see_module(&format!("{package}.{inside}"), call.range());
+            }
         }
     }
 
@@ -1611,6 +1676,11 @@ impl<'a, 'db> Walk<'a, 'db> {
     }
 
     fn see_module(&mut self, module: &str, range: TextRange) {
+        self.see_modules(&[module], range);
+    }
+
+    /// Reports each target once, however many of the modules it covers.
+    fn see_modules(&mut self, modules: &[&str], range: TextRange) {
         let names = &self.checker.names;
         let installed = names.modules.iter().map(|id| (id, Resolution::Definition));
         let missing = names
@@ -1618,7 +1688,11 @@ impl<'a, 'db> Walk<'a, 'db> {
             .values()
             .map(|id| (id, Resolution::ImportName));
         for (&id, resolution) in installed.chain(missing) {
-            if self.imports_module(&names.all[id], module) {
+            let banned = &names.all[id];
+            if modules
+                .iter()
+                .any(|module| self.imports_module(banned, module))
+            {
                 self.send(id, range, resolution, None);
             }
         }
