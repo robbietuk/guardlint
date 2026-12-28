@@ -24,7 +24,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 ### Fixed
 
 - **A program that a rule in Python started no longer holds up an agent's hook or CI** after guardlint is done, such as at `time-limit`. It kept
-  guardlint's error output open, and whatever read that through a pipe waited for it. The program itself still runs on.
+  guardlint's error output open, and whatever read that through a pipe waited for it. The program itself
+  isn't stopped, but one that prints after guardlint is done can end there: send its output elsewhere.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
