@@ -349,6 +349,20 @@ exceptions/no-error-hiding-helper
     run(a)
 9:1 to 9:7 `run` hides errors in here that nobody expected, even a typing mistake
 
+    def run(fn, x):
+        try:
+            value = fn()
+        except Exception:
+            if x:
+                return None
+            else:
+                return 0
+        if not isinstance(value, str):
+            raise TypeError
+        return value
+    run(a, b)
+12:1 to 12:10 `run` hides errors in here that nobody expected, even a typing mistake
+
     def two(fn, other):
         try:
             x = fn()
@@ -430,6 +444,15 @@ exceptions/no-error-as-result
         except OSError as error:
             return dict(ok=False, error=str(error))
 5:16 to 5:48 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            text = str(error)
+            text = text[:200]
+            return text
+7:16 to 7:20 `error` is returned as if it were a result
 
     import json
     def f():
