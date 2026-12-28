@@ -79,6 +79,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   could come first, and the paths of the agent's own then looked like a part of that one.
 - **The warning for a ban on `__eq__` alone is true now.** It said that `==` is not found, although it is. What it misses is `!=`, and the
   warning says when to ban `__ne__` too.
+- **A pattern with `$$$` in a dictionary no longer takes a value for a key.** `{**$$$_, "debug": $X, **$$$_}` matched
+  `{"mode": "debug", 1: 2}`. A blank that is used twice also tells `{a: b}` from `{**a, **b}` now, and `$K: $V` no longer
+  stands for two entries with `**`: for any dictionary that isn't empty, write `{$$$_: $_}`.
 
 ## 0.4.0 (2026-12-27)
 
