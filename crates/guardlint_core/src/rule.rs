@@ -47,11 +47,12 @@ pub struct RuleInfo {
 pub struct Target {
     /// The full name, such as `builtins.getattr` or `sqlite3.Connection.commit`.
     pub name: String,
-    /// What to do with an attribute of the same name on an object with no known type.
+    /// What to do with an attribute of the same name on an object with no known type, or with a Protocol as
+    /// its type.
     pub unknown: UnknownObject,
 }
 
-/// Which attributes of an object with no known type are sent to a rule.
+/// Which attributes of an object that may be something else are sent to a rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum UnknownObject {
     #[default]
@@ -80,6 +81,15 @@ pub enum Resolution {
     ImportName,
     /// The object has no known type. See [`Target::unknown`].
     Unknown,
+    /// The object is typed as a Protocol that the target's class fits. This also follows [`Target::unknown`].
+    Protocol,
+}
+
+impl Resolution {
+    /// Whether the use surely refers to the target, as far as the code says.
+    pub fn is_certain(self) -> bool {
+        matches!(self, Self::Definition | Self::ImportName)
+    }
 }
 
 /// One use of a [`Target`] in the code.
@@ -90,7 +100,7 @@ pub struct Use<'a> {
     pub resolution: Resolution,
     /// The call, when the target is being called rather than passed around.
     pub call: Option<&'a ExprCall>,
-    /// For [`Resolution::Unknown`], every target of the rule that this may be. Each of them is sent
+    /// For a [`Resolution`] that is not certain, every target of the rule that this may be. Each of them is sent
     /// as a use of its own.
     pub candidates: &'a [&'a Target],
     /// Whether it says what something is, as in `x: object`, `list[object]` and `cast(object, x)`. A

@@ -234,13 +234,17 @@ impl Rule for OldName {
         let mut parts = found.target.name.rsplit('.');
         let name = parts.next().unwrap_or_default();
         let message = format!("`{name}` {}", self.message);
-        if found.resolution == Resolution::Unknown {
-            report.report_possible(
-                found.range,
-                format!("{message}, if this is asyncio's: the object has no known type"),
-            );
-        } else {
-            report.report(found.range, message);
-        }
+        let why = match found.resolution {
+            Resolution::Definition | Resolution::ImportName => {
+                report.report(found.range, message);
+                return;
+            }
+            Resolution::Unknown => "the object has no known type",
+            Resolution::Protocol => "its loop fits the Protocol that the object is typed as",
+        };
+        report.report_possible(
+            found.range,
+            format!("{message}, if this is asyncio's: {why}"),
+        );
     }
 }

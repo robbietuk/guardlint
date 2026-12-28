@@ -12,7 +12,7 @@ use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::{describe, last_name, off_by_default, size};
+use crate::{describe, last_name, off_by_default, size, statements_around};
 
 pub(crate) struct Exceptions;
 
@@ -135,6 +135,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        error\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        last = error\n        return None",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
                 "try:\n    a()\nexcept OSError:\n    if strict:\n        pass",
             ],
@@ -142,6 +143,7 @@ impl SilentFallback {
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
                 "try:\n    x = a()\nexcept Exception as error:\n    x = error",
                 "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
+                "def f():\n    last = None\n    for x in y:\n        try:\n            return a(x)\n        except OSError as error:\n            last = error\n    raise last",
                 "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda error=error: error",
@@ -201,7 +203,7 @@ impl Rule for SilentFallback {
             }
             let mut reader = Reaction::to(handler);
             reader.visit_body(&handler.body);
-            if !reader.found && !reader.raises {
+            if !reader.found && !reader.raises && !is_any_read(file, handler, &reader.kept) {
                 let caught = caught(file, handler);
                 let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
                     "ends the loop"
@@ -773,6 +775,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
     catches_all
         && !raises(&handler.body)
         && !reader.found
+        && reader.kept.is_empty()
         && calls.0.iter().all(|call| makes_empty(call))
 }
 
@@ -801,6 +804,8 @@ struct Reaction<'a> {
     /// Inside the arguments of a call.
     in_call: bool,
     found: bool,
+    /// The names that the error is kept under, as in `last = error`. That is no use of it yet.
+    kept: Vec<&'a str>,
     /// Whether every way through what was read so far raises something.
     raises: bool,
 }
@@ -812,12 +817,13 @@ impl<'a> Reaction<'a> {
             in_value: false,
             in_call: false,
             found: false,
+            kept: Vec::new(),
             raises: false,
         }
     }
 
     /// Reads blocks of which only one runs. `is_complete` says whether one of them always does.
-    fn read_branches<'b>(&mut self, bodies: impl Iterator<Item = &'b [Stmt]>, is_complete: bool) {
+    fn read_branches(&mut self, bodies: impl Iterator<Item = &'a [Stmt]>, is_complete: bool) {
         let before = self.raises;
         let mut all_raise = is_complete;
         for body in bodies {
@@ -829,10 +835,14 @@ impl<'a> Reaction<'a> {
     }
 }
 
-impl<'a> Visitor<'a> for Reaction<'_> {
+impl<'a> Visitor<'a> for Reaction<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         // This only defines something. Nothing in it runs here.
         if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) || drops_a_name(stmt) {
+            return;
+        }
+        if let Some(names) = self.error.and_then(|error| names_given_to(stmt, error)) {
+            self.kept.extend(names);
             return;
         }
         self.raises |= stmt.is_raise_stmt();
@@ -911,6 +921,77 @@ impl<'a> Visitor<'a> for Reaction<'_> {
         walk_expr(self, expr);
         self.in_call = outside;
     }
+}
+
+/// The names in `last = error`, when that is all that the statement does.
+fn names_given_to<'a>(stmt: &'a Stmt, error: &str) -> Option<Vec<&'a str>> {
+    let (targets, value) = match stmt {
+        Stmt::Assign(assign) => (&*assign.targets, &*assign.value),
+        Stmt::AnnAssign(assign) => (
+            std::slice::from_ref(&*assign.target),
+            assign.value.as_deref()?,
+        ),
+        _ => return None,
+    };
+    let is_error = value
+        .as_name_expr()
+        .is_some_and(|name| name.id.as_str() == error);
+    let names = targets
+        .iter()
+        .map(|target| Some(target.as_name_expr()?.id.as_str()));
+    is_error.then(|| names.collect()).flatten()
+}
+
+/// Whether the function around a handler reads one of `names` anywhere. Outside a function, other code
+/// can read them too, so there they count as read.
+fn is_any_read(file: &FileContext, handler: &ExceptHandlerExceptHandler, names: &[&str]) -> bool {
+    struct Finder<'n> {
+        names: &'n [&'n str],
+        found: bool,
+    }
+    impl<'a> Visitor<'a> for Finder<'_> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            let shared = match stmt {
+                Stmt::Global(shared) => &*shared.names,
+                Stmt::Nonlocal(shared) => &*shared.names,
+                _ => &[],
+            };
+            self.found |= shared
+                .iter()
+                .any(|name| self.names.contains(&name.as_str()));
+            if !self.found {
+                walk_stmt(self, stmt);
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            self.found |= expr.as_name_expr().is_some_and(|name| {
+                let name_is = name.id.as_str();
+                name.ctx.is_load()
+                    && (self.names.contains(&name_is) || matches!(name_is, "locals" | "vars"))
+            });
+            if !self.found {
+                walk_expr(self, expr);
+            }
+        }
+    }
+    if names.is_empty() {
+        return false;
+    }
+    let around = statements_around(file, handler.range());
+    let scope = around.iter().rev().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) => Some(Some(function)),
+        Stmt::ClassDef(_) => Some(None),
+        _ => None,
+    });
+    scope.flatten().is_none_or(|function| {
+        let mut finder = Finder {
+            names,
+            found: false,
+        };
+        finder.visit_body(&function.body);
+        finder.found
+    })
 }
 
 /// `error` on a line of its own, or `_ = error`. Both mention a name and do nothing with it.

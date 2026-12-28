@@ -362,6 +362,61 @@ The notice at the top of a file is no reason. A sentence of its own above the se
 # mypy: disable-error-code="misc, no-any-return"
 ```
 
+## A decorator that switches the type checker off
+
+`@no_type_check` does for a whole function what `# type: ignore` does for a line. The reason goes beside it or above it.
+
+```python
+import typing
+from functools import cache
+from typing import no_type_check
+from typing import no_type_check as untyped
+
+@no_type_check  #! typing/no-unexplained-ignore "`@no_type_check` gives no reason"
+def bare(): ...
+
+class Boat:
+    @typing.no_type_check  #! typing/no-unexplained-ignore "`@typing.no_type_check` gives no reason"
+    def sail(self): ...
+
+    # The stubs of the engine are wrong.
+    @no_type_check
+    def start(self): ...
+
+    @cache
+    @untyped  # pragma: no cover  #! typing/no-unexplained-ignore
+    def crew(self): ...
+
+@untyped  #! typing/no-unexplained-ignore
+class Harbour: ...
+
+@no_type_check  # the plugin makes these fields
+class Pier: ...
+
+# The checker needs minutes for this,
+# see its issue 12.
+@no_type_check
+@cache
+def slow(): ...
+
+@cache
+# Only the tests call it.
+@no_type_check
+def between(): ...
+
+x = 1  # not about the function below
+@no_type_check  #! typing/no-unexplained-ignore
+def after(): ...
+
+# Above an empty line it is about something else.
+
+@no_type_check  #! typing/no-unexplained-ignore
+def apart(): ...
+
+def is_untyped(decorator) -> bool:
+    return decorator is no_type_check
+```
+
 ## An ignore comment on a line of a longer statement
 
 The finding is on the line of the comment, which is where the reason goes.

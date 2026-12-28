@@ -371,6 +371,10 @@ impl Project {
                 for method in WAITED_FOR {
                     calls += &format!("    {name}(...).{method}\n");
                 }
+                if parts.len() > module_parts + 1 {
+                    let class = parts[..parts.len() - 1].join(".");
+                    calls += &format!("    def _(object_with: {class}): object_with\n");
+                }
             }
             kinds.push(if module_parts == 0 {
                 TargetKind::ImportName
@@ -1357,6 +1361,46 @@ impl<'db> Resolver<'db> {
             targets: self.without_twins(targets_here, || twins_of_attribute(model, attribute)),
             may_be_inherited: false,
         }
+    }
+
+    /// The targets that an attribute may be because the object is typed as a Protocol that their class
+    /// fits, as in `db.commit()` with `db: Store`.
+    pub(crate) fn through_protocol(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        targets: &[usize],
+    ) -> Vec<usize> {
+        let mut protocols = Vec::new();
+        if let Some(held) = attribute.value.inferred_type(&file.model) {
+            add_protocols(self.db, held, &mut protocols);
+        }
+        if protocols.is_empty() {
+            return Vec::new();
+        }
+        let environment = file.model.program_environment();
+        let is_one = |&target: &usize| {
+            self.object_with(target).is_some_and(|object| {
+                protocols.iter().any(|parts| {
+                    parts
+                        .iter()
+                        .all(|&part| object.is_assignable_to(self.db, &environment, part))
+                })
+            })
+        };
+        targets.iter().copied().filter(is_one).collect()
+    }
+
+    /// The type of an object of the class that has the target, such as `sqlite3.Connection`.
+    fn object_with(&self, target: usize) -> Option<Type<'db>> {
+        let module = parsed_module(self.db, self.calls.python_file()).load(self.db);
+        let function = module.syntax().body[target].as_function_def_stmt()?;
+        let holder = function.body.last()?.as_function_def_stmt()?;
+        let object = holder.body.first()?.as_expr_stmt()?;
+        object
+            .value
+            .inferred_type(&self.calls)
+            .filter(|held| matches!(held, Type::NominalInstance(_)))
     }
 
     /// Adds the definitions in the classes that ty's own lookup passes over.
@@ -3029,6 +3073,31 @@ fn own_definitions<'db>(
         .into_iter()
         .map(ResolvedDefinition::Definition)
         .collect()
+}
+
+/// Adds the Protocols that a value of the type `held` may be, each with what else is known of the value.
+fn add_protocols<'db>(
+    db: &'db dyn SemanticDb,
+    held: Type<'db>,
+    protocols: &mut Vec<Vec<Type<'db>>>,
+) {
+    let is_protocol = |part: &Type| matches!(part, Type::ProtocolInstance(_));
+    match held {
+        Type::Union(union) => {
+            for &part in union.elements(db) {
+                add_protocols(db, part, protocols);
+            }
+        }
+        Type::Intersection(both) => {
+            let parts: Vec<Type> = both.iter_positive(db).collect();
+            if parts.iter().any(is_protocol) {
+                protocols.push(parts);
+            }
+        }
+        Type::TypeAlias(alias) => add_protocols(db, alias.value_type(db), protocols),
+        _ if is_protocol(&held) => protocols.push(vec![held]),
+        _ => {}
+    }
 }
 
 /// Whether a definition is an assignment such as `self.name = value`.

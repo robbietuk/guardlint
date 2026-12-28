@@ -1495,10 +1495,11 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
-    /// Sends an attribute of an object with no known type, which may be any of the targets `ids`.
+    /// Sends an attribute of an object that may be of another class. It may be any of the targets `ids`.
     fn send_unknown(
         &mut self,
         ids: &[usize],
+        resolution: Resolution,
         object: &Expr,
         range: TextRange,
         call: Option<&'a ExprCall>,
@@ -1528,7 +1529,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 let found = Use {
                     target,
                     range,
-                    resolution: Resolution::Unknown,
+                    resolution,
                     call,
                     candidates: &candidates,
                     is_type: self.in_type,
@@ -1964,6 +1965,16 @@ impl<'a, 'db> Walk<'a, 'db> {
             && !self.open.is_unknown(&attribute.value)
             && !self.open.is_known_by_hasattr(&attribute.value)
         {
+            let ids = self
+                .resolver
+                .through_protocol(self.open, attribute, candidates);
+            self.send_unknown(
+                &ids,
+                Resolution::Protocol,
+                &attribute.value,
+                expr.range(),
+                call,
+            );
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means. The same
@@ -1982,7 +1993,13 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        self.send_unknown(&unknown, &attribute.value, expr.range(), call);
+        self.send_unknown(
+            &unknown,
+            Resolution::Unknown,
+            &attribute.value,
+            expr.range(),
+            call,
+        );
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
