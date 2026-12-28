@@ -173,7 +173,8 @@ def import_from(file: Path, top: Path) -> types.ModuleType:
             # Importing a package runs its `__init__.py`, which may import this file.
             if (module := imported_from(file)) is not None:
                 return module
-    name = f"{package}.{file.stem}"
+    # A dot in the name of the file would make its imports start one package too deep.
+    name = f"{package}.{file.stem.replace('.', '-')}"
     spec = importlib.util.spec_from_file_location(name, file)
     if spec is None or spec.loader is None:
         raise ImportError(f"{file} is not a Python file")
@@ -191,16 +192,17 @@ def package_of(folder: str) -> str:
         package.__path__ = [folder]
         sys.modules[name] = package
         packages[folder] = name
-    # `import helpers` finds the one in this folder before that of another folder with rules, and
-    # after everything the project has.
-    sys.path[:] = [path for path in sys.path if path not in packages]
-    sys.path += [folder, *(other for other in packages if other != folder)]
+    # Before the search changes, since a package without an `__init__.py` then gets this folder too.
     for name in {file.stem for file in Path(folder).iterdir()}:
         if name in sys.modules and is_from_other_rules(sys.modules[name], folder):
             # The rules that use the other one have it already.
             for loaded in list(sys.modules):
                 if loaded == name or loaded.startswith(f"{name}."):
                     replaced.append(sys.modules.pop(loaded))
+    # `import helpers` finds the one in this folder before that of another folder with rules, and
+    # after everything the project has.
+    sys.path[:] = [path for path in sys.path if path not in packages]
+    sys.path += [folder, *(other for other in packages if other != folder)]
     return packages[folder]
 
 
