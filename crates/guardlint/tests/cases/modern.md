@@ -578,3 +578,196 @@ Check = Callable[[object], TypeGuard[str]]  #! modern/no-typeguard
 def is_name(x: object) -> "TypeGuard[str]":  #! modern/no-typeguard
     return isinstance(x, str)
 ```
+
+## A dictionary or a loop object that is worked out from itself
+
+Nothing says what is in `seen` and `done`, so what they hold may be the thing to replace.
+
+```toml
+select = ["modern/no-dict-unpack-merge", "modern/no-manual-event-loop"]
+target-version = "py311"
+```
+
+```python
+def merge(name, more) -> None:
+    seen = {}
+    seen[name] = {**seen.get(name, {}), **more}  #! modern/no-dict-unpack-merge possible
+
+def run(loop) -> None:
+    done = {}
+    done["a"] = done["a"].run_until_complete(loop)  #! modern/no-manual-event-loop possible
+```
+
+## A helper that warns about an argument, and a test that warns
+
+Neither is deprecated itself. A method whose name only starts like a test, and that does its work after the warning, is. Several functions often share one text for an old argument, so the warning gets its own.
+
+```toml
+select = ["modern/no-manual-deprecation"]
+target-version = "py313"
+```
+
+```python
+import warnings
+
+def _warn_about_colour() -> None:
+    warnings.warn("The argument colour is deprecated.", DeprecationWarning, stacklevel=2)
+
+def paint(colour: str | None = None) -> None:
+    if colour is not None:
+        _warn_about_colour()
+
+def test_a_warning_is_an_error() -> None:
+    warnings.warn("old", DeprecationWarning)
+
+def old() -> None:
+    warnings.warn("Use paint.", DeprecationWarning, stacklevel=2)  #! modern/no-manual-deprecation
+
+class Client:
+    def test_connection(self) -> bool:
+        """Say whether the server answers."""
+        warnings.warn("Use ping.", DeprecationWarning, stacklevel=2)  #! modern/no-manual-deprecation "`test_connection`"
+        return self.ping()
+
+    def ping(self) -> bool: ...
+```
+
+## Texts of warnings that are kept in a class
+
+Some libraries keep all their messages in one place. The text is still the same for every call, but not when the class is given to the function around it.
+
+```toml
+select = ["modern/no-manual-deprecation"]
+target-version = "py313"
+```
+
+```python
+import warnings
+
+class Messages:
+    W01 = "Use sail()."
+
+def row() -> None:
+    warnings.warn(Messages.W01, DeprecationWarning, stacklevel=2)  #! modern/no-manual-deprecation
+
+def outdated(Old: type) -> object:
+    def make() -> object:
+        warnings.warn(Old.NAME, DeprecationWarning, stacklevel=2)
+        return Old()
+    return make
+```
+
+## Hashing loops that read first, or return from inside
+
+Two older ways to write the loop, from before `:=`. If the first piece is something else than the file, `file_digest` can not replace the loop.
+
+```toml
+select = ["modern/no-manual-file-digest"]
+target-version = "py311"
+```
+
+```python
+import hashlib
+
+def read_first(file) -> str:
+    digest = hashlib.sha256()
+    block = file.read(65536)
+    while block:  #! modern/no-manual-file-digest
+        digest.update(block)
+        block = file.read(65536)
+    return digest.hexdigest()
+
+def with_a_header(file, block: bytes) -> None:
+    digest = hashlib.sha256()
+    while block:
+        digest.update(block)
+        block = file.read(65536)
+
+def return_inside(file) -> str:
+    digest = hashlib.sha256()
+    while True:  #! modern/no-manual-file-digest
+        block = file.read(65536)
+        if not block:
+            return digest.hexdigest()
+        digest.update(block)
+```
+
+## A folder as text, and file names that stay text
+
+`Path.walk` gives a path for the folder only.
+
+```toml
+select = ["modern/no-os-walk"]
+target-version = "py312"
+```
+
+```python
+import os
+
+for folder, folders, files in os.walk("docks"):  #! modern/no-os-walk "gives the folder as text"
+    print([os.path.join(folder, file) for file in files])
+```
+
+## Types that only type checkers have
+
+`_typeshed` does not exist when the code runs, so a lazy import of it would fail. Next to other imports, the block is still reported.
+
+```toml
+select = ["modern/no-type-checking-imports"]
+target-version = "py315"
+```
+
+```python
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from _typeshed import StrPath
+
+def load(path: "StrPath") -> None: ...
+```
+
+```python other.py
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  #! modern/no-type-checking-imports
+    from _typeshed import StrPath
+    from yard import Crane
+```
+
+## A fallback with an else
+
+What is in `else` always runs, and must be kept.
+
+```toml
+select = ["modern/no-import-fallback"]
+target-version = "py311"
+```
+
+```python
+POOLS = {"plain": "app.plain"}
+
+try:
+    import concurrent.futures  #! modern/no-import-fallback
+except ImportError:
+    pass
+else:
+    POOLS["threads"] = "app.threads"
+```
+
+## Merging two typed dictionaries
+
+This is left out on purpose: with `|`, the result of two different ones may be of another type.
+
+```toml
+select = ["modern/no-dict-unpack-merge"]
+```
+
+```python
+from typing import TypedDict
+
+class Limits(TypedDict, total=False):
+    size: int
+
+def join(given: Limits, more: Limits) -> Limits:
+    return {**given, **more}
+```

@@ -152,8 +152,6 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: (lambda error=error: error))",
                 "try:\n    a()\nexcept Exception:\n    pass",
                 "def f():\n    try:\n        return a()\n    except OSError:\n        return self.fail('x')",
-                "def f():\n    try:\n        return a()\n    except OSError:\n        return sys.exit(1)",
-                "def f():\n    try:\n        return a()\n    except OSError:\n        x = sys.exception()\n        return x",
                 "try:\n    a()\nexcept OSError:\n    if not missing_ok:\n        raise",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
@@ -516,7 +514,7 @@ impl Rule for HidingHelper {
         if !file.mentions("except") && !file.mentions("suppress") {
             return;
         }
-        let mut helpers = HidingFunctions(Vec::new());
+        let mut helpers = Helpers(Vec::new());
         helpers.visit_body(&file.module().body);
         if helpers.0.is_empty() {
             return;
@@ -526,19 +524,23 @@ impl Rule for HidingHelper {
         for call in calls.0 {
             let (name, owner) = match &*call.func {
                 Expr::Name(name) => (name.id.as_str(), None),
-                Expr::Attribute(method) if method.value.is_name_expr() => {
-                    (method.attr.as_str(), Some(&*method.value))
-                }
+                Expr::Attribute(method) => (method.attr.as_str(), Some(&*method.value)),
                 _ => continue,
             };
-            if !helpers.0.iter().any(|each| each.name.as_str() == name)
+            if !helpers
+                .0
+                .iter()
+                .any(|each| each.function.name.as_str() == name)
                 || owner.is_some_and(|owner| file.may_be_unknown(owner))
             {
                 continue;
             }
             // When only some of what this may run hides errors, it is not clear which one it is.
             let hides = |at: &Option<TextRange>| {
-                at.is_some_and(|at| helpers.0.iter().any(|each| each.range() == at))
+                at.is_some_and(|at| {
+                    let mut helpers = helpers.0.iter();
+                    helpers.any(|each| each.function.range() == at && each.hides_for(call))
+                })
             };
             let defined = file.defined_at(&call.func);
             if !defined.is_empty() && defined.iter().all(hides) {
@@ -553,34 +555,70 @@ impl Rule for HidingHelper {
     }
 }
 
-/// The functions of a file that hide errors.
-struct HidingFunctions<'a>(Vec<&'a StmtFunctionDef>);
+/// A function that calls one of its parameters, and turns whatever that raises into a value or nothing.
+struct Helper<'a> {
+    function: &'a StmtFunctionDef,
+    /// The parameters whose errors it hides only when a call gives them, because they have a lambda
+    /// as their default, as in `key=lambda row: row.id`. Empty when it always hides errors.
+    if_given: Vec<&'a str>,
+}
 
-impl<'a> Visitor<'a> for HidingFunctions<'a> {
+impl<'a> Helper<'a> {
+    fn of(function: &'a StmtFunctionDef) -> Option<Self> {
+        // `cls(text)` runs no function that was given to this one. Neither does a parameter such as
+        // `kind=int`, unless the call says so.
+        let given = |is_wanted: fn(Option<&Expr>) -> bool| -> Vec<&'a str> {
+            let all = function.parameters.iter_non_variadic_params();
+            all.filter(|parameter| is_wanted(parameter.default.as_deref()))
+                .map(|parameter| parameter.name().as_str())
+                .filter(|name| !matches!(*name, "self" | "cls"))
+                .collect()
+        };
+        let hides = |functions| Runner { functions }.hides_in(&function.body, &[], false);
+        if hides(given(|default| {
+            default.is_none_or(Expr::is_none_literal_expr)
+        })) {
+            return Some(Self {
+                function,
+                if_given: Vec::new(),
+            });
+        }
+        let mut if_given = given(|default| default.is_some_and(Expr::is_lambda_expr));
+        if_given.retain(|name| hides(vec![name]));
+        (!if_given.is_empty()).then_some(Self { function, if_given })
+    }
+
+    fn hides_for(&self, call: &ExprCall) -> bool {
+        let parameters = &self.function.parameters;
+        let by_position = parameters.posonlyargs.iter().chain(&parameters.args);
+        // `self` is not among the arguments of `runner.safe(load)`.
+        let has_owner = by_position.clone().next().is_some_and(|first| {
+            call.func.is_attribute_expr() && matches!(first.name().as_str(), "self" | "cls")
+        });
+        self.if_given.is_empty()
+            || self.if_given.iter().any(|name| {
+                let position = by_position
+                    .clone()
+                    .skip(usize::from(has_owner))
+                    .position(|each| each.name().as_str() == *name)
+                    .unwrap_or(usize::MAX);
+                call.arguments.find_argument_value(name, position).is_some()
+            })
+    }
+}
+
+/// The functions of a file that hide errors.
+struct Helpers<'a>(Vec<Helper<'a>>);
+
+impl<'a> Visitor<'a> for Helpers<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let function = stmt.as_function_def_stmt();
-        self.0.extend(function.filter(|each| hides_errors(each)));
+        self.0
+            .extend(stmt.as_function_def_stmt().and_then(Helper::of));
         walk_stmt(self, stmt);
     }
 
     // No statement is inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
-}
-
-/// Whether a function calls one of its parameters, and turns whatever that raises into a value or nothing.
-fn hides_errors(function: &StmtFunctionDef) -> bool {
-    // `cls(text)` runs no function that was given to this one. Neither does a parameter such as
-    // `kind=int`, unless the call says so.
-    let given = function.parameters.iter_non_variadic_params();
-    let functions = given
-        .filter(|parameter| {
-            let default = parameter.default.as_deref();
-            default.is_none_or(Expr::is_none_literal_expr)
-        })
-        .map(|parameter| parameter.name().as_str())
-        .filter(|name| !matches!(*name, "self" | "cls"))
-        .collect();
-    Runner { functions }.hides_in(&function.body, &[], false)
 }
 
 /// A function that is given others to run.
@@ -839,9 +877,18 @@ impl<'a> Visitor<'a> for Reaction<'_> {
             }
             _ => self.in_value = outer,
         }
-        let acts = stmt
-            .as_expr_stmt()
-            .is_some_and(|stmt| !stmt.value.is_yield_expr() && !stmt.value.is_yield_from_expr());
+        let acts = match stmt {
+            Stmt::Expr(stmt) => !stmt.value.is_yield_expr() && !stmt.value.is_yield_from_expr(),
+            Stmt::Return(end) => {
+                let value = end.value.as_deref().map(|value| match value {
+                    Expr::Await(awaited) => &*awaited.value,
+                    _ => value,
+                });
+                let call = value.and_then(Expr::as_call_expr);
+                call.is_some_and(|call| records(&call.func))
+            }
+            _ => false,
+        };
         let outer = std::mem::replace(&mut self.in_value, !acts);
         walk_stmt(self, stmt);
         self.in_value = outer;
@@ -859,7 +906,7 @@ impl<'a> Visitor<'a> for Reaction<'_> {
                 self.found |= self.in_call && self.error.is_some_and(|name| uses(lambda, name));
                 return;
             }
-            Expr::Call(call) => !self.in_value || reads_or_passes_on_error(&call.func),
+            Expr::Call(call) => !self.in_value || reads_current_error(call),
             Expr::Name(name) => name.ctx.is_load() && self.error == Some(name.id.as_str()),
             _ => false,
         };
@@ -930,13 +977,42 @@ fn uses(lambda: &ExprLambda, name: &str) -> bool {
     finder.found && !is_own
 }
 
-/// `traceback.format_exc()`, `sys.exc_info()` and `sys.exception()` use the error without naming it.
-/// `return sys.exit(1)` and `return self.fail("why")` make no fallback either: they raise.
-fn reads_or_passes_on_error(function: &Expr) -> bool {
-    matches!(
-        last_name(function),
-        Some("format_exc" | "exc_info" | "exception" | "exit" | "fail")
-    )
+/// `traceback.format_exc()`, `sys.exc_info()` and `sys.exception()` use the error without naming it. So
+/// does `ExceptionInfo`, a class that several packages have for the current error.
+fn reads_current_error(call: &ExprCall) -> bool {
+    let function = &*call.func;
+    match last_name(function) {
+        Some("format_exc" | "exc_info" | "ExceptionInfo") => true,
+        Some("from_current") => owner_name(function) == Some("ExceptionInfo"),
+        // Loggers and futures have a method of that name too.
+        Some("exception") => {
+            owner_name(function) == Some("sys")
+                || (function.is_name_expr() && call.arguments.is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// `log.warning(...)`, `sys.exit(...)` and `self.fail(...)`, which say what went wrong also when they are returned.
+fn records(function: &Expr) -> bool {
+    match last_name(function) {
+        Some("debug" | "info" | "warning" | "error" | "exception" | "critical" | "log") => {
+            owner_name(function).is_some_and(|name| {
+                let name = name.trim_matches('_').to_ascii_lowercase();
+                matches!(&*name, "log" | "logging") || name.ends_with("logger")
+                    // `logging.getLogger("x").warning(...)`
+                    || matches!(&*name, "getlogger" | "get_logger")
+            })
+        }
+        Some("fail") => true,
+        Some("exit") => function.is_name_expr() || owner_name(function) == Some("sys"),
+        _ => false,
+    }
+}
+
+/// `log` in `log.warning` and `self.log.warning`, and `find_log` in `find_log().warning`.
+fn owner_name(function: &Expr) -> Option<&str> {
+    last_name(map_callable(&function.as_attribute_expr()?.value))
 }
 
 fn handlers(stmt: &Stmt) -> impl Iterator<Item = &ExceptHandlerExceptHandler> {

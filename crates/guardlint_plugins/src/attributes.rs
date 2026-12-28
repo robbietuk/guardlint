@@ -349,6 +349,7 @@ impl DictAccess {
                     "class A:\n    def __setattr__(self, name, value): ...",
                     "import dataclasses\ndataclasses.asdict(user)",
                     "def vars(x): ...\nvars(1)",
+                    "def f(name): return '%(name)s' % vars()",
                 ],
             )),
             targets: vec![Target::new("builtins.vars")],
@@ -366,7 +367,9 @@ impl Rule for DictAccess {
     }
 
     fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
-        if !is_reported(file, found.range) {
+        // Without an argument, it has the variables of the function.
+        let is_about_variables = found.call.is_some_and(|call| call.arguments.is_empty());
+        if !is_about_variables && !is_reported(file, found.range) {
             report.report(found.range, "`vars` reaches attributes by name");
         }
     }

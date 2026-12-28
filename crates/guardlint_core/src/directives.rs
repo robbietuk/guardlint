@@ -6,29 +6,46 @@ use regex::Regex;
 
 /// Type checkers and linters. The codes belong to the comment, not to a reason. No code has a `[` in it, so
 /// one that is never closed ends the search there, and many of them take no longer than their length.
-static CHECKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?x)\#\s*(?<what>
-            (?:type|pyright|basedpyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\[\]]*\])?
-            | pyre-(?:ignore-all-errors|ignore|fixme)(?:\s*\[[^\[\]]*\])?
-            | (?:based)?pyright:\s*(?:(?:strict|\w+\s*=\s*\w+)\s*,\s*)*
-              (?:(?:basic|standard)\b|report\w+\s*=\s*(?:false|none))
-              (?:\s*,\s*(?:(?:strict|basic|standard)\b|\w+\s*=\s*\w+))*
-            | nosec\b(?:[:,\s]*(?:B\d+|[a-z]+(?:_[a-z]+)+)\b)*
-            | ruff:\s*(?:disable|ignore|file-ignore)\s*\[[^\[\]]*\]
-            | (?i:(?:ruff:\s*|flake8:\s*)?noqa)(?:(?:\s*:\s*|\s+)(?:ALL\b|[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*))?
-            | (?:pylint|pytype):\s*(?:disable|skip-file)(?:-next)?(?:\s*=\s*[a-zA-Z0-9-]+
-              (?:(?:\s*,\s*(?:(?:dis|en)able(?:-next)?\s*=\s*)?|[\s;]+(?:dis|en)able(?:-next)?\s*=\s*)[a-zA-Z0-9-]+)*)?
-        )",
-    )
-    .expect("the pattern is valid")
+const CHECKER: &str = r"(?x:
+    (?:type|pyright|basedpyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\[\]]*\])?
+    | pyre-(?:ignore-all-errors|ignore|fixme)(?:\s*\[[^\[\]]*\])?
+    | (?:based)?pyright:\s*(?:(?:strict|\w+\s*=\s*\w+)\s*,\s*)*
+      (?:(?:basic|standard)\b|report\w+\s*=\s*(?:false|none))
+      (?:\s*,\s*(?:(?:strict|basic|standard)\b|\w+\s*=\s*\w+))*
+    | nosec\b(?:[:,\s]*(?:B\d+|[a-z]+(?:_[a-z]+)+)\b)*
+    | ruff:\s*(?:disable|ignore|file-ignore)\s*\[[^\[\]]*\]
+    | (?i:(?:ruff:\s*|flake8:\s*)?noqa)(?:(?:\s*:\s*|\s+)(?:ALL\b|[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*))?
+    | (?:pylint|pytype):\s*(?:disable|skip-file)(?:-next)?(?:\s*=\s*[a-zA-Z0-9-]+
+      (?:(?:\s*,\s*(?:(?:dis|en)able(?:-next)?\s*=\s*)?|[\s;]+(?:dis|en)able(?:-next)?\s*=\s*)[a-zA-Z0-9-]+)*)?
+)";
+
+/// Instructions that switch off no check of types or style, such as those for coverage.
+const OTHER: &str = r"(?x:
+    pragma:\s*(?:no[\s-]?(?:cover|branch|mutate)|(?:allow|white)list\s+secret)
+    | (?:fmt|isort|yapf|autopep8|pyformat):\s*\w+
+    | noinspection\s+\w+(?:\s*,\s*\w+)*
+    | pylint:\s*enable(?:\s*=\s*[a-zA-Z0-9-]+(?:\s*,\s*[a-zA-Z0-9-]+)*)?
+    | (?:cspell|codespell):\s*(?:(?:ignore|words?)\b[^\#]*|(?:disable|enable)(?:-\w+)*\b)
+    | nosemgrep\b(?:\s*:\s*[\w.,-]+)?
+    | NOSONAR\b(?:[\s(,]*(?:[a-z]+:)?S\d+\b\)?)*
+    | nopep8\b
+)";
+
+static SWITCHES_OFF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"#\s*(?<what>{CHECKER})")).expect("the pattern is valid")
 });
 
-/// Instructions to tools that check no types and no style, such as coverage.
-static OTHER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"#\s*(?:pragma:\s*no\s?(?:cover|branch)|(?:fmt|isort|yapf|autopep8|pyformat):\s*\w+|noinspection\s+\w+)",
-    )
+/// Any instruction, also behind another without a `#` of its own, as in `# noqa isort:skip`.
+static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?:#\s*|\b)(?:{CHECKER}|{OTHER})")).expect("the pattern is valid")
+});
+
+/// A type in a comment, as in `# type: (int, str) -> bool`. What follows the type can be a reason.
+static TYPE_COMMENT: LazyLock<Regex> = LazyLock::new(|| {
+    let one = r#"["'\w.]+(?:\[[^#]*\]["']?)?"#;
+    Regex::new(&format!(
+        r"#\s*type:\s*(?:\([^#]*\)\s*->\s*)?{one}(?:\s*[|,]\s*{one})*"
+    ))
     .expect("the pattern is valid")
 });
 
@@ -62,7 +79,14 @@ static MYPY_SETTING: LazyLock<Regex> = LazyLock::new(|| {
 /// The start of a file says things that are no reason for anything below.
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^#(?:!|\W*(?:-\*-|(?:file)?(?:en)?coding[:=]|copyright|\(c\)|licen[cs]ed? |spdx))",
+        r"(?ix)^\#(?:
+            !
+            | \W*(?:-\*-|(?:file)?(?:en)?coding[:=]|copyright|\(c\)|licen[cs]ed?\ |spdx)
+            # Any other line of a licence notice, such as the last one. A reason goes on after the word.
+            | .*\b(?:under|see|governed\ by|MIT|BSD|Apache|GNU|public)\b.*\blicen[cs]e\b
+                (?:\ (?:file|text|agreement))?(?:\ for\ (?:more\ |the\ |full\ )*(?:details|information|terms|text))?
+                (?:,?\ version\ [\d.]+)?[^\w]*(?:https?://\S*)?\s*$
+        )",
     )
     .expect("the pattern is valid")
 });
@@ -72,7 +96,7 @@ const BLANK_LETTERS: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'
 
 /// The first instruction in a comment that switches off a type checker or linter.
 pub fn switched_off(comment: &str) -> Option<&str> {
-    CHECKER
+    SWITCHES_OFF
         .captures(comment)
         .and_then(|found| found.name("what"))
         .map(|what| what.as_str())
@@ -153,16 +177,19 @@ pub fn is_reason_for_below(comment: &str) -> bool {
     switched_off(comment).is_none() && !HEADER.is_match(comment) && gives_reason(comment)
 }
 
-/// Whether a comment says anything to a person, besides its instructions to tools. Four letters
+/// Whether a comment gives a reason to a person, besides its instructions to tools. Four letters
 /// is as little as a reason can have, or two where one can be a whole word, as in Chinese.
 pub fn gives_reason(comment: &str) -> bool {
     let own = comment.find("guardlint:").unwrap_or(comment.len());
-    let rest = CHECKER.replace_all(&comment[..own], "");
-    let letters: usize = OTHER
-        .replace_all(&rest, "")
+    let letters: usize = without_instructions(&comment[..own])
         .chars()
         .filter(|&letter| letter.is_alphabetic() && !BLANK_LETTERS.contains(&letter))
         .map(|letter| if letter.is_ascii() { 1 } else { 2 })
         .sum();
     letters >= 4
+}
+
+fn without_instructions(comment: &str) -> String {
+    let rest = INSTRUCTION.replace_all(comment, " ");
+    TYPE_COMMENT.replace_all(&rest, " ").into_owned()
 }

@@ -382,3 +382,160 @@ import sys
 
 print(sys.argv, "# coding: latin-1")
 ```
+
+## A regex that takes the empty lines above
+
+`^\s*` starts at the first empty line, but the finding is where the text is.
+
+```toml
+select = []
+
+[[text]]
+id = "no-print"
+regex = '^\s*print\('
+message = "Use the log."
+```
+
+```python
+size = 1
+
+
+print(size)  #! local/no-print
+```
+
+## White space is shown in the message
+
+The message would be empty without the escapes.
+
+```toml
+select = []
+
+[[text]]
+id = "no-form-feed"
+regex = '\f'
+message = "Remove it."
+```
+
+```python
+size = 1  #! local/no-form-feed "`\u{c}`"
+```
+
+## A long run of empty lines, and a match without any text
+
+The message shows only the first 60 letters of white space. A regex can also name a place and take nothing.
+
+```toml
+select = []
+
+[[text]]
+id = "no-gap"
+regex = '\n{4,}'
+message = "Leave two lines."
+
+[[text]]
+id = "no-name"
+regex = '^\b{start}'
+message = "Indent it."
+```
+
+```python
+first = 1  #! local/no-gap "\n\n …` is banned" #! local/no-name "without taking any text"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+(second) = 2
+```
+
+## Text at the start of a string, with and without an f
+
+A string is searched with its quotes and prefix, and an f-string in the parts between its brackets, which have none.
+
+```toml
+select = []
+
+[[text]]
+id = "no-inline-query"
+regex = '''^([A-Za-z]*["']+)?SELECT\b'''
+in = "strings"
+message = "Put the query in a file."
+
+[[text]]
+id = "no-split-query"
+regex = '''\bf"SELECT[^"\n]*FROM'''
+message = "Put the query in a file."
+```
+
+```python
+def queries(table, column):
+    first = "SELECT name FROM lamp"  #! local/no-inline-query
+    second = r"""SELECT name FROM lamp"""  #! local/no-inline-query
+    third = f"SELECT {column} FROM {table}"  #! local/no-inline-query #! local/no-split-query
+    return first, second, third, "Please SELECT one"
+```
