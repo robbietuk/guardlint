@@ -135,6 +135,9 @@ impl SilentFallback {
                 "def f():\n    try:\n        yield a()\n    except OSError:\n        yield dict()",
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        _ = error\n        return None",
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        error\n        return None",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        _: object = error\n        return None",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        _ = error, 1\n        return None",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        error.args\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
@@ -150,6 +153,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: error)",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda: (lambda error=error: error))",
                 "try:\n    a()\nexcept Exception:\n    pass",
+                "def f():\n    try:\n        return a()\n    except OSError:\n        return self.fail('x')",
                 "try:\n    a()\nexcept OSError:\n    if not missing_ok:\n        raise",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
@@ -929,15 +933,26 @@ impl<'a> Visitor<'a> for Reaction<'_> {
     }
 }
 
-/// `error` on a line of its own, or `_ = error`. Both mention a name and do nothing with it.
+/// `error` or `error.args` on a line of its own, or `_ = error`. All mention a name and do nothing with it.
 fn drops_a_name(stmt: &Stmt) -> bool {
+    let is_ignored = |target: &Expr| target.as_name_expr().is_some_and(|name| name.id == "_");
     match stmt {
-        Stmt::Expr(stmt) => stmt.value.is_name_expr(),
-        Stmt::Assign(stmt) => {
-            let ignored = |target: &Expr| target.as_name_expr().is_some_and(|name| name.id == "_");
-            stmt.value.is_name_expr() && stmt.targets.iter().all(ignored)
+        Stmt::Expr(stmt) => only_mentions(&stmt.value),
+        Stmt::Assign(stmt) => stmt.targets.iter().all(is_ignored) && only_mentions(&stmt.value),
+        Stmt::AnnAssign(stmt) => {
+            is_ignored(&stmt.target) && stmt.value.as_deref().is_none_or(only_mentions)
         }
         _ => false,
+    }
+}
+
+/// Names, their attributes and plain values, also several of them. Reading those does nothing.
+fn only_mentions(value: &Expr) -> bool {
+    match value {
+        Expr::Name(_) => true,
+        Expr::Attribute(attribute) => only_mentions(&attribute.value),
+        Expr::Tuple(tuple) => tuple.iter().all(only_mentions),
+        _ => value.is_literal_expr(),
     }
 }
 
@@ -994,7 +1009,7 @@ fn reads_current_error(call: &ExprCall) -> bool {
     }
 }
 
-/// `log.warning(...)` and `sys.exit(...)`, which say what went wrong also when they are returned.
+/// `log.warning(...)`, `sys.exit(...)` and `self.fail(...)`, which say what went wrong also when they are returned.
 fn records(function: &Expr) -> bool {
     match last_name(function) {
         Some("debug" | "info" | "warning" | "error" | "exception" | "critical" | "log") => {
@@ -1005,6 +1020,7 @@ fn records(function: &Expr) -> bool {
                     || matches!(&*name, "getlogger" | "get_logger")
             })
         }
+        Some("fail") => true,
         Some("exit") => function.is_name_expr() || owner_name(function) == Some("sys"),
         _ => false,
     }
