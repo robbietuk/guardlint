@@ -214,5 +214,7 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
+- A file with type aliases that refer to each other through `Union` or `Optional` may not be fully checked, because ty can take forever to
+  work them out. It is reported as `guardlint/not-checked`. Whether that happens can depend on which other files are checked with it.
 - The comment rules match wording in English, and will have false alarms.
 - Memory and speed on a repository much larger than the standard library are not measured.

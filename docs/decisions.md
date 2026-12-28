@@ -930,3 +930,14 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 71. A type that ty may never finish is given up after ten rounds and a second
+
+**Why:** for some type aliases that refer to each other, ty takes twice as long in each round, so guardlint hung. ty 1.5.0 hangs on them by
+itself, and guardlint's version of its libraries is the newest. The file is then reported as `guardlint/not-checked`, so that nothing passes unseen.
+
+- **Both limits have to be passed.** No type in 6,500 files of installed packages took more than 8 rounds. The time alone would stop others on a slow machine.
+- **The whole file is given up,** and not only the one question, because every other question around the aliases would end the same way.
+
+**Instead of** a changed copy of ty, which would have to be kept up to date.
+**To change:** easy. When ty finishes these types, the limit can go.

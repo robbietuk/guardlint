@@ -119,6 +119,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A notebook that can't be read gets advice about notebooks**, not about UTF-8.
 - **After a file is renamed, a `check` of the whole project no longer advises a command that then refuses.** `guardlint baseline` can't take out recorded violations
   while there are new ones, so the note now says to fix those first, and what a person can do when code only moved.
+- **guardlint no longer hangs on type aliases that refer to each other**, as in `Rows = List["Tree"]` and `Tree = Union[Rows, Table]`.
+  A ban on `builtins.list.__getitem__` and the like no longer looks at the brackets of such types. Where another question about types needs
+  the aliases, the file is reported as `guardlint/not-checked` after about a second, with how to write them instead.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.

@@ -302,6 +302,56 @@ stand_in()  #! local/several
 overloaded("a")  #! local/several
 ```
 
+## Type aliases that refer to each other
+
+The brackets of `List` and other types call no method of a list, so they are not looked at. ty can take forever for these.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["builtins.list.__getitem__", "builtins.dict.__getitem__"]
+message = "No."
+```
+
+```python
+import typing as t
+from typing import Dict, List, Union
+
+def in_function() -> None:
+    global Tree
+    Branch = Dict[str, "Tree"]
+    Row = List["Tree"]
+    Tree = Union[Branch, Row, str, int, None]
+
+def with_builtins() -> None:
+    global Shrub
+    Branch = dict[str, "Shrub"]
+    Row = t.List["Shrub"]
+    Shrub = t.Optional[t.Union[Branch, Row, str]]
+
+class Box(t.Generic[t.TypeVar("T")]): ...
+
+Boxes = Box["Json"]
+Rows = List["Json"]
+Json = Union[Boxes, Rows, None]
+```
+
+```python variables.py
+from typing import List
+
+class Rows: ...
+
+def reads(List: list[int], rows: dict[str, int]) -> int:
+    Rows = [1]
+    return (
+        List[0]  #! local/no-item
+        + Rows[0]  #! local/no-item
+        + rows["a"]  #! local/no-item
+    )
+```
+
 ## A function that is replaced by a decorated version of itself
 
 ```python shop/__init__.py

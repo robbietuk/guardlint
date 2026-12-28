@@ -3,12 +3,16 @@
 //! ty's libraries change without notice, so everything the rest of guardlint needs from
 //! them goes through here: opening a project, resolving names, and naming types.
 
+use std::any::Any;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -21,6 +25,7 @@ use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
+use salsa::{Cancelled, DatabaseKeyIndex, Event, EventKind};
 use tempfile::TempDir;
 use ty_module_resolver::{
     Db as ModuleDb, FallibleStrategy, SearchPath, SearchPathSettings, file_to_module,
@@ -75,6 +80,8 @@ static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
+    /// Whether [`stop_endless`] stopped anything.
+    stopped: Arc<AtomicBool>,
     files: Arc<Files>,
     system: PythonFiles,
     vendored: VendoredFileSystem,
@@ -300,8 +307,13 @@ impl Project {
         let inside = utf8(&folder.path().canonicalize()?)?;
         let probe = inside.join("guardlint_probe.py");
         let calls = inside.join("guardlint_calls.py");
+        let stopped = Arc::new(AtomicBool::new(false));
         let db = Database {
-            storage: salsa::Storage::new(None),
+            storage: salsa::Storage::new(Some(Box::new({
+                let stopped = stopped.clone();
+                move |event| stop_endless(event, &stopped)
+            }))),
+            stopped,
             files: Arc::new(Files::default()),
             system,
             vendored,
@@ -459,6 +471,15 @@ impl Project {
     }
 
     pub(crate) fn resolver(&self) -> Result<Resolver<'_>> {
+        catch_unwind(AssertUnwindSafe(|| self.look_up_targets())).unwrap_or_else(|panic| {
+            if self.db.is_endless(&*panic) {
+                bail!("a module that the rules name has {ENDLESS}. {ENDLESS_HELP}");
+            }
+            resume_unwind(panic)
+        })
+    }
+
+    fn look_up_targets(&self) -> Result<Resolver<'_>> {
         let model = self.db.model(&self.probe)?;
         let module = parsed_module(&*self.db, model.python_file()).load(&*self.db);
         let body = &module.syntax().body;
@@ -521,6 +542,13 @@ impl Project {
 }
 
 impl Database {
+    /// Whether a question ended with `panic` because ty may never finish a type.
+    fn is_endless(&self, panic: &(dyn Any + Send)) -> bool {
+        // Once a type was stopped, asking for it again ends with this.
+        let again = matches!(panic.downcast_ref(), Some(Cancelled::PropagatedPanic));
+        panic.is::<Endless>() || (again && self.stopped.load(Ordering::Relaxed))
+    }
+
     fn model(&self, path: &SystemPath) -> Result<SemanticModel<'_>> {
         let file = system_path_to_file(self, path)
             .map_err(|error| anyhow::anyhow!("could not read {path}: {error}"))?;
@@ -818,6 +846,11 @@ impl<'a> Visitor<'a> for Blocks {
 }
 
 impl<'db> Resolver<'db> {
+    /// See [`Database::is_endless`].
+    pub(crate) fn is_endless(&self, panic: &(dyn Any + Send)) -> bool {
+        self.db.is_endless(panic)
+    }
+
     pub(crate) fn open(&self, path: &Path) -> Result<OpenFile<'db>> {
         let model = self.db.model(&utf8(path)?)?;
         let source = source_text(self.db, model.file());
@@ -2294,6 +2327,41 @@ impl<'db> OpenFile<'db> {
         }
     }
 
+    /// Whether this names a class, or a form such as `List` or `Union` from `typing`. Goes by the
+    /// names only, because asking ty for a type works out all others around it.
+    pub(crate) fn names_type(&self, expr: &Expr) -> bool {
+        let db = self.model.db();
+        // A name that holds a module in one place may hold an object in another.
+        if expr.is_attribute_expr()
+            && !first_name(expr).is_some_and(|name| {
+                matches!(
+                    self.bindings(name),
+                    Bindings::Known {
+                        only_modules: true,
+                        ..
+                    }
+                )
+            })
+        {
+            return false;
+        }
+        let found = definitions_by_name(&self.model, expr);
+        let definitions: Option<Vec<Definition>> =
+            found.iter().map(ResolvedDefinition::definition).collect();
+        match definitions.as_deref() {
+            None | Some([]) => false,
+            Some([one]) if let Some(class) = one.kind(db).as_class() => {
+                // Another decorator may make something else of it.
+                let module = parsed_module(db, one.python_file(db)).load(db);
+                standard_module(db, one.program_file(db)).is_some()
+                    || class.node(&module).decorator_list.is_empty()
+            }
+            Some(all) => all
+                .iter()
+                .all(|&definition| is_in_typing(&self.model, definition)),
+        }
+    }
+
     /// The type of an expression, unless ty knows nothing about it.
     fn known_type(&self, expr: &Expr) -> Option<Type<'db>> {
         expr.inferred_type(&self.model)
@@ -2392,6 +2460,50 @@ impl FileTypeSource for OpenFile<'_> {
                 Some(Some(definition.full_range(db, &module).range()))
             })
             .collect()
+    }
+}
+
+/// Where ty may never finish a type.
+pub(crate) const ENDLESS: &str =
+    "type aliases that refer to each other in a way that may take forever to work out";
+pub(crate) const ENDLESS_HELP: &str = "In those aliases, write `A | B | None` instead of `Union[A, B, None]` and `Optional`, or \
+     mark each alias with `TypeAlias` from `typing`, as in `Tree: TypeAlias = Union[Branch, Leaf]`.";
+
+/// What a thread stops with when ty may never finish a type. See [`stop_endless`].
+struct Endless;
+
+/// Stops ty when a type that depends on itself takes too long, and notes that in `stopped`. ty works
+/// such a type out in rounds. For some type aliases that refer to each other, each round takes twice
+/// as long as the last or more, up to 200 rounds. In 6,500 files of installed packages, no type took
+/// more than 8. The time alone would also stop others on a slow machine.
+fn stop_endless(event: Event, stopped: &AtomicBool) {
+    const ROUNDS: u8 = 10;
+    const TIME: Duration = Duration::from_secs(1);
+    thread_local! {
+        static STARTED: RefCell<HashMap<DatabaseKeyIndex, Instant>> = RefCell::default();
+    }
+    match event.kind {
+        EventKind::WillIterateCycle {
+            database_key,
+            iteration,
+        } => {
+            let since = STARTED.with_borrow_mut(|started| {
+                let now = Instant::now();
+                if iteration == 1 {
+                    started.insert(database_key, now);
+                }
+                *started.entry(database_key).or_insert(now)
+            });
+            if iteration > ROUNDS && since.elapsed() > TIME {
+                STARTED.with_borrow_mut(HashMap::clear);
+                stopped.store(true, Ordering::Relaxed);
+                resume_unwind(Box::new(Endless));
+            }
+        }
+        EventKind::DidFinalizeCycle { database_key, .. } => {
+            STARTED.with_borrow_mut(|started| started.remove(&database_key));
+        }
+        _ => {}
     }
 }
 
@@ -2823,10 +2935,13 @@ fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<
     }
 }
 
-/// Like [`base_of`], but going by the names in the code and not by types.
-fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor<'db>> {
+/// What a name, or a name in a module, refers to, going by the imports and not by types.
+fn definitions_by_name<'db>(
+    model: &SemanticModel<'db>,
+    expr: &Expr,
+) -> Vec<ResolvedDefinition<'db>> {
     let db = model.db();
-    let found = match expr {
+    match expr {
         Expr::Name(name) => definitions_of_name(model, name),
         Expr::Attribute(attribute) => {
             module_by_name(model, &attribute.value).map_or_default(|module| {
@@ -2839,9 +2954,26 @@ fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor
                 )
             })
         }
-        Expr::Subscript(generic) => return base_by_name(model, &generic.value),
         _ => Vec::new(),
-    };
+    }
+}
+
+fn is_in_typing<'db>(model: &SemanticModel<'db>, definition: Definition<'db>) -> bool {
+    ["typing", "typing_extensions"].iter().any(|name| {
+        model
+            .resolve_module(Some(name), 0)
+            .and_then(|module| module.file(model.db()))
+            == Some(definition.file(model.db()))
+    })
+}
+
+/// Like [`base_of`], but going by the names in the code and not by types.
+fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor<'db>> {
+    let db = model.db();
+    if let Expr::Subscript(generic) = expr {
+        return base_by_name(model, &generic.value);
+    }
+    let found = definitions_by_name(model, expr);
     let mut definitions = found.iter().filter_map(ResolvedDefinition::definition);
     if let Some(class) = definitions
         .clone()
@@ -2850,15 +2982,7 @@ fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor
         return Some(Ancestor::Known(class));
     }
     // `Generic` and `Protocol` are not classes there.
-    let is_typing = |definition: Definition<'db>| {
-        ["typing", "typing_extensions"].iter().any(|name| {
-            model
-                .resolve_module(Some(name), 0)
-                .and_then(|module| module.file(db))
-                == Some(definition.file(db))
-        })
-    };
-    (!definitions.any(is_typing)).then_some(Ancestor::Unknown)
+    (!definitions.any(|definition| is_in_typing(model, definition))).then_some(Ancestor::Unknown)
 }
 
 /// The targets that `first` leads to, when `onward` tells the next step from each name. `known` has

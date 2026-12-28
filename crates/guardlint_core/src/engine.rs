@@ -27,8 +27,8 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver, TargetKind,
-    attribute_of, find_environment,
+    Bindings, Brackets, ENDLESS, ENDLESS_HELP, FileTypeSource, OpenFile, Project, Read, Resolver,
+    TargetKind, attribute_of, find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -821,6 +821,12 @@ impl Checker {
                      list it in `exclude`."
                 },
             ),
+            Err(panic) if resolver.is_endless(&*panic) => result.problem(
+                NOT_CHECKED,
+                1,
+                format!("this file, or one that it imports, has {ENDLESS}, so it was not fully checked"),
+                ENDLESS_HELP,
+            ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,
                 1,
@@ -1560,7 +1566,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 continue;
             };
             // That would be a method of the class of the class.
-            if self.open.is_class(object) {
+            if self.open.names_type(object) || self.open.is_class(object) {
                 continue;
             }
             // ty looks attributes up from code, so ask as if the method were named.

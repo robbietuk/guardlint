@@ -708,3 +708,8 @@ encoding they declare, as in `# coding: latin-1`, apart from a few that are rare
 A file that declares an encoding in which plain text can be other code, such as `utf-7`, `unicode_escape` or `utf-16`, can't be read.
 Code with more than 1,000 brackets or 10,000 operators inside each other can't be read. Python
 3.13 can't run that either, and 3.14 gives up at a few times more.
+
+Some type aliases that refer to each other, as in `Rows = List["Tree"]`, `Table = Dict[str, "Tree"]` and `Tree = Union[Rows, Table]`, can take
+forever to work out. guardlint gives up on them after about a second and reports `guardlint/not-checked` for a file that needs them. If a
+rule names something in a module with such aliases, guardlint may stop with an error. Write `Tree = Rows | Table`, or `Tree: TypeAlias = Union[Rows, Table]`
+with that annotation on all three.
