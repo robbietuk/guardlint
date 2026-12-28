@@ -41,9 +41,16 @@ impl Plugin for Comments {
             ),
         );
         let mut unfinished = Phrases::new(
-            // In lower case, a to-do counts where a comment starts with it. Elsewhere it is mostly a word
-            // of the program, as "hack" and "xxx" are. `docs/evaluation.md` has the numbers.
-            r"\b(?:TODOs?|FIXME|XXX|HACK)\b|^#[#\s]*(?:[Tt]o[Dd]o[:(]|@todo\b|[Ff]ixme\b)|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix|hack|solution|implementation|work-?around))\b)",
+            // `docs/evaluation.md` has the numbers for each.
+            concat!(
+                r"(?m)\b(?:TODOs?|FIXMEs?|XXX|HACK[Ss]?)\b",
+                // In lower case it is often a word of the program, so what stands around it counts.
+                r"|\B#[# \t]*(?:([Tt]o[Dd]o)(?:[ \t]*:|\(|[ \t]+[-–—][ \t])|(@todo|[Ff]ixme)\b)",
+                r"|^#[# \t]*(todo|ToDo)(?:[ \t]+\b|[ \t]*$)",
+                // A section of a docstring. In lower case it describes a parameter.
+                r#"|^(?:[ \t]*|["']{1,3}[ \t]*)(To[Dd]o)[ \t]*:|(?i:\.\. (todo)::)"#,
+                r"|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix(?:es)?|hacks?|solutions?|implementations?|work-?arounds?))\b)",
+            ),
             "may mean that this is not finished",
             describe(
                 "no-unfinished",
@@ -108,6 +115,7 @@ impl Plugin for Comments {
 /// Looks for wording in comments and docstrings.
 struct Phrases {
     info: RuleInfo,
+    /// If it has groups, the wording is the one that matched, and the rest only stands around it.
     regex: Regex,
     /// Finds all that `regex` does and more, but in a whole file at once. Most files have none of
     /// the wording, so this saves looking for their comments.
@@ -126,8 +134,12 @@ impl Phrases {
         Self {
             info,
             regex: Regex::new(regex).expect("built-in patterns are valid"),
-            anywhere: Regex::new(&regex.replace('^', "").replace(r"\b", ""))
-                .expect("built-in patterns are valid without what they start and end at"),
+            anywhere: Regex::new(
+                &[r"\b", r"\B", "^", "$"]
+                    .iter()
+                    .fold(regex.to_string(), |r, edge| r.replace(edge, "")),
+            )
+            .expect("built-in patterns are valid without what they start and end at"),
             problem,
             formerly: None,
             allowed: Vec::new(),
@@ -145,7 +157,7 @@ impl Phrases {
             let ranges = ranges(&allowed, &comment);
             if !std::iter::once(&self.regex)
                 .chain(&self.formerly)
-                .flat_map(|regex| regex.find_iter(&comment))
+                .flat_map(|regex| matches(regex, &comment))
                 .any(|found| is_inside(&wording(&found), &ranges))
             {
                 bail!(
@@ -164,9 +176,7 @@ impl Phrases {
 
     /// What the project does not allow, and where its wording is.
     fn find<'t>(&self, text: &'t str) -> Vec<(regex::Match<'t>, Range<usize>)> {
-        let mut found: Vec<_> = self
-            .regex
-            .find_iter(text)
+        let mut found: Vec<_> = matches(&self.regex, text)
             .map(|found| (found, wording(&found)))
             .collect();
         for allowed in &self.allowed {
@@ -262,11 +272,19 @@ fn version_notes(docstring: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// Where the words are in what was found, without the `#`, colon, bracket and spaces around them.
+/// What a pattern finds: the group that matched, if it has groups.
+fn matches<'t>(regex: &Regex, text: &'t str) -> impl Iterator<Item = regex::Match<'t>> {
+    regex.captures_iter(text).filter_map(|found| {
+        let group = found.iter().skip(1).flatten().next();
+        group.or_else(|| found.get(0))
+    })
+}
+
+/// Where the words are in what was found, without the `#`, colon and spaces around them.
 fn wording(found: &regex::Match) -> Range<usize> {
     let words = found.as_str().trim_start_matches('#').trim_start();
     let start = found.end() - words.len();
-    start..start + words.trim_end().trim_end_matches([':', '(']).len()
+    start..start + words.trim_end().trim_end_matches(':').len()
 }
 
 /// Finds a phrase in any case and with any spacing, but not as part of a longer word.

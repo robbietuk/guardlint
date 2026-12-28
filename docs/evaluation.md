@@ -168,7 +168,7 @@ finished, or only meant to last until something better comes. A few packages are
 | "temporary fix", "hack", "solution", "workaround" or "implementation" | 13 | 12 | 12 |
 | "in a real implementation", "real implementation would" | 7 | 7 | 7 |
 | "for the time being" | 5 | 5 | 5 |
-| `todo:`, `todo(`, `@todo` and `fixme` in lower case, at the start of a comment | 23 | 21 | 20 |
+| `todo`, `Todo`, `@todo` and `fixme` where a comment or a section of a docstring starts with them, as below | 35 | 35 | 33 |
 
 | Left out | Found | Read | Unfinished |
 | --- | --- | --- | --- |
@@ -178,15 +178,20 @@ finished, or only meant to last until something better comes. A few packages are
 | "hack" in lower case | 186 | 70 | few: ugly, but meant to stay |
 | "not implemented" without "yet" | 140 | 30 | about 5: mostly what a class or system does not have |
 | "stubbed" | 37 | 12 | 0 |
+| `todo:` at the start of a line in a docstring: mostly a parameter with that name | 6 | 6 | 0 |
+| `# Todo` with only a word or nothing behind it: mostly a title | 5 | 5 | 1 |
 | "work in progress" | 14 | 12 | 7 |
 | "for the moment" | 9 | 9 | 6 |
 | "in a production environment" and the like | 4 | 3 | 1 |
 
 "Not supported yet" was left out too: it mostly tells users about a limit, sometimes one of another program. "Simplified implementation" and
-"placeholder implementation" were found too seldom to judge. With the old wording there were 7,797 findings, now there are about 4,200.
+"placeholder implementation" were found too seldom to judge. With the old wording there were 7,797 findings, now there are about 4,300.
 
-Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case. In the packages from PyPI,
-they miss 408 of the 1,479 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
+In lower case, `# todo` counts with a colon, a bracket, a dash, a word or nothing behind it. `# Todo` needs one of the first three. In
+a docstring, `Todo:` at the start of a line and `.. todo::` count.
+
+Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another comment on the line. In the packages from PyPI,
+they miss 410 of the 1,488 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
 
 ## Known gaps
 

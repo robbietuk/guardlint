@@ -855,5 +855,8 @@ guardlint asks for a reason, or a link to an issue, on the line. A project that 
 **What this breaks:** projects get new findings. In a project that had the rule on, exceptions for the dropped words are unused, which fails until
 they are removed, as after any change that finds less. Phrases with those words in `allow` are still accepted, though they do nothing:
 settings that worked must not stop a run.
-**What this misses:** "# Placeholder." above an empty function. A `[[text]]` rule can ban the word where it is not normal.
+**What this misses:** "# Placeholder." above an empty function. A `[[text]]` rule can ban the word where it is not normal. Also "hack" and "xxx" in
+lower case, and forms of "todo" that are as often a title, a parameter or a word of the program: "# Todo fix this", `todo:` in a docstring, and
+"todo" in the middle of a sentence. Ruff's `FIX` finds those that start a comment.
+**What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`. That was rare.
 **To change:** easy. It is one pattern.

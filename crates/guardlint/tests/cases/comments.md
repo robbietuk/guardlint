@@ -17,6 +17,35 @@ rows = 3  #FIXME: count them  #! comments/no-unfinished "“FIXME”"
 # See the TODOs in the manual  #! comments/no-unfinished "“TODOs”"
 # Todo: ask who wrote this  #! comments/no-unfinished "“Todo”"
 # fixme later  #! comments/no-unfinished "“fixme”"
+# todo strict mode  #! comments/no-unfinished "“todo”"
+# todo for now  #! comments/no-unfinished "“todo”" #! comments/no-unfinished "“for now”"
+# Todo - ask again  #! comments/no-unfinished "“Todo”"
+# todo : ask again  #! comments/no-unfinished "“todo”"
+size = 4  # noqa: E501  # todo: ask  #! comments/no-unfinished "“todo”"
+# The FIXMEs, HACKS and temporary fixes  #! comments/no-unfinished "“FIXMEs”" #! comments/no-unfinished "“HACKS”" #! comments/no-unfinished "“temporary fixes”"
+```
+
+## A section with to-dos in a docstring
+
+Google's style and Sphinx have one. In lower case, the same line describes a parameter.
+
+```python
+def show(todo):
+    """Show it.
+
+    Args:
+        todo: What to show.
+        #todo and #done: Tags.
+
+    Todo:  #! comments/no-unfinished "“Todo”"
+        * Colours
+
+    .. todo:: Sizes  #! comments/no-unfinished "“todo”"
+    """
+
+
+def hide():
+    """Todo: hide it."""  #! comments/no-unfinished "“Todo”"
 ```
 
 ## A program about to-do lists
@@ -26,6 +55,7 @@ Names that only hold the word, and text that the program uses, are not comments 
 ```python
 # TodoList keeps todo_items in the order of my_todo
 # Todo list, with every todo: done or not
+# todo-list and todo.txt are names of files
 class TodoList:
     title = "TODO"
     hint: str = """TODO: buy milk"""

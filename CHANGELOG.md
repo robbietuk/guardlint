@@ -8,8 +8,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
   leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
-  "temporary", "placeholder", "workaround" or "stubbed". If you had it on, remove the exceptions for those words, which are reported
-  as unused. Phrases with them in `allow` can stay.
+  "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.
+  If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
 - **Security: with `--no-python-plugins`, git starts no programs that the project's git settings name,** such as filters and hooks, and
   fetches nothing. `guardlint hook` treats every repository like that, except the project that the agent was started in. Files that a filter
   changes, such as those in Git LFS, may then count as changed. Nothing is different for `guardlint check` without that

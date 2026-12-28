@@ -572,6 +572,19 @@ fn unfinished_work_is_found_without_asking_for_it() {
 }
 
 #[test]
+fn a_bare_to_do_is_found_at_every_kind_of_line_end() {
+    let rule = "comments/no-unfinished";
+    for source in [
+        "x = 1#todo",
+        "x = 1  # todo \ny = 2\n",
+        "#todo\r\nx = 1\r\n",
+        "# ToDo\rx = 1\r",
+    ] {
+        assert_eq!(messages(rule, "", source).len(), 1, "{source:?}");
+    }
+}
+
+#[test]
 fn the_reason_of_an_exception_is_not_a_comment_about_the_code() {
     let source = r#"getattr(1, "a")  # guardlint: ignore[attributes/no-dynamic-access] legacy plugins need it
 getattr(1, "a")  # legacy  # guardlint: ignore[attributes/no-dynamic-access] set at run time
