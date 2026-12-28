@@ -564,6 +564,8 @@ Install guardlint on the `PATH` for this, for example with `uv tool install guar
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
 
+In a notebook, guardlint counts lines through all code cells, as if they were one file: line 3 can be the first line of the second cell.
+
 Agents also change files with shell commands, such as `sed -i` or a short script. The matchers `Bash` and
 `PowerShell` cover those, and `PostToolUseFailure` the commands that change a file and then fail, as when a test
 does. A command doesn't say what it changed, so guardlint asks git:

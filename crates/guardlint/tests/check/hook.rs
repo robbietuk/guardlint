@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -452,7 +454,10 @@ fn a_second_hook_waits_for_what_the_first_one_remembers() {
     let record = fs::File::open(folder.join(".git/guardlint-hook.json")).unwrap();
     let locked = record.try_lock();
     assert!(matches!(locked, Err(TryLockError::WouldBlock)));
-    let second = start_hook(folder, Some(folder), COMMAND, &[]);
+    let mut second = start_hook(folder, Some(folder), COMMAND, &[]);
+    // Time for a hook that does not wait to end. One that waits can't, however slow the machine is.
+    sleep(Duration::from_millis(500));
+    assert!(second.try_wait().unwrap().is_none());
     listener.accept().unwrap().0.write_all(b"x").unwrap();
     assert_eq!(first.wait().unwrap().code(), Some(2));
     let second = second.wait_with_output().unwrap();

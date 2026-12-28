@@ -264,18 +264,18 @@ fn all_parts_of_a_large_project_share_the_time_limit() {
     let folder = project(&[
         (
             "guardlint.toml",
-            "select = []\nexclude = ['rules.py']\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 5\n",
+            "select = []\nexclude = ['rules.py']\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 2\n",
         ),
         (
             "rules.py",
-            &PLUGIN.replace("CODE", "import time; time.sleep(2.6); return []"),
+            &PLUGIN.replace("CODE", "import time; time.sleep(1.1); return []"),
         ),
         ("a.py", &large),
         ("b.py", "x = 1\n"),
     ]);
     let outcome = run(folder.path(), &["check"]);
     assert_eq!(outcome.code, 2, "{}", outcome.out);
-    assert!(outcome.err.contains("limit of 5s"), "{}", outcome.err);
+    assert!(outcome.err.contains("limit of 2s"), "{}", outcome.err);
 }
 
 #[test]
