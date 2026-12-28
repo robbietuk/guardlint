@@ -138,6 +138,49 @@ fn unpacked_dictionaries_are_compared() {
 }
 
 #[test]
+fn a_key_and_its_value_stay_together() {
+    for (pattern, source) in [
+        (
+            "f({**$$$_, 'debug': $X, **$$$_})",
+            "f({'mode': 'debug', 1: 2})",
+        ),
+        ("f({**$$$_, $K: 1, **$$$_}, $K)", "f({a: b, 1: c}, b)"),
+        ("f({'a': $$$_, 'b': $X, **$$$_})", "f({'a': 'b', 1: 2})"),
+        ("f({$$$_: 'b', **$$$_})", "f({'b': 1})"),
+        ("f({$$$_: $V, **$$$_}, $V)", "f({a: 1}, a)"),
+        ("f({$K: $V, $$$_: $$$_})", "f({**a, **b})"),
+        ("f({**$$$X}, {**$$$X})", "f({a: b}, {**a, **b})"),
+        ("f({**$$$_, **$$$X}, {**$$$X})", "f({a: b}, {**b})"),
+        ("f({$K: $$$_, **$$$X}, {**$$$X})", "f({a: b}, {**b})"),
+        ("f({**$$$X}, [$$$X])", "f({a: b}, [a, b])"),
+    ] {
+        assert!(matches(pattern, source).is_empty(), "{pattern}: {source}");
+    }
+    for (pattern, source) in [
+        ("f({**$$$_, 'debug': $X, **$$$_})", "f({'debug': 1})"),
+        (
+            "f({**$$$_, 'debug': $X, **$$$_})",
+            "f({1: 2, **a, 'debug': 3, **b, 4: 5})",
+        ),
+        ("f({**$$$_, $K: 1, **$$$_}, $K)", "f({a: b, c: 1}, c)"),
+        ("f({'a': $$$V})", "f({'a': 1, 'b': 2, **c})"),
+        ("f({'a': $$$_, 'b': $X})", "f({'a': 1, **c, 'b': 2})"),
+        ("f({$$$K: 2})", "f({'a': 1, 'b': 2})"),
+        ("f({$$$K: $$$V})", "f({})"),
+        ("f({$$$X: $$$X})", "f({a: a})"),
+        ("f({$$$K: $V}, [$$$K], $V)", "f({a: 1}, [a], 1)"),
+        ("f({$$$K: $V}, $V)", "f({a: 1, **b}, b)"),
+        ("f({$K: $$$V}, $K)", "f({**b, a: 1}, b)"),
+        ("f({a: $$$V}, {**$$$V})", "f({a: b}, {**b})"),
+        ("f({**$$$X}, {**$$$X})", "f({a: b, **c}, {a : b, ** c})"),
+        ("f({**$$$X}, [$$$X])", "f({**a, **b}, [a, b])"),
+        ("{$$$K: $V for $X in $Y}", "{a: b for a in c}"),
+    ] {
+        assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
+    }
+}
+
+#[test]
 fn constants_in_cases_are_compared() {
     let code = |constant: &str| format!("match x:\n    case {constant}:\n        pass");
     for (one, other) in [("None", "True"), ("True", "False"), ("False", "None")] {
@@ -539,7 +582,34 @@ fn rejects_patterns_that_cannot_work() {
         "f'a{b}$X'",
         "f'a{b}' '$X'",
         "my$X()",
+        "import my.$X",
+        "from $X.internal import $Y",
+        "from .$X.internal import $Y",
+        "import $X.testing",
+        "import $X.testing as $Y",
+        "$NAME_view($$$_)",
+        "$Xé()",
+        "f($$$REST_of)",
+        "f($X_file=1)",
+        "@$NAME_view\ndef $F(): $$$_",
+        "def $NAME_view(): $$$_",
+        "$X$Y()",
+        "$_private()",
     ] {
         assert!(Pattern::parse(text).is_err(), "{text:?} was accepted");
+    }
+}
+
+#[test]
+fn a_blank_ends_where_its_name_does() {
+    for (pattern, source) in [
+        ("$X.internal", "a.b.internal"),
+        ("$X.internal()", "a.internal()"),
+        ("$X_1.internal", "a.internal"),
+        ("from $X import internal", "from a.b import internal"),
+        ("from .$X import $Y", "from .a.b import c"),
+        ("import $X as $Y", "import a.b as c"),
+    ] {
+        assert_eq!(matches(pattern, source).len(), 1, "{pattern}: {source}");
     }
 }
