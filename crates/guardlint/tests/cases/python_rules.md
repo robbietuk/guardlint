@@ -1005,3 +1005,271 @@ report.ipynb:2 python/no-print "`size` is printed"
 report.ipynb:3 python/no-lambda "line 3 of 4, with 2 uses"
 report.ipynb:4 python/no-print "`grow(2)`"
 ```
+
+## A file that Python can't read, and a rule that only looks around each use
+
+Python gives up at 200 brackets inside each other, and guardlint does not. The rule never names `file.tree`, but needs it all
+the same, so the file must not look clean.
+
+```python rules.py
+import ast
+
+from guardlint import file_rule
+
+
+@file_rule(uses=["time.sleep"], help="Use `await asyncio.sleep(...)`.")
+def no_blocking(file):
+    """Bans blocking calls in `async` functions."""
+    for use in file.uses:
+        for parent in file.parents(use):
+            if isinstance(parent, ast.AsyncFunctionDef):
+                yield use, f"`{use.text}` blocks the event loop"
+                break
+```
+
+```python
+import time
+
+
+async def wait():
+    time.sleep(1)
+
+
+DEEP = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))  #! guardlint/not-checked "`python/no-blocking` could not check this file"
+```
+
+## Classes with a second name, and classes made by a call
+
+A project keeps an old name with `Old = New`, and the standard library has `IOError` and `threading.Lock`. A rule may use either name.
+
+```python rules.py
+from guardlint import rule
+
+
+@rule(uses=["builtins.print"], classes=["shop.Old", "shop.Point", "builtins.IOError", "threading.Lock"], help="")
+def shows(use):
+    """Shows classes."""
+    for argument in use.arguments:
+        if argument.classes:
+            yield f"{argument.text}: {argument.classes[0]}"
+```
+
+```python shop.py
+from collections import namedtuple
+
+
+class New: ...
+
+
+Old = New
+Point = namedtuple("Point", "x y")
+```
+
+```python
+import threading
+
+from shop import New, Point
+
+
+class Corner(Point): ...
+
+
+print(New())  #! python/shows "New(): shop.Old"
+print(Point(1, 2))  #! python/shows "Point(1, 2): shop.Point"
+print(Corner(1, 2))  #! python/shows "shop.Point"
+print(OSError("x"))  #! python/shows "builtins.IOError"
+print(threading.Lock())  #! python/shows "threading.Lock"
+print(New, (1, 2), threading.RLock())
+```
+
+## A named tuple is a tuple, a function is a function
+
+What an argument is an instance of is not always written down. A lambda counts where it stands, and a value that is only known to be
+callable does not count.
+
+```python rules.py
+from guardlint import rule
+
+
+@rule(
+    uses=["builtins.print"],
+    classes=["builtins.tuple", "builtins.dict", "types.FunctionType", "types.MethodType", "types.ModuleType", "builtins.type"],
+    help="",
+)
+def shows(use):
+    """Shows classes."""
+    for argument in use.arguments:
+        yield f"{argument.text}: {' '.join(argument.classes)}."
+```
+
+```python
+import math
+from collections import namedtuple
+from collections.abc import Callable
+from typing import NamedTuple, TypedDict
+
+Size = namedtuple("Size", "width height")
+
+
+class Spot(NamedTuple):
+    x: int
+
+
+class Near(Spot): ...
+
+
+class Corner(namedtuple("Corner", "x y")): ...
+
+
+class Edge(NamedTuple("Edge", [("x", int)])): ...
+
+
+class Other(type("Made", (), {})): ...
+
+
+class Row(TypedDict):
+    x: int
+
+
+def draw(then: Callable[[], int], row: Row, kind: type[Spot]):
+    print(then)  #! python/shows "then: ."
+    print(row)  #! python/shows "row: builtins.dict."
+    print(kind)  #! python/shows "kind: builtins.type."
+
+
+print(Spot(1))  #! python/shows "Spot(1): builtins.tuple."
+print(Near(1))  #! python/shows "Near(1): builtins.tuple."
+print(Corner(1, 2))  #! python/shows "Corner(1, 2): builtins.tuple."
+print(Edge(1))  #! python/shows "Edge(1): builtins.tuple."
+print(Other())  #! python/shows "Other(): ."
+print(Size(1, 2))  #! python/shows "Size(1, 2): builtins.tuple."
+print(Spot(1)._asdict)  #! python/shows "Spot(1)._asdict: types.MethodType."
+print(draw)  #! python/shows "draw: types.FunctionType."
+print(lambda: 1)  #! python/shows "lambda: 1: types.FunctionType."
+print(len)  #! python/shows "len: ."
+print("x".join)  #! python/shows "join: ."
+print(math)  #! python/shows "math: types.ModuleType."
+print(Spot)  #! python/shows "Spot: builtins.type."
+print(1)  #! python/shows "1: ."
+```
+
+## A notebook with lines for the shell and for IPython
+
+Python can't read `!ls` or `%matplotlib inline`, but the rest of the notebook is still checked. Each such command is `...` in the tree,
+`size?` is `size`, and `file.source` keeps them as they are.
+
+```toml
+select = []
+include = ["report.ipynb"]
+
+[python-plugins]
+paths = ["rules.py"]
+```
+
+```python rules.py
+import ast
+
+from guardlint import file_rule
+
+
+@file_rule(uses=["builtins.print"], help="Name it.")
+def no_lambda(file):
+    """Bans lambda, and prints in a loop."""
+    for use in file.uses:
+        if any(isinstance(around, ast.For) for around in file.parents(use)):
+            yield use, f"a print in {len(file.lines)} lines"
+    for node in ast.walk(file.tree):
+        if isinstance(node, ast.Lambda):
+            yield node, "a lambda"
+        if isinstance(node, ast.Constant) and node.value is ...:
+            yield node, file.lines[node.lineno - 1].strip()
+```
+
+```json report.ipynb
+{"cells": [
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["%matplotlib inline\n", "size = 1"]},
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["for name in 'é':\n", "    names = !ls \\\n", "        -a\n", "    !é\n", "    print(names)"]},
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["size?\n", "grow = lambda x: x + size"]}
+], "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+```
+
+```expected
+report.ipynb:1 python/no-lambda "%matplotlib inline"
+report.ipynb:4 python/no-lambda "names = !ls"
+report.ipynb:6 python/no-lambda "!é"
+report.ipynb:7 python/no-lambda "a print in 9 lines"
+report.ipynb:9 python/no-lambda "a lambda"
+```
+
+## A notebook whose only special lines ask for help
+
+`size?` shows what `size` is. The question mark is all that Python can't read, also after brackets on several lines and with more code behind it.
+
+```toml
+select = []
+include = ["help.ipynb"]
+
+[python-plugins]
+paths = ["rules.py"]
+```
+
+```python rules.py
+import ast
+
+from guardlint import file_rule
+
+
+@file_rule(uses=["builtins.print"], help="End the cell with the value.")
+def no_print(file):
+    """Bans printing."""
+    for use in file.uses:
+        yield file.node(use), ast.unparse(file.node(use))
+```
+
+```json help.ipynb
+{"cells": [
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["x = [1]\n", "x?; print(1), print(2)"]},
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["x.copy??\n", "x[\n", "  0\n", "]?; print(3)\n", "print(4)"]}
+], "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+```
+
+```expected
+help.ipynb:2 python/no-print "print(1)"
+help.ipynb:2 python/no-print "print(2)"
+help.ipynb:6 python/no-print "print(3)"
+help.ipynb:7 python/no-print "print(4)"
+```
+
+## A notebook with a command that goes on after an old line end
+
+Some files end lines with a lone `\r`. It counts as a line for Python too, so what follows stays on its line.
+
+```toml
+select = []
+include = ["old.ipynb"]
+
+[python-plugins]
+paths = ["rules.py"]
+```
+
+```python rules.py
+from guardlint import file_rule
+
+
+@file_rule(uses=["builtins.print"], help="End the cell with the value.")
+def no_print(file):
+    """Bans printing."""
+    for use in file.uses:
+        yield file.node(use), f"line {file.node(use).lineno} of {len(file.lines)}"
+```
+
+```json old.ipynb
+{"cells": [
+ {"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["!ls \\\r  -a\r", "print(1)\n", "print(2)"]}
+], "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
+```
+
+```expected
+old.ipynb:3 python/no-print "line 3 of 4"
+old.ipynb:4 python/no-print "line 4 of 4"
+```

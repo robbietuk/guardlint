@@ -42,6 +42,18 @@ fn a_text_rule_finds_the_end_of_a_windows_line() {
 }
 
 #[test]
+fn the_guide_says_how_to_match_the_end_of_a_windows_line_inside_a_regex() {
+    let config =
+        "select = []\n[[text]]\nid = \"long\"\nregex = '^#.*(\\r?\\n#.*){2,}'\nmessage = \"No.\"\n";
+    for source in ["# a\n# b\n# c\n", "# a\r\n# b\r\n# c\r\n"] {
+        assert_eq!(
+            findings(&[("guardlint.toml", config), ("a.py", source)]),
+            ["1 local/long"]
+        );
+    }
+}
+
+#[test]
 fn a_shape_that_takes_too_long_to_compare_is_possible() {
     let config = "select = []\n[[pattern]]\nid = 'p'\n\
                   match = 'f($$$A, $$$B, $$$C) + f($$$A, $$$B, $$$C)'\nmessage = 'm'\n";

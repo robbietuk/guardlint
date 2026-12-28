@@ -174,3 +174,17 @@ class Locked:
     def __delattr__(self, name: str) -> None:
         raise TypeError(name)
 ```
+
+## Filling a text with the variables of the function
+
+Without an argument, `vars()` is `locals()`, which has nothing to do with attributes.
+
+```toml
+select = ["attributes/no-dict-access"]
+```
+
+```python
+def fill(name: str, person: object) -> str:
+    greeting = "Hello"
+    return "%(greeting)s %(name)s" % vars() + str(vars(person))  #! attributes/no-dict-access
+```

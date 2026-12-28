@@ -290,6 +290,7 @@ impl MaxInstanceAttributes {
             .replace("@dataclass\n", "")
             .replace("class A:", "class A(TypedDict):")
             .replace("import ClassVar", "import ClassVar, TypedDict");
+        let tuple = keys.replace("TypedDict", "NamedTuple");
         let info = off_by_default(describe(
             "max-instance-attributes",
             &format!("Bans classes with more than {max} attributes."),
@@ -303,6 +304,7 @@ impl MaxInstanceAttributes {
                 &attrs,
                 &auto,
                 &marked,
+                &tuple,
                 &in_branch,
             ],
             &[&class(max), &fields(max), &keys, &not_kept, &not_marked],
@@ -330,6 +332,12 @@ impl Rule for MaxInstanceAttributes {
             .filter_map(|stmt| stmt.as_function_def_stmt())
             .flat_map(set_by)
             .collect();
+        // Setting a property runs its setter, which sets what the object really holds.
+        for method in body.iter().filter_map(|stmt| stmt.as_function_def_stmt()) {
+            if is_setter(method) {
+                names.remove(method.name.as_str());
+            }
+        }
         if let Some(fields) = fields_of(file, class) {
             names.extend(body.iter().filter_map(|stmt| declared(file, fields, stmt)));
         }
@@ -397,6 +405,14 @@ fn set_by(function: &StmtFunctionDef) -> Vec<&str> {
     found.names
 }
 
+/// Whether a method is the setter of a property.
+fn is_setter(function: &StmtFunctionDef) -> bool {
+    function.decorator_list.iter().any(|decorator| {
+        matches!(&decorator.expression, Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "setter")
+    })
+}
+
 /// The variable that `__new__` keeps the new object in, as in `made = super().__new__(cls)`.
 fn made_object(body: &[Stmt]) -> Option<&str> {
     body.iter().find_map(|stmt| {
@@ -415,9 +431,17 @@ struct SetOn<'a> {
 
 impl<'a> Visitor<'a> for SetOn<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        // In a class inside the method, `self` is another object.
-        if !stmt.is_class_def_stmt() {
-            walk_stmt(self, stmt);
+        match stmt {
+            // In a class inside the method, `self` is another object.
+            Stmt::ClassDef(_) => {}
+            // And so it is in a function that has a `self` of its own.
+            Stmt::FunctionDef(function) if function.parameters.includes(self.this) => {
+                for decorator in &function.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                self.visit_parameters(&function.parameters);
+            }
+            _ => walk_stmt(self, stmt),
         }
     }
 
@@ -436,13 +460,24 @@ impl<'a> Visitor<'a> for SetOn<'a> {
 /// What makes a class turn the names in its body into attributes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fields {
-    /// Those with an annotation, as `@dataclass` and `@attrs.define` do.
+    /// Those with an annotation, as `@dataclass`, `@attrs.define` and `NamedTuple` do.
     Annotated,
     /// Only those set to `attr.ib()`, as `@attr.s` does.
     Marked,
 }
 
 fn fields_of(file: &FileContext, class: &StmtClassDef) -> Option<Fields> {
+    let is_named_tuple = class.bases().iter().any(|base| {
+        file.full_names(base).iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "typing.NamedTuple" | "typing_extensions.NamedTuple"
+            )
+        })
+    });
+    if is_named_tuple {
+        return Some(Fields::Annotated);
+    }
     class.decorator_list.iter().find_map(|decorator| {
         let maker = map_callable(&decorator.expression);
         // Other libraries have a `dataclass` too, and a project may wrap it in one of its own.
