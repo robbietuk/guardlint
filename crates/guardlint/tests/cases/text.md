@@ -23,7 +23,7 @@ message = "Remove it."
 # Reading
 # ----------------------------  #! local/no-banner
 LINE = "# ------------"
-size = 1  # ===== sizes =====  #! local/no-banner
+size = 1  # ===== sizes =====  #! local/no-banner "`# =====` is banned text"
 rate = 2  # from ----- to
 #: ------
     # =======  #! local/no-banner

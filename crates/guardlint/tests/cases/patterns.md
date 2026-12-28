@@ -22,7 +22,7 @@ import numpy as np
 
 
 def prepare(weights, scan, frames):
-    weights = weights.astype(np.float32)  #! local/no-astype-onto-itself
+    weights = weights.astype(np.float32)  #! local/no-astype-onto-itself "`weights = weights.astype(np.float32)` has a banned shape"
     scan.data = scan.data.astype("uint8", copy=False)  #! local/no-astype-onto-itself
     frames[0] = frames[0].astype(float)  #! local/no-astype-onto-itself
     frames[1] = frames[0].astype(float)
