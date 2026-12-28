@@ -728,7 +728,10 @@ fn the_examples_in_the_guides_work() {
         ("src/shop/__main__.py", LOGGING),
         ("walk.py", WALK),
         ("setup_logs.py", LOGGING),
-        ("fetch.py", "import subprocess as s\ns.run(['git', 'fetch'])\n"),
+        (
+            "fetch.py",
+            "import subprocess as s\ns.run(['git', 'fetch'])\n",
+        ),
     ]);
     let outcome = run(folder.path(), &["test", "--select", "local,python"]);
     assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
