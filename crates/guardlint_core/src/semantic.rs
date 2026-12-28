@@ -890,10 +890,10 @@ impl<'db> Resolver<'db> {
         if matched.len() == targets.len() {
             return self.without_replaced(file, name, matched, read);
         }
+        self.add_assigned_names(file, &mut found);
         if let Some(held) = name.inferred_type(&file.model) {
             if held == Type::Never {
                 self.add_assigned(file, &mut found);
-                self.add_assigned_names(&mut found);
             }
             add_definitions_of_value(&file.model, held, &mut found);
         }
@@ -970,12 +970,13 @@ impl<'db> Resolver<'db> {
         targets: &[usize],
     ) -> Vec<usize> {
         // ty knows the string, but not the name, so the string says where to look from.
-        let found = definitions_for_name(
+        let mut found = definitions_for_name(
             &file.model,
             name.id.as_str(),
             AnyNodeRef::ExprStringLiteral(string),
             ImportAliasResolution::ResolveAliases,
         );
+        self.add_assigned_names(file, &mut found);
         self.without_twins(self.matching(&found, targets), || {
             twins_of_name(&file.model, name, string.into())
         })
@@ -1348,11 +1349,8 @@ impl<'db> Resolver<'db> {
         if let Some(receiver) = receiver {
             self.add_overlooked(file, attribute, receiver, &mut found);
             // In the type stubs, `io.open` is a name that was assigned `builtins.open`.
-            if attribute.ctx.is_load()
-                && may_be_module(self.db, receiver)
-                && let Some(held) = attribute.inferred_type(model)
-            {
-                add_definitions_of_value(model, held, &mut found);
+            if attribute.ctx.is_load() && may_be_module(self.db, receiver) {
+                self.add_assigned_names(file, &mut found);
             }
         }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
@@ -1617,19 +1615,24 @@ impl<'db> Resolver<'db> {
             symbol,
             ImportAliasResolution::ResolveAliases,
         );
-        self.add_assigned_names(&mut found);
+        self.add_assigned_names(file, &mut found);
         self.matching(&found, targets)
     }
 
-    /// Adds the functions and classes that the names in `found` hold, for those that were assigned
-    /// another name, as in `open = builtins.open`.
-    fn add_assigned_names(&self, found: &mut Vec<ResolvedDefinition<'db>>) {
+    /// Adds the functions and classes that the names in `found` hold, for those that another file
+    /// assigned another name, as in `open = builtins.open`. What this file assigns is in the types.
+    fn add_assigned_names(&self, file: &OpenFile<'db>, found: &mut Vec<ResolvedDefinition<'db>>) {
         let mut more = Vec::new();
         for definition in found.iter().filter_map(ResolvedDefinition::definition) {
+            let from = definition.program_file(self.db);
+            if from == file.model.program_file() {
+                continue;
+            }
             let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
-            let model = SemanticModel::new(self.db, definition.program_file(self.db));
+            let model = SemanticModel::new(self.db, from);
             if let Some(value @ (Expr::Name(_) | Expr::Attribute(_))) =
                 assigned_value(self.db, definition, &module)
+                && is_left_at_the_end(self.db, definition)
                 && let Some(held) = value.inferred_type(&model)
             {
                 add_definitions_of_value(&model, held, &mut more);
@@ -3092,6 +3095,18 @@ fn may_be_unknown<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
         Type::Intersection(both) => both.iter_positive(db).any(|part| may_be_unknown(db, part)),
         _ => found.is_unknown(),
     }
+}
+
+/// Whether a name may still have this definition when all of the code around it has run, so that
+/// another file can see it.
+fn is_left_at_the_end<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool {
+    let ScopedPlaceId::Symbol(symbol) = definition.place(db) else {
+        return false;
+    };
+    semantic_index(db, definition.program_file(db))
+        .use_def_map(db, definition.file_scope(db))
+        .end_of_scope_symbol_bindings(symbol)
+        .any(|binding| binding.binding.definition() == Some(definition))
 }
 
 /// Whether a value is a module, or may be.

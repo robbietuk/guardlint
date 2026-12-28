@@ -87,11 +87,18 @@ class Shop:
 Shop().open()
 "#;
     check_marks_among("builtins.open", &[], source);
-    let source = "from socket import error, timeout
+    let source = "import _io\ndef f(x: _io.BlockingIOError): ...  # bad\n";
+    check_marks_among("builtins.BlockingIOError", &[], source);
+    let source = r"import _io
+from socket import error, timeout
 from os import error as other
-                  def f(x: other): ...  # bad
+def f(x: other): ...  # bad
+def g(x: 'other', y: 'timeout'): ...  # bad
+def i(x: _io.BlockingIOError | None): ...
+def h():
+    raise error  # bad
+    raise error('This never runs')  # bad
 raise timeout
-raise error  # bad
 ";
     check_marks_among("builtins.OSError", &[], source);
 }
@@ -132,15 +139,21 @@ Other('x')
 
 #[test]
 fn a_name_in_a_module_that_was_assigned_something_else_is_not_the_banned_one() {
-    let compat = r"import codecs
+    let compat = r"import builtins, codecs
 def make(): ...
 open = codecs.open
 fetch = make
+write = builtins.open
+write = make
+read = builtins.open
+def read(): ...
 ";
     let source = r#"import io
 import compat
-from compat import fetch, open as other
+from compat import fetch, open as other, read, write
 compat.open("x")
+read("x")
+write("x")
 other("x")
 fetch("x")
 io.open = compat.open
