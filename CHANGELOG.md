@@ -70,6 +70,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   and Korean encodings are known too, such as `big5_tw`, so those files are decoded, or reported if guardlint can't do that.
 - **`guardlint hook` says so when `include` names something that does not exist**, such as `src/**`, which must be a folder and not a
   pattern. It said nothing about the files outside `include`, so it looked clean while it checked nothing. `guardlint check` failed already.
+- **A program that a rule in Python started no longer holds up an agent's hook or CI** after guardlint is done, such as at `time-limit`. It kept
+  guardlint's error output open, and whatever read that through a pipe waited for it. The program itself
+  isn't stopped, but one that prints after guardlint is done can end there: send its output elsewhere.
 
 ## 0.4.0 (2026-12-27)
 
