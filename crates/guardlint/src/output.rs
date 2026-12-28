@@ -21,6 +21,15 @@ pub(crate) enum Format {
 /// thousands, and the first ones tell whether the rest are worth it.
 const POSSIBLE: usize = 20;
 
+/// The same in the hook, for findings that are certain too.
+const FOR_AGENT: usize = 20;
+
+/// How long the text for the agent may be, in bytes. Claude Code cuts output of a hook above 10,000
+/// characters to a preview of 2,000, and does not ask the agent to read the rest. That is what
+/// <https://code.claude.com/docs/en/hooks> says about other output. It names no limit for standard error.
+/// The rest is for warnings, which are printed before.
+const AGENT_READS: usize = 8_000;
+
 pub(crate) fn print(
     out: &mut impl Write,
     format: Format,
@@ -57,52 +66,144 @@ pub(crate) fn print(
 }
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
-    let mut help = BTreeSet::new();
-    let mut possible: BTreeMap<&str, usize> = BTreeMap::new();
-    for finding in &compared.new {
-        let Finding {
-            path,
-            span,
-            rule,
-            message,
-            ..
-        } = finding;
-        let is_shown = finding.certain || {
-            let seen = possible.entry(rule).or_default();
+    let (shown, hidden) = first(&compared.new, usize::MAX, POSSIBLE);
+    list(out, &shown, &hidden)?;
+    how_to_fix(out, &compared.new)?;
+    if !compared.new.is_empty() {
+        writeln!(out)?;
+    }
+    summary(out, compared, files)
+}
+
+/// What the hook found in one project.
+pub(crate) struct ForAgent<'a> {
+    pub(crate) notes: &'a BTreeSet<String>,
+    pub(crate) compared: &'a Compared,
+    pub(crate) files: usize,
+    pub(crate) root: &'a Path,
+    pub(crate) no_python_plugins: bool,
+}
+
+/// What the hook prints: as many findings of each rule as the agent gets to read, after how to fix them.
+/// Whatever cuts the text, the start is what is left.
+pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
+    let mut limit = FOR_AGENT;
+    loop {
+        let mut out = Vec::new();
+        for project in projects {
+            project.print(&mut out, limit)?;
+        }
+        if out.len() <= AGENT_READS || limit == 1 {
+            return Ok(String::from_utf8(out)?);
+        }
+        limit -= 1;
+    }
+}
+
+impl ForAgent<'_> {
+    fn print(&self, out: &mut impl Write, limit: usize) -> Result<()> {
+        // Paths are relative to each project, so this has to be next to them.
+        for note in self.notes {
+            writeln!(out, "note: {note}")?;
+        }
+        let (shown, hidden) = first(&self.compared.new, limit, limit);
+        summary(out, self.compared, self.files)?;
+        if !hidden.is_empty() {
+            let mut command = "guardlint check".to_string();
+            // Otherwise the agent would run code that the hook has left out on purpose.
+            if self.no_python_plugins {
+                command += " --no-python-plugins";
+            }
+            // As text, it does not list all of these either.
+            if hidden.keys().any(|(_, certain)| !certain) {
+                command += " --format json";
+            }
+            writeln!(
+                out,
+                "{} of them are not shown here. To see them all, run `{command}` with the paths of the \
+                 changed files, in {}",
+                hidden.values().sum::<usize>(),
+                visible(&self.root.display().to_string())
+            )?;
+        }
+        how_to_fix(out, shown.iter().copied())?;
+        writeln!(out)?;
+        list(out, &shown, &hidden)
+    }
+}
+
+/// How many findings of each rule are left out, apart for those that are certain.
+type Hidden<'a> = BTreeMap<(&'a str, bool), usize>;
+
+/// The first findings of each rule: so many that are certain, and so many that are possible.
+fn first(findings: &[Finding], certain: usize, possible: usize) -> (Vec<&Finding>, Hidden<'_>) {
+    let mut seen = Hidden::new();
+    let mut hidden = Hidden::new();
+    let shown = findings
+        .iter()
+        .filter(|finding| {
+            let kind = (finding.rule.as_str(), finding.certain);
+            let seen = seen.entry(kind).or_default();
             *seen += 1;
-            *seen <= POSSIBLE
-        };
-        if is_shown {
-            writeln!(
-                out,
-                "{}:{}:{}: {rule}: {}",
-                visible(path),
-                span.line,
-                span.column,
-                visible(message)
-            )?;
-        }
-        if !finding.help.is_empty() {
-            help.insert((rule, &finding.help));
-        }
+            let is_shown = *seen <= if finding.certain { certain } else { possible };
+            if !is_shown {
+                *hidden.entry(kind).or_default() += 1;
+            }
+            is_shown
+        })
+        .collect();
+    (shown, hidden)
+}
+
+fn list(out: &mut impl Write, shown: &[&Finding], hidden: &Hidden) -> Result<()> {
+    for Finding {
+        path,
+        span,
+        rule,
+        message,
+        ..
+    } in shown
+    {
+        writeln!(
+            out,
+            "{}:{}:{}: {rule}: {}",
+            visible(path),
+            span.line,
+            span.column,
+            visible(message)
+        )?;
     }
-    for (rule, seen) in possible {
-        if seen > POSSIBLE {
-            writeln!(
-                out,
-                "{rule}: {} more that may be something else. `--format json` lists them. If most of \
-                 these are, leave them out with {}.",
-                seen - POSSIBLE,
-                if rule.starts_with("python/") {
-                    "`unknown=False` in `@rule`"
-                } else {
-                    "`unknown = \"ignore\"` in the ban"
-                }
-            )?;
+    for ((rule, certain), more) in hidden {
+        if *certain {
+            writeln!(out, "{rule}: {more} more")?;
+            continue;
         }
+        writeln!(
+            out,
+            "{rule}: {more} more that may be something else. `--format json` lists them. If most of \
+             these are, leave them out with {}.",
+            if rule.starts_with("python/") {
+                "`unknown=False` in `@rule`"
+            } else {
+                "`unknown = \"ignore\"` in the ban"
+            }
+        )?;
     }
+    Ok(())
+}
+
+fn how_to_fix<'a>(
+    out: &mut impl Write,
+    findings: impl IntoIterator<Item = &'a Finding> + Clone,
+) -> Result<()> {
     // Each is printed once, so that many findings do not bury the instruction. A rule about
     // exceptions has several.
+    let help: BTreeSet<_> = findings
+        .clone()
+        .into_iter()
+        .filter(|finding| !finding.help.is_empty())
+        .map(|finding| (&finding.rule, &finding.help))
+        .collect();
     if !help.is_empty() {
         writeln!(out, "\nHow to fix:")?;
         for (rule, text) in help {
@@ -111,24 +212,21 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     }
     // Problems with a file or an exception are guardlint's own, and have no way around them.
     let is_about_a_rule = |finding: &Finding| !finding.rule.starts_with("guardlint/");
-    if compared.new.iter().any(is_about_a_rule) {
+    if findings.clone().into_iter().any(is_about_a_rule) {
         writeln!(
             out,
             "\nLook at each one and fix the cause. Code that does the same in a way that \
              guardlint misses is not a fix."
         )?;
     }
-    if compared.new.iter().any(|finding| finding.can_except) {
+    if findings.into_iter().any(|finding| finding.can_except) {
         writeln!(
             out,
             "If the rule does not apply there, say why on that line:\n  \
              # guardlint: ignore[plugin/rule] the reason"
         )?;
     }
-    if !compared.new.is_empty() {
-        writeln!(out)?;
-    }
-    summary(out, compared, files)
+    Ok(())
 }
 
 fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {

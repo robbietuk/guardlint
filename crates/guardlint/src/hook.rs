@@ -16,7 +16,7 @@ use guardlint_core::{
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::output::{self, Format};
+use crate::output::{ForAgent, Format, for_agent};
 use crate::{Shared, because_of_option, compare};
 
 /// The agent should look at this.
@@ -351,10 +351,12 @@ struct Found {
     compared: Compared,
     files: usize,
     engine: Engine,
+    no_python_plugins: bool,
 }
 
 impl Found {
     fn of(config: Config, notes: BTreeSet<String>, paths: &[PathBuf]) -> Result<Self> {
+        let no_python_plugins = config.no_python_plugins.is_some();
         let engine = Shared::default().engine_for(config, Format::Text)?;
         // For single files, its notes only say that `include` leaves some out. Nobody named them here.
         let report = engine.check(paths)?;
@@ -363,6 +365,7 @@ impl Found {
             files: report.paths.len(),
             compared: compare(&engine, report)?,
             engine,
+            no_python_plugins,
         })
     }
 }
@@ -384,15 +387,19 @@ impl Outcome {
         }
         // The agent's own project has no note, and must not look like a part of another one.
         self.found.sort_by_key(|found| !found.notes.is_empty());
+        let projects: Vec<_> = self
+            .found
+            .iter()
+            .map(|found| ForAgent {
+                notes: &found.notes,
+                compared: &found.compared,
+                files: found.files,
+                root: found.engine.root(),
+                no_python_plugins: found.no_python_plugins,
+            })
+            .collect();
         let mut out = std::io::stderr().lock();
-        for found in &self.found {
-            // Paths are relative to each project, so this has to be next to them.
-            for note in &found.notes {
-                writeln!(out, "note: {note}")?;
-            }
-            let root = found.engine.root();
-            output::print(&mut out, Format::Text, &found.compared, found.files, root)?;
-        }
+        write!(out, "{}", for_agent(&projects)?)?;
         if let Some(error) = self.problem {
             writeln!(
                 out,

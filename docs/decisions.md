@@ -817,3 +817,20 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
+
+## 65. The hook lists only the first findings, after how to fix them
+
+**Why:** 5,000 banned calls in one file gave the agent 294,183 bytes, with the advice at the end. Claude Code cuts a hook's output
+above 10,000 characters to a preview of the first 2,000. Its [documentation](https://code.claude.com/docs/en/hooks) says that about standard output
+and the texts in JSON, and names no limit for standard error, which the hook uses. We take the same one, because the agent's attention is
+limited anyway.
+
+- **At most 20 findings of each rule,** counted apart for certain and possible ones, as decision 44 does for possible ones. When that is over
+  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings.
+- **The total, the number left out and the advice come first,** so they survive when something cuts the text.
+- **It names the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
+  a project that nobody has chosen to run.
+
+**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. After a command, the hook doesn't name a
+finding that it left out until its file changes again. pre-commit and CI still report it.
+**To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.

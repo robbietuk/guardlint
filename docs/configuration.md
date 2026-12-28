@@ -531,6 +531,9 @@ For all changes:
   unless `include` names their folder.
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
+- It says how to fix the findings first, and then lists at most 20 of each rule. With many rules it lists fewer, to stay
+  below the 10,000 characters after which Claude Code cuts most output of hooks. It says how many are left
+  out, and which `guardlint check` command lists them all.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to

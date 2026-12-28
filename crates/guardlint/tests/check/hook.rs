@@ -71,8 +71,10 @@ fn a_hook_tells_the_agent_about_the_file_it_edited() {
     let at = |name: &str| edit(&folder.path().join(name));
     let (code, err) = hook(folder.path(), None, &at("a.py"));
     assert_eq!(code, 2);
-    assert!(err.starts_with("a.py:1:1: local/dynamic"), "{err}");
+    assert!(err.starts_with("1 problem in 1 file\n"), "{err}");
+    assert!(err.contains("\na.py:1:1: local/dynamic"), "{err}");
     assert!(err.contains("Use the attribute."), "{err}");
+    assert!(!err.contains("not shown"), "{err}");
     assert!(!err.contains("other.py"), "{err}");
 
     for name in ["clean.py", "notes.txt", "deleted.py"] {
@@ -84,6 +86,83 @@ fn a_hook_tells_the_agent_about_the_file_it_edited() {
     // Wherever the agent is now.
     let (code, _) = hook(&folder.path().join("sub"), Some(folder.path()), &at("a.py"));
     assert_eq!(code, 2);
+}
+
+/// Claude Code cuts longer output to its first 2,000 characters.
+#[test]
+fn a_hook_says_first_how_to_fix_and_does_not_list_everything() {
+    let config = r#"
+select = []
+[[ban]]
+id = "dynamic"
+names = ["builtins.getattr"]
+message = "Use the attribute."
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Not commit."
+"#;
+    let certain = "getattr(1, 'a')\n".repeat(5000);
+    let possible = format!("def f(x):\n{}", "    x.commit()\n".repeat(30));
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("a.py", &certain),
+        ("both.py", &format!("{certain}{possible}")),
+    ]);
+    let (code, err) = hook(
+        folder.path(),
+        Some(folder.path()),
+        &edit(&folder.path().join("a.py")),
+    );
+    assert_eq!(code, 2);
+    assert!(err.starts_with("5000 problems in 1 file\n4980 of them are not shown"));
+    assert!(err.contains("run `guardlint check` with"), "{err}");
+    assert!(err.contains("local/dynamic: 4980 more\n"), "{err}");
+    let help = err.find("Use the attribute.").unwrap();
+    assert!(help < err.find("a.py:1:1:").unwrap(), "{err}");
+    assert_eq!(err.matches("\na.py:").count(), 20, "{err}");
+    assert!(err.len() < 10_000, "{}", err.len());
+
+    // As text, `guardlint check` shows only some of those that are possible.
+    let (_, err) = hook(
+        folder.path(),
+        Some(folder.path()),
+        &edit(&folder.path().join("both.py")),
+    );
+    assert!(err.contains("\n4990 of them are not shown"), "{err}");
+    assert!(err.contains("run `guardlint check --format json`"), "{err}");
+    assert!(err.contains("local/commit: 10 more that may"), "{err}");
+
+    // That one still lists everything that is certain.
+    let checked = super::run(folder.path(), &["check", "a.py"]).out;
+    assert!(checked.starts_with("a.py:1:1:"));
+    assert_eq!(checked.matches("a.py:").count(), 5000);
+}
+
+#[test]
+fn a_hook_shows_less_of_each_rule_when_there_are_many() {
+    let mut config = "select = []\n".to_string();
+    let mut code = "import m\n".to_string();
+    for id in 0..30 {
+        config += &format!("[[ban]]\nid = \"b{id}\"\nnames = [\"m.f{id}\"]\nmessage = \"No.\"\n");
+        code += &format!("m.f{id}()\n").repeat(25);
+    }
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &code)]);
+    let (_, err) = hook(
+        folder.path(),
+        Some(folder.path()),
+        &edit(&folder.path().join("a.py")),
+    );
+    assert!(err.len() <= 10_000, "{}", err.len());
+    let shown = err.matches("\na.py:").count();
+    assert!((60..600).contains(&shown), "{shown}");
+    assert!(
+        err.contains(&format!("\n{} of them are", 750 - shown)),
+        "{err}"
+    );
+    for id in 0..30 {
+        assert!(err.contains(&format!(": local/b{id}: ")), "{id}: {err}");
+    }
 }
 
 #[test]
@@ -271,6 +350,14 @@ fn a_hook_without_python_rules_names_the_option() {
     assert_eq!(code, 2, "{err}");
     assert!(!err.contains("python/no-code"), "{err}");
     assert!(err.contains("because of `--no-python-plugins`"), "{err}");
+
+    // So the command that it names must not run them either.
+    fs::write(own.join("sub/a.py"), "getattr(1, 'a')\n".repeat(21)).unwrap();
+    let (_, err) = hook_with(&own, None, &input, &["--no-python-plugins"]);
+    assert!(
+        err.contains("run `guardlint check --no-python-plugins` with"),
+        "{err}"
+    );
 }
 
 /// What a hook gets after a shell command, which does not say what the command changed.
@@ -322,7 +409,7 @@ fn a_hook_tells_the_agent_once_about_files_that_a_command_changed() {
     fs::write(at("changed.py"), "getattr(1, 'b')\n").unwrap();
     let (code, err) = hook(folder.path(), None, COMMAND);
     assert_eq!(code, 2, "{err}");
-    assert!(err.ends_with("1 problem in 1 file\n"), "{err}");
+    assert!(err.starts_with("1 problem in 1 file\n"), "{err}");
 }
 
 #[test]
@@ -948,7 +1035,7 @@ fn a_hook_finds_what_a_command_changed_through_a_link() {
         fs::write(real.join("a.py"), text).unwrap();
         let (code, err) = hook(here, Some(project), COMMAND);
         assert_eq!(code, 2, "{number}: {err}");
-        assert!(err.ends_with("1 problem in 1 file\n"), "{number}: {err}");
+        assert!(err.starts_with("1 problem in 1 file\n"), "{number}: {err}");
     }
     // The edit goes by another name.
     fs::write(real.join("a.py"), "getattr(1, 'b')\n").unwrap();
