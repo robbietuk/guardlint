@@ -47,16 +47,15 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
+**Seven have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
 | `attributes/no-dict-access` | Code where nothing should reach attributes by name |
-| `comments/no-unfinished` | Code where `TODO` and the like must not be merged |
 | `structure/max-instance-attributes` | Code with few large data classes |
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
@@ -65,7 +64,7 @@ are not checked.
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
 ```toml
-extend-select = ["comments/no-unfinished"]
+extend-select = ["guesses/no-get-chain"]
 ```
 
 `max-instance-attributes` counts what methods set on `self`, and the fields of data classes, attrs classes and `NamedTuple`. It
@@ -216,7 +215,7 @@ of them until you say which are fine:
 [rules."exceptions/no-silent-fallback"]
 allow = ["KeyError", "json.JSONDecodeError"]   # errors that may have a fallback
 
-[rules."comments/no-compat"]                   # also no-change-notes, and no-unfinished if it is on
+[rules."comments/no-compat"]                   # also no-change-notes and no-unfinished
 allow = ["legacy Windows"]                     # wording that is fine in a comment
 
 [rules."structure/max-file-lines"]
@@ -230,6 +229,8 @@ count = "code"                                 # default: "all", as in Pylint
 - **Wording** is matched as whole words, in any case, and across the lines of a docstring but
   not of separate `#` comments. Only a match inside the phrase is left out: here "legacy"
   anywhere else is still reported. A phrase that holds nothing the rule reports is an error.
+  If Ruff's `FIX` rules are on, `allow = ["TODO", "FIXME", "XXX", "HACK"]` for `comments/no-unfinished` leaves most of those
+  to Ruff. It doesn't report them in docstrings or in the middle of a comment.
 - **`count = "code"`** leaves out blank lines, comments, and docstrings or other plain strings that
   stand alone. Every line of a string that is used counts, blank or not, and so do
   brackets around a string that stands alone.
@@ -656,6 +657,9 @@ because Claude Code passes on only what is on standard error, and only with exit
 Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml`, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
+
+In a notebook, guardlint counts lines through all Python cells, as if they were one file: line 3 can be the first line of the second
+cell. Text cells don't count, nor do cells in another language, such as those that start with `%%bash`.
 
 Agents also change files with shell commands, such as `sed -i` or a short script. The matchers `Bash` and
 `PowerShell` cover those, and `PostToolUseFailure` the commands that change a file and then fail, as when a test

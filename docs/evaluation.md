@@ -104,8 +104,8 @@ because of it, which is stricter than in the table above.
 | `no-unfinished` | 0 of 6 |
 
 The other 93 were from `no-unexplained-ignore`. At least 31 of those comments suppressed nothing, so
-they should be deleted ([issue 78](https://github.com/robbietuk/guardlint/issues/78)). The last three rules
-in the table are now off by default: see [decision 40](decisions.md). So is `no-swallowed-errors`, because Ruff
+they should be deleted ([issue 78](https://github.com/robbietuk/guardlint/issues/78)). `max-instance-attributes` and
+`no-dict-access` are now off by default: see [decision 40](decisions.md). So is `no-swallowed-errors`, because Ruff
 finds nearly all of the same: see [decision 18](decisions.md).
 
 ## Rules from mistakes that agents made
@@ -149,6 +149,49 @@ Claude read 20 findings, picked at random, of each of the three most frequent ru
   where text is the result. Most of these are in one package.
 
 All 34 findings of the other three that are on by default looked like real cases.
+
+## Wording that means unfinished work
+
+On December 28, 2026, `no-unfinished` was narrowed to wording that nearly always means unfinished work. Each phrase was counted in the
+comments and docstrings of 28,800 files: Python 3.13's library, the 4,600 files of packages installed beside it, and 57 packages from PyPI, 42
+of them recent and mostly tools for AI. Claude read a random sample of each and asked whether the comment says that the code is not
+finished, or only meant to last until something better comes. A few packages are there in two versions.
+
+| Kept | Found | Read | Unfinished |
+| --- | --- | --- | --- |
+| `TODO` | 3,097 | 70 | 70 |
+| `XXX` | 367 | 80 | 72 |
+| `FIXME` | 211 | 30 | 29 |
+| `HACK` | 45 | 35 | 31 |
+| "for now" | 478 | 110 | 104 |
+| "not implemented yet", "not yet implemented" | 41 | 28 | 27 |
+| "temporary fix", "hack", "solution", "workaround" or "implementation" | 13 | 12 | 12 |
+| "in a real implementation", "real implementation would" | 7 | 7 | 7 |
+| "for the time being" | 5 | 5 | 5 |
+| `todo`, `Todo`, `@todo` and `fixme` where a comment or a section of a docstring starts with them, as below | 28 | 28 | 26 |
+
+| Left out | Found | Read | Unfinished |
+| --- | --- | --- | --- |
+| "placeholder" | 1,341 | 20 | at most 2 |
+| "temporary", "temporarily" | 1,138 | 20 | 1 |
+| "workaround" | 229 | 50 | few: mostly about mistakes in other programs |
+| "hack" in lower case | 186 | 70 | few: ugly, but meant to stay |
+| "not implemented" without "yet" | 140 | 30 | about 5: mostly what a class or system does not have |
+| "stubbed" | 37 | 12 | 0 |
+| `todo:` at the start of a line in a docstring: mostly a parameter with that name | 6 | 6 | 0 |
+| `# todo` or `# Todo` with only a word behind it: also a title, or about a list of to-dos | 12 | 12 | 7 |
+| "work in progress" | 14 | 12 | 7 |
+| "for the moment" | 9 | 9 | 6 |
+| "in a production environment" and the like | 4 | 3 | 1 |
+
+"Not supported yet" was left out too: it mostly tells users about a limit, sometimes one of another program. "Simplified implementation" and
+"placeholder implementation" were found too seldom to judge. With the old wording there were 7,797 findings, now there are about 4,300.
+
+Not in capitals, `# todo` counts with a colon, `(`, a dash or nothing behind it. In a docstring, `Todo:` at the start of a line and
+`.. todo::` count too.
+
+Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another
+comment on the line. In the packages from PyPI, they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
 
 ## Banning `object` as a type
 

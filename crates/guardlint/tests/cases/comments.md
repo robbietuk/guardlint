@@ -15,6 +15,45 @@ Old scripts write it without a space, with a name, with two signs, or in lower c
 # @todo ask again  #! comments/no-unfinished
 rows = 3  #FIXME: count them  #! comments/no-unfinished "“FIXME”"
 # See the TODOs in the manual  #! comments/no-unfinished "“TODOs”"
+# Todo: ask who wrote this  #! comments/no-unfinished "“Todo”"
+# fixme later  #! comments/no-unfinished "“fixme”"
+# FixMe: broken  #! comments/no-unfinished "“FixMe”"
+# todo: for now  #! comments/no-unfinished "“todo”" #! comments/no-unfinished "“for now”"
+# todo (ann): ask again  #! comments/no-unfinished "“todo”"
+# todo -- ask again  #! comments/no-unfinished "“todo”"
+# todo—ask again  #! comments/no-unfinished "“todo”"
+# Todo - ask again  #! comments/no-unfinished "“Todo”"
+# todo : ask again  #! comments/no-unfinished "“todo”"
+size = 4  # noqa: E501  # todo: ask  #! comments/no-unfinished "“todo”"
+size = 5  # noqa: E501  # todo  #! comments/no-unfinished "“todo”"
+# The FIXMEs, HACKS and temporary fixes  #! comments/no-unfinished "“FIXMEs”" #! comments/no-unfinished "“HACKS”" #! comments/no-unfinished "“temporary fixes”"
+```
+
+## A section with to-dos in a docstring
+
+Google's style and Sphinx have one. In lower case, the same line describes a parameter.
+
+```python
+def show(todo):
+    """Show it.
+
+    Args:
+        todo: What to show.
+        #todo and #done: Tags.
+
+    Todo:  #! comments/no-unfinished "“Todo”"
+        * Colours
+
+    .. todo:: Sizes  #! comments/no-unfinished "“todo”"
+    """
+
+
+def hide():
+    """Todo: hide it."""  #! comments/no-unfinished "“Todo”"
+
+
+def close():
+    r"""Todo: close it."""  #! comments/no-unfinished "“Todo”"
 ```
 
 ## A program about to-do lists
@@ -23,6 +62,11 @@ Names that only hold the word, and text that the program uses, are not comments 
 
 ```python
 # TodoList keeps todo_items in the order of my_todo
+# Todo list, with every todo: done or not
+# todo-list and todo.txt are names of files
+# todo items are sorted by date
+# See https://example.org/#todo
+# todo el texto means "all the text" in Spanish
 class TodoList:
     title = "TODO"
     hint: str = """TODO: buy milk"""
@@ -88,7 +132,7 @@ class Shop:
     """Number of shelves, under its legacy name."""  #! comments/no-compat
 
     async def open(self):
-        r"""Placeholder."""  #! comments/no-unfinished
+        r"""Always open for now."""  #! comments/no-unfinished
         if self.size:
             '''
             for shelf in self.shelves:
@@ -124,7 +168,7 @@ def price(order):
             accepted for backwards compatibility.  #! comments/no-compat
 
     Returns:
-        The sum. Tax is not implemented.  #! comments/no-unfinished
+        The sum. Tax is not implemented yet.  #! comments/no-unfinished
     """
 ```
 
@@ -249,25 +293,57 @@ def order(tea):
     """
 ```
 
-## A project that works with temporary files
+## Phrases that say the work is not finished
 
-Two ordinary phrases are allowed, and the same word for a quick fix is still found.
+They count in any case. In place of "for now", some write "for the time being".
+
+```python
+# In a real implementation this would ask the till  #! comments/no-unfinished "“In a real implementation”"
+price = 3
+# A real implementation would add tax  #! comments/no-unfinished "“real implementation would”"
+total = price
+# Temporary workaround until the till is fixed  #! comments/no-unfinished "“Temporary workaround”"
+total += 1
+# One shop for the time being  #! comments/no-unfinished "“for the time being”"
+shops = 1
+# Discounts are Not Yet Implemented  #! comments/no-unfinished "“Not Yet Implemented”"
+discount = 0
+```
+
+## Words that only sometimes mean unfinished work
+
+They describe files, tests, templates and other people's mistakes at least as often, so the rule leaves them alone.
+
+```python
+def test_order(shop):
+    """Order through a stubbed till, in a temporary directory."""
+    # The {name} placeholder is filled in by the till
+    # A dummy value, because the till is temporarily shut
+    # Workaround for a mistake in the till
+    # Refunds are not implemented in the base class
+    # The address is https://example.org/xxx/till, and nobody can hack it
+    shop.order("{name}", 0)
+```
+
+## A project where a phrase means something else
+
+Two ordinary phrases are allowed, and the same words elsewhere are still found.
 
 ```toml
 select = ["comments/no-unfinished"]
 [rules."comments/no-unfinished"]
-allow = ["temporary directory", "temporary file"]
+allow = ["open for now", "for now, the shop"]
 ```
 
 ```python
 def unpack(box):
-    """Unpack into a temporary
-    directory, or a Temporary  File.
+    """Unpack where the shop is open
+    for now, or Open  For now.
 
-    The name is temporary.  #! comments/no-unfinished
+    The name is made up for now.  #! comments/no-unfinished
     """
-    # A temporary fix for the temporary directory  #! comments/no-unfinished
-    # Lists the temporary files  #! comments/no-unfinished
+    # Good enough for now, as long as it is open for now  #! comments/no-unfinished
+    # Lists who is reopen for now  #! comments/no-unfinished
 ```
 
 ## Wording behind the comment of another tool
@@ -296,7 +372,7 @@ def price(order):
     longer sold.
 
     Tax is not  #! comments/no-unfinished
-    implemented.
+    implemented yet.
 
     Returned if the answer is no
 

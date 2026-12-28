@@ -432,7 +432,7 @@ took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it
 after a trial on three projects where 4 of their 26 findings were worth a change. Findings that
 are nearly always excepted teach people and agents to except without looking. Two of the rules
 had few findings there: 3 and 6. The earlier review in [evaluation.md](evaluation.md) judged
-`no-unfinished` useful on mature libraries, so it is the first to look at again.
+`no-unfinished` useful on mature libraries. It is on again, with fewer words, since decision 66.
 The rules still report every match when they are on. guardlint turns them on for its own code.
 Looking up one name, such as `vars(x)["name"]`, has since moved from `no-dict-access` to `no-dynamic-access`: it
 does the same as `getattr`, so leaving it out was a way around that rule.
@@ -874,6 +874,26 @@ limited anyway.
 **What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. An agent that doesn't run the command
 hears nothing more about what was left out until the file changes. pre-commit and CI still report it.
 **To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.
+
+## 66. The rule against unfinished work is on, for clear wording only
+
+**Why:** agents leave a `TODO` or "for now" behind and then say that the task is done. The owner chose to turn `no-unfinished` on again, without the
+words that often mean something else, such as "stubbed", "temporary" and "placeholder". A phrase stayed when at least about nine in ten of its
+uses in real code meant unfinished work: [the numbers](evaluation.md#wording-that-means-unfinished-work). "Temporary fix" is in, because
+there the word has only one meaning.
+**Why not leave it to Ruff:** its `FIX` rules find `TODO`, `FIXME`, `XXX` and `HACK` at the start of a comment. They don't read docstrings or the
+middle of a comment, and know no phrases, which are what is left when an agent avoids the word `TODO`. `TD` is about how a `TODO` is written.
+Both are off until a project selects them. The four words are repeated here so that the rule works without that, and because
+guardlint asks for a reason, or a link to an issue, on the line. A project that uses `FIX` can allow the words here.
+**What this breaks:** projects get new findings. In a project that had the rule on, exceptions for the dropped words are unused, which fails until
+they are removed, as after any change that finds less. Phrases with those words in `allow` are still accepted, though they do nothing:
+settings that worked must not stop a run.
+**What this misses:** "# Placeholder." above an empty function. A `[[text]]` rule can ban the word where it is not normal. Also "hack" and "xxx" in
+lower case, `todo:` in a docstring, which is mostly a parameter, and "todo" with only a word behind it, as in "# todo fix this". That is also how
+"# todo items are sorted" starts, and "todo" means "all" in Spanish and Portuguese. Ruff's `FIX` finds the ones that start a comment.
+**What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`, "# Todo" as a title, "# Todo: el texto",
+code in a comment about a variable of that name, as in `# todo: list[str] = []` and `# todo(item)`, and "for now-deprecated".
+**To change:** easy. It is one pattern.
 
 ## 67. A reason in another comment does not count as an exception
 
