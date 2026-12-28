@@ -381,6 +381,11 @@ A violation can move within its function, and a formatter can lay out its code i
 is renamed, it counts as new: fix it, or give a reason on the line. Several violations in one
 statement therefore have to be dealt with together.
 
+**Format first, and record afterwards.** Some changes by a formatter do make a recorded violation count as new. For example, it may split
+`if x: f()` or `a(); b()` into two lines, join `'a' 'b'` to `"ab"`, drop a `u` before a string or a `;` at the end, write
+`0XFF` as `0xFF` or `1E5` as `1e5`, or move a comment that has a violation. If you start using a formatter later, first see that
+`guardlint check` passes. Then format, change nothing else, and record again with `guardlint baseline --allow-more`.
+
 To keep agents from getting around the record:
 
 - In CI, run `guardlint check --exact-baseline`. It also fails when recorded violations are

@@ -475,6 +475,28 @@ fn formatting_does_not_make_room_for_another_violation() {
 }
 
 #[test]
+fn other_code_is_new_even_if_it_looks_like_the_work_of_a_formatter() {
+    for (before, after) in [
+        // A formatter joins strings that stand side by side, but these are two calls.
+        ("getattr(x('a')('b'), 'c')\n", "getattr(x('ab'), 'c')\n"),
+        ("getattr(x('')('b'), 'c')\n", "getattr(x('b'), 'c')\n"),
+        ("getattr(x, '')\n", "getattr(x)\n"),
+        // It writes the `X` and `E` of numbers in lower case, but not of names or text.
+        ("getattr(x, a0XFF)\n", "getattr(x, a0xFF)\n"),
+        ("getattr(x, '1E5')\n", "getattr(x, '1e5')\n"),
+        ("getattr(x, 'u\"a')\n", "getattr(x, '\"a')\n"),
+    ] {
+        assert_recorded(BAN, before, after, false);
+    }
+    // Nor does it change a docstring, whose lines are recorded one by one.
+    let config = "select = []\n[[text]]\nid = \"t\"\nregex = 'old'\nmessage = \"No.\"\n";
+    let before = "def f():\n    \"\"\"One.\n\n    old 'a' 'b' 1E5;\n    \"\"\"\n";
+    for (from, to) in [("'a' 'b'", "'ab'"), ("1E5", "1e5"), (";", "")] {
+        assert_recorded(config, before, &before.replace(from, to), false);
+    }
+}
+
+#[test]
 fn a_record_from_the_first_version_still_counts() {
     let record = r#"{"violations": {"a.py": {"local/dynamic": {"f: y = getattr( x, 'a', )": 1}}}}"#;
     let folder = project(&[
