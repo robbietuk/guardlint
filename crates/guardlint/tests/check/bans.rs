@@ -699,8 +699,7 @@ def dump(x: JSONEncoder, y: "JSONEncoder"): return json.dumps(1, cls=JSONEncoder
         "from json import JSONEncoder as E\ndef E(): ...\nE()\nx = [E() for _ in 'a']\n",
         "def f():\n    from json import JSONEncoder\n    class JSONEncoder: ...\n    JSONEncoder()\n    return lambda: JSONEncoder()\n",
         "class JSONEncoder: ...\nJSONEncoder()\nfrom json import JSONEncoder\nJSONEncoder()  # bad\n",
-        "from functools import partial\nfrom json import JSONEncoder\nJSONEncoder = partial(JSONEncoder)  # bad\nJSONEncoder()\n",
-        "from json import JSONEncoder\ndef mine(): ...\nJSONEncoder = mine\nJSONEncoder()\ndef f(): JSONEncoder()\n",
+        "from json import JSONEncoder\nJSONEncoder = None\nJSONEncoder\ndef f(): JSONEncoder\n",
     ];
     let library = "class JSONEncoder: ...\n";
     for source in sources {
@@ -760,6 +759,17 @@ fn an_imported_name_that_may_not_be_replaced_still_counts() {
         // A method does not see what the body of its class binds.
         "from json import JSONEncoder\nclass A:\n    JSONEncoder()  # bad\n    \
          def JSONEncoder(self): return JSONEncoder()  # bad\n    JSONEncoder()\n",
+        // What a value holds is not worked out, unless it is a literal.
+        "from functools import partial\nfrom json import JSONEncoder\n\
+         JSONEncoder = partial(JSONEncoder, 1)  # bad\nif isinstance(JSONEncoder, partial):  # bad\n    \
+         JSONEncoder = JSONEncoder.func  # bad\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ndef mine(): ...\nJSONEncoder = mine\nJSONEncoder()  # bad\n",
+        // Nothing says what is in that package, here or in another module.
+        "from json import JSONEncoder\nclass JSONEncoder: ...\ntry:\n    from nosuchpkg import *\n\
+         except ImportError: ...\nJSONEncoder()  # bad\ndef f(): JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom lib import Fallback as JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom starred import JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom changed import JSONEncoder\nJSONEncoder()  # bad\n",
         // These may give back what they get.
         "from json import JSONEncoder\nJSONEncoder = undefined(JSONEncoder)  # bad\nJSONEncoder()  # bad\n",
         "from json import JSONEncoder\ndef same(x: object) -> object: return x\n\
@@ -784,9 +794,18 @@ fn an_imported_name_that_may_not_be_replaced_still_counts() {
         "from json import JSONEncoder\nfrom nosuchpkg import JSONEncoder\nJSONEncoder()  # bad\n",
     ];
     let library = "import json\nclass JSONEncoder: ...\n@(lambda own: json.JSONEncoder)\n\
-                   class Decorated: ...\n";
+                   class Decorated: ...\n\
+                   try:\n    from nosuchpkg import Fallback\nexcept ImportError:\n    class Fallback: ...\n";
+    let starred = "class JSONEncoder: ...\nfrom nosuchpkg import *\n";
+    let changed = "class JSONEncoder: ...\ndef load():\n    global JSONEncoder\n    \
+                   import json\n    JSONEncoder = json.JSONEncoder\n";
+    let modules = [
+        ("lib.py", library),
+        ("starred.py", starred),
+        ("changed.py", changed),
+    ];
     for source in sources {
-        check_marks("json.JSONEncoder", library, source);
+        check_marks_among("json.JSONEncoder", &modules, source);
     }
 
     let source = "from builtins import print\ndef print(): ...\nprint()\ndel print\nprint()  # bad\n\

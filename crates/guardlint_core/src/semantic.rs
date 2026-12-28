@@ -669,14 +669,17 @@ pub(crate) struct OpenFile<'db> {
 /// What was worked out about the names that a file binds more than once.
 #[derive(Default)]
 struct KnownBindings<'db> {
-    /// The `finally` blocks.
-    last_blocks: OnceCell<Vec<TextRange>>,
+    blocks: OnceCell<Blocks>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
 }
 
 /// What [`OpenFile::bound`] gives.
 type AllBound<'db> = Option<Rc<[Bound<'db>]>>;
+
+/// With more definitions than this, what a name holds counts as uncertain. Looking at each one for
+/// each use would take long.
+const MOST_DEFINITIONS: usize = 50;
 
 /// One place that binds a name.
 #[derive(Clone, Copy)]
@@ -690,15 +693,40 @@ struct Bound<'db> {
     is_left_out: bool,
 }
 
-/// Collects the `finally` blocks.
-struct LastBlocks(Vec<TextRange>);
+/// Places in a file where ty does not know everything that a name may hold.
+#[derive(Default)]
+struct Blocks {
+    /// The `finally` blocks. There, ty leaves out what the code before it did if an exception ended
+    /// it.
+    last: Vec<TextRange>,
+    /// Where the last star import is. ty leaves out one from a package that is not installed.
+    star: Option<TextSize>,
+}
 
-impl<'a> Visitor<'a> for LastBlocks {
+impl Blocks {
+    fn of(module: &ParsedModuleRef) -> Self {
+        let mut blocks = Self::default();
+        blocks.visit_body(&module.syntax().body);
+        blocks
+    }
+
+    fn has_star_after(&self, at: TextSize) -> bool {
+        self.star.is_some_and(|star| star > at)
+    }
+}
+
+impl<'a> Visitor<'a> for Blocks {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if let Stmt::Try(attempt) = stmt
-            && let [first, .., last] | [first @ last] = &*attempt.finalbody
-        {
-            self.0.push(first.range().cover(last.range()));
+        match stmt {
+            Stmt::Try(attempt) => {
+                if let [first, .., last] | [first @ last] = &*attempt.finalbody {
+                    self.last.push(first.range().cover(last.range()));
+                }
+            }
+            Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
+                self.star = self.star.max(Some(stmt.start()));
+            }
+            _ => {}
         }
         walk_stmt(self, stmt);
     }
@@ -801,7 +829,7 @@ impl<'db> Resolver<'db> {
                 reaching.any(|&definition| {
                     let known = self.may_give.borrow().get(&(definition, target)).copied();
                     known.unwrap_or_else(|| {
-                        let may_give = self.may_give(file, definition, target);
+                        let may_give = self.may_give(definition, target);
                         let mut known = self.may_give.borrow_mut();
                         known.insert((definition, target), may_give);
                         may_give
@@ -810,62 +838,38 @@ impl<'db> Resolver<'db> {
             });
         }
         self.without_twins(matched, || {
-            let Some(reaching) = reaching else {
-                return twins_of_name(&file.model, name, name.into());
-            };
-            let mut search = TwinSearch::new(self.db);
-            search.add_definitions(file.model.program_file(), &name.id, reaching);
-            search.found
+            reaching
+                .and_then(|reaching| self.twins_of_imports(file, name, &reaching))
+                .unwrap_or_else(|| twins_of_name(&file.model, name, name.into()))
         })
     }
 
+    /// Which [`Twin`] each of these definitions of `name` gives. `None` unless each one is an import
+    /// that tells.
+    fn twins_of_imports(
+        &self,
+        file: &OpenFile<'db>,
+        name: &ExprName,
+        reaching: &[Definition<'db>],
+    ) -> Option<Vec<Twin>> {
+        let mut found = Vec::new();
+        for &definition in reaching {
+            let mut search = TwinSearch::new(self.db);
+            search.add_definitions(file.model.program_file(), &name.id, [definition]);
+            let is_import = matches!(definition.kind(self.db), DefinitionKind::ImportFrom(_));
+            if !is_import || search.found.is_empty() {
+                return None;
+            }
+            found.extend(search.found);
+        }
+        Some(found)
+    }
+
     /// Whether a name may be `target` after `definition`. Also true when that is not certain.
-    fn may_give(&self, file: &OpenFile<'db>, definition: Definition<'db>, target: usize) -> bool {
-        let found = match definition.kind(self.db) {
-            DefinitionKind::Function(_) | DefinitionKind::Class(_) => {
-                vec![ResolvedDefinition::Definition(definition)]
-            }
-            // This gives a module.
-            DefinitionKind::Import(_) => {
-                let mut targets = self.targets[target].iter();
-                return targets.any(|target| target.definition().is_none());
-            }
-            DefinitionKind::ImportFrom(import) => {
-                let name = import.alias(&file.module).name.as_str();
-                file.imported(import.import(&file.module), name)
-            }
-            DefinitionKind::StarImport(import) => {
-                let name = definition.name(self.db).unwrap_or_default();
-                file.imported(import.import(&file.module), &name)
-            }
-            _ => file
-                .assigned_value(definition)
-                .map_or_default(|value| definitions(&file.model, value)),
-        };
-        if !self.matching(&found, &[target]).is_empty() {
-            return true;
-        }
-        if are_made_there(self.db, &found) {
-            return false;
-        }
-        let Some(held) = file.assigned_object(definition) else {
-            return true;
-        };
-        // `object` and `Callable` may be a function, for example.
-        let environment = file.model.program_environment();
-        self.targets[target].iter().any(|resolved| {
-            let Some(definition) = resolved.definition() else {
-                return true;
-            };
-            let model = SemanticModel::new(self.db, definition.program_file(self.db));
-            let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
-            let banned = match definition.kind(self.db) {
-                DefinitionKind::Function(function) => function.node(&module).inferred_type(&model),
-                DefinitionKind::Class(class) => class.node(&module).inferred_type(&model),
-                _ => None,
-            };
-            banned.is_none_or(|banned| banned.is_assignable_to(self.db, &environment, held))
-        })
+    fn may_give(&self, definition: Definition<'db>, target: usize) -> bool {
+        let is_target =
+            |definition| self.targets[target].contains(&ResolvedDefinition::Definition(definition));
+        !gives_new_object(self.db, definition, &is_target, &mut HashSet::new())
     }
 
     /// Like [`Self::name_is`], for a name inside a string that ty did not read as a type.
@@ -1842,13 +1846,17 @@ impl<'db> OpenFile<'db> {
                 .any(|found| index.is_in_type_checking_block(scope, place(found)))
                 && before[since..].iter().all(|other| {
                     // The value of an assignment is worked out before the name gets it.
-                    let value = self.assigned_value(other.definition);
+                    let value = assigned_value(db, other.definition, &self.module);
                     value.is_some_and(|value| value.range().contains(name.start()))
                 })
                 && !all.iter().any(|bound| bound.is_left_out)
-                && !self.is_in_finally(name.start())
+                && !self
+                    .blocks()
+                    .last
+                    .iter()
+                    .any(|block| block.contains(name.start()))
         });
-        here.or_else(|| {
+        let found = here.or_else(|| {
             // What replaces it for sure, and runs before `name` is read.
             let since = before.iter().rposition(|bound| {
                 bound.sure.is_some_and(|stmt| {
@@ -1858,8 +1866,13 @@ impl<'db> OpenFile<'db> {
                 })
             })?;
             let since = all[since..].iter().map(|bound| bound.definition);
-            Some(since.filter(|it| it.kind(db).is_user_visible()).collect())
-        })
+            let since: Vec<_> = since.take(MOST_DEFINITIONS + 1).collect();
+            (since.len() <= MOST_DEFINITIONS).then_some(since)
+        })?;
+        let first = found.iter().map(|found| place(found).start()).min();
+        let has_star =
+            scope.is_global() && first.is_some_and(|first| self.blocks().has_star_after(first));
+        (!has_star).then_some(found)
     }
 
     /// Every place that binds a name in a scope, in the order of the file. `None` if there is only
@@ -1929,15 +1942,8 @@ impl<'db> OpenFile<'db> {
         is_sure.then(|| stmt.range())
     }
 
-    /// Whether this is in a `finally` block. There, ty leaves out what the code before it did if an
-    /// exception ended it.
-    fn is_in_finally(&self, at: TextSize) -> bool {
-        let blocks = self.known.last_blocks.get_or_init(|| {
-            let mut blocks = LastBlocks(Vec::new());
-            blocks.visit_body(&self.module.syntax().body);
-            blocks.0
-        });
-        blocks.iter().any(|block| block.contains(at))
+    fn blocks(&self) -> &Blocks {
+        self.known.blocks.get_or_init(|| Blocks::of(&self.module))
     }
 
     /// Whether code in the scope `start`, inside the function or class that `kind` defines, runs
@@ -1997,40 +2003,6 @@ impl<'db> OpenFile<'db> {
         }
     }
 
-    /// What `name` is in the module that `import` reads from.
-    fn imported(&self, import: &StmtImportFrom, name: &str) -> Vec<ResolvedDefinition<'db>> {
-        definitions_for_imported_symbol(
-            &self.model,
-            import,
-            name,
-            ImportAliasResolution::ResolveAliases,
-        )
-    }
-
-    /// The value that an assignment gives to a name. `None` for other definitions, and for a value
-    /// that is taken apart.
-    fn assigned_value(&self, definition: Definition<'db>) -> Option<&Expr> {
-        let kind = definition.kind(self.model.db());
-        if let DefinitionKind::Assignment(assignment) = kind
-            && assignment.unpack().is_some()
-        {
-            return None;
-        }
-        kind.value(&self.module)
-    }
-
-    /// The type of what an assignment gives to a name, if that is surely an object of some class, and
-    /// not a function or class. ty gives a name the type of a function with that name in the same
-    /// scope, whatever it holds.
-    fn assigned_object(&self, definition: Definition<'db>) -> Option<Type<'db>> {
-        let value = self.assigned_value(definition)?;
-        if self.is_in_finally(value.start()) {
-            return None;
-        }
-        let held = value.inferred_type(&self.model)?;
-        is_object(self.model.db(), held).then_some(held)
-    }
-
     /// Whether something surely replaced what one of the `imports` gave to `name`, a name from a
     /// package that is not installed. `imports` are in the order of the file.
     pub(crate) fn is_replaced(&self, name: &ExprName, imports: &[TextRange], read: Read) -> bool {
@@ -2038,24 +2010,10 @@ impl<'db> OpenFile<'db> {
         let Some(reaching) = self.reaching(name, read) else {
             return false;
         };
-        !reaching.into_iter().any(|definition| {
-            let kind = definition.kind(db);
-            match kind {
-                DefinitionKind::Function(_) | DefinitionKind::Class(_) => {
-                    !is_new_object(db, definition)
-                }
-                DefinitionKind::ImportFrom(import) => {
-                    let at = kind.target_range(&self.module).start();
-                    let name = import.alias(&self.module).name.as_str();
-                    imports.binary_search_by_key(&at, Ranged::start).is_ok()
-                        || !are_made_there(db, &self.imported(import.import(&self.module), name))
-                }
-                // `import package.other` keeps what `import package` gave.
-                _ => !matches!(
-                    self.assigned_object(definition),
-                    Some(Type::LiteralValue(_) | Type::KnownInstance(_))
-                ),
-            }
+        reaching.into_iter().all(|definition| {
+            let at = definition.kind(db).target_range(&self.module).start();
+            imports.binary_search_by_key(&at, Ranged::start).is_err()
+                && gives_new_object(db, definition, &|_| false, &mut HashSet::new())
         })
     }
 
@@ -2232,41 +2190,76 @@ fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     }
 }
 
-/// Whether a statement makes a function or class of its own. What a decorator gives back may be
-/// anything, such as the function that it was given.
-fn is_new_object<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool {
-    // Type stubs say what is there after the decorators.
-    let is_stub = || definition.file(db).is_stub(db);
-    match definition.kind(db) {
-        DefinitionKind::Function(function) => !function.has_decorators() || is_stub(),
-        DefinitionKind::Class(class) => {
-            let module = parsed_module(db, definition.python_file(db)).load(db);
-            class.node(&module).decorator_list.is_empty() || is_stub()
+/// The value that an assignment gives to a name. `None` for other definitions, and for a value that
+/// is taken apart.
+fn assigned_value<'a, 'db>(
+    db: &'db dyn SemanticDb,
+    definition: Definition<'db>,
+    module: &'a ParsedModuleRef,
+) -> Option<&'a Expr> {
+    let kind = definition.kind(db);
+    if let DefinitionKind::Assignment(assignment) = kind
+        && assignment.unpack().is_some()
+    {
+        return None;
+    }
+    kind.value(module)
+}
+
+/// Whether a definition surely gives a name something of its own, which is not what `is_target` looks
+/// for: a function or class that is written there without a decorator, a literal, or an import of
+/// only those. Everything else may give back the target, such as a call.
+fn gives_new_object<'db>(
+    db: &'db dyn SemanticDb,
+    definition: Definition<'db>,
+    is_target: &dyn Fn(Definition<'db>) -> bool,
+    seen: &mut HashSet<Definition<'db>>,
+) -> bool {
+    if is_target(definition) || !seen.insert(definition) {
+        return false;
+    }
+    let module = parsed_module(db, definition.python_file(db)).load(db);
+    let import = match definition.kind(db) {
+        DefinitionKind::Function(function) => return !function.has_decorators(),
+        DefinitionKind::Class(class) => return class.node(&module).decorator_list.is_empty(),
+        DefinitionKind::Assignment(_) | DefinitionKind::AnnotatedAssignment(_) => {
+            return assigned_value(db, definition, &module).is_some_and(Expr::is_literal_expr);
         }
-        _ => false,
-    }
-}
-
-/// Whether what an import or a value leads to is surely made where `found` says.
-fn are_made_there<'db>(db: &'db dyn SemanticDb, found: &[ResolvedDefinition<'db>]) -> bool {
-    !found.is_empty()
-        && found.iter().all(|resolved| match resolved {
-            ResolvedDefinition::Definition(definition) => is_new_object(db, *definition),
-            ResolvedDefinition::Module(_) => true,
-            ResolvedDefinition::FileWithRange(_) => false,
-        })
-}
-
-/// Whether ty knows of what class this is an object, or each thing that it may be.
-fn is_object<'db>(db: &'db dyn SemanticDb, held: Type<'db>) -> bool {
-    match held {
-        Type::Union(union) => union.elements(db).iter().all(|&part| is_object(db, part)),
-        Type::ModuleLiteral(_)
-        | Type::NominalInstance(_)
-        | Type::KnownInstance(_)
-        | Type::LiteralValue(_) => true,
-        _ => false,
-    }
+        DefinitionKind::ImportFrom(import) => import,
+        _ => return false,
+    };
+    let from = import.import(&module);
+    let model = SemanticModel::new(db, definition.program_file(db));
+    let Some(file) = model
+        .resolve_module(from.module.as_deref(), from.level)
+        .and_then(|module| module.file(db))
+    else {
+        return false;
+    };
+    let file = db.program_file(file);
+    let index = semantic_index(db, file);
+    let scope = FileScopeId::global();
+    let name = import.alias(&module).name.as_str();
+    let Some(symbol) = index.place_table(scope).symbol_id(name) else {
+        return false;
+    };
+    let found: Vec<Definition> = index
+        .use_def_map(db, scope)
+        .reachable_symbol_bindings(symbol)
+        .filter_map(|binding| binding.binding.definition())
+        .collect();
+    let module = parsed_module(db, file.python_file(db)).load(db);
+    let mut places = found
+        .iter()
+        .map(|found| found.kind(db).target_range(&module).start());
+    let Some(first) = places.next().map(|first| places.fold(first, Ord::min)) else {
+        return false;
+    };
+    let blocks = Blocks::of(&module);
+    !blocks.has_star_after(first)
+        && found
+            .into_iter()
+            .all(|found| gives_new_object(db, found, is_target, seen))
 }
 
 /// The definitions in `bindings`, or `None` if the name may also come from somewhere else.
@@ -2275,6 +2268,7 @@ fn certain_definitions<'db>(
     bindings: BindingWithConstraintsIterator<'_, 'db>,
 ) -> Option<Vec<Definition<'db>>> {
     let found: Option<Vec<Definition>> = bindings
+        .take(MOST_DEFINITIONS + 1)
         .map(|binding| {
             // ty does not follow what happens in `if False:`.
             let runs =
@@ -2284,6 +2278,9 @@ fn certain_definitions<'db>(
         .collect();
     // Another round of a loop may have bound it.
     found.filter(|found| {
+        if found.len() > MOST_DEFINITIONS {
+            return false;
+        }
         let mut kinds = found.iter().map(|definition| definition.kind(db));
         !found.is_empty() && kinds.all(DefinitionKind::is_user_visible)
     })
