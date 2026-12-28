@@ -12,7 +12,7 @@ use guardlint_core::{
 };
 use regex::Regex;
 
-use crate::{describe, off_by_default, range_in};
+use crate::{describe, range_in};
 
 pub(crate) struct Comments;
 
@@ -40,28 +40,41 @@ impl Plugin for Comments {
                 &["# compares two versions\nx = 1", "x = 'legacy'"],
             ),
         );
-        let unfinished = Phrases::new(
-            r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
+        let mut unfinished = Phrases::new(
+            // `docs/evaluation.md` has the numbers for each.
+            concat!(
+                r"(?m)\b(?:TODOs?|FIXMEs?|XXX|HACK[Ss]?)\b",
+                // In lower case it is often a word of the program, so what stands around it counts.
+                r"|(?:^|\s)#[# \t]*(?:([Tt]o[Dd]o)(?:[ \t]*(?:[:(–—]|$)|[ \t]+-)|(@todo|[Ff]ix[Mm]e)\b)",
+                // A section of a docstring. In lower case it describes a parameter.
+                r#"|^(?:[ \t]*|[rR]?["']{1,3}[ \t]*)(To[Dd]o)[ \t]*:|(?i:\.\. (todo)::)"#,
+                r"|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix(?:es)?|hacks?|solutions?|implementations?|work-?arounds?))\b)",
+            ),
             "may mean that this is not finished",
-            off_by_default(describe(
+            describe(
                 "no-unfinished",
                 "Bans comments that admit the work is not finished.",
                 "Finish it now, or open an issue and link to it from the exception. Rewording or \
                  deleting only the comment hides that the work is not done. If the wording means \
-                 something else, such as a temporary file, say that in an exception.",
+                 something else, such as `XXX` in a pattern for names, say that in an exception.",
                 &[
                     "# TODO: handle errors\nx = 1",
                     "x = 1  # hard-coded for now",
                     "# In a real implementation this would call the API\nx = 1",
-                    "def f():\n    \"\"\"Placeholder.\"\"\"",
+                    "def f():\n    \"\"\"Not implemented yet.\"\"\"",
                 ],
                 &[
                     "# holds the place of a missing row\nx = 1",
+                    "# fills a placeholder in a temporary file\nx = 1",
                     "todo = 1",
                     "x = 'TODO'",
                 ],
-            )),
+            ),
         );
+        // The wording until 0.4.0, in any case.
+        unfinished.formerly = Some(Regex::new(
+            r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
+        )?);
         let mut change_notes = Phrases::new(
             r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
             "may describe a change, not the code",
@@ -101,11 +114,14 @@ impl Plugin for Comments {
 /// Looks for wording in comments and docstrings.
 struct Phrases {
     info: RuleInfo,
+    /// If it has groups, the wording is the one that matched, and the rest only stands around it.
     regex: Regex,
     /// Finds all that `regex` does and more, but in a whole file at once. Most files have none of
     /// the wording, so this saves looking for their comments.
     anywhere: Regex,
     problem: &'static str,
+    /// What an earlier version reported. Settings may still allow it, which does no harm.
+    formerly: Option<Regex>,
     /// Wording that the project allows.
     allowed: Vec<Regex>,
     /// Whether to pass over the parts of a docstring that say in which version something changed.
@@ -117,9 +133,14 @@ impl Phrases {
         Self {
             info,
             regex: Regex::new(regex).expect("built-in patterns are valid"),
-            anywhere: Regex::new(&regex.replace('^', "").replace(r"\b", ""))
-                .expect("built-in patterns are valid without what they start and end at"),
+            anywhere: Regex::new(
+                &[r"\b", "^", "$"]
+                    .iter()
+                    .fold(regex.to_string(), |r, edge| r.replace(edge, "")),
+            )
+            .expect("built-in patterns are valid without what they start and end at"),
             problem,
+            formerly: None,
             allowed: Vec::new(),
             skips_versions: false,
         }
@@ -133,9 +154,9 @@ impl Phrases {
             // A phrase that allows nothing would be a mistake that nobody notices.
             let comment = format!("# {phrase} ");
             let ranges = ranges(&allowed, &comment);
-            if !self
-                .regex
-                .find_iter(&comment)
+            if !std::iter::once(&self.regex)
+                .chain(&self.formerly)
+                .flat_map(|regex| matches(regex, &comment))
                 .any(|found| is_inside(&wording(&found), &ranges))
             {
                 bail!(
@@ -154,18 +175,24 @@ impl Phrases {
 
     /// What the project does not allow, and where its wording is.
     fn find<'t>(&self, text: &'t str) -> Vec<(regex::Match<'t>, Range<usize>)> {
-        let mut found: Vec<_> = self
-            .regex
-            .find_iter(text)
+        let mut found: Vec<_> = matches(&self.regex, text)
             .map(|found| (found, wording(&found)))
             .collect();
-        for allowed in &self.allowed {
-            if found.is_empty() {
-                break;
-            }
-            let ranges = ranges(allowed, text);
-            found.retain(|(_, words)| !is_inside(words, &ranges));
+        if found.is_empty() || self.allowed.is_empty() {
+            return found;
         }
+        let allowed: Vec<_> = self.allowed.iter().map(|one| ranges(one, text)).collect();
+        let is_allowed = |words: &Range<usize>| allowed.iter().any(|one| is_inside(words, one));
+        found.retain(|(_, words)| {
+            // A phrase such as "temporary fix" stays allowed where each word of it that was reported is.
+            let mut before = self
+                .formerly
+                .iter()
+                .flat_map(|regex| matches(regex, &text[words.clone()]))
+                .map(|word| words.start + word.start()..words.start + word.end())
+                .peekable();
+            !is_allowed(words) && (before.peek().is_none() || !before.all(|word| is_allowed(&word)))
+        });
         found
     }
 }
@@ -250,6 +277,14 @@ fn version_notes(docstring: &str) -> Vec<Range<usize>> {
         found.push(start..at);
     }
     found
+}
+
+/// What a pattern finds: the group that matched, if it has groups.
+fn matches<'t>(regex: &Regex, text: &'t str) -> impl Iterator<Item = regex::Match<'t>> {
+    regex.captures_iter(text).filter_map(|found| {
+        let group = found.iter().skip(1).flatten().next();
+        group.or_else(|| found.get(0))
+    })
 }
 
 /// Where the words are in what was found, without the `#`, colon and spaces around them.
