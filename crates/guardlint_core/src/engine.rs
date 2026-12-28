@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, PythonVersion, Stmt,
-    StmtImportFrom, TypeParam,
+    Expr, ExprAttribute, ExprBinOp, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Operator,
+    PythonVersion, Stmt, StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
 use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
@@ -865,6 +865,9 @@ impl Checker {
         }
         let stmt_rules = self.active_where(&result.active, |rule| rule.wants_stmts());
         let expr_rules = self.active_where(&result.active, |rule| rule.wants_exprs());
+        let wants_types = !self
+            .active_where(&result.active, |rule| rule.wants_types())
+            .is_empty();
         let mut walk = Walk {
             checker: self,
             resolver,
@@ -883,6 +886,7 @@ impl Checker {
             call: None,
             needs: None,
             in_type: false,
+            wants_types,
             in_string: false,
             unread: None,
         };
@@ -1218,8 +1222,11 @@ struct Walk<'a, 'db> {
     /// An expression that is awaited or the like, and the method that what it gives needs for that: one of
     /// [`crate::semantic::WAITED_FOR`].
     needs: Option<(TextRange, &'static str)>,
-    /// Whether a string here is a type in quotes, going by the syntax alone.
+    /// Whether a string here is a type in quotes, going by the syntax alone. Without `wants_types`, that is
+    /// all it says: brackets without a string in them, as in `list[object]`, don't change it.
     in_type: bool,
+    /// Whether a rule asks if a name is a type.
+    wants_types: bool,
     /// Whether this is the code inside such a string.
     in_string: bool,
     /// Set inside a string that ty did not read, although it is a type.
@@ -1417,6 +1424,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 resolution,
                 call,
                 candidates: &[],
+                is_type: self.in_type,
             };
             self.checker.rules[rule]
                 .rule
@@ -1449,6 +1457,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                     resolution: Resolution::Unknown,
                     call,
                     candidates: &candidates,
+                    is_type: self.in_type,
                 };
                 self.checker.rules[rule]
                     .rule
@@ -1691,6 +1700,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                     return;
                 }
             }
+            Expr::BinOp(union) if self.wants_types && self.is_union(union) => self.in_type = true,
             Expr::Attribute(_)
             | Expr::BinOp(_)
             | Expr::List(_)
@@ -1744,7 +1754,20 @@ impl<'a, 'db> Walk<'a, 'db> {
         })
     }
 
-    /// What the brackets hold, or `None` when nothing in them could be a target in quotes.
+    /// Whether this is a union with a target in it, as in `object | None`. A class before or after `|`
+    /// makes one.
+    fn is_union(&self, union: &ExprBinOp) -> bool {
+        // What ty did not read has no place of its own in the file.
+        union.op == Operator::BitOr
+            && self.unread.is_none()
+            && [&*union.left, &*union.right].into_iter().any(|side| {
+                (side.is_name_expr() || side.is_attribute_expr())
+                    && self.may_name_target(self.file.text(side))
+                    && self.open.is_class(side)
+            })
+    }
+
+    /// What the brackets hold, or `None` when that makes no difference for what is in them.
     #[inline(never)]
     fn brackets(&mut self, subscript: &'a ExprSubscript) -> Option<Brackets> {
         // What ty did not read has no place of its own in the file, and ty knows nothing about it.
@@ -1752,7 +1775,8 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !unread {
             let text = self.file.text(&*subscript.slice);
             self.see_starred_in(text);
-            if !text.contains(['"', '\'']) || !self.may_name_target(text) {
+            let may_matter = self.wants_types || text.contains(['"', '\'']);
+            if !may_matter || !self.may_name_target(text) {
                 return None;
             }
         }
@@ -1820,6 +1844,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             call: None,
             needs: None,
             in_type: true,
+            wants_types: self.wants_types,
             in_string: true,
             unread,
         }
@@ -2177,7 +2202,12 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                     self.visit_type_params(params);
                 }
                 for base in class.bases() {
-                    self.visit_type(base);
+                    // In `class Box(list[Thing])`, only what is in the brackets is a type.
+                    if base.is_subscript_expr() {
+                        self.visit_type(base);
+                    } else {
+                        self.visit_expr(base);
+                    }
                 }
                 for keyword in class.keywords() {
                     self.visit_keyword(keyword);
