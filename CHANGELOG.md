@@ -64,6 +64,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   exceptions.
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
+- **A file whose encoding can hide code is reported.** One that declares `utf-7`, `unicode_escape` or another encoding of Python that is
+  known to allow it passed with 0 problems, even with code in what looks like a comment. Now it is a `guardlint/syntax-error`, also
+  when it hides nothing. To fix it, save the file as UTF-8 and remove the declaration. More of Python's names for Chinese, Japanese
+  and Korean encodings are known too, such as `big5_tw`, so those files are decoded, or reported if guardlint can't do that.
 
 ## 0.4.0 (2026-12-27)
 
