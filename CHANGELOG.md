@@ -71,6 +71,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
 - **A ban on a module also finds `import_module(".etree", "xml")` and `__import__("xml", fromlist=["etree"])`.**
+- **Some exceptions for `exceptions/no-silent-fallback` and `typing/no-unexplained-ignore` fail the check now, so delete them:**
+  - On an `except` whose handler has `return self.fail("why")`, `return sys.exit(1)` or `sys.exception()`, which is no longer reported.
+  - On a `# pyright:` setting for the whole file, such as `# pyright: basic`, that has a reason on the line above.
 - **`.wsgi` and `.tac` files are now checked, and `.cgi` files whose first line runs Python.** So are scripts that start with
   `env -Spython3`, a program in quotes, or `platform-python`. pre-commit names most of these, but a run on the whole project skipped them.
 - **`typing/no-unexplained-ignore` reads more settings of Pyright and Pylint as settings and not as a reason,** as in
@@ -103,7 +106,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
-
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays

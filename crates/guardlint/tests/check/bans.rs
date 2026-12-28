@@ -1158,6 +1158,12 @@ __import__("xml", {}, {}, ["etree"], 1)
 __import__("xml", {}, {}, ["etree"], 0)  # bad
 "#;
     assert_eq!(banned_lines("xml.etree", source), marked_lines(source));
+
+    // Each name once, although `xml` covers both parts.
+    let config = bans(&["xml', 'xml.etree"]);
+    let source = "__import__('xml', fromlist=['etree', 'dom'])\n";
+    let found = findings(&[("guardlint.toml", &config), ("a.py", source)]);
+    assert_eq!(found, ["1 local/ban0", "1 local/ban0"]);
 }
 
 #[test]

@@ -1468,7 +1468,6 @@ impl<'a, 'db> Walk<'a, 'db> {
             || self.is_imported(&function, "importlib.__import__")
             || self.is_imported(&function, "builtins.__import__");
         if is_builtin {
-            self.see_module(module, call.range());
             // As in `from xml import etree`.
             let from = call.arguments.find_argument_value("fromlist", 3);
             let listed = match from {
@@ -1476,9 +1475,14 @@ impl<'a, 'db> Walk<'a, 'db> {
                 Some(Expr::Tuple(tuple)) => &*tuple.elts,
                 _ => &[],
             };
-            for name in listed.iter().filter_map(Expr::as_string_literal_expr) {
-                self.see_module(&format!("{module}.{}", name.value.to_str()), call.range());
-            }
+            let listed = listed.iter().filter_map(Expr::as_string_literal_expr);
+            let inside: Vec<String> = listed
+                .map(|name| format!("{module}.{}", name.value.to_str()))
+                .collect();
+            let all: Vec<&str> = std::iter::once(module)
+                .chain(inside.iter().map(String::as_str))
+                .collect();
+            self.see_modules(&all, call.range());
         } else if self.is_imported(&function, "importlib.import_module") {
             // Each dot after the first goes up from the package.
             let inside = module.trim_start_matches('.');
@@ -1512,6 +1516,11 @@ impl<'a, 'db> Walk<'a, 'db> {
     }
 
     fn see_module(&mut self, module: &str, range: TextRange) {
+        self.see_modules(&[module], range);
+    }
+
+    /// Reports each target once, however many of the modules it covers.
+    fn see_modules(&mut self, modules: &[&str], range: TextRange) {
         let names = &self.checker.names;
         let installed = names.modules.iter().map(|id| (id, Resolution::Definition));
         let missing = names
@@ -1519,7 +1528,11 @@ impl<'a, 'db> Walk<'a, 'db> {
             .values()
             .map(|id| (id, Resolution::ImportName));
         for (&id, resolution) in installed.chain(missing) {
-            if self.imports_module(&names.all[id], module) {
+            let banned = &names.all[id];
+            if modules
+                .iter()
+                .any(|module| self.imports_module(banned, module))
+            {
                 self.send(id, range, resolution, None);
             }
         }

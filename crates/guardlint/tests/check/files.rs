@@ -393,6 +393,8 @@ fn a_file_that_may_be_python_is_not_passed_over_in_silence() {
     let err = run(folder.path(), &["check"]).err;
     assert!(err.contains("`caf\u{fffd}.py` or its name"), "{err}");
     assert!(!err.contains(".png") && !err.contains(".txt"), "{err}");
+    let twice = run(folder.path(), &["check", ".", "."]).err;
+    assert_eq!(twice.matches(".py` or its name").count(), 1, "{twice}");
     // An administrator can read everything.
     if fs::read(&secret).is_err() {
         assert!(err.contains("`run` or its name"), "{err}");

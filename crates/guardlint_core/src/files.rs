@@ -243,6 +243,8 @@ pub(crate) fn find(
             "{files} named but not checked, because `include` in the configuration leaves it out"
         ));
     }
+    unknown.sort();
+    unknown.dedup();
     found.notes.extend(unknown.iter().map(|path| {
         format!(
             "`{}` or its name could not be read, so it was not checked, whether it is Python or not",
