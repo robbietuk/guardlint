@@ -449,6 +449,56 @@ fn settings_that_cannot_be_read_are_an_error_and_not_the_defaults() {
     assert_eq!(outcome.code, 2, "{}", outcome.out);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_pyproject_that_is_a_broken_link_is_passed_over_with_a_note() {
+    let link = |folder: &std::path::Path| {
+        std::os::unix::fs::symlink("missing", folder.join("pyproject.toml")).unwrap();
+    };
+    let says = |outcome: &super::Outcome, folder: &str| {
+        let note = format!("{folder}/pyproject.toml is a broken link or not a file");
+        assert_eq!(outcome.err.matches(&note).count(), 1, "{}", outcome.err);
+        assert_eq!(outcome.err.lines().count(), 1, "{}", outcome.err);
+    };
+    // The defaults are used.
+    let folder = project(&[("sub/a.py", "x = 1\n"), ("sub/b.py", "")]);
+    let sub = folder.path().join("sub");
+    link(&sub);
+    for (here, arguments) in [
+        (sub.as_path(), &["check"][..]),
+        (&sub, &["check", "a.py", "b.py"]),
+        (&sub, &["rules"]),
+        (folder.path(), &["check", "sub"]),
+    ] {
+        let outcome = run(here, arguments);
+        assert_eq!(outcome.code, 0, "{arguments:?}: {}", outcome.err);
+        says(&outcome, "sub");
+    }
+    // The settings further up are used.
+    fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
+    fs::write(sub.join("a.py"), "getattr(x, 'a')\n").unwrap();
+    let outcome = run(&sub, &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    says(&outcome, "sub");
+    // Nothing is missed when the settings are nearer than the link, or were chosen.
+    let chosen = run(&sub, &["check", "--config", "../guardlint.toml"]);
+    assert_eq!((chosen.code, chosen.err.as_str()), (1, ""));
+    fs::remove_file(sub.join("pyproject.toml")).unwrap();
+    fs::rename(
+        folder.path().join("guardlint.toml"),
+        sub.join("guardlint.toml"),
+    )
+    .unwrap();
+    link(folder.path());
+    let nearer = run(&sub, &["check"]);
+    assert_eq!((nearer.code, nearer.err.as_str()), (1, ""));
+    // A folder of that name holds no settings either.
+    let folder = project(&[("a.py", ""), ("pyproject.toml/x", "")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    says(&outcome, "");
+}
+
 #[test]
 fn a_rule_can_be_limited_to_some_folders() {
     let settings = |rule: &str| {

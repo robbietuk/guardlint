@@ -154,15 +154,13 @@ impl Config {
             .into_values()
             .next()
             .map_or(local.clone(), |one| one.0);
+        let mut notes = unreadable_pyprojects(&known);
         let Some(file) = &chosen else {
-            return Ok(Discovered {
-                config: Self::discover(here)?,
-                notes: Vec::new(),
-            });
+            let config = Self::discover(here)?;
+            return Ok(Discovered { config, notes });
         };
         refuse_two_places(file)?;
         let config = Self::from_file(file)?;
-        let mut notes = Vec::new();
         if !here.starts_with(&config.root) {
             notes.push(uses_settings_in(file));
         }
@@ -357,6 +355,26 @@ fn settings_file(
         }
     }
     Ok(None)
+}
+
+/// What to say about each `pyproject.toml` that the search passed over because it is no file, such as a
+/// link to nothing. Whether it was meant to hold settings can't be known, so that is no error.
+fn unreadable_pyprojects(searched: &HashMap<PathBuf, Option<PathBuf>>) -> Vec<String> {
+    let paths: BTreeSet<PathBuf> = searched
+        .iter()
+        .filter(|(_, own)| own.is_none())
+        .map(|(folder, _)| folder.join("pyproject.toml"))
+        .filter(|path| !path.is_file() && path.symlink_metadata().is_ok())
+        .collect();
+    paths
+        .iter()
+        .map(|path| {
+            format!(
+                "{} is a broken link or not a file, so any settings in it are not used.",
+                path.display()
+            )
+        })
+        .collect()
 }
 
 /// The file with settings in this folder. A `pyproject.toml` that can't be read as TOML is an error
