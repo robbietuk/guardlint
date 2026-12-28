@@ -587,8 +587,13 @@ The [README](../README.md#add-it-to-pre-commit) has the steps. If you write the 
 `verbose: true` in it: pre-commit hides the output of a hook that passes, and with it the warnings.
 
 The hook from [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit) runs in an environment that
-pre-commit makes for it. From there it finds your packages in the project's `.venv`, but not in
-another environment, even an active one. If yours is elsewhere, do one of these:
+pre-commit makes for it. From there it finds your packages in the project's `.venv`. Without `.venv` or `python` in the settings, it
+looks in pre-commit's environment first, and then in the conda or pixi environment that is active when you commit. Conda's `base` is
+left out, because it is often active by chance.
+
+So two people with different active environments can get different findings for the same code, and so can a commit from an
+editor where none is active. If guardlint misses a package, its warning names the folders where it looked. To give everyone the
+same findings, or if your environment is another kind, do one of these:
 
 - **Name the packages that your rules are about**, so that pre-commit installs them for the hook:
 
@@ -626,7 +631,8 @@ another environment, even an active one. If yours is elsewhere, do one of these:
   ```
 
 Rules written in Python run with the Python of the same environment, so this also decides which packages
-they can import.
+they can import. In the hook from guardlint-pre-commit without `.venv` or `python`, that is pre-commit's environment, also when conda is active: name what
+such rules import in `additional_dependencies`.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
 because a change in one file can change what a name means in another. pre-commit also doesn't recognise a script
