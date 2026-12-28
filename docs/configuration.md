@@ -355,9 +355,9 @@ Some findings have no code on their line:
 
 ### When a comment already gives the reason
 
-guardlint does not accept another comment in place of its own, because it can't tell what that comment is about. An
-exception names its rule, `guardlint exceptions` lists it, and it is reported once it is no longer needed.
-Another comment does none of this for guardlint's rules. The reason still has to be written only once:
+An exception names its rule, `guardlint exceptions` lists it, and it is reported once it is no longer needed.
+Another comment does none of this for guardlint's rules, so it does not replace one. The reason still has to be
+written only once:
 
 - **Only `typing/no-unexplained-ignore` reports the line.** No exception is needed. Move the reason from the line above
   to the end of the `type: ignore` or `noqa`:
@@ -366,8 +366,8 @@ Another comment does none of this for guardlint's rules. The reason still has to
   Handle = Any  # type: ignore[explicit-any]  # the compiled module has no types
   ```
 
-- **Another rule reports it too.** Name both rules in one exception, above the line or at the end of it. Its reason
-  then also counts for the `noqa` or `type: ignore`:
+- **Another rule reports it.** Move the reason into one exception that names both rules, above the line or at the end
+  of it, and leave only the code after the `noqa` or `type: ignore`:
 
   ```python
   try:
