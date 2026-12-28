@@ -554,9 +554,8 @@ For all changes:
   run. That also goes for a project in a subfolder when the folder that the agent was started in
   has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
-  With `--config`, they run only if that file is in the project and in the same repository.
-  A link counts as the file that it leads to, there and in other worktrees. When the project's own settings are a link to a file
-  outside it, the same file is fine in the other worktrees too.
+  With `--config`, they run only if that file is in the project and in the same repository. There, a link counts as the file that it
+  leads to, unless the project uses that file without `--config` too.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.

@@ -120,8 +120,6 @@ struct Settings {
     found: Discovered,
     /// The folder that holds the project. The settings that the user chose can be anywhere.
     project: PathBuf,
-    /// Where they were read, if anywhere.
-    file: Option<PathBuf>,
     is_chosen: bool,
 }
 
@@ -244,8 +242,8 @@ impl Engines {
     /// Why the rules in Python of the project in `root` are left out. They are code, and nobody has chosen
     /// to run that of another project by editing a file there.
     ///
-    /// `file` holds the settings, and `is_chosen` says that they are those that the user chose.
-    fn why_no_python(&self, root: &Path, file: Option<&Path>, is_chosen: bool) -> Option<String> {
+    /// `chosen` is the file with the settings, if the user chose it.
+    fn why_no_python(&self, root: &Path, chosen: Option<&Path>) -> Option<String> {
         let why = because_of_option(self.no_python_plugins);
         if why.is_some() {
             return why;
@@ -258,7 +256,7 @@ impl Engines {
             );
         }
         let is_own = root.canonicalize().is_ok_and(|root| {
-            self.is_own(&root, is_chosen) || self.is_in_own_worktree(&root, is_chosen)
+            self.is_own(&root, chosen.is_some()) || self.is_in_own_worktree(&root, chosen.is_some())
         });
         if !is_own {
             return Some(format!(
@@ -267,9 +265,9 @@ impl Engines {
                 root.display()
             ));
         }
-        // Settings that are links count as belonging to the folder of the file that they lead to. The file that the
-        // agent's own project uses can be anywhere, since projects share one that way.
-        let file = file?;
+        // Chosen settings that are links count as belonging to the folder of the file that they lead to. The file
+        // that the project uses without a choice can be anywhere, since projects share one that way.
+        let file = chosen?;
         let real = file.canonicalize().ok();
         let folder = real.as_deref().and_then(Path::parent);
         let is_shared = || {
@@ -411,7 +409,6 @@ impl Engines {
             let found = found?;
             return Ok(Settings {
                 project: found.config.root.clone(),
-                file: found.config.file.clone(),
                 found,
                 is_chosen: false,
             });
@@ -426,7 +423,6 @@ impl Engines {
         Ok(Settings {
             found: Discovered { config, notes },
             project: chosen.root.clone(),
-            file: Some(chosen.file.clone()),
             is_chosen: true,
         })
     }
@@ -496,8 +492,9 @@ impl Engines {
                     let place = (found.config.root.clone(), is_chosen);
                     let group = projects.entry(place).or_insert_with_key(|(root, _)| {
                         let mut config = found.config;
+                        let file = chosen.as_ref().filter(|_| is_chosen);
                         config.no_python_plugins =
-                            self.why_no_python(root, settings.file.as_deref(), is_chosen);
+                            self.why_no_python(root, file.map(|chosen| &*chosen.file));
                         (config, BTreeSet::new(), Vec::new())
                     });
                     group.1.extend(found.notes);

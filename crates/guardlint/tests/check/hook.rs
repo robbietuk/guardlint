@@ -792,31 +792,53 @@ fn settings_that_are_links_belong_to_the_folder_of_their_file() {
             expect(answers, runs);
         }
     }
-    // The same for settings that are found. The agent's own project may share a file with others, and then its
-    // other worktrees may too, but not another file.
-    let third = folder.path().join("third.toml");
-    fs::copy(other.join("guardlint.toml"), &third).unwrap();
-    let theirs = other.join("guardlint.toml");
-    let plain = own.join("guardlint.toml");
-    let inside = own.join(".trees/in");
-    git(&own, &["worktree", "add", "-q", inside.to_str().unwrap()]);
-    for tree in [&tree, &inside] {
-        let found = tree.join("guardlint.toml");
-        let answers_for = |target: &Path, runs: bool| {
-            fs::remove_file(&found).unwrap();
-            symlink(target, &found).unwrap();
-            expect(both_ways(tree, &own, &tree.join("sub/a.py"), bad), runs);
-        };
-        answers_for(&tree.join("ours.toml"), true);
-        answers_for(&theirs, false);
-        let before = fs::read(&plain).unwrap();
-        fs::remove_file(&plain).unwrap();
-        symlink(&theirs, &plain).unwrap();
-        expect(both_ways(&own, &own, &own.join("sub/a.py"), bad), true);
-        answers_for(&theirs, true);
-        answers_for(&third, false);
-        fs::remove_file(&plain).unwrap();
-        fs::write(&plain, before).unwrap();
+    // Not the file that the project uses without a choice.
+    fs::remove_file(own.join("guardlint.toml")).unwrap();
+    symlink("theirs.toml", own.join("guardlint.toml")).unwrap();
+    for config in ["guardlint.toml", "theirs.toml"] {
+        for place in [&own, &tree] {
+            let answers = both_ways_with(config, &own, &place.join("sub/a.py"), bad);
+            // In the worktree, `guardlint.toml` is still a file of its own.
+            expect(answers, true);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_that_are_found_may_be_links_to_anywhere() {
+    use std::os::unix::fs::symlink;
+    let settings = chosen_settings("getattr");
+    let folder = repository(&[
+        ("shared.toml", &settings),
+        ("pkg/lint/rules.py", PYTHON_RULE),
+        ("pkg/a.py", ""),
+    ]);
+    let main = folder.path();
+    let elsewhere = project(&[("shared.toml", &settings)]);
+    symlink("../shared.toml", main.join("pkg/guardlint.toml")).unwrap();
+    commit(main);
+    let trees = [main.join(".trees/one"), elsewhere.path().join("two")];
+    for (tree, branch) in trees.iter().zip(["one", "two"]) {
+        let path = tree.to_str().unwrap();
+        git(main, &["worktree", "add", "-q", path, "-b", branch]);
+    }
+    let pkg = main.join("pkg");
+    let check = |place: &Path| {
+        let file = place.join("pkg/a.py");
+        for (code, err) in both_ways(place, &pkg, &file, "getattr(1, 'a')\n") {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("python/no-code"), "{err}");
+        }
+    };
+    check(main);
+    for tree in &trees {
+        check(tree);
+        // Another branch may use another file.
+        fs::remove_file(tree.join("pkg/guardlint.toml")).unwrap();
+        let shared = elsewhere.path().join("shared.toml");
+        symlink(shared, tree.join("pkg/guardlint.toml")).unwrap();
+        check(tree);
     }
 }
 
