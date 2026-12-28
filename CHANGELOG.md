@@ -96,6 +96,20 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   stands for two entries with `**`: for any dictionary that isn't empty, write `{$$$_: $_}`.
 - **A file with rules in Python can import another one by its plain name,** as in `import other_rules`. Before, that often stopped the
   run with "two rules are called ...", although there was only one.
+- **`guardlint hook --config FILE`** uses the same settings as a `guardlint check --config FILE` in CI. The path is relative to the folder
+  that the agent was started in. Files of other projects keep their own settings. See
+  [Telling an agent after each edit](docs/configuration.md#telling-an-agent-after-each-edit).
+
+- **`guardlint hook` finds new hidden files that an `include` entry with `..` in the middle names,** such as `src/../.ci`, as `guardlint check`
+  does.
+- **A mistake in the options of `guardlint hook` is shown to you and not to the agent:** it exits with 1 instead of 2.
+- **A ban no longer reports what replaced the banned name.** After `from json import JSONEncoder` and
+  `class JSONEncoder(JSONEncoder): ...`, only the base class is `json.JSONEncoder`. The same goes for a function, an import
+  of your own function or class, or a literal such as `None` under that name. Where the import may still be what runs, as with a
+  fallback in `except ImportError`, a decorator or a call, it is reported as before.
+  An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
+- **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
+  where it was built. So guardlint can be installed without pip, also by tools such as mise.
 
 ## 0.4.0 (2026-12-27)
 

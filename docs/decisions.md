@@ -68,7 +68,9 @@ Built-in rules ask questions through `FileContext` instead.
 **Why:** working out what a name refers to is the slow part. A name is resolved only if it is
 spelled like the target or imported under another name from somewhere that leads to it.
 Where the file also assigns to that name, as in `print = partial(print)`, what the name holds
-at each use decides.
+at each use decides. An import stops counting once something surely takes its name over: a function or
+class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
+keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
 **What this misses:** a target reached through an attribute with a different name, such as
 `compat.read` where `compat` renamed `getattr`. The place that created the other name is
 flagged when it is an assignment.
@@ -837,6 +839,9 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
   settings follows those around it, as before.
 - **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
+- **`--config` chooses the settings of the agent's own project only,** since the same command hears about files of others. In another worktree
+  it means the file at the same place there, and it is an error if that is missing, as it is for `check`. It is no permission to run Python from elsewhere: rules
+  in Python run only if the file is in the agent's project and in the same repository.
 - **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
@@ -860,3 +865,15 @@ lower case, and forms of "todo" that are as often a title, a parameter or a word
 "todo" in the middle of a sentence. Ruff's `FIX` finds those that start a comment.
 **What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`. That was rare.
 **To change:** easy. It is one pattern.
+## 68. Releases on GitHub carry the programs from the wheels
+
+**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
+tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
+runs it on every package that it builds.
+
+- **It comes after everything else,** so a failure there leaves PyPI and the release's notes as they are. Running the job again replaces the files with the same ones.
+- **The names have the system as Rust spells it, and no version.** mise and ubi recognise that, and a link to the newest release stays the same.
+- **GitHub signs where the files were built.** `gh attestation verify FILE --repo robbietuk/guardlint` checks it.
+
+**What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
+**To change:** easy, but other projects may rely on the names.

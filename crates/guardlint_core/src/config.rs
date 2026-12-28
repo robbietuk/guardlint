@@ -90,10 +90,16 @@ impl Config {
             refuse_two_places(&file)?;
             return Self::from_file(&file);
         }
-        let nearest = start
+        Self::from_table(toml::Table::new(), without_settings(start))
+    }
+
+    /// The folder that [`Config::discover`] takes for the project, also when the settings there have a mistake.
+    pub fn project_around(start: &Path) -> PathBuf {
+        start
             .ancestors()
-            .find(|folder| folder.join("pyproject.toml").is_file());
-        Self::from_table(toml::Table::new(), nearest.unwrap_or(start))
+            .find(|folder| !matches!(settings_in(folder), Ok(None)))
+            .unwrap_or_else(|| without_settings(start))
+            .to_path_buf()
     }
 
     /// Finds the settings for checking `paths` from the folder `here`.
@@ -271,13 +277,17 @@ impl Config {
         }
     }
 
+    /// What `include` names, as absolute paths.
+    pub fn included(&self) -> impl Iterator<Item = PathBuf> {
+        self.include
+            .iter()
+            .map(|entry| crate::files::absolute(&self.root, entry))
+    }
+
     /// Fails when `include` leaves `path` out and has an entry that does not exist, which may be the one
     /// that was meant for it. What `exclude` covers is left out whatever `include` says.
     pub fn check_left_out(&self, path: &Path) -> Result<()> {
-        let include = self.include.iter();
-        let include: Vec<PathBuf> = include
-            .map(|entry| crate::files::absolute(&self.root, entry))
-            .collect();
+        let include: Vec<PathBuf> = self.included().collect();
         if include.iter().any(|entry| path.starts_with(entry)) {
             return Ok(());
         }
@@ -359,6 +369,14 @@ fn refuse_two_places(used: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The project around `start` when there are no settings.
+fn without_settings(start: &Path) -> &Path {
+    start
+        .ancestors()
+        .find(|folder| folder.join("pyproject.toml").is_file())
+        .unwrap_or(start)
 }
 
 /// The nearest file with settings, in `start` and the folders above it. `known` keeps what each
