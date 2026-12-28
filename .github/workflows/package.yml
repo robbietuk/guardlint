@@ -16,7 +16,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # What gets published is fully optimized. CI builds the other packages faster, to test them.
-  PROFILE: release
+  PROFILE: ${{ (github.ref_type == 'tag' || inputs.dev-number) && 'release' || 'ci' }}
 
 jobs:
   wheel:
@@ -56,7 +56,7 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       # A release is built from nothing but the source, without what earlier builds left.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: false
+        if: github.ref_type != 'tag'
         with:
           # Two packages share each Linux machine type, so the name keeps their caches apart.
           # After changing a profile in Cargo.toml, add a number here, or the old cache stays.
