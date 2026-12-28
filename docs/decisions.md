@@ -364,8 +364,12 @@ now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
 not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
 a run.
-**What this still misses:** nesting inside a string annotation is not counted. Broken code can hide deep code after it, such as,
-in a notebook, a bracket that is never closed followed by a command with a quote, as in `!echo '''`.
+After an error, the parser can go back and read code as text or text as code, mostly around an f-string that is never closed, and
+in a notebook it can find a command. Only the parser knows where, so when a file has enough after its first f-string to nest
+too deeply, it is parsed once more and what the parser read is counted. For that, the parser gets more stack when it needs
+it (its option `stacker`, as in Ruff). A long string that can be a type is counted as code too, if it is valid code.
+**What this still misses:** a long string that stands where a type goes and is not valid code. A few kinds of broken code nest more
+deeply for the parser than is counted. No common mistake does that thousands of times.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible

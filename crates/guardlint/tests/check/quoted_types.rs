@@ -176,6 +176,42 @@ fn a_string_that_only_looks_like_deep_code_does_not_stop_the_run() {
 }
 
 #[test]
+fn a_type_in_quotes_that_is_nested_too_deeply_is_reported() {
+    let deep = format!("{}Any", "-".repeat(60_000));
+    // Long text is not code, and a value is not a type.
+    let text = format!("\"\"\"{deep}\"\"\"\na = '{deep}'\nb = f(''' {deep} is some text''')\n");
+    let files = [
+        ("a.py", format!("a: \"{deep}\" = 1\n")),
+        ("b.py", format!("def f() -> '{deep}': ...\n")),
+        ("c.py", format!("a: list[\"\"\"{deep}\"\"\"]\n")),
+        ("d.py", format!("a: \"list['{deep}']\"\n")),
+        (
+            "e.py",
+            format!("from typing import cast\na = cast('{deep}', 1)\n"),
+        ),
+        ("f.py", format!("a: 'int |' '{deep}'\n")),
+        ("g.py", text),
+    ];
+    let mut all = vec![("guardlint.toml", BAN_ANY)];
+    all.extend(files.iter().map(|(path, text)| (*path, text.as_str())));
+    let folder = project(&all);
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().collect();
+    let reported: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.contains("nested too deeply"))
+        .filter_map(|line| line.split(':').next())
+        .collect();
+    assert_eq!(
+        reported,
+        ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"],
+        "{}",
+        outcome.err
+    );
+    assert_eq!(lines.last(), Some(&"6 problems in 7 files"));
+}
+
+#[test]
 fn a_finding_in_quotes_can_be_excepted_and_its_call_can_be_read() {
     let config = r#"
 select = []
