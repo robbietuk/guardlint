@@ -12,7 +12,7 @@ use guardlint_core::{
 };
 use regex::Regex;
 
-use crate::{describe, off_by_default, range_in};
+use crate::{describe, range_in};
 
 pub(crate) struct Comments;
 
@@ -41,26 +41,29 @@ impl Plugin for Comments {
             ),
         );
         let unfinished = Phrases::new(
-            r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
+            // In lower case, a to-do counts where a comment starts with it. Elsewhere it is mostly a word
+            // of the program, as "hack" and "xxx" are. `docs/evaluation.md` has the numbers.
+            r"\b(?:TODOs?|FIXME|XXX|HACK)\b|^#[#\s]*(?:[Tt]o[Dd]o[:(]|@todo\b|[Ff]ixme\b)|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix|hack|solution|implementation|work-?around))\b)",
             "may mean that this is not finished",
-            off_by_default(describe(
+            describe(
                 "no-unfinished",
                 "Bans comments that admit the work is not finished.",
                 "Finish it now, or open an issue and link to it from the exception. Rewording or \
                  deleting only the comment hides that the work is not done. If the wording means \
-                 something else, such as a temporary file, say that in an exception.",
+                 something else, such as `XXX` in a pattern for names, say that in an exception.",
                 &[
                     "# TODO: handle errors\nx = 1",
                     "x = 1  # hard-coded for now",
                     "# In a real implementation this would call the API\nx = 1",
-                    "def f():\n    \"\"\"Placeholder.\"\"\"",
+                    "def f():\n    \"\"\"Not implemented yet.\"\"\"",
                 ],
                 &[
                     "# holds the place of a missing row\nx = 1",
+                    "# fills a placeholder in a temporary file\nx = 1",
                     "todo = 1",
                     "x = 'TODO'",
                 ],
-            )),
+            ),
         );
         let mut change_notes = Phrases::new(
             r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
@@ -252,11 +255,11 @@ fn version_notes(docstring: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// Where the words are in what was found, without the `#`, colon and spaces around them.
+/// Where the words are in what was found, without the `#`, colon, bracket and spaces around them.
 fn wording(found: &regex::Match) -> Range<usize> {
     let words = found.as_str().trim_start_matches('#').trim_start();
     let start = found.end() - words.len();
-    start..start + words.trim_end().trim_end_matches(':').len()
+    start..start + words.trim_end().trim_end_matches([':', '(']).len()
 }
 
 /// Finds a phrase in any case and with any spacing, but not as part of a longer word.

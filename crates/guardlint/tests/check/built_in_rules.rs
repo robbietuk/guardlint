@@ -277,13 +277,13 @@ fn an_allowed_phrase_can_start_or_end_with_punctuation() {
         ("TODO(", "# TODO(bob): x"),
         ("TODO:", "# TODO:x"),
         ("TODO #", "# TODO #12"),
-        ("-hack", "# non-hack"),
+        ("-HACK", "# non-HACK"),
         ("sys.XXX", "# the sys.XXX streams"),
     ] {
         let settings = format!("allow = [\"{allow}\"]");
         assert_eq!(messages(rule, "", comment).len(), 1, "{comment}");
         assert!(messages(rule, &settings, comment).is_empty(), "{allow}");
-        assert_eq!(messages(rule, &settings, "# a hack, XXX, TODO").len(), 3);
+        assert_eq!(messages(rule, &settings, "# a HACK, XXX, TODO").len(), 3);
     }
 }
 
@@ -295,7 +295,7 @@ allow = ["KeyError", "OSError", "Exception"]
 [rules."comments/no-compat"]
 allow = ["legacy", "backwards compatibility"]
 [rules."comments/no-unfinished"]
-allow = ["TODO", "placeholder"]
+allow = ["TODO", "for now"]
 [rules."comments/no-change-notes"]
 allow = ["no longer", "changed"]
 [rules."structure/max-file-lines"]
@@ -464,7 +464,7 @@ j = 1  # noqa  # noinspection PyUnresolvedReferences
 
 #[test]
 fn every_phrase_in_every_docstring_is_found() {
-    let source = r#"def f(): """Placeholder."""
+    let source = r#"def f(): """Empty for now."""
 class A: "TODO"
 def g():
     """TODO: one.
@@ -528,12 +528,11 @@ fn rules_that_seldom_lead_to_a_change_are_off_until_asked_for() {
     def __init__(self):
         self.a = self.b = self.c = self.d = 1
         self.e = self.f = self.g = self.h = 1
-vars(row)  # TODO: read the columns
+vars(row)
 ";
     let rules = [
         "1 structure/max-instance-attributes",
         "5 attributes/no-dict-access",
-        "5 comments/no-unfinished",
     ];
     let with = |config: &str| findings(&[("guardlint.toml", config), ("a.py", source)]);
     assert_eq!(with(""), Vec::<String>::new());
@@ -543,6 +542,15 @@ vars(row)  # TODO: read the columns
     }
     let settings = "[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
     assert_eq!(with(settings), Vec::<String>::new());
+}
+
+#[test]
+fn unfinished_work_is_found_without_asking_for_it() {
+    let source = "x = 1  # TODO: ask the shop\ny = 2  # fine for now\nz = 3  # a placeholder\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", ""), ("a.py", source)]),
+        ["1 comments/no-unfinished", "2 comments/no-unfinished"]
+    );
 }
 
 #[test]

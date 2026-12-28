@@ -41,16 +41,15 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Seven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Six have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
 | `attributes/no-dict-access` | Code where nothing should reach attributes by name |
-| `comments/no-unfinished` | Code where `TODO` and the like must not be merged |
 | `structure/max-instance-attributes` | Code with few large data classes |
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
@@ -58,7 +57,7 @@ are not checked.
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 
 ```toml
-extend-select = ["comments/no-unfinished"]
+extend-select = ["guesses/no-get-chain"]
 ```
 
 **Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
@@ -189,7 +188,7 @@ of them until you say which are fine:
 [rules."exceptions/no-silent-fallback"]
 allow = ["KeyError", "json.JSONDecodeError"]   # errors that may have a fallback
 
-[rules."comments/no-compat"]                   # also no-change-notes, and no-unfinished if it is on
+[rules."comments/no-compat"]                   # also no-change-notes and no-unfinished
 allow = ["legacy Windows"]                     # wording that is fine in a comment
 
 [rules."structure/max-file-lines"]
@@ -203,6 +202,8 @@ count = "code"                                 # default: "all", as in Pylint
 - **Wording** is matched as whole words, in any case, and across the lines of a docstring but
   not of separate `#` comments. Only a match inside the phrase is left out: here "legacy"
   anywhere else is still reported. A phrase that holds nothing the rule reports is an error.
+  If Ruff's `FIX` rules are on, `allow = ["TODO", "FIXME", "XXX", "HACK"]` for `comments/no-unfinished` leaves most of those
+  to Ruff. It doesn't report them in docstrings or in the middle of a comment.
 - **`count = "code"`** leaves out blank lines, comments, and docstrings or other plain strings that
   stand alone. Every line of a string that is used counts, blank or not, and so do
   brackets around a string that stands alone.

@@ -99,7 +99,7 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 42 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 15 of them on by default.
+- Look for habits common in agent-written code, with 42 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -154,7 +154,7 @@ took 4.70 seconds for the same four.
 
 ## Built-in lints
 
-These look for habits common in agent-written code. Fifteen are on by default:
+These look for habits common in agent-written code. Sixteen are on by default:
 
 | Lint | What it bans |
 | --- | --- |
@@ -172,18 +172,19 @@ These look for habits common in agent-written code. Fifteen are on by default:
 | `typing/no-unexplained-ignore` | Switching off a check, as with `# type: ignore`, without saying why |
 | `comments/no-compat` | Comments about backwards compatibility and legacy code |
 | `comments/no-change-notes` | Comments that narrate an edit |
+| `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` or "for now" |
 | `structure/max-file-lines` | Files longer than 1,000 lines |
 
-Ruff covers part of the first: `B009` reports `getattr` with a fixed name.
+Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
+`TODO`, `FIXME`, `XXX` or `HACK`.
 
-Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Ten more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
 | `exceptions/no-swallowed-errors` | Catching an error and doing nothing. Ruff [finds nearly all of these](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default) with one setting |
 | `attributes/no-dict-access` | Every other use of `vars()`, `__dict__`, and `__setattr__` and its relatives |
 | `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
-| `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |

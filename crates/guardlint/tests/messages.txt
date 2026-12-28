@@ -1383,8 +1383,8 @@ comments/no-unfinished
 1:3 to 1:27 “In a real implementation” may mean that this is not finished
 
     def f():
-        """Placeholder."""
-2:8 to 2:19 “Placeholder” may mean that this is not finished
+        """Not implemented yet."""
+2:8 to 2:27 “Not implemented yet” may mean that this is not finished
 
 comments/no-change-notes
 ========================
