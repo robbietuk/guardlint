@@ -23,6 +23,7 @@ pub struct Config {
     /// Folders that imports start from. Defaults to `src` if it exists, and the root.
     pub src: Vec<PathBuf>,
     /// The project's virtual environment. Defaults to `.venv`, then the active one.
+    /// In a hook of pre-commit, that is pre-commit's, with an active conda environment after it.
     pub python: Option<PathBuf>,
     /// The oldest Python that the project supports, such as `py312`. Defaults to the one in
     /// `requires-python`. `None` when nothing says.

@@ -19,6 +19,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
+- **The hook from guardlint-pre-commit also finds packages in the active conda or pixi environment,** so bans on their methods can report
+  uses that it missed. That is only without `.venv` or `python` in the settings, and not for conda's `base`. What two people
+  get can differ with what is active: see [pre-commit](docs/configuration.md#pre-commit).
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **Bans on methods find more.** These were missed without a word:
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
