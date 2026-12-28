@@ -263,7 +263,9 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
-- Type aliases that lead back to each other through `Union` or `Optional` can still make guardlint hang when a rule asks for the type of
-  something that uses them, because ty hangs on them: see [issue 314](https://github.com/robbietuk/guardlint/issues/314).
+- Type aliases that lead back to each other through `Union` or `Optional` can still make guardlint hang when a rule asks for the type of a
+  value in the same scope, because ty then works out the whole scope and hangs on them. With a ban on `builtins.dict.__getitem__`,
+  `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that stands for a type only by an assignment, as after
+  `L = list` or `Pair = Dict[str, T]`. See [issue 314](https://github.com/robbietuk/guardlint/issues/314).
 - The comment rules match wording in English, and will have false alarms.
 - Memory and speed on a repository much larger than the standard library are not measured.

@@ -125,8 +125,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **After a file is renamed, a `check` of the whole project no longer advises a command that then refuses.** `guardlint baseline` can't take out recorded violations
   while there are new ones, so the note now says to fix those first, and what a person can do when code only moved.
 - **A ban on `builtins.list.__getitem__` and the like no longer hangs on type aliases that refer to each other**, as in
-  `Rows = List["Tree"]` and `Tree = Union[Rows, Table]`, because it no longer looks at the brackets of types. A ban that needs the type
-  of something that uses them can still hang.
+  `Rows = List["Tree"]` and `Tree = Union[Rows, Table]`, because it no longer asks for the type of what stands before the brackets of a
+  class or of a form from `typing`. Any rule that asks for the type of a value in the same scope can still hang.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.

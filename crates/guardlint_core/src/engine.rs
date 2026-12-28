@@ -1633,8 +1633,15 @@ impl<'a, 'db> Walk<'a, 'db> {
             let Some(candidates) = self.checker.names.symbols.get(method) else {
                 continue;
             };
+            // The forms of `typing` are objects of a class of their own.
+            let names = &self.checker.names.all;
+            let is_of_form = |&id: &usize| names[id].contains("._SpecialForm.");
             // That would be a method of the class of the class.
-            if self.open.names_type(object) || self.open.is_class(object) {
+            if method == "__getitem__"
+                && !candidates.iter().any(is_of_form)
+                && self.open.names_type(object)
+                || self.open.is_class(object)
+            {
                 continue;
             }
             // ty looks attributes up from code, so ask as if the method were named.

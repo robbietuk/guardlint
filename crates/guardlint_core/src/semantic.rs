@@ -755,6 +755,8 @@ struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
+    /// See [`OpenFile::names_type`].
+    names_type: RefCell<HashMap<(Option<FileScopeId>, String), bool>>,
 }
 
 /// What [`OpenFile::bound`] gives.
@@ -2297,19 +2299,50 @@ impl<'db> OpenFile<'db> {
     /// Whether this names a class, or a form such as `List` or `Union` from `typing`. Goes by the
     /// names only, because asking ty for a type works out all others around it.
     pub(crate) fn names_type(&self, expr: &Expr) -> bool {
+        let mut root = expr;
+        while let Expr::Attribute(attribute) = root {
+            root = &attribute.value;
+        }
+        let Expr::Name(name) = root else {
+            return false;
+        };
+        let index = semantic_index(self.model.db(), self.model.program_file());
+        let Some(start) = self.model.scope(AnyNodeRef::ExprName(name)) else {
+            return false;
+        };
+        // The answer is the same for all uses that get the name from there.
+        let scope = index
+            .visible_ancestor_scopes(start)
+            .map(|(scope, _)| scope)
+            .find(|&scope| {
+                let table = index.place_table(scope);
+                table.symbol_id(name.id.as_str()).is_some_and(|id| {
+                    let symbol = table.symbol(id);
+                    symbol.is_bound() || symbol.is_declared() || symbol.has_scope_declaration()
+                })
+            });
+        let key = (scope, self.source.as_str()[expr.range()].to_string());
+        if let Some(&known) = self.known.names_type.borrow().get(&key) {
+            return known;
+        }
+        let answer = self.look_up_type_by_name(expr, name);
+        self.known.names_type.borrow_mut().insert(key, answer);
+        answer
+    }
+
+    fn look_up_type_by_name(&self, expr: &Expr, root: &ExprName) -> bool {
         let db = self.model.db();
         // A name that holds a module in one place may hold an object in another.
-        if expr.is_attribute_expr()
-            && !first_name(expr).is_some_and(|name| {
-                matches!(
-                    self.bindings(name),
-                    Bindings::Known {
-                        only_modules: true,
-                        ..
-                    }
-                )
-            })
-        {
+        let is_module = || {
+            matches!(
+                self.bindings(root),
+                Bindings::Known {
+                    only_modules: true,
+                    ..
+                }
+            )
+        };
+        if expr.is_attribute_expr() && !is_module() {
             return false;
         }
         let found = definitions_by_name(&self.model, expr);

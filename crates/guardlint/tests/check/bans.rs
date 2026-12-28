@@ -1,5 +1,7 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
+use std::time::{Duration, Instant};
+
 use super::{BAN, bans, check_marks_among, findings, marked_lines, project, run};
 
 #[test]
@@ -1823,6 +1825,34 @@ fn every_operator_leads_to_its_method() {
         ]);
         assert_eq!(found, ["3 local/x"], "{method}: {code}");
     }
+}
+
+#[test]
+fn a_ban_on_the_brackets_of_typing_finds_them() {
+    let source = "from typing import List, Union
+import typing
+Union[int, str]  # bad
+typing.Optional[int]  # bad
+";
+    check_marks("typing._SpecialForm.__getitem__", "", source);
+}
+
+#[test]
+fn a_name_with_many_values_does_not_make_brackets_slow() {
+    const MANY: usize = 4000;
+    let values: String = (0..MANY)
+        .map(|value| format!("if c({value}): x = [{value}]\n"))
+        .collect();
+    let uses: String = (0..MANY)
+        .map(|use_| format!("def f{use_}(): x[0]\n"))
+        .collect();
+    let start = Instant::now();
+    let found = findings(&[
+        ("guardlint.toml", &bans(&["builtins.list.__getitem__"])),
+        ("a.py", &format!("{values}{uses}")),
+    ]);
+    assert_eq!(found.len(), MANY);
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
