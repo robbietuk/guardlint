@@ -13,6 +13,8 @@ import contextlib
 import faulthandler
 import gc
 import importlib
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -91,6 +93,9 @@ packages: dict[str, str] = {}
 replaced: list[types.ModuleType] = []
 """Modules that made room for others with the same name. What they registered is still there."""
 
+found_before: set[str] = set()
+"""The files that an import has led to."""
+
 opened: list[File] = []
 """The files that rules are checking now."""
 
@@ -135,6 +140,51 @@ def imported_from(file: Path) -> types.ModuleType | None:
     return None
 
 
+class OncePerFile:
+    """Finds what Python finds, but gives a file of the rules that is loaded already as it is.
+
+    `import b`, `from . import b` and guardlint itself have different names for the same file. If
+    each loaded it, its rules would be there more than once.
+    """
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: types.ModuleType | None = None,
+    ) -> importlib.machinery.ModuleSpec | None:
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+        # With a target, the module is being loaded again on purpose.
+        if spec is None or spec.origin is None or target is not None:
+            return spec
+        if spec.origin not in found_before:
+            found_before.add(spec.origin)
+            return spec
+        file = Path(spec.origin)
+        if any(Path(folder) in file.parents for folder in packages):
+            module = imported_from(file)
+            if module is not None:
+                spec.loader = Loaded(module)
+        return spec
+
+
+class Loaded(importlib.abc.Loader):
+    """Gives a module that is there already."""
+
+    def __init__(self, module: types.ModuleType) -> None:
+        self.module = module
+        self.spec = module.__spec__
+
+    # pyrefly: ignore[missing-override-decorator] Python has it only since 3.12
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType:
+        return self.module
+
+    # pyrefly: ignore[missing-override-decorator] Python has it only since 3.12
+    def exec_module(self, module: types.ModuleType) -> None:
+        # Python has just put the new one there.
+        module.__spec__ = self.spec
+
+
 def import_from(file: Path, top: Path) -> types.ModuleType:
     """Imports a file as a part of ``top``, the folder that the settings name."""
     package = package_of(str(top))
@@ -163,6 +213,7 @@ def import_from(file: Path, top: Path) -> types.ModuleType:
         raise ImportError(f"{file} is not a Python file")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
+    found_before.add(str(file))
     spec.loader.exec_module(module)
     return module
 
@@ -370,6 +421,8 @@ def main() -> None:
 
 
 def serve() -> None:
+    # Right before Python's own search in `sys.path`, so what comes earlier still does.
+    sys.meta_path.insert(sys.meta_path.index(importlib.machinery.PathFinder), OncePerFile())
     # A plugin may print, so keep the real output for answers and send prints to stderr.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())

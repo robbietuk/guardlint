@@ -515,6 +515,64 @@ fn each_rule_runs_once_however_the_files_import_each_other() {
 }
 
 #[test]
+fn a_file_of_rules_can_import_another_by_its_plain_name() {
+    let importing = |import: &str, name: &str| format!("{import}\n{}", first_line(name));
+    let b = first_line("b");
+    for import in ["import b", "from b import b"] {
+        for name in ["lint/a.py", "lint/z.py"] {
+            let rules = [(name, importing(import, "a")), ("lint/b.py", b.clone())];
+            let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+            for paths in [
+                format!("['{name}', 'lint/b.py']"),
+                format!("['lint/b.py', '{name}']"),
+                "['lint']".to_owned(),
+            ] {
+                let mut found = reported_by(&paths, &rules);
+                found.sort();
+                assert_eq!(found, ["a: found", "b: found"], "{import} {paths}");
+            }
+        }
+    }
+    // Both ways to import a file give the same module, also when files import each other.
+    let rules = [
+        ("lint/a.py", importing("import b\nfrom . import c", "a")),
+        ("lint/b.py", importing("import a, c", "b")),
+        ("lint/c.py", first_line("c")),
+        (
+            "lint/d.py",
+            importing("import c\nfrom . import c as same\nassert c is same", "d"),
+        ),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: found", "b: found", "c: found", "d: found"]);
+}
+
+#[test]
+fn a_file_of_rules_does_not_replace_a_module_with_its_name() {
+    // `json` is loaded before any rule is, and `colorsys` is not.
+    let import = "import colorsys, json\ncolorsys.rgb_to_hsv, json.dumps\n";
+    let rules = [
+        ("lint/colorsys.py", first_line("a")),
+        ("lint/json.py", first_line("b")),
+        ("lint/z.py", format!("{import}{}", first_line("z"))),
+        // The `b` of its own folder, not the one that is loaded already.
+        ("one/b.py", first_line("one")),
+        ("two/b.py", first_line("two")),
+        (
+            "two/z.py",
+            format!("from b import two\n{}", first_line("y")),
+        ),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint', 'one', 'two']", &rules);
+    found.sort();
+    let expected = ["a", "b", "one", "two", "y", "z"].map(|name| format!("{name}: found"));
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn folders_of_rules_may_have_any_name() {
     let rules = [
         ("lint/my rules/a b.py", first_line("a")),
