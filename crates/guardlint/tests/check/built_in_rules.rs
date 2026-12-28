@@ -434,6 +434,158 @@ def passed_on():
 }
 
 #[test]
+fn a_flag_that_fails_right_after_the_try_is_no_silent_fallback() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    let raise = "if failed:\n    raise RuntimeError\n";
+    let set = "failed = True";
+    // How the only handler ends, and what comes after the `try`.
+    let handler = |then: &str, after: &str| {
+        format!("try:\n    x = a()\nexcept KeyError:\n    {then}\n{after}")
+    };
+    let fails = |then: &str| {
+        format!(
+            "import sys\n{}",
+            handler(set, &format!("if failed:\n    {then}\n"))
+        )
+    };
+    for source in [
+        handler(set, raise),
+        handler("failed: bool = True", raise),
+        handler("failed = other = True", raise),
+        handler("failed = True; x = []; y = {}; z = DEFAULT", raise),
+        handler("ok = False", "if not ok:\n    raise RuntimeError\n"),
+        handler("ok = False", "if ok is False:\n    raise RuntimeError\n"),
+        handler("x = None", "if x is None:\n    raise RuntimeError\nelse:\n    b()\n"),
+        handler(set, "if failed or strict:\n    raise RuntimeError\n"),
+        // An `else` doesn't run after a handler.
+        handler(set, &format!("else:\n    failed = False\n{raise}")),
+        // It always raises, so nothing is hidden.
+        format!("failed = True\n{}", handler(set, raise)),
+        format!("import failed\n{}", handler(set, raise)),
+        "def f():\n    global x\n    try:\n        a()\n    except KeyError:\n        x = None\n    \
+         if x is None:\n        raise RuntimeError\n"
+            .to_string(),
+        "for y in b:\n    try:\n        if y: continue\n        a()\n    except KeyError:\n        x = None\n    \
+         if x is None:\n        raise RuntimeError\n"
+            .to_string(),
+        "with b:\n    def f():\n        try:\n            a()\n        except KeyError:\n            x = None\n        \
+         if x is None:\n            raise RuntimeError\n"
+            .to_string(),
+        fails("clean()\n    text = 'no'\n    raise RuntimeError(text)"),
+        fails("assert False, 'no'"),
+        fails("sys.exit(1)"),
+        fails("print(1); sys.exit(f'no {x}')"),
+        fails("raise SystemExit('no')"),
+        handler("assert False", ""),
+        handler("x = 1; assert 0, 'never'", ""),
+        handler("if b: assert False", ""),
+    ] {
+        assert_eq!(lines(&source), 0, "{source}");
+    }
+    for source in [
+        handler(set, ""),
+        handler("assert x", ""),
+        handler("assert True", ""),
+        // Something else decides, too.
+        handler(set, "if failed and strict:\n    raise RuntimeError\n"),
+        handler(set, "if clear() or failed:\n    raise RuntimeError\n"),
+        handler(set, "if strict:\n    raise RuntimeError\n"),
+        handler(set, "if strict:\n    pass\nelif failed:\n    raise RuntimeError\n"),
+        handler("if b: failed = True", raise),
+        // Not the flag, but its opposite.
+        handler("failed = False", raise),
+        handler("failed = True; failed = False", raise),
+        handler("failed = True; ﬀ = failed = None", raise),
+        handler(set, "if not failed:\n    raise RuntimeError\n"),
+        handler("x = None", "if x is not None:\n    raise RuntimeError\n"),
+        // The value is a fallback, whatever is raised with it.
+        handler("x = 80", "if x > 65535:\n    raise OverflowError\n"),
+        handler("x = 1", "if x:\n    raise Redirect(x)\n"),
+        handler("x = 1", "if True:\n    raise Redirect(x)\n"),
+        handler("x = 1", "raise Redirect(x)\n"),
+        handler("x = 1", "assert False, 'never returns'\n"),
+        handler("x = 1", "if x == 'quit':\n    done()\nelse:\n    raise Redirect(x)\n"),
+        // Something in the handler may change it.
+        handler("failed = True; x = clear()", raise),
+        handler("failed = True; x = (failed := False)", raise),
+        handler("failed = True; failed, x = b", raise),
+        handler("failed = True; del failed", raise),
+        // Something in between may change it, or leave.
+        handler(set, &format!("finally:\n    failed = False\n{raise}")),
+        handler(set, &format!("print(1)\n{raise}")),
+        handler(set, &format!("failed = False\n{raise}")),
+        handler(set, &format!("for failed in b: pass\n{raise}")),
+        handler(set, &format!("try:\n    c()\nexcept OSError as failed:\n    log(failed)\n{raise}")),
+        handler(set, "def f():\n    if failed:\n        raise RuntimeError\n"),
+        "try:\n    a()\nexcept KeyError as x:\n    x = None\nif x is None:\n    raise RuntimeError\n".to_string(),
+        "try:\n    a()\nexcept* KeyError:\n    x = None\nexcept* OSError as error:\n    log(error)\n    x = 1\n\
+         if x is None:\n    raise RuntimeError\n"
+            .to_string(),
+        // Only one of two handlers sets it.
+        "try:\n    a()\nexcept KeyError:\n    x = None\nexcept OSError:\n    x = 1\n\
+         if x is None:\n    raise RuntimeError\n"
+            .to_string(),
+        "for y in b:\n    try:\n        a()\n    except KeyError:\n        failed = True\n        continue\n    \
+         if failed:\n        raise RuntimeError\n"
+            .to_string(),
+        // It may not fail.
+        fails("print(1)"),
+        fails("if strict:\n        raise RuntimeError"),
+        fails("if strict: return\n    raise RuntimeError"),
+        fails("yield x\n    raise RuntimeError"),
+        fails("x = yield\n    raise RuntimeError"),
+        fails("def f():\n        raise RuntimeError"),
+        fails("sys.exit()"),
+        fails("sys.exit(0)"),
+        fails("sys.exit(256)"),
+        fails("sys.exit(None)"),
+        fails("sys.exit(run(x))"),
+        fails("sys.exit(0)\n    raise RuntimeError"),
+        fails("raise SystemExit"),
+        fails("raise SystemExit(0)"),
+        fails("raise SystemExit(run(x))"),
+        fails("exit = print; exit(1)"),
+    ] {
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_flag_counts_only_where_its_raise_gets_out() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    let hides = "try:\n    a()\nexcept KeyError:\n    x = None\n";
+    let check = "if x is None:\n    raise RuntimeError\n";
+    // What is around the `try`, and how many findings there are with the check inside of that. With the
+    // check after it, there is always one.
+    for (before, after, expected) in [
+        ("if b:\n", "", 0),
+        ("if b:\n    pass\nelif c:\n", "else:\n    pass\n", 0),
+        ("for y in b:\n", "", 0),
+        ("for y in b:\n    pass\nelse:\n", "", 0),
+        ("while b:\n", "", 0),
+        ("class A:\n", "", 0),
+        ("match b:\n  case 1:\n", "", 0),
+        ("with lock:\n", "", 1),
+        ("with suppress(RuntimeError):\n", "", 1),
+        ("with suppress(RuntimeError):\n  if b:\n", "", 1),
+        ("try:\n", "finally:\n    c()\n", 1),
+        ("while b:\n  try:\n", "  finally:\n    break\n", 1),
+        ("try:\n    c()\nexcept OSError:\n", "", 1),
+        ("try:\n    c()\nexcept OSError:\n    raise\nelse:\n", "", 1),
+        ("try:\n    c()\nfinally:\n", "", 1),
+    ] {
+        let inside = |text: &str| {
+            let lines = text.lines().map(|line| format!("        {line}\n"));
+            lines.collect::<String>()
+        };
+        let near = format!("{before}{}{}{after}", inside(hides), inside(check));
+        assert_eq!(lines(&near), expected, "{near}");
+        let far = format!("{before}{}{after}{check}", inside(hides));
+        assert_eq!(lines(&far), 1, "{far}");
+    }
+}
+
+#[test]
 fn deeply_nested_branches_in_a_handler_are_read_quickly() {
     let nested = |levels: &[&str], innermost: &str| {
         let mut source = "try:\n    a()\nexcept KeyError:\n".to_string();
