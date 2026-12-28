@@ -487,7 +487,7 @@ impl Before {
 
     fn was_python(&self, path: &Path) -> bool {
         match self.at(path) {
-            Old::Text(text) if path.extension().is_none() => files::runs_python(text),
+            Old::Text(text) if files::goes_by_first_line(path) => files::runs_python(text),
             // The path itself may have gone through a link that is not there any more.
             Old::Same(now) => files::is_python(path) || files::is_python(&now),
             _ => files::is_python(path),
