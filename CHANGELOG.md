@@ -19,6 +19,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
+- **`typing/no-cast` and `attributes/no-defined-outside-init` are removed.** Both were off by default, because Ruff's `TID251` and
+  Pyrefly's `implicitly-defined-attribute` find these too. Settings and `--select` that name one of them are an error now, and so is
+  an exception in a comment. The message says what to use instead, and
+  [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
+  warning says so until you run `guardlint baseline`.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 
 ### Fixed

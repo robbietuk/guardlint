@@ -4,15 +4,14 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use guardlint_core::ast::helpers::{map_callable, map_subscript};
-use guardlint_core::ast::visitor::{Visitor, walk_expr};
-use guardlint_core::ast::{Expr, ExprName, Stmt, StmtClassDef};
+use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use guardlint_core::ast::{Expr, ExprName, Stmt, StmtClassDef, StmtFunctionDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
     TokenKind,
 };
 use serde::Deserialize;
 
-use crate::attributes::{methods, statements};
 use crate::comments::standalone_strings;
 use crate::{describe, last_name, off_by_default};
 
@@ -325,14 +324,13 @@ impl Rule for MaxInstanceAttributes {
         let Stmt::ClassDef(class) = stmt else {
             return;
         };
-        let methods = methods(class);
-        let mut names: BTreeSet<&str> = methods
+        let body = statements(&class.body);
+        let mut names: BTreeSet<&str> = body
             .iter()
-            .flat_map(|method| &method.sets)
-            .map(|(name, _)| *name)
+            .filter_map(|stmt| stmt.as_function_def_stmt())
+            .flat_map(set_by)
             .collect();
         if let Some(fields) = fields_of(file, class) {
-            let body = statements(&class.body);
             names.extend(body.iter().filter_map(|stmt| declared(file, fields, stmt)));
         }
         if names.len() > self.max {
@@ -346,6 +344,92 @@ impl Rule for MaxInstanceAttributes {
                 ),
             );
         }
+    }
+}
+
+/// The statements of a class, also those inside an `if` or a `try`.
+fn statements(body: &[Stmt]) -> Vec<&Stmt> {
+    struct Statements<'a>(Vec<&'a Stmt>);
+    impl<'a> Visitor<'a> for Statements<'a> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            self.0.push(stmt);
+            if !stmt.is_function_def_stmt() && !stmt.is_class_def_stmt() {
+                walk_stmt(self, stmt);
+            }
+        }
+
+        // There are no statements in an expression.
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut found = Statements(Vec::new());
+    found.visit_body(body);
+    found.0
+}
+
+/// The attributes that a method sets on its own object.
+fn set_by(function: &StmtFunctionDef) -> Vec<&str> {
+    let has_no_self = function.decorator_list.iter().any(|decorator| {
+        matches!(&decorator.expression, Expr::Name(name)
+            if matches!(name.id.as_str(), "staticmethod" | "classmethod"))
+    });
+    // Python makes these class methods without a decorator.
+    let on_class = matches!(
+        function.name.as_str(),
+        "__init_subclass__" | "__class_getitem__"
+    );
+    if has_no_self || on_class {
+        return Vec::new();
+    }
+    let this = if function.name.as_str() == "__new__" {
+        made_object(&function.body)
+    } else {
+        let first = function.parameters.iter().next();
+        first.map(|parameter| parameter.name().as_str())
+    };
+    let Some(this) = this else {
+        return Vec::new();
+    };
+    let mut found = SetOn {
+        this,
+        names: Vec::new(),
+    };
+    found.visit_body(&function.body);
+    found.names
+}
+
+/// The variable that `__new__` keeps the new object in, as in `made = super().__new__(cls)`.
+fn made_object(body: &[Stmt]) -> Option<&str> {
+    body.iter().find_map(|stmt| {
+        let assign = stmt.as_assign_stmt()?;
+        let made_by = assign.value.as_call_expr()?.func.as_attribute_expr()?;
+        let name = assign.targets.first()?.as_name_expr()?;
+        (made_by.attr.as_str() == "__new__").then_some(name.id.as_str())
+    })
+}
+
+/// The attributes that are set on the variable `this`.
+struct SetOn<'a> {
+    this: &'a str,
+    names: Vec<&'a str>,
+}
+
+impl<'a> Visitor<'a> for SetOn<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        // In a class inside the method, `self` is another object.
+        if !stmt.is_class_def_stmt() {
+            walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Attribute(attribute) = expr
+            && attribute.ctx.is_store()
+            && let Expr::Name(name) = &*attribute.value
+            && name.id.as_str() == self.this
+        {
+            self.names.push(attribute.attr.as_str());
+        }
+        walk_expr(self, expr);
     }
 }
 

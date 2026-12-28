@@ -155,6 +155,7 @@ pub struct Engine {
     checker: Checker,
     /// The rules that exist but were not selected.
     unselected: Vec<RuleEntry>,
+    removed: Removed,
     notes: Vec<String>,
 }
 
@@ -164,6 +165,29 @@ struct Checker {
     /// The rules that run.
     rules: Arc<[RuleEntry]>,
     names: Names,
+}
+
+/// The rules that guardlint no longer has, by id, and what to use instead.
+struct Removed(BTreeMap<String, &'static str>);
+
+impl Removed {
+    fn of(plugins: &[Box<dyn Plugin>]) -> Self {
+        let rules = plugins.iter().flat_map(|plugin| {
+            let removed = plugin.removed().iter();
+            removed.map(|(name, instead)| (format!("{}/{name}", plugin.name()), *instead))
+        });
+        Self(rules.collect())
+    }
+
+    /// Fails if `id` is one of them. `place` is where the settings name it.
+    fn refuse(&self, id: &str, place: &str) -> Result<()> {
+        if let Some(instead) = self.0.get(id) {
+            bail!(
+                "{place} names `{id}`, a rule that was removed from guardlint. Take it out. {instead}"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Each distinct target name, and the rules that want to hear about it.
@@ -272,8 +296,9 @@ impl Engine {
             config.no_python_plugins = Some(NOT_SELECTED.to_string());
         }
         let (environment, python) = find_environment(&config)?;
-        let (entries, plugin_notes) = build_rules(&config, &environment, plugins)?;
-        let (rules, mut unselected) = choose(&config, select, entries)?;
+        let removed = Removed::of(plugins);
+        let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
+        let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
             .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
@@ -372,6 +397,7 @@ impl Engine {
             config,
             project,
             unselected,
+            removed,
             notes,
         })
     }
@@ -388,6 +414,11 @@ impl Engine {
 
     pub fn unselected_rules(&self) -> &[RuleEntry] {
         &self.unselected
+    }
+
+    /// What to use instead of a rule that guardlint no longer has.
+    pub(crate) fn instead_of_removed(&self, id: &str) -> Option<&'static str> {
+        self.removed.0.get(id).copied()
     }
 
     /// Whether the project has rules in Python that were not loaded, so that nothing here lists them.
@@ -593,7 +624,7 @@ impl Engine {
         let paths = results.iter().map(|result| result.path.clone()).collect();
         let findings = results
             .into_iter()
-            .map(|result| checker.settle(result, &known, &self.config))
+            .map(|result| checker.settle(result, &known, &self.removed, &self.config))
             .collect();
         Ok(Report {
             paths,
@@ -986,6 +1017,7 @@ impl Checker {
         &self,
         mut result: FileResult,
         known: &BTreeSet<&str>,
+        removed: &Removed,
         config: &Config,
     ) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
@@ -1056,7 +1088,15 @@ impl Checker {
                 );
             }
             for rule in &ignore.rules {
-                if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
+                if let Some(instead) = removed.0.get(rule) {
+                    report(
+                        BAD_IGNORE,
+                        format!("the rule `{rule}` was removed from guardlint"),
+                        &format!(
+                            "Take the rule out of the exception, or delete it if that is the only one. {instead}"
+                        ),
+                    );
+                } else if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
                     report(
                         BAD_IGNORE,
                         format!("there is no rule `{rule}`"),
@@ -2241,6 +2281,7 @@ fn build_rules(
     config: &Config,
     environment: &Environment,
     plugins: &[Box<dyn Plugin>],
+    removed: &Removed,
 ) -> Result<(Vec<RuleEntry>, Vec<String>)> {
     let mut entries: Vec<RuleEntry> = Vec::new();
     let mut notes = Vec::new();
@@ -2291,6 +2332,7 @@ fn build_rules(
             continue;
         }
         if !entries.iter().any(|entry| entry.id == *id) {
+            removed.refuse(id, "`[rules]`")?;
             bail!("[rules.\"{id}\"] is about a rule that does not exist");
         }
         for key in settings.own.keys() {
@@ -2307,15 +2349,20 @@ fn choose(
     config: &Config,
     override_select: &[String],
     entries: Vec<RuleEntry>,
+    removed: &Removed,
 ) -> Result<(Vec<RuleEntry>, Vec<RuleEntry>)> {
-    let selectors = [&config.extend_select, &config.ignore]
-        .into_iter()
-        .chain(&config.select)
-        .flatten()
-        .chain(override_select);
-    for selector in selectors {
+    let selectors = [
+        ("`extend-select`", Some(&config.extend_select)),
+        ("`ignore`", Some(&config.ignore)),
+        ("`select`", config.select.as_ref()),
+    ]
+    .into_iter()
+    .flat_map(|(place, selectors)| selectors.into_iter().flatten().map(move |it| (place, it)))
+    .chain(override_select.iter().map(|it| ("`--select`", it)));
+    for (place, selector) in selectors {
         if !entries.iter().any(|entry| picks(selector, &entry.id)) && !config.is_left_out(selector)
         {
+            removed.refuse(selector, place)?;
             bail!("`{selector}` is not a rule or a plugin");
         }
     }

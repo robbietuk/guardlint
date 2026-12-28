@@ -1,4 +1,4 @@
-"""Times guardlint and Pylint on the same files with the same four checks.
+"""Times guardlint and Pylint on the same files with the same three checks.
 
     python benchmark/run.py path/to/guardlint path/to/python/code
 
@@ -19,7 +19,6 @@ from pathlib import Path
 # guardlint's rule, and the Pylint check that does the same job.
 SAME = {
     "attributes/no-dynamic-access": "no-dynamic-access",
-    "attributes/no-defined-outside-init": "attribute-defined-outside-init",
     "structure/max-file-lines": "too-many-lines",
     "structure/max-instance-attributes": "too-many-instance-attributes",
 }
@@ -65,9 +64,9 @@ def main() -> None:
     ours_count = Counter(finding["rule"] for finding in json.loads(ours_out))
     theirs_count = Counter(finding["symbol"] for finding in json.loads(theirs_out))
     print("| Run | Seconds |\n| --- | --- |")
-    print(f"| guardlint, the four checks | {ours_time:.2f} |")
+    print(f"| guardlint, the three checks | {ours_time:.2f} |")
     print(f"| guardlint, the default rules | {defaults:.2f} |")
-    print(f"| Pylint, the four checks | {theirs_time:.2f} |")
+    print(f"| Pylint, the three checks | {theirs_time:.2f} |")
     print(f"\nguardlint is {theirs_time / ours_time:.0f} times faster on the same checks.\n")
     print("| Check | guardlint | Pylint |\n| --- | --- | --- |")
     for rule, check in SAME.items():

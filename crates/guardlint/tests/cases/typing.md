@@ -165,43 +165,13 @@ Extra = Annotated["dict[str, Any]", "Any"]  #! typing/no-any
 sizes = {"Any": 1}["Any"]
 ```
 
-## Casts from typing under other names
-
-```python
-import typing
-import typing as t
-from functools import partial
-from typing import cast as as_type
-from typing_extensions import cast
-
-one = as_type(int, "1")  #! typing/no-cast
-two = t.cast("list[int]", [])  #! typing/no-cast
-three = cast(int, "3")  #! typing/no-cast
-four = sorted([3, 1], key=lambda n: typing.cast(int, n))  #! typing/no-cast
-to_text = partial(as_type, str)  #! typing/no-cast
-```
-
-## Other things called cast
-
-SQL, C and arrays have a cast that does something when the code runs.
-
-```python
-import ctypes
-from fleet.sql import cast, column
-
-ctypes.cast(b"boat", ctypes.c_char_p)
-memoryview(b"boat").cast("b")
-cast(column("tonnage"), int)
-column("tonnage").cast(int)
-```
-
-## A cast to a quoted Any is two findings
+## A cast to a quoted Any
 
 ```python
 import typing as t
 
 def crew(boat: object) -> list[str]:
-    return t.cast("list[t.Any]", boat)  #! typing/no-cast #! typing/no-any
+    return t.cast("list[t.Any]", boat)  #! typing/no-any
 ```
 
 ## Ignore comments with little or no space

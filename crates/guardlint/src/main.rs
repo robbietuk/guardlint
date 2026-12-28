@@ -200,6 +200,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             warn(format, &report.notes);
             let files = report.paths.len();
             let mut compared = compare(&engine, report)?;
+            warn(format, &compared.notes);
             if let Some(commit) = &since {
                 compared = compared.since(&engine, commit)?;
                 if let Some(older) = &compared.older {
