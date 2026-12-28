@@ -100,6 +100,16 @@ jobs:
       - name: Try other ways to install and run it
         if: matrix.name == 'linux-x86_64'
         run: .github/try_package.sh dist/*.whl
+      # A release does this after the upload to PyPI, which a mistake in it must not stop.
+      - name: Pack the program for a release on GitHub, and run it from the archive
+        if: github.ref_type != 'tag'
+        run: |
+          python3 .github/pack_programs.py dist programs
+          cat programs/SHA256SUMS
+          mkdir unpacked
+          python3 -c 'import shutil, sys; shutil.unpack_archive(sys.argv[1], "unpacked")' programs/guardlint-*
+          unpacked/guardlint --version
+          unpacked/guardlint test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.name }}

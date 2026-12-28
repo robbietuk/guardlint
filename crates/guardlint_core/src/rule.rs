@@ -93,6 +93,9 @@ pub struct Use<'a> {
     /// For [`Resolution::Unknown`], every target of the rule that this may be. Each of them is sent
     /// as a use of its own.
     pub candidates: &'a [&'a Target],
+    /// Whether it says what something is, as in `x: object`, `list[object]` and `cast(object, x)`. A
+    /// base class does not. Only known in full if [`Rule::wants_types`].
+    pub is_type: bool,
 }
 
 /// Something a rule set aside in a file to decide on after every file has been read.
@@ -135,6 +138,11 @@ pub trait Rule: Send + Sync {
     /// Full names of classes that the rule asks [`FileContext::may_be`] about.
     fn classes(&self) -> &[String] {
         &[]
+    }
+
+    /// Whether the rule reads [`Use::is_type`].
+    fn wants_types(&self) -> bool {
+        false
     }
 
     fn on_use(&self, _file: &FileContext, _found: &Use, _report: &mut Reporter) {}
