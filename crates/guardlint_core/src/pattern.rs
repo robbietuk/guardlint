@@ -314,12 +314,20 @@ fn blank_names(tree: &Tree) -> Vec<&str> {
     }
 }
 
-/// A blank inside a string, or joined to other letters, would silently never match.
+/// A blank inside a string, or joined to other letters, would silently never match. With the
+/// letters after it, as in `$X_view` or `from $X.internal import y`, it would match everything.
 fn refuse_unusable_blanks(tree: &Tree) -> Result<()> {
-    if blank_of(tree).is_none() && (tree.detail.contains(ONE) || tree.detail.contains(MANY)) {
+    let usable = match blank_of(tree) {
+        Some(Blank::One(name) | Blank::Many(name)) => name
+            .bytes()
+            .all(|byte| matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_')),
+        None => !tree.detail.contains(ONE) && !tree.detail.contains(MANY),
+    };
+    if !usable {
         bail!(
-            "a blank must stand for a whole name, expression or statement. It can't be part of a \
-             name or of the text in a string: use a [[text]] rule for that"
+            "a blank must stand for a whole name, expression or statement, and its own name has only \
+             capital letters, digits and `_`, as in `$X`. It can't be part of a name, of the path of a \
+             module in an import, or of the text in a string: use a [[text]] rule for that"
         );
     }
     tree.children.iter().try_for_each(refuse_unusable_blanks)
