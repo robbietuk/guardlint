@@ -256,6 +256,28 @@ fn the_time_limit_is_for_each_rule_and_not_the_whole_run() {
     assert!(outcome.out.contains("python/one") && outcome.out.contains("python/two"));
 }
 
+/// A slow machine can only make the rule take longer, and it is stopped for that too.
+#[test]
+fn all_parts_of_a_large_project_share_the_time_limit() {
+    // As much as one part holds, so the next file is in another.
+    let large = "# comment\n".repeat(900_000);
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\nexclude = ['rules.py']\n[python-plugins]\npaths = ['rules.py']\ntime-limit = 2\n",
+        ),
+        (
+            "rules.py",
+            &PLUGIN.replace("CODE", "import time; time.sleep(1.1); return []"),
+        ),
+        ("a.py", &large),
+        ("b.py", "x = 1\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.contains("limit of 2s"), "{}", outcome.err);
+}
+
 #[test]
 fn each_python_file_is_a_module_of_its_own() {
     let rule = |name: &str, first: &str| {
