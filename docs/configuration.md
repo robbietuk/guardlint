@@ -3,7 +3,7 @@
 Settings live in `guardlint.toml`, or under `[tool.guardlint]` in `pyproject.toml`. The
 nearest one above the current folder is used, and every path in it is relative to its folder. A
 `pyproject.toml` without that table is passed over, so a package inside a larger project follows
-the larger project's settings.
+the larger project's settings. One that is a broken link is passed over too, with a note.
 
 Paths outside the current folder's project are checked with their own settings, so
 `guardlint check project` works from anywhere. guardlint says so when it does that, and when a
