@@ -381,21 +381,17 @@ fn each_exception_without_a_reason_is_told_apart() {
 
 #[test]
 fn a_file_with_another_extension_can_be_named() {
-    let folder = repository(&[("guardlint.toml", BAN), ("a.wsgi", "getattr(1, 'a')\n")]);
-    write(
-        folder.path(),
-        "a.wsgi",
-        "getattr(1, 'a')\ngetattr(1, 'b')\n",
-    );
+    let folder = repository(&[("guardlint.toml", BAN), ("a.in", "getattr(1, 'a')\n")]);
+    write(folder.path(), "a.in", "getattr(1, 'a')\ngetattr(1, 'b')\n");
     let check = |path: &str| run(folder.path(), &["check", path, "--since", "main"]).out;
-    let out = check("a.wsgi");
-    assert!(out.starts_with("a.wsgi:2:"), "{out}");
+    let out = check("a.in");
+    assert!(out.starts_with("a.in:2:"), "{out}");
     assert!(out.contains("1 problem in 1 file, and 1 not new"), "{out}");
-    git(folder.path(), &["mv", "a.wsgi", "b.wsgi"]);
-    let out = check("b.wsgi");
+    git(folder.path(), &["mv", "a.in", "b.in"]);
+    let out = check("b.in");
     assert!(out.contains("1 problem in 1 file, and 1 not new"), "{out}");
     // Now it is checked without being named, which it was not before.
-    git(folder.path(), &["mv", "b.wsgi", "b.py"]);
+    git(folder.path(), &["mv", "b.in", "b.py"]);
     assert_new(folder.path(), &["b.py:1", "b.py:2"]);
 }
 

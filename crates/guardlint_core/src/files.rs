@@ -137,7 +137,8 @@ pub(crate) fn find(
 ) -> Result<Found> {
     let include: Vec<PathBuf> = include.iter().map(|path| absolute(root, path)).collect();
     let mut found = Found::default();
-    let mut outside = 0;
+    let mut outside = Vec::new();
+    let mut unknown = Vec::new();
     let mut empty = Vec::new();
     for path in paths {
         let path = absolute(root, path);
@@ -158,7 +159,7 @@ pub(crate) fn find(
             if include.is_empty() || include.iter().any(|included| path.starts_with(included)) {
                 found.files.push(path);
             } else {
-                outside += 1;
+                outside.push(path);
             }
             continue;
         }
@@ -172,17 +173,30 @@ pub(crate) fn find(
             .build();
         for entry in walk {
             let entry = entry?;
-            if entry.file_type().is_some_and(|kind| kind.is_file()) && is_python(entry.path()) {
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
+            }
+            if is_python(entry.path()) {
                 found.files.push(entry.into_path());
+            } else if goes_by_first_line(entry.path()) && first_bytes(entry.path()).is_err() {
+                unknown.push(entry.into_path());
             }
         }
         if in_repository(&path) {
             match tracked_but_skipped(&path) {
-                Ok(tracked) => found.files.extend(tracked.into_iter().filter(|file| {
-                    file.symlink_metadata().is_ok_and(|kind| kind.is_file())
-                        && is_python(file)
-                        && !exclude.matches(&display_path(root, file))
-                })),
+                Ok(tracked) => {
+                    for file in tracked {
+                        let list = match file.symlink_metadata() {
+                            Ok(kind) if kind.is_file() && is_python(&file) => &mut found.files,
+                            // What can't be read in a name was replaced, so no file is found by it.
+                            Err(_) if file.to_string_lossy().contains('\u{fffd}') => &mut unknown,
+                            _ => continue,
+                        };
+                        if !exclude.matches(&display_path(root, &file)) {
+                            list.push(file);
+                        }
+                    }
+                }
                 Err(error) => found.notes.push(format!(
                     "files that git tracks although they are hidden or .gitignore lists them are not \
                      checked, because git could not list them: {error:#}"
@@ -201,27 +215,45 @@ pub(crate) fn find(
             )
         }));
     }
-    if outside > 0 {
-        let files = if outside == 1 {
+    found.files.sort();
+    found.files.dedup();
+    // A folder that was named too may hold it.
+    outside.retain(|path| found.files.binary_search(path).is_err());
+    if !outside.is_empty() {
+        let files = if outside.len() == 1 {
             "1 file was".to_string()
         } else {
-            format!("{outside} files were")
+            format!("{} files were", outside.len())
         };
         found.notes.push(format!(
             "{files} named but not checked, because `include` in the configuration leaves it out"
         ));
     }
-    found.files.sort();
-    found.files.dedup();
+    found.notes.extend(unknown.iter().map(|path| {
+        format!(
+            "`{}` or its name could not be read, so it was not checked, whether it is Python or not",
+            display_path(root, path)
+        )
+    }));
     Ok(found)
 }
 
-/// Whether a file holds Python, by its name, or by its first line when the name has no extension.
+/// Whether a file holds Python, by its name or its first line. `.wsgi` and `.tac` are files of web servers
+/// and of Twisted.
 pub fn is_python(path: &Path) -> bool {
-    match path.extension() {
-        Some(extension) => ["py", "pyi", "pyw"].iter().any(|known| extension == *known),
-        None => first_bytes(path).is_ok_and(|start| runs_python(&start)),
+    if goes_by_first_line(path) {
+        return first_bytes(path).is_ok_and(|start| runs_python(&start));
     }
+    path.extension().is_some_and(|extension| {
+        ["py", "pyi", "pyw", "wsgi", "tac"]
+            .iter()
+            .any(|known| extension == *known)
+    })
+}
+
+/// Whether the name does not tell the language: one without an extension, and `.cgi`.
+pub(crate) fn goes_by_first_line(path: &Path) -> bool {
+    path.extension().is_none_or(|extension| extension == "cgi")
 }
 
 fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -237,9 +269,16 @@ pub(crate) fn runs_python(text: &[u8]) -> bool {
     line.starts_with(b"#!")
         && String::from_utf8_lossy(line)
             .split_whitespace()
-            .filter_map(|word| word.trim_start_matches("#!").rsplit('/').next())
-            // `uv run --script` runs Python too.
-            .any(|name| name.starts_with("python") || name.starts_with("pypy") || name == "uv")
+            // `env -Spython3` gives the program and what follows it in one.
+            .map(|word| word.trim_start_matches("#!").trim_start_matches("-S"))
+            .filter_map(|word| word.trim_matches(['"', '\'']).rsplit('/').next())
+            // What a shell is given is a script of its own, whatever its name.
+            .take_while(|name| !["sh", "bash", "dash", "ksh", "zsh"].contains(name))
+            .any(|name| {
+                let is_python = ["python", "pypy", "platform-python"];
+                // `uv run --script` runs Python too.
+                name == "uv" || is_python.iter().any(|start| name.starts_with(start))
+            })
 }
 
 /// Files that are in the repository although they are hidden or `.gitignore` lists them. Git checks
@@ -377,6 +416,26 @@ pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_line_of_a_script_says_whether_it_is_python() {
+        for (line, expected) in [
+            ("/usr/bin/python3.12", true),
+            ("/usr/bin/env python3 -u", true),
+            ("/usr/bin/env -Spython3 -u", true),
+            ("/usr/bin/env -S 'python3' -u", true),
+            ("/usr/bin/env \"python3\"", true),
+            ("/usr/bin/env -S PYTHONPATH=x nice pypy3", true),
+            ("/usr/bin/env -S uv run --script", true),
+            ("/usr/libexec/platform-python", true),
+            ("/usr/bin/env -S bash python-setup", false),
+            ("/bin/sh /opt/python", false),
+            ("/usr/bin/perl", false),
+        ] {
+            let text = format!("#!{line}\nx = 1\n");
+            assert_eq!(runs_python(text.as_bytes()), expected, "{line}");
+        }
+    }
 
     #[test]
     fn reading_brackets_as_plain_text_refuses_no_valid_pattern() {
