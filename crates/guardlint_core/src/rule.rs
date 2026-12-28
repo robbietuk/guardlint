@@ -14,6 +14,12 @@ pub trait Plugin {
 
     /// Builds the rules. Options for each rule are read from `config`.
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>>;
+
+    /// The names of rules that it had in an earlier version, each with a sentence that says what to
+    /// use instead. Projects may still name them.
+    fn removed(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
 }
 
 /// What a rule is, for people and for `guardlint test`.
@@ -87,6 +93,9 @@ pub struct Use<'a> {
     /// For [`Resolution::Unknown`], every target of the rule that this may be. Each of them is sent
     /// as a use of its own.
     pub candidates: &'a [&'a Target],
+    /// Whether it says what something is, as in `x: object`, `list[object]` and `cast(object, x)`. A
+    /// base class does not. Only known in full if [`Rule::wants_types`].
+    pub is_type: bool,
 }
 
 /// Something a rule set aside in a file to decide on after every file has been read.
@@ -129,6 +138,11 @@ pub trait Rule: Send + Sync {
     /// Full names of classes that the rule asks [`FileContext::may_be`] about.
     fn classes(&self) -> &[String] {
         &[]
+    }
+
+    /// Whether the rule reads [`Use::is_type`].
+    fn wants_types(&self) -> bool {
+        false
     }
 
     fn on_use(&self, _file: &FileContext, _found: &Use, _report: &mut Reporter) {}

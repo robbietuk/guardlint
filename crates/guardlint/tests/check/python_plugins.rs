@@ -546,6 +546,158 @@ fn each_rule_runs_once_however_the_files_import_each_other() {
 }
 
 #[test]
+fn a_file_of_rules_can_import_another_by_its_plain_name() {
+    let importing = |import: &str, name: &str| format!("{import}\n{}", first_line(name));
+    let b = first_line("b");
+    for import in ["import b", "from b import b"] {
+        for name in ["lint/a.py", "lint/z.py"] {
+            let rules = [(name, importing(import, "a")), ("lint/b.py", b.clone())];
+            let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+            for paths in [
+                format!("['{name}', 'lint/b.py']"),
+                format!("['lint/b.py', '{name}']"),
+                "['lint']".to_owned(),
+            ] {
+                let mut found = reported_by(&paths, &rules);
+                found.sort();
+                assert_eq!(found, ["a: found", "b: found"], "{import} {paths}");
+            }
+        }
+    }
+    // Files may import each other, and in both ways.
+    let rules = [
+        ("lint/a.py", importing("import b, c", "a")),
+        ("lint/b.py", importing("import a, c", "b")),
+        ("lint/c.py", first_line("c")),
+        (
+            "lint/d.py",
+            importing("import c\nfrom . import c as same", "d"),
+        ),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: found", "b: found", "c: found", "d: found"]);
+}
+
+#[test]
+fn a_helper_can_be_imported_with_and_without_the_dot() {
+    // Only the second way lets the helper use the dot itself.
+    let lazy =
+        "def simple():\n    return 'found'\ndef lazy():\n    from ._o import W\n    return W\n";
+    let plain = first_line("a").replace("'found'", "h.simple()");
+    let dotted = first_line("z").replace("'found'", "lazy()");
+    for helper in ["_h", "h"] {
+        let rules = [
+            ("lint/a.py", format!("import {helper} as h\n{plain}")),
+            ("lint/z.py", format!("from .{helper} import lazy\n{dotted}")),
+            (&*format!("lint/{helper}.py"), lazy.to_owned()),
+            ("lint/_o.py", "W = 'found'\n".to_owned()),
+        ];
+        let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let mut found = reported_by("['lint/a.py', 'lint/z.py']", &rules);
+        found.sort();
+        assert_eq!(found, ["a: found", "z: found"], "{helper}");
+    }
+}
+
+#[test]
+fn a_file_of_rules_that_python_loads_again_under_the_same_name_counts_once() {
+    // Loading `z.py` starts with the search for `names` in its own folder, after `names` of `lint`.
+    let importing = |name: &str| format!("import names\n{}", first_line(name));
+    let rules = [
+        ("lint/names.py", first_line("top")),
+        ("lint/web/names.py", first_line("web")),
+        ("lint/web/a.py", importing("a")),
+        ("lint/web/z.py", importing("z")),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: found", "top: found", "web: found", "z: found"]);
+}
+
+#[test]
+fn two_rules_with_one_name_are_an_error_also_when_exec_makes_them() {
+    let rule = first_line("same");
+    for names in ["", ", {}", ", dict(globals())"] {
+        let text = format!("exec({rule:?}{names})\n");
+        let folder = project(&[
+            ("guardlint.toml", "[python-plugins]\npaths = ['lint']\n"),
+            ("lint/a.py", &text),
+            ("lint/b.py", &text),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        let expected = "two rules are called `python/same`";
+        assert!(outcome.err.contains(expected), "{}", outcome.err);
+    }
+}
+
+#[test]
+fn two_rules_with_one_name_are_an_error_also_when_a_helper_makes_them() {
+    let make = "from guardlint import file_rule\ndef make(text):\n    def same(file):\n        \
+                'Says it.'\n        yield 1, text\n    file_rule(help='')(same)\n";
+    let folder = project(&[
+        ("guardlint.toml", "[python-plugins]\npaths = ['lint']\n"),
+        ("lint/_make.py", make),
+        ("lint/a.py", "from _make import make\nmake('one')\n"),
+        ("lint/b.py", "from ._make import make\nmake('two')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    let expected = "two rules are called `python/same`";
+    assert!(outcome.err.contains(expected), "{}", outcome.err);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_links_to_one_file_of_rules_are_two_files() {
+    // Each has the helper of its own folder, so leaving one out would lose a rule.
+    let rule = first_line("same").replace("'found'", "W");
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = ['one', 'two']\n",
+        ),
+        ("shared/r.py", &format!("from ._c import W\n{rule}")),
+        ("one/_c.py", "W = 'one'\n"),
+        ("two/_c.py", "W = 'two'\n"),
+    ]);
+    for name in ["one", "two"] {
+        let link = folder.path().join(name).join("r.py");
+        std::os::unix::fs::symlink(folder.path().join("shared/r.py"), link).unwrap();
+    }
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    let expected = "two rules are called `python/same`";
+    assert!(outcome.err.contains(expected), "{}", outcome.err);
+}
+
+#[test]
+fn a_file_of_rules_does_not_replace_a_module_with_its_name() {
+    // `json` is loaded before any rule is, and `colorsys` is not.
+    let import = "import colorsys, json\ncolorsys.rgb_to_hsv, json.dumps\n";
+    let rules = [
+        ("lint/colorsys.py", first_line("a")),
+        ("lint/json.py", first_line("b")),
+        ("lint/z.py", format!("{import}{}", first_line("z"))),
+        // The `b` of its own folder, not the one that is loaded already.
+        ("one/b.py", first_line("one")),
+        ("two/b.py", first_line("two")),
+        (
+            "two/z.py",
+            format!("from b import two\n{}", first_line("y")),
+        ),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint', 'one', 'two']", &rules);
+    found.sort();
+    let expected = ["a", "b", "one", "two", "y", "z"].map(|name| format!("{name}: found"));
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn folders_of_rules_may_have_any_name() {
     let rules = [
         ("lint/my rules/a b.py", first_line("a")),

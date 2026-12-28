@@ -4,7 +4,7 @@ Measured on December 23 and 24, 2026, on 4 cores, with version 0.1.0 before rele
 
 ## Speed
 
-`python benchmark/run.py path/to/guardlint path/to/code` runs the same four checks in
+`python benchmark/run.py path/to/guardlint path/to/code` runs the same checks in
 guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in Pylint is
 [a small checker](../benchmark/pylint_getattr.py) that infers what is called.
 
@@ -17,7 +17,8 @@ guardlint and in Pylint 4.2.1, each starting from nothing. The `getattr` ban in 
 The speeds are from December 24. guardlint was 23 to 35 times faster on the same checks, over
 three runs of the benchmark on each of the first two. The default rules were timed when ten
 were on, and three of those are now off. They can take less time than the four checks, because
-`no-defined-outside-init` is one of the four and was already off.
+`no-defined-outside-init` is one of the four and was already off. That rule has since been removed, so the
+benchmark now runs the other three.
 
 ## Does it find everything?
 
@@ -75,6 +76,8 @@ means that a careful reviewer would want it changed or explained.
 | `no-silent-fallback` | 2 | 8 | 0 |
 | `no-dict-access` | 2 | 8 | 0 |
 | `no-change-notes` | 0 | 1 | 13 |
+
+`no-defined-outside-init` and `no-cast` have since been removed: see [decision 18](decisions.md).
 
 These are mature libraries, not code that an agent just wrote, so the share that is useful on new
 code may be different. `no-change-notes` was narrowed because of this table.
@@ -147,7 +150,24 @@ Claude read 20 findings, picked at random, of each of the three most frequent ru
 
 All 34 findings of the other three that are on by default looked like real cases.
 
+## Banning `object` as a type
+
+On December 28, 2026, `typing/no-object` made 1,474 findings in the newest versions of ten packages: 909 in openai, 458 in anthropic, 41 in
+LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx and networkx together. `typing/no-any` made
+6,412 there. The standard library itself has hardly any type hints, so it says nothing here.
+
+- **Nothing missed by spelling,** next to a script that searched the annotations of all ten, except in two classes of openai that have a field
+  called `object`. See below.
+- **Claude read 31, picked at random,** two to five from each of the eight packages with findings. 8 could name a better type, such as a traceback, or
+  keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
+  functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
+
 ## Known gaps
+
+- `no-object` misses the bare `Alias = object`, which looks like any other value, and the fields in `NamedTuple("Boat", [("cargo", object)])` and
+  the same for `TypedDict`, unless the type is in quotes. It also misses `Table[object]` outside an annotation when `Table` is a generic
+  type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
+- In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
@@ -174,8 +194,6 @@ All 34 findings of the other three that are on by default looked like real cases
   It also takes a check that some way through the code skips, such as in a loop, as done.
 - `no-number-for-unknown` takes `if not x: return 0` as an answer for a missing value only if `return x` is the next statement or in the
   `else`. After `if not items: return 0`, a calculation with `items` is more common, and there 0 may be right. It doesn't read an `elif`.
-- `no-defined-outside-init` reports an attribute as possible when a base class is from a package that is not installed. When only
-  the parent of a base class is, it is reported as certain.
 - No rule sees into a program that is kept in a string.
 - In a notebook, code on the line of a magic command is not checked, as in `%time load(path)`, and neither is a cell that starts
   with `%%python`. The lines below `%%time`, `%%timeit` and `%%capture` are checked.

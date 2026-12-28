@@ -262,7 +262,7 @@ fn an_agent_hears_about_marks_of_a_merge_that_it_left_in_a_file() {
     assert!(!merge.status.success());
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("a.py:2:1: guardlint/syntax-error"), "{err}");
+    assert!(err.contains("\na.py:2:1: guardlint/syntax-error"), "{err}");
     // Solved with what `main` has already, or with what the other side brings.
     write(folder, "a.py", USE.replace("title')", "label')"));
     assert_eq!(new_since_main(folder), [""; 0]);
@@ -296,7 +296,7 @@ fn work_that_is_put_aside_and_taken_back_is_told_again() {
     git(folder, &["stash", "pop", "-q"]);
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("a.py:2:12: local/dynamic"), "{err}");
+    assert!(err.contains("\na.py:2:12: local/dynamic"), "{err}");
     commit(folder);
     assert_eq!(hook_after_command(folder), (0, String::new()));
 }
@@ -314,13 +314,13 @@ fn an_agent_hears_about_a_file_that_a_command_renamed_or_a_merge_brought() {
     git(folder, &[&PERSON[..], &merge].concat());
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("b.py:2:"), "{err}");
+    assert!(err.contains("\nb.py:2:"), "{err}");
     commit(folder);
     git(folder, &["mv", "a.py", "c.py"]);
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("c.py:2:"), "{err}");
-    assert!(err.ends_with("1 problem in 1 file\n"), "{err}");
+    assert!(err.contains("\nc.py:2:"), "{err}");
+    assert!(err.starts_with("1 problem in 1 file\n"), "{err}");
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn an_agent_hears_about_the_notebook_that_it_edited() {
     };
     let (code, err) = edit(&["!ls\nx = 1", "getattr(x, 'real')"]);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("n.ipynb:3:1: local/dynamic"), "{err}");
+    assert!(err.contains("\nn.ipynb:3:1: local/dynamic"), "{err}");
     assert_eq!(edit(&["!ls\nx = 1", "x.real"]), (0, String::new()));
 }
 

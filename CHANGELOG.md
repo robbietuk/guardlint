@@ -38,8 +38,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   a named tuple.
 - **`structure/max-instance-attributes` counts the fields of a `NamedTuple`,** so it can report classes that it missed. This rule is off
   by default.
-- **`attributes/no-defined-outside-init` reports where an attribute is really created,** not where it is counted up, as in `self.x += 1`.
-  A recorded finding or an exception on the other line has to move. This rule is off by default.
 - **Patterns find more.** `with open($$$_): $$$_` now also matches a `with` that has an `as` name, as the guide said, and a pattern for an `if`
   also matches an `elif` with the branches after it. Name the `as` in the pattern to match only those that have one.
 - **Code that fits several patterns of one rule is one finding.** It could be two that were the same. If your record has both,
@@ -60,6 +58,20 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
 - **`modern/no-manual-file-digest` finds two more loops:** one that reads once before it starts, and one that ends with `return`.
 - **`modern/no-manual-deprecation` also finds a message that is a constant of a class,** such as `Messages.OLD`.
+- **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
+  path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
+  This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
+- **`typing/no-cast` and `attributes/no-defined-outside-init` are removed.** Both were off by default, because Ruff's `TID251` and
+  Pyrefly's `implicitly-defined-attribute` find these too. Settings and `--select` that name one of them are an error now, and so is
+  an exception in a comment. The message says what to use instead, and
+  [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
+  warning says so until you run `guardlint baseline`.
+- **`select = ["typing"]` and `"all"` now include the new `typing/no-object`,** so expect its findings, or put it in `ignore`.
+- **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
+  under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
+  `typing/no-any` no longer suggests `object`.
+- **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
+  them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 
 ### Fixed
 
@@ -120,9 +132,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `module.__file__.rsplit("/", 1)`. It already left out `Path(module.__file__)`.
 - **`modern/no-os-chdir` no longer says that nothing changes the folder back**, which was wrong where the code does so by hand. It
   reports the same lines, and says that `os.chdir` does not change it back by itself.
-- **`attributes/no-defined-outside-init` has fewer false alarms.** It leaves out what a property's setter creates when `__init__` sets that
-  property, what `__set_name__`, `__attrs_post_init__`, `model_post_init` and pytest fixtures with `autouse=True` create, and functions
-  inside a method that have their own `self`. When a base class is from a package that is not installed, the finding is only possible.
 - **`structure/max-instance-attributes` counts a property and the attribute behind it once,** and leaves out what functions inside a
   method set on their own `self`.
 - **`attributes/no-dict-access` no longer reports `vars()` without an argument,** which has the variables of the function.
@@ -154,6 +163,34 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A program that a rule in Python started no longer holds up an agent's hook or CI** after guardlint is done, such as at `time-limit`. It kept
   guardlint's error output open, and whatever read that through a pipe waited for it. The program itself
   isn't stopped, but one that prints after guardlint is done can end there: send its output elsewhere.
+- **A `pyproject.toml` that is a broken link gives a note.** Its settings were dropped without a word, and the run used those of a
+  folder further up, or the defaults. It still does, and the exit code is the same.
+- **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
+  could come first, and the paths of the agent's own then looked like a part of that one.
+- **The warning for a ban on `__eq__` alone is true now.** It said that `==` is not found, although it is. What it misses is `!=`, and the
+  warning says when to ban `__ne__` too.
+- **A pattern with `$$$` in a dictionary no longer takes a value for a key.** `{**$$$_, "debug": $X, **$$$_}` matched
+  `{"mode": "debug", 1: 2}`. A blank that is used twice also tells `{a: b}` from `{**a, **b}` now, and `$K: $V` no longer
+  stands for two entries with `**`: for any dictionary that isn't empty, write `{$$$_: $_}`.
+- **A file with rules in Python can import another one by its plain name,** as in `import other_rules`. Before, that often stopped the
+  run with "two rules are called ...", although there was only one.
+- **`guardlint hook --config FILE`** uses the same settings as a `guardlint check --config FILE` in CI. The path is relative to the folder
+  that the agent was started in. Files of other projects keep their own settings. See
+  [Telling an agent after each edit](docs/configuration.md#telling-an-agent-after-each-edit).
+
+- **`guardlint hook` finds new hidden files that an `include` entry with `..` in the middle names,** such as `src/../.ci`, as `guardlint check`
+  does.
+- **A mistake in the options of `guardlint hook` is shown to you and not to the agent:** it exits with 1 instead of 2.
+- **A ban no longer reports what replaced the banned name.** After `from json import JSONEncoder` and
+  `class JSONEncoder(JSONEncoder): ...`, only the base class is `json.JSONEncoder`. The same goes for a function, an import
+  of your own function or class, or a literal such as `None` under that name. Where the import may still be what runs, as with a
+  fallback in `except ImportError`, a decorator or a call, it is reported as before.
+  An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
+- **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
+  where it was built. So guardlint can be installed without pip, also by tools such as mise.
+- **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
+  pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
+  [How to use it](docs/configuration.md#github-actions).
 
 ## 0.4.0 (2026-12-27)
 

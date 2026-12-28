@@ -91,6 +91,62 @@ jobs:
       - run: uvx ruff@0.16.9 format --check python benchmark .github
       - run: uvx ruff@0.16.9 check python benchmark .github
       - run: uvx pyrefly@1.5.3 check
+      # What it tests runs after the upload to PyPI, so it must not stop one.
+      - run: python3 -m unittest discover .github
+        if: github.ref_type != 'tag'
+
+  # The action.yml that other projects use, from this commit.
+  action:
+    name: Action (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Any version that is on PyPI will do. The one in Cargo.toml is not there yet when it is released.
+      ON_PYPI: 0.4.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Try every way to use it
+        if: runner.os == 'Linux'
+        run: .github/try_action.sh "$ON_PYPI"
+      - name: Make an example
+        run: |
+          sed "s/^version = .*/version = \"$ON_PYPI\"/" Cargo.toml > Cargo.toml.new
+          mv Cargo.toml.new Cargo.toml
+          mkdir example
+          cd example
+          cat > guardlint.toml <<'END'
+          [[ban]]
+          id = "example"
+          names = ["os.getenv"]
+          message = "Nothing is wrong: this shows that the action reports what it finds."
+          bad = ["import os\nos.getenv('A')"]
+          END
+          echo "a = 1" > good.py
+          printf 'import os\n\nos.getenv("A")\n' > bad.py
+          python3 -m venv --without-pip environment
+      - name: Code without a finding
+        uses: ./
+        with:
+          working-directory: example
+          args: good.py
+          environment: environment
+      - name: Code with a finding, which has to fail
+        id: finding
+        continue-on-error: true
+        uses: ./
+        with:
+          working-directory: example
+          since: HEAD
+      - name: It failed
+        env:
+          OUTCOME: ${{ steps.finding.outcome }}
+        run: test "$OUTCOME" = failure
 
   package:
     name: Package
@@ -99,7 +155,7 @@ jobs:
   # The one check that main requires before a merge, so a new job must be added to `needs`.
   passed:
     name: All checks passed
-    needs: [lint, oldest-rust, version, licenses, test, python, package]
+    needs: [lint, oldest-rust, version, licenses, test, python, action, package]
     # GitHub counts a skipped check as passed, so this has to run even when a job above failed.
     if: always()
     runs-on: ubuntu-latest

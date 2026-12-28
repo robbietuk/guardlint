@@ -29,7 +29,7 @@ from typing import Any
 class FakeBoat(Any):  #! typing/no-any
     pass
 
-FIELDS: dict[str, object] = {"cargo": Any}  #! typing/no-any
+FIELDS: dict[str, object] = {"cargo": Any}  #! typing/no-object #! typing/no-any
 ```
 
 ## Names that only look like Any
@@ -56,7 +56,7 @@ A project often keeps its shared types in one file, which may import `Any` under
 ```python app/shapes.py
 from typing import Any, Any as Payload
 
-Json = dict[str, object]
+Json = dict[str, object]  #! typing/no-object
 ```
 
 ```python app/post.py
@@ -165,43 +165,105 @@ Extra = Annotated["dict[str, Any]", "Any"]  #! typing/no-any
 sizes = {"Any": 1}["Any"]
 ```
 
-## Casts from typing under other names
-
-```python
-import typing
-import typing as t
-from functools import partial
-from typing import cast as as_type
-from typing_extensions import cast
-
-one = as_type(int, "1")  #! typing/no-cast
-two = t.cast("list[int]", [])  #! typing/no-cast
-three = cast(int, "3")  #! typing/no-cast
-four = sorted([3, 1], key=lambda n: typing.cast(int, n))  #! typing/no-cast
-to_text = partial(as_type, str)  #! typing/no-cast
-```
-
-## Other things called cast
-
-SQL, C and arrays have a cast that does something when the code runs.
-
-```python
-import ctypes
-from fleet.sql import cast, column
-
-ctypes.cast(b"boat", ctypes.c_char_p)
-memoryview(b"boat").cast("b")
-cast(column("tonnage"), int)
-column("tonnage").cast(int)
-```
-
-## A cast to a quoted Any is two findings
+## A cast to a quoted Any
 
 ```python
 import typing as t
 
-def crew(boat: object) -> list[str]:
-    return t.cast("list[t.Any]", boat)  #! typing/no-cast #! typing/no-any
+def crew(boat: object) -> list[str]:  #! typing/no-object
+    return t.cast("list[t.Any]", boat)  #! typing/no-any
+```
+
+## Object where a type is expected
+
+Aliases, casts and type variables say what something is without an annotation.
+
+```python
+import builtins
+import typing as t
+from builtins import object as Whatever
+from collections.abc import Callable
+from typing import Annotated, NewType, Optional, TypeVar, cast
+
+Json = dict[str, list[object]] | None  #! typing/no-object
+Hook = Callable[[Whatever], None]  #! typing/no-object
+Maybe = Optional["builtins.object"]  #! typing/no-object
+Either = int | object | None  #! typing/no-object
+Boat = NewType("Boat", object)  #! typing/no-object
+T = TypeVar("T", str, object)  #! typing/no-object
+crew = cast(typ=dict[str, object], val={})  #! typing/no-object
+ports = t.DefaultDict[str, object](list)  #! typing/no-object
+
+class Dock[B: object](list["object"]):  #! typing/no-object #! typing/no-object
+    berth: Annotated[object, "north"]  #! typing/no-object
+
+def later():
+    return 1
+    berth: r"object | None" = None  #! typing/no-object
+```
+
+## Object as a value
+
+A sentinel, a base class and a check of a class are no types, and nor is what stands in a text or in metadata.
+
+```python
+import builtins
+from typing import Annotated, Literal
+
+class Boat(object, metaclass=type): ...
+class Ship(builtins.object): ...
+
+registry = {object: "all"}
+found = registry[object]
+known = {"object": [object, (int, object)]}["object"]
+flags = {1: registry}[1 | 2]
+kind: Literal["object"] = "object"
+size: Annotated[int, object, issubclass(int, object)] = 1
+make = object.__new__(Boat)
+
+def find(default=object, *others) -> bool:
+    """Any object | None will do."""
+    return isinstance(default, (int, object)) or default is object
+```
+
+## The type of what a class is compared with
+
+`__eq__` and `__ne__` have to take every object. Nothing else is left out, and nor is the rest of their types.
+
+```python
+from typing import TYPE_CHECKING
+
+class Boat:
+    def __eq__(self, other: object, /) -> bool:
+        def __eq__(first: str, second: object) -> bool: ...  #! typing/no-object
+        same: object = other  #! typing/no-object
+        return self is same
+
+    if TYPE_CHECKING:
+        def __ne__(self, other: "object") -> bool: ...
+
+class Ship:
+    def __eq__(self, other: r"object") -> object: ...  #! typing/no-object
+    def __ne__(self, other: "list[object]") -> bool: ...  #! typing/no-object
+    def __contains__(self, item: object) -> bool: ...  #! typing/no-object
+
+def __eq__(first: str, second: object) -> bool: ...  #! typing/no-object
+```
+
+## Every place for a type holds Any too
+
+```python
+from typing import Any, TypeAlias, TypeVar, cast
+
+def star(*args: Any, **kwargs: "list[Any]") -> int | Any: ...  #! typing/no-any #! typing/no-any #! typing/no-any
+Alias = dict[str, Any]  #! typing/no-any
+Alias2: TypeAlias = Any  #! typing/no-any
+type Alias3 = list[Any]  #! typing/no-any
+T = TypeVar("T", bound=Any)  #! typing/no-any
+c = cast(Any, 1)  #! typing/no-any
+class Box(list[Any]): ...  #! typing/no-any
+class Boat:
+    def __eq__(self, other: Any) -> bool: ...  #! typing/no-any
 ```
 
 ## Ignore comments with little or no space

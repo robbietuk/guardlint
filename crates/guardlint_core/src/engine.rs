@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use crate::ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, PythonVersion, Stmt,
-    StmtFunctionDef, StmtImportFrom, TypeParam,
+    Expr, ExprAttribute, ExprBinOp, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Operator,
+    PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
 use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
@@ -27,8 +27,8 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, FileTypeSource, OpenFile, Project, Resolver, TargetKind, attribute_of,
-    find_environment,
+    Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver, TargetKind,
+    attribute_of, find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -155,6 +155,7 @@ pub struct Engine {
     checker: Checker,
     /// The rules that exist but were not selected.
     unselected: Vec<RuleEntry>,
+    removed: Removed,
     notes: Vec<String>,
 }
 
@@ -164,6 +165,29 @@ struct Checker {
     /// The rules that run.
     rules: Arc<[RuleEntry]>,
     names: Names,
+}
+
+/// The rules that guardlint no longer has, by id, and what to use instead.
+struct Removed(BTreeMap<String, &'static str>);
+
+impl Removed {
+    fn of(plugins: &[Box<dyn Plugin>]) -> Self {
+        let rules = plugins.iter().flat_map(|plugin| {
+            let removed = plugin.removed().iter();
+            removed.map(|(name, instead)| (format!("{}/{name}", plugin.name()), *instead))
+        });
+        Self(rules.collect())
+    }
+
+    /// Fails if `id` is one of them. `place` is where the settings name it.
+    fn refuse(&self, id: &str, place: &str) -> Result<()> {
+        if let Some(instead) = self.0.get(id) {
+            bail!(
+                "{place} names `{id}`, a rule that was removed from guardlint. Take it out. {instead}"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Each distinct target name, and the rules that want to hear about it.
@@ -272,8 +296,9 @@ impl Engine {
             config.no_python_plugins = Some(NOT_SELECTED.to_string());
         }
         let (environment, python) = find_environment(&config)?;
-        let (entries, plugin_notes) = build_rules(&config, &environment, plugins)?;
-        let (rules, mut unselected) = choose(&config, select, entries)?;
+        let removed = Removed::of(plugins);
+        let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
+        let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
             .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
@@ -344,14 +369,18 @@ impl Engine {
             .filter(|&&id| names.in_classes[id])
             .filter_map(|&id| {
                 let name = &names.all[id];
-                let example = match name.strip_suffix(".__eq__") {
-                    // Most classes have no `__ne__`, and then Python asks `__eq__`.
-                    Some(class) => {
-                        let other = format!("{class}.__ne__");
-                        (!names.all.contains(&other)).then_some("x != 1")?
-                    }
-                    None => operators::unseen(last_part(name))?,
-                };
+                if let Some(class) = name.strip_suffix(".__eq__") {
+                    let other = format!("{class}.__ne__");
+                    // Without a `__ne__` of its own, a class has that of `object`, which asks `__eq__`.
+                    return (!names.all.contains(&other)).then(|| {
+                        format!(
+                            "a ban on `{name}` finds `x == 1`, but not `x != 1`, which counts as `__ne__`. Ban \
+                             `{other}` too if `{class}` or a parent defines it. If not, that name means \
+                             `object.__ne__`, which almost every class shares"
+                        )
+                    });
+                }
+                let example = operators::unseen(last_part(name))?;
                 Some(format!(
                     "guardlint only finds `{name}` where its name is written, and not where Python calls it \
                      by itself, as for `{example}`"
@@ -385,6 +414,7 @@ impl Engine {
             config,
             project,
             unselected,
+            removed,
             notes,
         })
     }
@@ -401,6 +431,11 @@ impl Engine {
 
     pub fn unselected_rules(&self) -> &[RuleEntry] {
         &self.unselected
+    }
+
+    /// What to use instead of a rule that guardlint no longer has.
+    pub(crate) fn instead_of_removed(&self, id: &str) -> Option<&'static str> {
+        self.removed.0.get(id).copied()
     }
 
     /// Whether the project has rules in Python that were not loaded, so that nothing here lists them.
@@ -606,7 +641,7 @@ impl Engine {
         let paths = results.iter().map(|result| result.path.clone()).collect();
         let findings = results
             .into_iter()
-            .map(|result| checker.settle(result, &known, &self.config))
+            .map(|result| checker.settle(result, &known, &self.removed, &self.config))
             .collect();
         Ok(Report {
             paths,
@@ -846,6 +881,9 @@ impl Checker {
         }
         let stmt_rules = self.active_where(&result.active, |rule| rule.wants_stmts());
         let expr_rules = self.active_where(&result.active, |rule| rule.wants_exprs());
+        let wants_types = !self
+            .active_where(&result.active, |rule| rule.wants_types())
+            .is_empty();
         let mut walk = Walk {
             checker: self,
             resolver,
@@ -865,6 +903,7 @@ impl Checker {
             needs: None,
             in_setter: None,
             in_type: false,
+            wants_types,
             in_string: false,
             unread: None,
         };
@@ -1005,6 +1044,7 @@ impl Checker {
         &self,
         mut result: FileResult,
         known: &BTreeSet<&str>,
+        removed: &Removed,
         config: &Config,
     ) -> Vec<Finding> {
         let mut used = vec![BTreeSet::new(); result.ignores.len()];
@@ -1108,7 +1148,15 @@ impl Checker {
                 );
             }
             for rule in &ignore.rules {
-                if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
+                if let Some(instead) = removed.0.get(rule) {
+                    report(
+                        BAD_IGNORE,
+                        format!("the rule `{rule}` was removed from guardlint"),
+                        &format!(
+                            "Take the rule out of the exception, or delete it if that is the only one. {instead}"
+                        ),
+                    );
+                } else if !known.contains(rule.as_str()) && !config.is_left_out(rule) {
                     report(
                         BAD_IGNORE,
                         format!("there is no rule `{rule}`"),
@@ -1230,8 +1278,11 @@ struct Walk<'a, 'db> {
     needs: Option<(TextRange, &'static str)>,
     /// The first name in the last `@size.setter`. That is a part of defining `size`, not a use of it.
     in_setter: Option<TextRange>,
-    /// Whether a string here is a type in quotes, going by the syntax alone.
+    /// Whether a string here is a type in quotes, going by the syntax alone. Without `wants_types`, that is
+    /// all it says: brackets without a string in them, as in `list[object]`, don't change it.
     in_type: bool,
+    /// Whether a rule asks if a name is a type.
+    wants_types: bool,
     /// Whether this is the code inside such a string.
     in_string: bool,
     /// Set inside a string that ty did not read, although it is a type.
@@ -1436,6 +1487,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 resolution,
                 call,
                 candidates: &[],
+                is_type: self.in_type,
             };
             self.checker.rules[rule]
                 .rule
@@ -1479,6 +1531,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                     resolution: Resolution::Unknown,
                     call,
                     candidates: &candidates,
+                    is_type: self.in_type,
                 };
                 self.checker.rules[rule]
                     .rule
@@ -1540,9 +1593,11 @@ impl<'a, 'db> Walk<'a, 'db> {
                     candidates.dedup();
                 }
                 if !candidates.is_empty() {
-                    for id in self
-                        .resolver
-                        .name_is(self.open, name, &candidates, || self.may_bind(name))
+                    for id in
+                        self.resolver
+                            .name_is(self.open, name, &candidates, self.read(), || {
+                                self.may_bind(name)
+                            })
                     {
                         self.send(id, expr.range(), Resolution::Definition, call);
                     }
@@ -1722,6 +1777,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                     return;
                 }
             }
+            Expr::BinOp(union) if self.wants_types && self.is_union(union) => self.in_type = true,
             Expr::Attribute(_)
             | Expr::BinOp(_)
             | Expr::List(_)
@@ -1775,7 +1831,20 @@ impl<'a, 'db> Walk<'a, 'db> {
         })
     }
 
-    /// What the brackets hold, or `None` when nothing in them could be a target in quotes.
+    /// Whether this is a union with a target in it, as in `object | None`. A class before or after `|`
+    /// makes one.
+    fn is_union(&self, union: &ExprBinOp) -> bool {
+        // What ty did not read has no place of its own in the file.
+        union.op == Operator::BitOr
+            && self.unread.is_none()
+            && [&*union.left, &*union.right].into_iter().any(|side| {
+                (side.is_name_expr() || side.is_attribute_expr())
+                    && self.may_name_target(self.file.text(side))
+                    && self.open.is_class(side)
+            })
+    }
+
+    /// What the brackets hold, or `None` when that makes no difference for what is in them.
     #[inline(never)]
     fn brackets(&mut self, subscript: &'a ExprSubscript) -> Option<Brackets> {
         // What ty did not read has no place of its own in the file, and ty knows nothing about it.
@@ -1783,7 +1852,8 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !unread {
             let text = self.file.text(&*subscript.slice);
             self.see_starred_in(text);
-            if !text.contains(['"', '\'']) || !self.may_name_target(text) {
+            let may_matter = self.wants_types || text.contains(['"', '\'']);
+            if !may_matter || !self.may_name_target(text) {
                 return None;
             }
         }
@@ -1852,6 +1922,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             needs: None,
             in_setter: None,
             in_type: true,
+            wants_types: self.wants_types,
             in_string: true,
             unread,
         }
@@ -2025,7 +2096,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         if import.is_star() {
             return self.may_come_from(dotted, import, &|expr| self.never_ends(expr));
         }
-        match self.bindings(dotted) {
+        let refers = match self.bindings(dotted) {
             Bindings::Unknown
             | Bindings::Known {
                 in_functions: true, ..
@@ -2036,6 +2107,21 @@ impl<'a, 'db> Walk<'a, 'db> {
                     .binary_search_by_key(&range.start(), Ranged::start)
                     .is_ok()
             }),
+        };
+        refers
+            && !self
+                .open
+                .is_replaced(dotted.root, &import.ranges, self.read())
+    }
+
+    /// When the code that is being visited runs.
+    fn read(&self) -> Read {
+        if self.in_string {
+            Read::Quoted
+        } else if self.in_type {
+            Read::AsType
+        } else {
+            Read::Here
         }
     }
 
@@ -2223,7 +2309,12 @@ impl<'a> Visitor<'a> for Walk<'a, '_> {
                     self.visit_type_params(params);
                 }
                 for base in class.bases() {
-                    self.visit_type(base);
+                    // In `class Box(list[Thing])`, only what is in the brackets is a type.
+                    if base.is_subscript_expr() {
+                        self.visit_type(base);
+                    } else {
+                        self.visit_expr(base);
+                    }
                 }
                 for keyword in class.keywords() {
                     self.visit_keyword(keyword);
@@ -2362,6 +2453,7 @@ fn build_rules(
     config: &Config,
     environment: &Environment,
     plugins: &[Box<dyn Plugin>],
+    removed: &Removed,
 ) -> Result<(Vec<RuleEntry>, Vec<String>)> {
     let mut entries: Vec<RuleEntry> = Vec::new();
     let mut notes = Vec::new();
@@ -2412,6 +2504,7 @@ fn build_rules(
             continue;
         }
         if !entries.iter().any(|entry| entry.id == *id) {
+            removed.refuse(id, "`[rules]`")?;
             bail!("[rules.\"{id}\"] is about a rule that does not exist");
         }
         for key in settings.own.keys() {
@@ -2428,15 +2521,20 @@ fn choose(
     config: &Config,
     override_select: &[String],
     entries: Vec<RuleEntry>,
+    removed: &Removed,
 ) -> Result<(Vec<RuleEntry>, Vec<RuleEntry>)> {
-    let selectors = [&config.extend_select, &config.ignore]
-        .into_iter()
-        .chain(&config.select)
-        .flatten()
-        .chain(override_select);
-    for selector in selectors {
+    let selectors = [
+        ("`extend-select`", Some(&config.extend_select)),
+        ("`ignore`", Some(&config.ignore)),
+        ("`select`", config.select.as_ref()),
+    ]
+    .into_iter()
+    .flat_map(|(place, selectors)| selectors.into_iter().flatten().map(move |it| (place, it)))
+    .chain(override_select.iter().map(|it| ("`--select`", it)));
+    for (place, selector) in selectors {
         if !entries.iter().any(|entry| picks(selector, &entry.id)) && !config.is_left_out(selector)
         {
+            removed.refuse(selector, place)?;
             bail!("`{selector}` is not a rule or a plugin");
         }
     }

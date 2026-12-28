@@ -239,6 +239,12 @@ class Rule:  # guardlint: ignore[structure/max-instance-attributes] one per deco
 
 registered: list[Rule] = []
 
+makers: dict[int, tuple[str, dict[str, object]]] = {}
+"""For the `id` of each rule, the file that made it while it was loaded, and what that file defines.
+
+Each time that Python loads a file, it makes a new dictionary for that.
+"""
+
 
 @dataclass(frozen=True)
 class _Decorator:
@@ -254,6 +260,13 @@ class _Decorator:
     def add(self, name: str, doc: str | None, use: UseCheck | None, file: FileCheck | None) -> None:
         if not doc:
             raise ValueError(f"the rule {name} needs a docstring that says what it bans")
+        frame = sys._getframe()
+        # A function or a text for `exec` may make the rule. Look for the file that is being loaded.
+        while frame.f_back is not None and not (
+            frame.f_code.co_name == "<module>"
+            and frame.f_code.co_filename == frame.f_globals.get("__file__")
+        ):
+            frame = frame.f_back
         registered.append(
             Rule(
                 name=name.replace("_", "-"),
@@ -268,6 +281,7 @@ class _Decorator:
                 good=snippets(self.good),
             )
         )
+        makers[id(registered[-1])] = (frame.f_code.co_filename, frame.f_globals)
 
 
 class UseDecorator(_Decorator):

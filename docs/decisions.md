@@ -68,7 +68,9 @@ Built-in rules ask questions through `FileContext` instead.
 **Why:** working out what a name refers to is the slow part. A name is resolved only if it is
 spelled like the target or imported under another name from somewhere that leads to it.
 Where the file also assigns to that name, as in `print = partial(print)`, what the name holds
-at each use decides.
+at each use decides. An import stops counting once something surely takes its name over: a function or
+class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
+keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
 **What this misses:** a target reached through an attribute with a different name, such as
 `compat.read` where `compat` renamed `getattr`. The place that created the other name is
 flagged when it is an assignment.
@@ -154,10 +156,14 @@ for some forms: Ruff finds `getattr(x, "name")` but not `getattr(x, name)` or `h
 On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
-They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
+They were off and not deleted at first, so that this was easy to undo. On 28 December 2026 the owner decided to delete
+`no-cast` and `no-defined-outside-init`, which leaves less to maintain. `no-any` stays, because a rule that bans `Any` and
+`object` as types may need it. Pyrefly also reports attributes created in `setUp` or in a helper of `__init__`, which
+`no-defined-outside-init` accepted. A project that still names a deleted rule is told what to use instead.
 `no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
 `S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
-**To change:** easy: remove `off_by_default` from the rule.
+**To change:** easy: remove `off_by_default` from the rule. A deleted rule has to come back from git's history.
+For `object`, see [decision 69](#69-any-and-object-are-banned-by-two-rules-both-off-by-default).
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -225,8 +231,8 @@ says nothing about it: `f"{$X}"` accepts `f"{x!r}"`, a plain `$A` accepts `*args
 misses, as in decision 22. A format such as `:>10` does have to be in the pattern.
 **What this still ignores:** the bare `*` and `/` between parameters, `lazy` on an import, and
 whether a type parameter has a bound or a default. The text inside an f-string is compared as it
-is spelled, without its `r` prefix. `$$$X` in a dictionary can also stop between a key and its
-value (issue 40).
+is spelled, without its `r` prefix. A `$$$` blank that is used twice but takes only keys in one place can
+still mix up `a: b` and `**a`: `f({$$$K: b}, {$$$K: $_})` matches `f({a: b}, {**a, **b})`.
 **To change:** easy now, hard once projects have written patterns.
 
 ## 26. A rule in Python gets 60 seconds for the whole project
@@ -520,6 +526,27 @@ third of the recorded violations in six packages of the standard library new.
 
 **What this misses:** swapping a violation for another one that differs only in those characters.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
+
+**What still changes a record,** besides splitting such a line, or two statements with a `;` between them:
+
+- `'a' 'b'` joined to `"ab"`, and a dropped `u` before a string;
+- a number or an escape in a string written in another way, such as `0XFF`, `1E5`, `1.` and `"\xAB"`;
+- a dropped `;` at the end of a line, and brackets put around the comma in `a, = f()`;
+- a comment that ends up beside other code, for a violation in that comment.
+
+With every rule on, `ruff format` made 314 of 31,691 violations (1.0%) new, in the standard library and the packages installed beside it.
+Most were lines split in two and moved comments. 18 were joined strings, a `u` and numbers, and none was a final `;`.
+
+These stay, because the record has only the text of the code, and existing records must keep matching:
+
+- Code over 200 characters is a hash of the comparison above, so any other comparison would lose it.
+- In shorter code, that comparison has dropped the round brackets. Joining what looks like two strings would then make `x("a")("b")`
+  and `x("ab")` the same, and `0XFF` could be the end of a name. Reading the code as it was written instead does not
+  help everywhere: a line of a docstring is recorded alone, and nothing says that it is text and not code. There, `1E5` and `1e5`
+  or a `;` more or less can be two violations, and one could hide behind the record of the other.
+
+So the guide says to format first and record afterwards.
+
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
 
 ## 47. Rules about newer Python are a group that is off, and follow the project's Python
@@ -816,7 +843,90 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
   settings follows those around it, as before.
 - **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
+- **`--config` chooses the settings of the agent's own project only,** since the same command hears about files of others. In another worktree
+  it means the file at the same place there, and it is an error if that is missing, as it is for `check`. It is no permission to run Python from elsewhere: rules
+  in Python run only if the file is in the agent's project and in the same repository.
 - **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
+
+## 65. The hook lists only the first findings, after how to fix them
+
+**Why:** 5,000 banned calls in one file gave the agent 294,183 bytes, with the advice at the end. Claude Code cuts a hook's output
+above 10,000 characters to a preview of the first 2,000. Its [documentation](https://code.claude.com/docs/en/hooks) says that about standard output
+and the texts in JSON, and names no limit for standard error, which the hook uses. We take the same one, because the agent's attention is
+limited anyway.
+
+- **At most 20 findings of each rule,** counted apart for certain and possible ones, as decision 44 does for possible ones. When that is over
+  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings. Long help texts don't count against the
+  first 2,000 bytes of further findings.
+- **The total, the number left out and the advice come first,** so they survive when something cuts the text.
+- **They are spread over the files,** and files with findings that are left out are named. When those are too many, the command names the
+  folder that they are in, because after a command the agent doesn't know which files changed.
+- **Files with findings that were left out still count as looked at.** Otherwise the agent would hear about them after every
+  command until all are fixed, also when it has a reason not to.
+- **It gives the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
+  a project that nobody has chosen to run.
+
+**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. An agent that doesn't run the command
+hears nothing more about what was left out until the file changes. pre-commit and CI still report it.
+**To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.
+
+## 67. A reason in another comment does not count as an exception
+
+**Why:** the owner decided it on 28 December 2026. Code sometimes says already why it is right, in a comment above or after a
+`noqa`, and guardlint still asks for the reason in its own form. But only an exception names the rule, is listed by
+`guardlint exceptions`, and is reported when it is no longer needed. The guide shows
+[how to write the reason once](configuration.md#when-a-comment-already-gives-the-reason).
+**Instead of:**
+
+- accepting the comment above a `type: ignore`. guardlint can't tell whether it is about the ignore.
+- accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same
+  question, but the rules would then miss matches that nothing lists.
+
+## 68. Releases on GitHub carry the programs from the wheels
+
+**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
+tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
+runs it on every package that it builds.
+
+- **It comes after everything else,** so a failure there leaves PyPI and the release's notes as they are. Running the job again replaces the files with the same ones.
+- **The names have the system as Rust spells it, and no version.** mise and ubi recognise that, and a link to the newest release stays the same.
+- **GitHub signs where the files were built.** `gh attestation verify FILE --repo robbietuk/guardlint` checks it.
+
+**What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
+**To change:** easy, but other projects may rely on the names.
+
+## 69. `Any` and `object` are banned by two rules, both off by default
+
+**Why:** the owner approved a ban on both on 28 December 2026. `Any` switches checking off, and `object` accepts everything, so both let code avoid
+saying what a value is. Neither Ruff nor Pyrefly finds `object`, and a plain ban on the name also reports `object()`.
+
+- **Two rules, not one.** `no-any` has users, settings and records already, and a project may want only one of them. `no-any` stays although Pyrefly's
+  `explicit-any` finds the same, so that a ban on both does not depend on another tool.
+- **Off by default.** Of 31 findings of `no-object` that were read, 23 were right as they are: see [how well it works](evaluation.md#banning-object-as-a-type).
+- **Only the `other` of `__eq__` and `__ne__` is left out,** because `object` itself has it like that and type checkers want the same. In other places where
+  `object` may be right, such as `__contains__` or a `TypeGuard`, a narrower type is often possible, so they need an exception with a reason.
+- **`*args: object` counts,** also when it is only passed on: a `ParamSpec` says what is passed.
+- **`no-any` no longer suggests `object`.** That led straight from one ban into the other.
+
+**What this misses:** the bare `Alias = object`, which could be a value.
+**To change:** easy.
+
+## 70. The GitHub Action installs the version in the `Cargo.toml` beside it
+
+**Why:** a release's tag has to be the version in its `Cargo.toml`, or the release stops. So the file always says which
+version belongs to the action, also at a commit id, which is the safest way to name an action. Releasing needs no extra step.
+**Instead of** reading the tag that the workflow names, which says nothing at a branch or a commit id, or a setting for the version,
+which could disagree with the tag.
+
+- **Everything is checked unless `since` is given,** because a change in one file can affect another.
+- **`since: auto` fails for events that it does not know.** `pull_request_target` is one: it checks out the main branch, so
+  nothing would be new, and the check would always pass. For a pushed tag it checks everything, for the same reason.
+- **It uses no other actions and gets no token,** so there is nothing else to trust or keep up to date. It installs with the
+  runner's Python, in a folder of its own.
+
+**What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
+version and the upload to PyPI, it fails there.
+**To change:** easy, except the names of the settings.

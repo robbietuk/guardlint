@@ -279,11 +279,11 @@ if sys.platform == "nowhere":
     subprocess.run("x")
 def f():
     return 1
-    t.cast(int, 1)
+    y: t.Any = 1
 "#;
     assert_eq!(
         findings(&[("guardlint.toml", config), ("a.py", source)]),
-        ["4 typing/no-any", "6 local/no-run", "9 typing/no-cast"]
+        ["4 typing/no-any", "6 local/no-run", "9 typing/no-any"]
     );
 }
 
@@ -679,6 +679,147 @@ fn a_ban_holds_where_the_file_gives_the_name_another_meaning() {
             .collect();
         assert_eq!(found, expected, "{source}");
     }
+}
+
+#[test]
+fn what_replaced_an_imported_name_is_not_the_banned_one() {
+    let sources = [
+        r#"import json
+from json import JSONEncoder
+class JSONEncoder(JSONEncoder):  # bad
+    first = JSONEncoder  # bad
+    def default(self, o): return super(JSONEncoder, self).default(o)
+    def copy(self) -> "JSONEncoder": return JSONEncoder()
+    def other(self) -> JSONEncoder: ...  # bad
+json.dumps(1, cls=JSONEncoder)
+def dump(x: JSONEncoder, y: "JSONEncoder"): return json.dumps(1, cls=JSONEncoder)
+"#,
+        "from json import JSONEncoder\nfrom lib import JSONEncoder\nJSONEncoder()\ndef f(): JSONEncoder()\n",
+        "from json import *\nfrom lib import JSONEncoder\nJSONEncoder()\n",
+        "from json import JSONEncoder as E\ndef E(): ...\nE()\nx = [E() for _ in 'a']\n",
+        "def f():\n    from json import JSONEncoder\n    class JSONEncoder: ...\n    JSONEncoder()\n    return lambda: JSONEncoder()\n",
+        "class JSONEncoder: ...\nJSONEncoder()\nfrom json import JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nJSONEncoder = None\nJSONEncoder\ndef f(): JSONEncoder\n",
+    ];
+    let library = "class JSONEncoder: ...\n";
+    for source in sources {
+        check_marks("json.JSONEncoder", library, source);
+    }
+
+    // The same without the package.
+    let source = r"from nosuchpkg import get
+get()  # bad
+def get(): ...
+get()
+def f(): get()  # bad
+get = undefined(get)
+get()  # bad
+";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+    let source = "import nosuchpkg\nimport nosuchpkg.other\nnosuchpkg.get()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+
+    let source = "from typing import Callable\ndef a(x: Callable): ...  # bad\n\
+                  from collections.abc import Callable\nx: Callable\n";
+    assert_eq!(
+        banned_lines("typing.Callable", source),
+        marked_lines(source)
+    );
+}
+
+#[test]
+fn an_imported_name_that_may_not_be_replaced_still_counts() {
+    let sources = [
+        "try:\n    from json import JSONEncoder\nexcept ImportError:\n    class JSONEncoder: ...\n\
+         JSONEncoder()  # bad\ndef f(): JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ntry:\n    from lib import JSONEncoder\nexcept ImportError: ...\n\
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nimport sys\nif sys.version_info > (3, 0):\n    \
+         class JSONEncoder: ...\n    JSONEncoder()\nJSONEncoder()  # bad\n",
+        // The type says what is there for a type checker, not what runs.
+        "from json import JSONEncoder\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    \
+         class JSONEncoder: ...\nJSONEncoder()  # bad\n",
+        "from typing import TYPE_CHECKING\nclass JSONEncoder: ...\nif not TYPE_CHECKING:\n    \
+         from json import JSONEncoder\n    while JSONEncoder:  # bad\n        JSONEncoder = 1\n\
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom contextlib import suppress\nwith suppress(ImportError):\n    \
+         from lib import JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ntry:\n    print()\n    JSONEncoder = 1\nfinally:\n    \
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfor _ in 'ab':\n    JSONEncoder()  # bad\n    def JSONEncoder(): ...\n",
+        // Both functions may be called before the name is replaced, or after it is imported again.
+        "from json import JSONEncoder\ndef f(): JSONEncoder()  # bad\nf()\nclass JSONEncoder: ...\n",
+        "class JSONEncoder: ...\ndef f(): JSONEncoder()  # bad\nx = (JSONEncoder for _ in 'a')  # bad\n\
+         from json import JSONEncoder\n",
+        "from json import JSONEncoder\ndef load():\n    global JSONEncoder\n    \
+         from json import JSONEncoder\nclass JSONEncoder: ...\nload()\ndef f(): return JSONEncoder  # bad\n",
+        "from json import JSONEncoder\nclass JSONEncoder:\n    def make(): return JSONEncoder()  # bad\n    \
+         x = make()\n    @undefined\n    def other(): return JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\n@undefined\ndef JSONEncoder(): return JSONEncoder()  # bad\n",
+        // A method does not see what the body of its class binds.
+        "from json import JSONEncoder\nclass A:\n    JSONEncoder()  # bad\n    \
+         def JSONEncoder(self): return JSONEncoder()  # bad\n    JSONEncoder()\n",
+        // What a value holds is not worked out, unless it is a literal.
+        "from functools import partial\nfrom json import JSONEncoder\n\
+         JSONEncoder = partial(JSONEncoder, 1)  # bad\nif isinstance(JSONEncoder, partial):  # bad\n    \
+         JSONEncoder = JSONEncoder.func  # bad\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ndef mine(): ...\nJSONEncoder = mine\nJSONEncoder()  # bad\n",
+        // Nothing says what is in that package, here or in another module.
+        "from json import JSONEncoder\nclass JSONEncoder: ...\ntry:\n    from nosuchpkg import *\n\
+         except ImportError: ...\nJSONEncoder()  # bad\ndef f(): JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom lib import Fallback as JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom starred import JSONEncoder\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom changed import JSONEncoder\nJSONEncoder()  # bad\n",
+        // These may give back what they get.
+        "from json import JSONEncoder\nJSONEncoder = undefined(JSONEncoder)  # bad\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ndef same(x: object) -> object: return x\n\
+         JSONEncoder = same(JSONEncoder)  # bad\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nJSONEncoder, x = JSONEncoder, 1  # bad\nJSONEncoder()  # bad\n",
+        "import json, sys\nfrom json import JSONEncoder\nJSONEncoder = json.JSONEncoder if sys.argv else 1  # bad\n\
+         JSONEncoder()  # bad\n",
+        // So may a decorator, here and in another module.
+        "from json import JSONEncoder\ndef prefer(native): return lambda own: native or own\n\
+         @prefer(JSONEncoder)  # bad\nclass JSONEncoder: ...\nJSONEncoder()  # bad\n\
+         def f(): JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\ndef other(own): return JSONEncoder  # bad\n\
+         @other\ndef JSONEncoder(): ...\nJSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom lib import Decorated as JSONEncoder\nJSONEncoder()  # bad\n",
+        // ty leaves out the second import.
+        "from lib import JSONEncoder\nfrom typing import TYPE_CHECKING\nimport sys\n\
+         if not TYPE_CHECKING:\n    from json import JSONEncoder\nif sys.argv:\n    JSONEncoder = 1\n\
+         JSONEncoder()  # bad\n",
+        // ty gives the last `JSONEncoder` the type of the function.
+        "def JSONEncoder(): ...\nfrom json import JSONEncoder\nJSONEncoder = JSONEncoder  # bad\n\
+         JSONEncoder()  # bad\n",
+        "from json import JSONEncoder\nfrom nosuchpkg import JSONEncoder\nJSONEncoder()  # bad\n",
+    ];
+    let library = "import json\nclass JSONEncoder: ...\n@(lambda own: json.JSONEncoder)\n\
+                   class Decorated: ...\n\
+                   try:\n    from nosuchpkg import Fallback\nexcept ImportError:\n    class Fallback: ...\n";
+    let starred = "class JSONEncoder: ...\nfrom nosuchpkg import *\n";
+    let changed = "class JSONEncoder: ...\ndef load():\n    global JSONEncoder\n    \
+                   import json\n    JSONEncoder = json.JSONEncoder\n";
+    let modules = [
+        ("lib.py", library),
+        ("starred.py", starred),
+        ("changed.py", changed),
+    ];
+    for source in sources {
+        check_marks_among("json.JSONEncoder", &modules, source);
+    }
+
+    let source = "from builtins import print\ndef print(): ...\nprint()\ndel print\nprint()  # bad\n\
+                  def f(): print()  # bad\n";
+    assert_eq!(banned_lines("builtins.print", source), marked_lines(source));
+
+    let source = "from nosuchpkg import get\nget = undefined(get)  # bad\nget()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+    let source = "from nosuchpkg import get\n@undefined\ndef get(): ...\nget()  # bad\n";
+    assert_eq!(banned_lines("nosuchpkg.get", source), marked_lines(source));
+    let library = "from nosuchpkg import get\nother = get\ndef own(): ...\n";
+    let source = "from nosuchpkg import get\nfrom lib import other as get\nget()  # bad\n\
+                  from lib import own as get\nget()\n";
+    check_marks("nosuchpkg.get", library, source);
 }
 
 /// The lines that a ban on `name` reports in `source`. Lines with "possible" have no certain type.
@@ -1679,15 +1820,18 @@ fn a_ban_on_equality_alone_warns_about_the_opposite() {
         ("'a.V.__eq__', 'a.V.__ne__'", false),
     ] {
         let config = format!("select = []\n[[ban]]\nid = 'x'\nnames = [{names}]\nmessage = 'm'\n");
-        let source = "class V:\n    def __eq__(self, other): return True\n    def __ne__(self, other): return True\n";
+        let source = "class V:\n    def __eq__(self, other): return True\n    def __ne__(self, other): return True\nV() == 1\nV() != 1\n";
         let folder = project(&[("guardlint.toml", &config), ("a.py", source)]);
         let outcome = run(folder.path(), &["check"]);
+        assert!(outcome.out.contains("a.py:4:1"), "{}", outcome.out);
+        assert_eq!(outcome.out.contains("a.py:5:1"), !warns, "{}", outcome.out);
         assert_eq!(
-            outcome.err.contains("as for `x != 1`"),
+            outcome.err.contains("finds `x == 1`, but not `x != 1`"),
             warns,
             "{}",
             outcome.err
         );
+        assert!(!outcome.err.contains("only finds"), "{}", outcome.err);
     }
 }
 

@@ -495,10 +495,6 @@ fn classes_are_read_through_their_constructor() {
     def load(self):
         self.a = 2
 ";
-    assert_eq!(
-        built_in("attributes/no-defined-outside-init", source),
-        Vec::<String>::new()
-    );
     let config =
         "select = [\"structure\"]\n[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
     let folder = project(&[("guardlint.toml", config), ("a.py", source)]);
@@ -529,11 +525,13 @@ fn rules_that_seldom_lead_to_a_change_are_off_until_asked_for() {
         self.a = self.b = self.c = self.d = 1
         self.e = self.f = self.g = self.h = 1
 vars(row)  # TODO: read the columns
+def show(row: object): ...
 ";
     let rules = [
         "1 structure/max-instance-attributes",
         "5 attributes/no-dict-access",
         "5 comments/no-unfinished",
+        "6 typing/no-object",
     ];
     let with = |config: &str| findings(&[("guardlint.toml", config), ("a.py", source)]);
     assert_eq!(with(""), Vec::<String>::new());

@@ -368,6 +368,23 @@ fn a_record_with_nothing_left_in_a_file_says_so() {
 }
 
 #[test]
+fn a_record_of_a_removed_rule_says_what_to_use_instead() {
+    let record = r#"{"violations": {"a.py": {"typing/no-cast": {"x = cast(int, y)": 1}}}}"#;
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", "x = 1\n"),
+        ("guardlint-baseline.json", record),
+    ]);
+    let outcome = run(folder.path(), &["check", "--exact-baseline"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    for part in ["`typing/no-cast`", "was removed", "Ruff's `TID251`"] {
+        assert!(outcome.err.contains(part), "{}", outcome.err);
+    }
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(run(folder.path(), &["check"]).err, "");
+}
+
+#[test]
 fn a_bad_exception_is_not_recorded() {
     let source = "getattr(1, 'a')  # guardlint: ignore[local/dynamic]\n";
     let (folder, _) = recorded(BAN, source);
@@ -472,6 +489,28 @@ fn formatting_does_not_make_room_for_another_violation() {
         "{}",
         outcome.err
     );
+}
+
+#[test]
+fn other_code_is_new_even_if_it_looks_like_the_work_of_a_formatter() {
+    for (before, after) in [
+        // A formatter joins strings that stand side by side, but these are two calls.
+        ("getattr(x('a')('b'), 'c')\n", "getattr(x('ab'), 'c')\n"),
+        ("getattr(x('')('b'), 'c')\n", "getattr(x('b'), 'c')\n"),
+        ("getattr(x, '')\n", "getattr(x)\n"),
+        // It writes the `X` and `E` of numbers in lower case, but not of names or text.
+        ("getattr(x, a0XFF)\n", "getattr(x, a0xFF)\n"),
+        ("getattr(x, '1E5')\n", "getattr(x, '1e5')\n"),
+        ("getattr(x, 'u\"a')\n", "getattr(x, '\"a')\n"),
+    ] {
+        assert_recorded(BAN, before, after, false);
+    }
+    // Nor does it change a docstring, whose lines are recorded one by one.
+    let config = "select = []\n[[text]]\nid = \"t\"\nregex = 'old'\nmessage = \"No.\"\n";
+    let before = "def f():\n    \"\"\"One.\n\n    old 'a' 'b' 1E5;\n    \"\"\"\n";
+    for (from, to) in [("'a' 'b'", "'ab'"), ("1E5", "1e5"), (";", "")] {
+        assert_recorded(config, before, &before.replace(from, to), false);
+    }
 }
 
 #[test]

@@ -99,7 +99,7 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 42 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 15 of them on by default.
+- Look for habits common in agent-written code, with 41 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 15 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -176,13 +176,12 @@ These look for habits common in agent-written code. Fifteen are on by default:
 
 Ruff covers part of the first: `B009` reports `getattr` with a fixed name.
 
-Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Ten more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
 | `exceptions/no-swallowed-errors` | Catching an error and doing nothing. Ruff [finds nearly all of these](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default) with one setting |
 | `attributes/no-dict-access` | Every other use of `vars()`, `__dict__`, and `__setattr__` and its relatives |
-| `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
 | `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
@@ -190,7 +189,7 @@ Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/mai
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
 | `typing/no-any` | `typing.Any` |
-| `typing/no-cast` | `typing.cast` |
+| `typing/no-object` | `object` as a type, as in `x: object`, `dict[str, object]` and `cast(object, x)` |
 
 The plugin `modern` has 16 more, for projects that want the newest way to write something. They are off by
 default too. `extend-select = ["modern"]` turns them all on, and each runs only when the
@@ -231,6 +230,10 @@ pip install guardlint
 There are packages for Linux, Alpine and macOS on x86-64 and ARM, and for Windows on x86-64.
 Elsewhere, pip builds guardlint from source. That takes several minutes, a C compiler
 and Rust 1.98 or newer.
+
+Without pip, from the first release after 0.4.0 on, download the program from the [newest release](https://github.com/robbietuk/guardlint/releases/latest), or run
+`mise use github:robbietuk/guardlint`. On other kinds of Linux, take a file with `musl` in its name. The programs are not signed for macOS, which
+refuses one that a browser downloaded until you run `xattr -d com.apple.quarantine guardlint`. Rules in Python still need a Python.
 
 Then, in your own project:
 
@@ -310,7 +313,9 @@ them find less. guardlint warns when a rule names a package that it can't see.
 If the first run reports a lot of old findings, `guardlint baseline --allow-more` records them, so
 that only new ones fail. Or have a pull request report only what it adds, with
 [`guardlint check --since origin/main`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#checking-only-what-a-change-adds). In CI, run
-`guardlint check` on the whole project, because a change in one file can affect another.
+`guardlint check` on the whole project, because a change in one file can affect another. On GitHub,
+[one step](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#github-actions) does that and shows the findings
+in the pull request.
 
 ## Add your own lints
 
