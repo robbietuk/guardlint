@@ -342,12 +342,63 @@ fn stubs_and_windows_scripts_are_checked() {
         ("a.pyi", code),
         ("b.pyw", code),
         ("c.txt", code),
+        ("d.wsgi", code),
+        ("e.tac", code),
+        ("f.cgi", &format!("#!/usr/bin/env python3\n{code}")),
+        ("g.cgi", "#!/usr/bin/perl\nuse strict;\n"),
     ]);
     let outcome = run(folder.path(), &["check"]);
-    for file in ["a.pyi:1:1:", "b.pyw:1:1:"] {
+    for file in ["a.pyi:1:", "b.pyw:1:", "d.wsgi:1:", "e.tac:1:", "f.cgi:2:"] {
         assert!(outcome.out.contains(file), "{}", outcome.out);
     }
-    assert!(outcome.out.ends_with("2 problems in 2 files\n"));
+    assert!(outcome.out.ends_with("5 problems in 5 files\n"));
+}
+
+#[test]
+fn a_file_that_was_checked_with_its_folder_is_not_said_to_be_left_out() {
+    let folder = project(&[
+        ("guardlint.toml", "include = ['src']\n"),
+        ("src/a.py", ""),
+        ("tests/a.py", ""),
+        ("other/a.py", ""),
+    ]);
+    let both = run(folder.path(), &["check", "tests/a.py", "tests"]);
+    assert_eq!((both.code, both.err.as_str()), (0, ""));
+    let other = run(folder.path(), &["check", "tests", "other/a.py"]);
+    assert!(
+        other.err.contains("1 file was named but not checked"),
+        "{}",
+        other.err
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_may_be_python_is_not_passed_over_in_silence() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", ""), ("run", "x")]);
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.py");
+    fs::write(folder.path().join(name), "getattr(1, 'a')\n").unwrap();
+    // Neither of these can be Python.
+    for name in [&b"caf\xe9.png"[..], b".hid\xe9.txt"] {
+        fs::write(folder.path().join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
+    }
+    git(folder.path(), &["init", "-q"]);
+    git(folder.path(), &["add", "."]);
+    fs::write(folder.path().join(".gitignore"), "caf*\n").unwrap();
+    let secret = folder.path().join("run");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = run(folder.path(), &["check"]).err;
+    assert!(err.contains("`caf\u{fffd}.py` or its name"), "{err}");
+    assert!(!err.contains(".png") && !err.contains(".txt"), "{err}");
+    let twice = run(folder.path(), &["check", ".", "."]).err;
+    assert_eq!(twice.matches(".py` or its name").count(), 1, "{twice}");
+    // An administrator can read everything.
+    if fs::read(&secret).is_err() {
+        assert!(err.contains("`run` or its name"), "{err}");
+    }
 }
 
 #[test]
