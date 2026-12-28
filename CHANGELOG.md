@@ -224,6 +224,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
   `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
   `return self.fail("why")`.
+- **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
+  as notices in the pull request. There is `--format json` too.
+  [How to review them](docs/configuration.md#reviewing-new-exceptions).
 
 ## 0.4.0 (2026-12-27)
 

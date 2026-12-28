@@ -7,6 +7,7 @@ use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{ExceptHandler, Stmt};
 use crate::context::FileContext;
 use crate::finding::Span;
+use crate::ignores;
 use crate::{Ranged, TextRange};
 
 /// The code of one file, kept until its findings are final.
@@ -23,6 +24,15 @@ struct Line {
     text: String,
     /// Where the comment starts, in bytes and as a column.
     comment: Option<(usize, usize)>,
+}
+
+/// Which comments are part of a place.
+#[derive(Clone, Copy)]
+enum Comments {
+    None,
+    All,
+    /// All but guardlint's own exceptions.
+    NoExceptions,
 }
 
 /// Code that spans several lines and is recorded as a whole.
@@ -89,15 +99,26 @@ impl Places {
     /// The function or class around a finding, and its code. A rule may point at just the `run`
     /// of a long call, so that is the code of the whole statement or handler.
     pub(crate) fn describe(&mut self, span: &Span) -> String {
+        self.describe_with(span, Comments::All)
+    }
+
+    /// The same, but in a comment, the text of an exception does not count. Otherwise another reason would
+    /// make it another place.
+    pub(crate) fn describe_silenced(&mut self, span: &Span) -> String {
+        self.describe_with(span, Comments::NoExceptions)
+    }
+
+    /// `comments` is for a finding in a comment. For others, there are none.
+    fn describe_with(&mut self, span: &Span, comments: Comments) -> String {
         let lines = lines_of(span);
         let code = if self.is_in_comment(span) {
-            self.read(lines, true)
+            self.read(lines, comments)
         } else {
             let lines = self.widen(lines);
             match &self.latest {
                 Some((read, code)) if *read == lines => code.clone(),
                 _ => {
-                    let code = self.read(lines, false);
+                    let code = self.read(lines, Comments::None);
                     self.latest = Some((lines, code.clone()));
                     code
                 }
@@ -133,18 +154,22 @@ impl Places {
 
     /// Comments are left out of code, so that a reason added for one finding does not make its
     /// neighbours new.
-    fn read(&self, (first, last): (usize, usize), with_comments: bool) -> String {
+    fn read(&self, (first, last): (usize, usize), comments: Comments) -> String {
         let mut code = self
             .lines
             .iter()
             .take(last)
             .skip(first.saturating_sub(1))
             .flat_map(|line| {
-                let end = match line.comment {
-                    Some((start, _)) if !with_comments => start,
-                    _ => line.text.len(),
+                let text = match (line.comment, comments) {
+                    (Some((start, _)), Comments::None) => &line.text[..start],
+                    (Some((start, _)), Comments::NoExceptions) => {
+                        let comment = ignores::without_any_exception(&line.text[start..]);
+                        &line.text[..start + comment.len()]
+                    }
+                    _ => &line.text,
                 };
-                line.text[..end].split_whitespace()
+                text.split_whitespace()
             })
             .collect::<Vec<_>>()
             .join(" ");
