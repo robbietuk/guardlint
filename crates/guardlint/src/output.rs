@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 
 use anyhow::Result;
 use clap::ValueEnum;
@@ -84,6 +84,8 @@ pub(crate) struct ForAgent<'a> {
     pub(crate) compared: &'a Compared,
     pub(crate) files: usize,
     pub(crate) root: &'a Path,
+    /// The file with the settings, in `root`, if it is not the one that is found there.
+    pub(crate) chosen: Option<&'a str>,
     pub(crate) no_python_plugins: bool,
 }
 
@@ -165,6 +167,9 @@ impl ForAgent<'_> {
         limit: usize,
     ) -> Result<()> {
         let mut command = "guardlint check".to_string();
+        if let Some(file) = self.chosen {
+            command = format!("{command} --config {}", quoted(file));
+        }
         // Otherwise the agent would run code that the hook has left out on purpose.
         if self.no_python_plugins {
             command += " --no-python-plugins";
@@ -179,14 +184,16 @@ impl ForAgent<'_> {
             for file in &files {
                 command = format!("{command} {}", quoted(file));
             }
-        } else if let Some(folder) = folder_of(&files) {
-            command = format!("{command} {}", quoted(folder));
+        } else if let Some(folder) = folder_of(self.root, &files) {
+            command = format!("{command} {}", quoted(&folder));
         }
         writeln!(
             out,
-            "{} of them are not shown here, and are not mentioned again until their files change. To see \
-             them all, run this in {}:\n  {command}",
+            "This leaves out {} of them, and does not mention those again until their files change. To \
+             see {}, run this in {}:\n  {command}",
             left_out.len(),
+            // Of a folder, hidden files that git does not track are left out.
+            if are_named { "them all" } else { "more" },
             visible(&self.root.display().to_string())
         )?;
         for finding in shown {
@@ -209,15 +216,16 @@ impl ForAgent<'_> {
     }
 }
 
-/// The innermost folder that all of these are in, unless that is the project. What the first and the last
-/// one share, those between them share too.
-fn folder_of<'a>(files: &BTreeSet<&'a str>) -> Option<&'a str> {
-    let (first, last) = (files.first()?, files.last()?);
-    let same = first.bytes().zip(last.bytes()).take_while(|(a, b)| a == b);
-    let end = first.as_bytes()[..same.count()]
-        .iter()
-        .rposition(|byte| *byte == b'/')?;
-    Some(&first[..end])
+/// The innermost folder that all of these are in, unless that is `root`, which their paths are relative to.
+fn folder_of(root: &Path, files: &BTreeSet<&str>) -> Option<String> {
+    // Those outside `root` are absolute, as with settings that the user chose in a folder beside the code.
+    let files: Vec<_> = files.iter().map(|file| root.join(file)).collect();
+    let is_around_all = |folder: &&Path| files.iter().all(|file| file.starts_with(folder));
+    let folder = files.first()?.ancestors().skip(1).find(is_around_all)?;
+    let folder = folder.strip_prefix(root).unwrap_or(folder);
+    // As in the paths of findings.
+    let name = folder.to_string_lossy().replace(MAIN_SEPARATOR, "/");
+    (!name.is_empty()).then_some(name)
 }
 
 /// A path as a shell takes it, so that a name of a file can't be a command.

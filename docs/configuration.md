@@ -3,7 +3,7 @@
 Settings live in `guardlint.toml`, or under `[tool.guardlint]` in `pyproject.toml`. The
 nearest one above the current folder is used, and every path in it is relative to its folder. A
 `pyproject.toml` without that table is passed over, so a package inside a larger project follows
-the larger project's settings.
+the larger project's settings. One that is a broken link is passed over too, with a note.
 
 Paths outside the current folder's project are checked with their own settings, so
 `guardlint check project` works from anywhere. guardlint says so when it does that, and when a
@@ -41,7 +41,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -61,17 +61,25 @@ are not checked.
 extend-select = ["comments/no-unfinished"]
 ```
 
-**Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+**Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
 
 | Off by default | Use instead |
 | --- | --- |
 | `typing/no-any` | Pyrefly's `explicit-any` |
-| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
-| `typing/no-cast` | Ruff's `TID251` |
 | `exceptions/no-swallowed-errors` | Ruff's `S110` and `S112`, and `TID251` for `contextlib.suppress` |
 
-Those checks are off in Pyrefly and Ruff too, until you ask for them:
+Two more such rules were removed from guardlint, and settings that still name them are an error:
+
+| Removed | Use instead |
+| --- | --- |
+| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
+| `typing/no-cast` | Ruff's `TID251` |
+
+Pyrefly is stricter than the removed rule: it also reports attributes that are created in `setUp`, `setup_method` or a method that
+`__init__` calls.
+
+All these checks are off in Pyrefly and Ruff too, until you ask for them:
 
 ```toml
 [tool.pyrefly.errors]
@@ -86,6 +94,7 @@ check-typed-exception = true    # otherwise only a broad `except`, such as `exce
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Narrow the type with isinstance or an assert."
+"typing_extensions.cast".msg = "Narrow the type with isinstance or an assert."
 "contextlib.suppress".msg = "Handle the error, or let it propagate."
 ```
 
@@ -252,7 +261,8 @@ and deleting it are uses too. Some details:
   the right side for `in`: not `__radd__` and the like. In code with few type hints, use
   `unknown = "ignore"`, because `a % b` may be about numbers. Other methods that Python calls by itself,
   such as `__len__` for `len(x)`, are only found where they are named, and guardlint warns about the usual
-  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`, so ban both.
+  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`. Ban both if the class or a parent defines
+  `__ne__`. If not, its `__ne__` is that of `object`, and a ban on it reports `!=` on almost every class.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
@@ -292,11 +302,14 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
 - **One argument.** In a call and among the bases of a class, `$X` takes any one argument, however it is given:
   `f($X)` matches `f(1)`, `f(k=1)`, `f(*a)` and `f(**a)`. In a `case`, it takes no named part: `C($X)` does not match
   `C(x=1)`.
+- **Dictionaries.** Entries match in order, and `**$$$X` takes any number of them. So `{**$$$_, "debug": $X, **$$$_}` finds
+  the key `"debug"` wherever it is.
 - **Functions and classes.** What the pattern leaves out can be anything: decorators, bases, a
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
   write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
-- **Blanks** stand for something whole, not for part of a name or of the text in a string.
+- **Blanks** stand for something whole, not for part of a name, of the path in an import, or of the text in a string.
+  Their own names have only capital letters, digits and `_`. So `$NAME_view()`, `import $X.testing` and `$Func()` are errors.
 
 ### Text: a regular expression
 
@@ -380,6 +393,11 @@ on the line, not a comment after it.
 A violation can move within its function, and a formatter can lay out its code in another way. When its code changes, or the function, class or file
 is renamed, it counts as new: fix it, or give a reason on the line. Several violations in one
 statement therefore have to be dealt with together.
+
+**Format first, and record afterwards.** Some changes by a formatter do make a recorded violation count as new. For example, it may split
+`if x: f()` or `a(); b()` into two lines, join `'a' 'b'` to `"ab"`, drop a `u` before a string or a `;` at the end, write
+`0XFF` as `0xFF` or `1E5` as `1e5`, or move a comment that has a violation. If you start using a formatter later, first see that
+`guardlint check` passes. Then format, change nothing else, and record again with `guardlint baseline --allow-more`.
 
 To keep agents from getting around the record:
 
@@ -533,7 +551,13 @@ For all changes:
   the record there, if there are any. It names the settings file, because the same paths exist twice.
 - It says how to fix the findings first, and then lists at most 20 of each rule. With many rules it lists fewer, to stay
   below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
-  out and in which files, and gives the `guardlint check` command that lists them all. Of many files, it names only some.
+  out and in which files, and gives the `guardlint check` command that lists them all. When there are too many files to name, the command has their folder. It then leaves out
+  hidden files that git does not track.
+- If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
+  relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
+  the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
+  place in that worktree, and has to have it, unless you name a file outside the repository. Other
+  projects, and other repositories inside this one, keep their own settings.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
@@ -543,10 +567,12 @@ For all changes:
   run. That also goes for a project in a subfolder when the folder that the agent was started in
   has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
+  With `--config`, they run only if that file is in the project and in the same repository. There, a link counts as the file that it
+  leads to, unless the project uses that file without `--config` too.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.
-- When guardlint can't run, for example because of a mistake in the settings, it exits with 1. Claude
+- When guardlint can't run, for example because of a mistake in the settings or the options, it exits with 1. Claude
   Code then tells you, and the agent carries on. It does the same for a file outside `include` when something
   that `include` names does not exist, unless `exclude` covers the file or git ignores it. After shell commands it
   says so each time, as long as the file differs from the last commit. So put a folder that is generated later in `include` only

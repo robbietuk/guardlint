@@ -153,10 +153,13 @@ for some forms: Ruff finds `getattr(x, "name")` but not `getattr(x, name)` or `h
 On those packages Pyrefly found 325
 of the 329 uses of `Any`: it missed one in a class's bases, one in a module's `__getattr__`, and
 two on lines with a `type: ignore`.
-They are off and not deleted, so that this is easy to undo. Deleting them is an issue.
+They were off and not deleted at first, so that this was easy to undo. On 28 December 2026 the owner decided to delete
+`no-cast` and `no-defined-outside-init`, which leaves less to maintain. `no-any` stays, because a rule that bans `Any` and
+`object` as types may need it. Pyrefly also reports attributes created in `setUp` or in a helper of `__init__`, which
+`no-defined-outside-init` accepted. A project that still names a deleted rule is told what to use instead.
 `no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
 `S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
-**To change:** easy: remove `off_by_default` from the rule.
+**To change:** easy: remove `off_by_default` from the rule. A deleted rule has to come back from git's history.
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -222,8 +225,8 @@ says nothing about it: `f"{$X}"` accepts `f"{x!r}"`, a plain `$A` accepts `*args
 misses, as in decision 22. A format such as `:>10` does have to be in the pattern.
 **What this still ignores:** the bare `*` and `/` between parameters, `lazy` on an import, and
 whether a type parameter has a bound or a default. The text inside an f-string is compared as it
-is spelled, without its `r` prefix. `$$$X` in a dictionary can also stop between a key and its
-value (issue 40).
+is spelled, without its `r` prefix. A `$$$` blank that is used twice but takes only keys in one place can
+still mix up `a: b` and `**a`: `f({$$$K: b}, {$$$K: $_})` matches `f({a: b}, {**a, **b})`.
 **To change:** easy now, hard once projects have written patterns.
 
 ## 26. A rule in Python gets 60 seconds for the whole project
@@ -517,6 +520,27 @@ third of the recorded violations in six packages of the standard library new.
 
 **What this misses:** swapping a violation for another one that differs only in those characters.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
+
+**What still changes a record,** besides splitting such a line, or two statements with a `;` between them:
+
+- `'a' 'b'` joined to `"ab"`, and a dropped `u` before a string;
+- a number or an escape in a string written in another way, such as `0XFF`, `1E5`, `1.` and `"\xAB"`;
+- a dropped `;` at the end of a line, and brackets put around the comma in `a, = f()`;
+- a comment that ends up beside other code, for a violation in that comment.
+
+With every rule on, `ruff format` made 314 of 31,691 violations (1.0%) new, in the standard library and the packages installed beside it.
+Most were lines split in two and moved comments. 18 were joined strings, a `u` and numbers, and none was a final `;`.
+
+These stay, because the record has only the text of the code, and existing records must keep matching:
+
+- Code over 200 characters is a hash of the comparison above, so any other comparison would lose it.
+- In shorter code, that comparison has dropped the round brackets. Joining what looks like two strings would then make `x("a")("b")`
+  and `x("ab")` the same, and `0XFF` could be the end of a name. Reading the code as it was written instead does not
+  help everywhere: a line of a docstring is recorded alone, and nothing says that it is text and not code. There, `1E5` and `1e5`
+  or a `;` more or less can be two violations, and one could hide behind the record of the other.
+
+So the guide says to format first and record afterwards.
+
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
 
 ## 47. Rules about newer Python are a group that is off, and follow the project's Python
@@ -813,6 +837,9 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
   settings follows those around it, as before.
 - **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
+- **`--config` chooses the settings of the agent's own project only,** since the same command hears about files of others. In another worktree
+  it means the file at the same place there, and it is an error if that is missing, as it is for `check`. It is no permission to run Python from elsewhere: rules
+  in Python run only if the file is in the agent's project and in the same repository.
 - **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.

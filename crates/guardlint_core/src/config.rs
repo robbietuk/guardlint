@@ -90,10 +90,16 @@ impl Config {
             refuse_two_places(&file)?;
             return Self::from_file(&file);
         }
-        let nearest = start
+        Self::from_table(toml::Table::new(), without_settings(start))
+    }
+
+    /// The folder that [`Config::discover`] takes for the project, also when the settings there have a mistake.
+    pub fn project_around(start: &Path) -> PathBuf {
+        start
             .ancestors()
-            .find(|folder| folder.join("pyproject.toml").is_file());
-        Self::from_table(toml::Table::new(), nearest.unwrap_or(start))
+            .find(|folder| !matches!(settings_in(folder), Ok(None)))
+            .unwrap_or_else(|| without_settings(start))
+            .to_path_buf()
     }
 
     /// Finds the settings for checking `paths` from the folder `here`.
@@ -154,15 +160,13 @@ impl Config {
             .into_values()
             .next()
             .map_or(local.clone(), |one| one.0);
+        let mut notes = unreadable_pyprojects(&known);
         let Some(file) = &chosen else {
-            return Ok(Discovered {
-                config: Self::discover(here)?,
-                notes: Vec::new(),
-            });
+            let config = Self::discover(here)?;
+            return Ok(Discovered { config, notes });
         };
         refuse_two_places(file)?;
         let config = Self::from_file(file)?;
-        let mut notes = Vec::new();
         if !here.starts_with(&config.root) {
             notes.push(uses_settings_in(file));
         }
@@ -273,13 +277,17 @@ impl Config {
         }
     }
 
+    /// What `include` names, as absolute paths.
+    pub fn included(&self) -> impl Iterator<Item = PathBuf> {
+        self.include
+            .iter()
+            .map(|entry| crate::files::absolute(&self.root, entry))
+    }
+
     /// Fails when `include` leaves `path` out and has an entry that does not exist, which may be the one
     /// that was meant for it. What `exclude` covers is left out whatever `include` says.
     pub fn check_left_out(&self, path: &Path) -> Result<()> {
-        let include = self.include.iter();
-        let include: Vec<PathBuf> = include
-            .map(|entry| crate::files::absolute(&self.root, entry))
-            .collect();
+        let include: Vec<PathBuf> = self.included().collect();
         if include.iter().any(|entry| path.starts_with(entry)) {
             return Ok(());
         }
@@ -363,6 +371,14 @@ fn refuse_two_places(used: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The project around `start` when there are no settings.
+fn without_settings(start: &Path) -> &Path {
+    start
+        .ancestors()
+        .find(|folder| folder.join("pyproject.toml").is_file())
+        .unwrap_or(start)
+}
+
 /// The nearest file with settings, in `start` and the folders above it. `known` keeps what each
 /// folder has, since many paths share the folders above them.
 fn settings_file(
@@ -382,6 +398,26 @@ fn settings_file(
         }
     }
     Ok(None)
+}
+
+/// What to say about each `pyproject.toml` that the search passed over because it is no file, such as a
+/// link to nothing. Whether it was meant to hold settings can't be known, so that is no error.
+fn unreadable_pyprojects(searched: &HashMap<PathBuf, Option<PathBuf>>) -> Vec<String> {
+    let paths: BTreeSet<PathBuf> = searched
+        .iter()
+        .filter(|(_, own)| own.is_none())
+        .map(|(folder, _)| folder.join("pyproject.toml"))
+        .filter(|path| !path.is_file() && path.symlink_metadata().is_ok())
+        .collect();
+    paths
+        .iter()
+        .map(|path| {
+            format!(
+                "{} is a broken link or can't be read as a file, so any settings in it are not used.",
+                path.display()
+            )
+        })
+        .collect()
 }
 
 /// The file with settings in this folder. A `pyproject.toml` that can't be read as TOML is an error

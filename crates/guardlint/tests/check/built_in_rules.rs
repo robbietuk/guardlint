@@ -495,10 +495,6 @@ fn classes_are_read_through_their_constructor() {
     def load(self):
         self.a = 2
 ";
-    assert_eq!(
-        built_in("attributes/no-defined-outside-init", source),
-        Vec::<String>::new()
-    );
     let config =
         "select = [\"structure\"]\n[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
     let folder = project(&[("guardlint.toml", config), ("a.py", source)]);

@@ -76,6 +76,52 @@ fn mistakes_in_the_configuration_are_errors() {
 }
 
 #[test]
+fn a_removed_rule_says_what_to_use_instead() {
+    let cast = "typing/no-cast";
+    let ruff = "Ruff's `TID251`";
+    let init = "attributes/no-defined-outside-init";
+    let pyrefly = "`implicitly-defined-attribute = true`";
+    let project = |config: &str| project(&[("guardlint.toml", config), ("a.py", "x = 1\n")]);
+    for (config, rule, place, instead) in [
+        (format!("select = ['{cast}']"), cast, "`select`", ruff),
+        (
+            format!("extend-select = ['{init}']"),
+            init,
+            "`extend-select`",
+            pyrefly,
+        ),
+        (format!("ignore = ['{cast}']"), cast, "`ignore`", ruff),
+        (
+            format!("[rules.\"{init}\"]\nallow-in = ['a.py']"),
+            init,
+            "`[rules]`",
+            pyrefly,
+        ),
+    ] {
+        let outcome = run(project(&config).path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{config}: {}", outcome.out);
+        for part in [place, rule, "was removed", instead] {
+            assert!(outcome.err.contains(part), "{config}: {}", outcome.err);
+        }
+    }
+    let outcome = run(project("").path(), &["check", "--select", cast]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("`--select` names `typing/no-cast`"),
+        "{}",
+        outcome.err
+    );
+
+    let source = format!("x = 1  # guardlint: ignore[{cast}] the stub is wrong\n");
+    let folder = super::project(&[("guardlint.toml", ""), ("a.py", &source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1);
+    for part in ["guardlint/bad-ignore", cast, "was removed", ruff] {
+        assert!(outcome.out.contains(part), "{}", outcome.out);
+    }
+}
+
+#[test]
 fn examples_are_tests() {
     let config = |bad: &str, good: &str| format!("{BAN}bad = [{bad}]\ngood = [{good}]\n");
     let folder = project(&[("guardlint.toml", &config("'getattr(1, \"a\")'", "'x.a'"))]);
@@ -447,6 +493,56 @@ fn settings_that_cannot_be_read_are_an_error_and_not_the_defaults() {
     let folder = project(&[("a.py", "x = 1\n"), ("guardlint.toml/x", "")]);
     let outcome = run(folder.path(), &["check", "a.py"]);
     assert_eq!(outcome.code, 2, "{}", outcome.out);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pyproject_that_is_a_broken_link_is_passed_over_with_a_note() {
+    let link = |folder: &std::path::Path| {
+        std::os::unix::fs::symlink("missing", folder.join("pyproject.toml")).unwrap();
+    };
+    let says = |outcome: &super::Outcome, folder: &str| {
+        let note = format!("{folder}/pyproject.toml is a broken link or can't be read as a file");
+        assert_eq!(outcome.err.matches(&note).count(), 1, "{}", outcome.err);
+        assert_eq!(outcome.err.lines().count(), 1, "{}", outcome.err);
+    };
+    // The defaults are used.
+    let folder = project(&[("sub/a.py", "x = 1\n"), ("sub/b.py", "")]);
+    let sub = folder.path().join("sub");
+    link(&sub);
+    for (here, arguments) in [
+        (sub.as_path(), &["check"][..]),
+        (&sub, &["check", "a.py", "b.py"]),
+        (&sub, &["rules"]),
+        (folder.path(), &["check", "sub"]),
+    ] {
+        let outcome = run(here, arguments);
+        assert_eq!(outcome.code, 0, "{arguments:?}: {}", outcome.err);
+        says(&outcome, "sub");
+    }
+    // The settings further up are used.
+    fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
+    fs::write(sub.join("a.py"), "getattr(x, 'a')\n").unwrap();
+    let outcome = run(&sub, &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    says(&outcome, "sub");
+    // Nothing is missed when the settings are nearer than the link, or were chosen.
+    let chosen = run(&sub, &["check", "--config", "../guardlint.toml"]);
+    assert_eq!((chosen.code, chosen.err.as_str()), (1, ""));
+    fs::remove_file(sub.join("pyproject.toml")).unwrap();
+    fs::rename(
+        folder.path().join("guardlint.toml"),
+        sub.join("guardlint.toml"),
+    )
+    .unwrap();
+    link(folder.path());
+    let nearer = run(&sub, &["check"]);
+    assert_eq!((nearer.code, nearer.err.as_str()), (1, ""));
+    // A folder of that name holds no settings either.
+    let folder = project(&[("a.py", ""), ("pyproject.toml/x", "")]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    says(&outcome, "");
 }
 
 #[test]

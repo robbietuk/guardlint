@@ -20,7 +20,7 @@ says that it may be something else, and a part of the message in double quotes w
 ```text
 getattr(row, "name")  #! attributes/no-dynamic-access "hides which attribute"
 x = row.get()  #! local/no-get possible
-old = cast(int, x)  # type: ignore  #! typing/no-cast #! typing/no-unexplained-ignore
+old: Any = x  # type: ignore  #! typing/no-any #! typing/no-unexplained-ignore
 ```
 
 guardlint must report exactly the marked lines, so a case also says what is left alone.
