@@ -68,6 +68,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   known to allow it passed with 0 problems, even with code in what looks like a comment. Now it is a `guardlint/syntax-error`, also
   when it hides nothing. To fix it, save the file as UTF-8 and remove the declaration. More of Python's names for Chinese, Japanese
   and Korean encodings are known too, such as `big5_tw`, so those files are decoded, or reported if guardlint can't do that.
+- **`guardlint hook` says so when `include` names something that does not exist**, such as `src/**`, which must be a folder and not a
+  pattern. It said nothing about the files outside `include`, so it looked clean while it checked nothing. `guardlint check` failed already.
 
 ## 0.4.0 (2026-12-27)
 
