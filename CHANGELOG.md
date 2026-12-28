@@ -76,6 +76,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A program that a rule in Python started no longer holds up an agent's hook or CI** after guardlint is done, such as at `time-limit`. It kept
   guardlint's error output open, and whatever read that through a pipe waited for it. The program itself
   isn't stopped, but one that prints after guardlint is done can end there: send its output elsewhere.
+- **A `pyproject.toml` that is a broken link gives a note.** Its settings were dropped without a word, and the run used those of a
+  folder further up, or the defaults. It still does, and the exit code is the same.
+- **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
+  could come first, and the paths of the agent's own then looked like a part of that one.
 
 ## 0.4.0 (2026-12-27)
 

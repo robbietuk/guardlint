@@ -519,6 +519,27 @@ third of the recorded violations in six packages of the standard library new.
 
 **What this misses:** swapping a violation for another one that differs only in those characters.
 And `if x: f()` on one line: a formatter splits it in two, and moves the comment to the second one.
+
+**What still changes a record,** besides splitting such a line, or two statements with a `;` between them:
+
+- `'a' 'b'` joined to `"ab"`, and a dropped `u` before a string;
+- a number or an escape in a string written in another way, such as `0XFF`, `1E5`, `1.` and `"\xAB"`;
+- a dropped `;` at the end of a line, and brackets put around the comma in `a, = f()`;
+- a comment that ends up beside other code, for a violation in that comment.
+
+With every rule on, `ruff format` made 314 of 31,691 violations (1.0%) new, in the standard library and the packages installed beside it.
+Most were lines split in two and moved comments. 18 were joined strings, a `u` and numbers, and none was a final `;`.
+
+These stay, because the record has only the text of the code, and existing records must keep matching:
+
+- Code over 200 characters is a hash of the comparison above, so any other comparison would lose it.
+- In shorter code, that comparison has dropped the round brackets. Joining what looks like two strings would then make `x("a")("b")`
+  and `x("ab")` the same, and `0XFF` could be the end of a name. Reading the code as it was written instead does not
+  help everywhere: a line of a docstring is recorded alone, and nothing says that it is text and not code. There, `1E5` and `1e5`
+  or a `;` more or less can be two violations, and one could hide behind the record of the other.
+
+So the guide says to format first and record afterwards.
+
 **To change:** the comparison is easy to change, and what is recorded is hard, because records are kept.
 
 ## 47. Rules about newer Python are a group that is off, and follow the project's Python
