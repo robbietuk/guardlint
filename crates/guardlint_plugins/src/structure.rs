@@ -159,11 +159,14 @@ impl DiscardedArgument {
                     "def f(a, b, c):\n    \"\"\"Text.\"\"\"\n    _ = (b, c)\n    return a",
                     "class A:\n    async def f(self, *args, **kwargs):\n        del args, kwargs\n        return 1",
                     "def f(a, b):\n    _ = a, b",
+                    "def f(a):\n    _: int = a",
+                    "def f(a, b):\n    _unused_b = b\n    return a",
                 ],
                 &[
                     "def f(a, b):\n    x = g(b)\n    del b\n    return x",
                     "def f(a):\n    x = a\n    del x",
                     "def f(a):\n    _ = g(a)",
+                    "def f(a):\n    global _cache\n    _cache = a",
                     "def f(a):\n    del a.b",
                     "def f(a):\n    del a[0]",
                     "def f(a):\n    b = a\n    _ = a",
@@ -216,7 +219,7 @@ impl Rule for DiscardedArgument {
     }
 }
 
-/// The names in `del a, b` and `_ = a, b`.
+/// The names in `del a, b`, `_ = a, b`, `_: int = a` and `_unused = a`.
 fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
     fn names<'a>(values: impl IntoIterator<Item = &'a Expr>) -> Vec<&'a ExprName> {
         let values = values.into_iter().flat_map(|value| match value {
@@ -225,11 +228,17 @@ fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
         });
         values.filter_map(Expr::as_name_expr).collect()
     }
+    let is_ignored = |target: &Expr| {
+        target
+            .as_name_expr()
+            .is_some_and(|name| name.id == "_" || name.id.starts_with("_unused"))
+    };
     match stmt {
         Stmt::Delete(delete) => names(&delete.targets),
-        Stmt::Assign(assign) if matches!(&*assign.targets, [Expr::Name(target)] if target.id == "_") => {
+        Stmt::Assign(assign) if matches!(&*assign.targets, [target] if is_ignored(target)) => {
             names([&*assign.value])
         }
+        Stmt::AnnAssign(assign) if is_ignored(&assign.target) => names(assign.value.as_deref()),
         _ => Vec::new(),
     }
 }

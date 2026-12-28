@@ -1619,6 +1619,15 @@ structure/no-discarded-argument
 2:9 to 2:10 `a` is thrown away, so passing it has no effect
 2:12 to 2:13 `b` is thrown away, so passing it has no effect
 
+    def f(a):
+        _: int = a
+2:14 to 2:15 `a` is thrown away, so passing it has no effect
+
+    def f(a, b):
+        _unused_b = b
+        return a
+2:17 to 2:18 `b` is thrown away, so passing it has no effect
+
 modern/no-old-generics
 ======================
 
