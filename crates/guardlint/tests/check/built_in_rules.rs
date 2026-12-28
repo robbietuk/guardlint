@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -429,8 +429,8 @@ def passed_on():
     );
 }
 
-/// Runs a check, and stops it when it takes far longer than a slow machine needs.
-fn check_quickly(folder: &TempDir, what: &str) -> ExitStatus {
+/// The exit code of a check, or `None` when it had to be stopped, after far longer than a slow machine needs.
+fn check_quickly(folder: &TempDir) -> Option<i32> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
         .arg("check")
         .current_dir(folder.path())
@@ -440,12 +440,12 @@ fn check_quickly(folder: &TempDir, what: &str) -> ExitStatus {
     let start = Instant::now();
     loop {
         if let Some(status) = command.try_wait().unwrap() {
-            return status;
+            return status.code();
         }
         if start.elapsed() > Duration::from_secs(20) {
             command.kill().unwrap();
             command.wait().unwrap();
-            panic!("{what} takes too long");
+            return None;
         }
         sleep(Duration::from_millis(10));
     }
@@ -479,9 +479,8 @@ fn deeply_nested_branches_in_a_handler_are_read_quickly() {
                 ),
                 ("a.py", &nested(levels, innermost)),
             ]);
-            let status = check_quickly(&folder, &format!("{levels:?} with `{innermost}`"));
             assert_eq!(
-                status.code(),
+                check_quickly(&folder),
                 Some(expected),
                 "{levels:?} with `{innermost}`"
             );
@@ -1397,7 +1396,7 @@ fn a_test_that_accepts_anything_is_told_which_name_it_is_about() {
     );
 }
 
-/// Each of these took minutes when the rules looked at the rest of the test again for every level or statement.
+/// Each of these took over a minute when the rules looked at the rest of the test again for every level or statement.
 #[test]
 fn a_huge_generated_test_is_read_quickly() {
     let nested = format!("    y = {}A{}\n", "(".repeat(60), " == 1)".repeat(60));
@@ -1419,11 +1418,7 @@ fn a_huge_generated_test_is_read_quickly() {
             ("guardlint.toml", "select = [\"tests\"]\n"),
             ("test_a.py", &format!("def test_f():\n    x = f()\n{body}")),
         ]);
-        assert_eq!(
-            check_quickly(&folder, what).code(),
-            Some(expected),
-            "{what}"
-        );
+        assert_eq!(check_quickly(&folder), Some(expected), "{what}");
     }
 }
 

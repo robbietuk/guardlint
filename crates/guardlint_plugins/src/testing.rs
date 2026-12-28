@@ -1039,7 +1039,7 @@ impl<'a> Later<'a> {
         let calls = calls.filter(|call| is_assertion(call) || is_call_to(call, "fail"));
         Self {
             failure: stmts
-                .map(|stmt| stmt.start())
+                .map(Ranged::start)
                 .chain(calls.map(Ranged::start))
                 .max(),
             checked: places(parts.checked().map(|expr| (expr, expr.start())), Ord::max),
