@@ -110,6 +110,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
 - **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
   where it was built. So guardlint can be installed without pip, also by tools such as mise.
+- **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
+  them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 
 ## 0.4.0 (2026-12-27)
 

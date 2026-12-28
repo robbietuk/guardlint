@@ -17,7 +17,7 @@ use guardlint_core::{
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::output::{self, Format};
+use crate::output::{ForAgent, Format, for_agent};
 use crate::{Shared, because_of_option, compare};
 
 /// The agent should look at this.
@@ -508,8 +508,8 @@ impl Engines {
                 }
             }
         }
-        for (config, notes, paths) in projects.into_values() {
-            match Found::of(config, notes, &paths) {
+        for ((_, is_chosen), (config, notes, paths)) in projects {
+            match Found::of(config, is_chosen, notes, &paths) {
                 Ok(found) if found.compared.new.is_empty() => {}
                 Ok(found) => outcome.found.push(found),
                 Err(error) => {
@@ -561,10 +561,23 @@ struct Found {
     compared: Compared,
     files: usize,
     engine: Engine,
+    /// The name of the file with the settings, in the folder of the project, if the user chose it.
+    chosen: Option<String>,
+    no_python_plugins: bool,
 }
 
 impl Found {
-    fn of(config: Config, notes: BTreeSet<String>, paths: &[PathBuf]) -> Result<Self> {
+    fn of(
+        config: Config,
+        is_chosen: IsChosen,
+        notes: BTreeSet<String>,
+        paths: &[PathBuf],
+    ) -> Result<Self> {
+        let file = config.file.as_ref().filter(|_| is_chosen);
+        let chosen = file
+            .and_then(|file| file.file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        let no_python_plugins = config.no_python_plugins.is_some();
         let engine = Shared::default().engine_for(config, Format::Text)?;
         // For single files, its notes only say that `include` leaves some out. Nobody named them here.
         let report = engine.check(paths)?;
@@ -573,6 +586,8 @@ impl Found {
             files: report.paths.len(),
             compared: compare(&engine, report)?,
             engine,
+            chosen,
+            no_python_plugins,
         })
     }
 }
@@ -600,21 +615,26 @@ impl Outcome {
             let depth = project.starts_with(root).then(|| root.components().count());
             Reverse(depth)
         });
+        let projects: Vec<_> = self
+            .found
+            .iter()
+            .map(|found| ForAgent {
+                notes: &found.notes,
+                compared: &found.compared,
+                files: found.files,
+                root: found.engine.root(),
+                chosen: found.chosen.as_deref(),
+                no_python_plugins: found.no_python_plugins,
+            })
+            .collect();
         let mut out = std::io::stderr().lock();
-        for found in &self.found {
-            // Paths are relative to each project, so this has to be next to them.
-            for note in &found.notes {
-                writeln!(out, "note: {note}")?;
-            }
-            let root = found.engine.root();
-            output::print(&mut out, Format::Text, &found.compared, found.files, root)?;
-        }
         if let Some(error) = self.problem {
             writeln!(
                 out,
                 "warning: guardlint had a problem with the changed files: {error:#}"
             )?;
         }
+        write!(out, "{}", for_agent(&projects)?)?;
         Ok(false)
     }
 }

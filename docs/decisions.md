@@ -860,6 +860,27 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same
   question, but the rules would then miss matches that nothing lists.
 
+## 65. The hook lists only the first findings, after how to fix them
+
+**Why:** 5,000 banned calls in one file gave the agent 294,183 bytes, with the advice at the end. Claude Code cuts a hook's output
+above 10,000 characters to a preview of the first 2,000. Its [documentation](https://code.claude.com/docs/en/hooks) says that about standard output
+and the texts in JSON, and names no limit for standard error, which the hook uses. We take the same one, because the agent's attention is
+limited anyway.
+
+- **At most 20 findings of each rule,** counted apart for certain and possible ones, as decision 44 does for possible ones. When that is over
+  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings. Long help texts don't count against the
+  first 2,000 bytes of further findings.
+- **The total, the number left out and the advice come first,** so they survive when something cuts the text.
+- **They are spread over the files,** and files with findings that are left out are named. When those are too many, the command names the
+  folder that they are in, because after a command the agent doesn't know which files changed.
+- **Files with findings that were left out still count as looked at.** Otherwise the agent would hear about them after every
+  command until all are fixed, also when it has a reason not to.
+- **It gives the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
+  a project that nobody has chosen to run.
+
+**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. An agent that doesn't run the command
+hears nothing more about what was left out until the file changes. pre-commit and CI still report it.
+**To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.
 ## 68. Releases on GitHub carry the programs from the wheels
 
 **Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and

@@ -569,8 +569,8 @@ Agents also change files with shell commands, such as `sed -i` or a short script
 does. A command doesn't say what it changed, so guardlint asks git:
 
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
-  file again only after another change, so the agent hears about a finding once after each change, and nothing after a
-  command that changed no Python file. New settings alone don't make it look again.
+  file again only after another change, so the agent hears about a file once after each change, and nothing after a
+  command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
 - The first time, that includes what you changed yourself and have not committed.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
@@ -582,6 +582,10 @@ For all changes:
   unless `include` names their folder.
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
+- It says how to fix the findings first, and then lists at most 20 of each rule. With many rules it lists fewer, to stay
+  below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
+  out and in which files, and gives the `guardlint check` command that lists them all. When there are too many files to name, the command has their folder. It then leaves out
+  hidden files that git does not track.
 - If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
   relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
