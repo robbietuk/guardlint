@@ -30,6 +30,9 @@ const FOR_AGENT: usize = 20;
 /// The rest is for warnings, which are printed before.
 const AGENT_READS: usize = 8_000;
 
+/// How much of that is for more than one finding of each rule, however long the advice is.
+const AT_LEAST: usize = 2_000;
+
 pub(crate) fn print(
     out: &mut impl Write,
     format: Format,
@@ -66,8 +69,8 @@ pub(crate) fn print(
 }
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
-    let (shown, hidden) = first(&compared.new, usize::MAX, POSSIBLE);
-    list(out, &shown, &hidden)?;
+    let (shown, left_out) = first(&compared.new, usize::MAX, POSSIBLE);
+    list(out, &shown, &left_out)?;
     how_to_fix(out, &compared.new)?;
     if !compared.new.is_empty() {
         writeln!(out)?;
@@ -87,75 +90,166 @@ pub(crate) struct ForAgent<'a> {
 /// What the hook prints: as many findings of each rule as the agent gets to read, after how to fix them.
 /// Whatever cuts the text, the start is what is left.
 pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
-    let mut limit = FOR_AGENT;
-    loop {
+    let spread: Vec<_> = projects
+        .iter()
+        .map(|project| (project, over_files(&project.compared.new)))
+        .collect();
+    let print = |limit| -> Result<String> {
         let mut out = Vec::new();
-        for project in projects {
-            project.print(&mut out, limit)?;
+        if projects.len() > 1 {
+            let all = projects.iter().map(|project| project.compared.new.len());
+            let problems = count(all.sum(), "problem");
+            writeln!(
+                out,
+                "{problems} in {} projects, one after another",
+                projects.len()
+            )?;
         }
-        if out.len() <= AGENT_READS || limit == 1 {
-            return Ok(String::from_utf8(out)?);
+        for (project, findings) in &spread {
+            project.print(&mut out, findings, limit)?;
         }
-        limit -= 1;
+        Ok(String::from_utf8(out)?)
+    };
+    let mut text = print(1)?;
+    let room = AGENT_READS.max(text.len() + AT_LEAST);
+    for limit in 2..=FOR_AGENT {
+        let longer = print(limit)?;
+        if longer.len() > room {
+            break;
+        }
+        text = longer;
     }
+    Ok(text)
+}
+
+/// The first finding of each rule in every file, then the second ones, and so on.
+fn over_files(findings: &[Finding]) -> Vec<&Finding> {
+    let mut seen = BTreeMap::new();
+    let mut ranked: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            let rank = seen
+                .entry((&finding.path, &finding.rule, finding.certain))
+                .or_insert(0);
+            *rank += 1;
+            (*rank, finding)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, finding)| finding).collect()
 }
 
 impl ForAgent<'_> {
-    fn print(&self, out: &mut impl Write, limit: usize) -> Result<()> {
+    fn print(&self, out: &mut impl Write, findings: &[&Finding], limit: usize) -> Result<()> {
         // Paths are relative to each project, so this has to be next to them.
         for note in self.notes {
             writeln!(out, "note: {note}")?;
         }
-        let (shown, hidden) = first(&self.compared.new, limit, limit);
+        let (mut shown, left_out) = first(findings.iter().copied(), limit, limit);
+        shown.sort_by_key(|finding| (&finding.path, finding.span.line, finding.span.column));
         summary(out, self.compared, self.files)?;
-        if !hidden.is_empty() {
-            let mut command = "guardlint check".to_string();
-            // Otherwise the agent would run code that the hook has left out on purpose.
-            if self.no_python_plugins {
-                command += " --no-python-plugins";
-            }
-            // As text, it does not list all of these either.
-            if hidden.keys().any(|(_, certain)| !certain) {
-                command += " --format json";
-            }
-            writeln!(
-                out,
-                "{} of them are not shown here. To see them all, run `{command}` with the paths of the \
-                 changed files, in {}",
-                hidden.values().sum::<usize>(),
-                visible(&self.root.display().to_string())
-            )?;
+        if !left_out.is_empty() {
+            self.where_the_others_are(out, &shown, &left_out, limit)?;
         }
         how_to_fix(out, shown.iter().copied())?;
         writeln!(out)?;
-        list(out, &shown, &hidden)
+        list(out, &shown, &left_out)
+    }
+
+    /// After a command, the agent does not know which files were checked.
+    fn where_the_others_are(
+        &self,
+        out: &mut impl Write,
+        shown: &[&Finding],
+        left_out: &[&Finding],
+        limit: usize,
+    ) -> Result<()> {
+        let mut command = "guardlint check".to_string();
+        // Otherwise the agent would run code that the hook has left out on purpose.
+        if self.no_python_plugins {
+            command += " --no-python-plugins";
+        }
+        // As text, it does not list all of these either.
+        if left_out.iter().any(|finding| !finding.certain) {
+            command += " --format json";
+        }
+        let mut files: BTreeSet<&str> = left_out.iter().map(|finding| &*finding.path).collect();
+        let are_named = files.len() <= limit;
+        if are_named {
+            for file in &files {
+                command = format!("{command} {}", quoted(file));
+            }
+        } else if let Some(folder) = folder_of(&files) {
+            command = format!("{command} {}", quoted(folder));
+        }
+        writeln!(
+            out,
+            "{} of them are not shown here, and are not mentioned again until their files change. To see \
+             them all, run this in {}:\n  {command}",
+            left_out.len(),
+            visible(&self.root.display().to_string())
+        )?;
+        for finding in shown {
+            files.remove(&*finding.path);
+        }
+        if !are_named && !files.is_empty() {
+            let names: Vec<_> = files.iter().take(limit).map(|file| quoted(file)).collect();
+            write!(
+                out,
+                "Nothing is shown here of {}: {}",
+                count(files.len(), "file"),
+                names.join(" ")
+            )?;
+            if files.len() > limit {
+                write!(out, " and {} more", files.len() - limit)?;
+            }
+            writeln!(out)?;
+        }
+        Ok(())
     }
 }
 
-/// How many findings of each rule are left out, apart for those that are certain.
-type Hidden<'a> = BTreeMap<(&'a str, bool), usize>;
-
-/// The first findings of each rule: so many that are certain, and so many that are possible.
-fn first(findings: &[Finding], certain: usize, possible: usize) -> (Vec<&Finding>, Hidden<'_>) {
-    let mut seen = Hidden::new();
-    let mut hidden = Hidden::new();
-    let shown = findings
+/// The innermost folder that all of these are in, unless that is the project. What the first and the last
+/// one share, those between them share too.
+fn folder_of<'a>(files: &BTreeSet<&'a str>) -> Option<&'a str> {
+    let (first, last) = (files.first()?, files.last()?);
+    let same = first.bytes().zip(last.bytes()).take_while(|(a, b)| a == b);
+    let end = first.as_bytes()[..same.count()]
         .iter()
-        .filter(|finding| {
-            let kind = (finding.rule.as_str(), finding.certain);
-            let seen = seen.entry(kind).or_default();
-            *seen += 1;
-            let is_shown = *seen <= if finding.certain { certain } else { possible };
-            if !is_shown {
-                *hidden.entry(kind).or_default() += 1;
-            }
-            is_shown
-        })
-        .collect();
-    (shown, hidden)
+        .rposition(|byte| *byte == b'/')?;
+    Some(&first[..end])
 }
 
-fn list(out: &mut impl Write, shown: &[&Finding], hidden: &Hidden) -> Result<()> {
+/// A path as a shell takes it, so that a name of a file can't be a command.
+fn quoted(path: &str) -> String {
+    let mut path = visible(path);
+    if path.starts_with('-') {
+        path.insert_str(0, "./");
+    }
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "_-./".contains(letter);
+    if path.chars().all(is_plain) {
+        path
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+/// The first findings of each rule, so many that are certain and so many that are possible, and then the
+/// others.
+fn first<'a>(
+    findings: impl IntoIterator<Item = &'a Finding>,
+    certain: usize,
+    possible: usize,
+) -> (Vec<&'a Finding>, Vec<&'a Finding>) {
+    let mut seen: BTreeMap<_, usize> = BTreeMap::new();
+    findings.into_iter().partition(|finding| {
+        let seen = seen.entry((&finding.rule, finding.certain)).or_default();
+        *seen += 1;
+        *seen <= if finding.certain { certain } else { possible }
+    })
+}
+
+fn list(out: &mut impl Write, shown: &[&Finding], left_out: &[&Finding]) -> Result<()> {
     for Finding {
         path,
         span,
@@ -173,8 +267,12 @@ fn list(out: &mut impl Write, shown: &[&Finding], hidden: &Hidden) -> Result<()>
             visible(message)
         )?;
     }
-    for ((rule, certain), more) in hidden {
-        if *certain {
+    let mut others: BTreeMap<_, usize> = BTreeMap::new();
+    for finding in left_out {
+        *others.entry((&finding.rule, finding.certain)).or_default() += 1;
+    }
+    for ((rule, certain), more) in others {
+        if certain {
             writeln!(out, "{rule}: {more} more")?;
             continue;
         }

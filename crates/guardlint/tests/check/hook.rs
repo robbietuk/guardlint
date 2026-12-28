@@ -116,7 +116,7 @@ message = "Not commit."
     );
     assert_eq!(code, 2);
     assert!(err.starts_with("5000 problems in 1 file\n4980 of them are not shown"));
-    assert!(err.contains("run `guardlint check` with"), "{err}");
+    assert!(err.contains(":\n  guardlint check a.py\n"), "{err}");
     assert!(err.contains("local/dynamic: 4980 more\n"), "{err}");
     let help = err.find("Use the attribute.").unwrap();
     assert!(help < err.find("a.py:1:1:").unwrap(), "{err}");
@@ -130,13 +130,68 @@ message = "Not commit."
         &edit(&folder.path().join("both.py")),
     );
     assert!(err.contains("\n4990 of them are not shown"), "{err}");
-    assert!(err.contains("run `guardlint check --format json`"), "{err}");
+    assert!(
+        err.contains("\n  guardlint check --format json both.py\n"),
+        "{err}"
+    );
     assert!(err.contains("local/commit: 10 more that may"), "{err}");
 
     // That one still lists everything that is certain.
     let checked = super::run(folder.path(), &["check", "a.py"]).out;
     assert!(checked.starts_with("a.py:1:1:"));
     assert_eq!(checked.matches("a.py:").count(), 5000);
+}
+
+/// After a command, the agent does not know which files that were, and does not hear about them again.
+#[test]
+fn a_hook_names_the_files_with_findings_that_it_does_not_show() {
+    let folder = repository(&[("guardlint.toml", BAN)]);
+    let folder = folder.path();
+    let write = |name: &str, uses: usize| {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "getattr(1, 'a')\n".repeat(uses)).unwrap();
+    };
+    write("a.py", 30);
+    write("b.py", 3);
+    write("sub dir/c'd.py", 25);
+    let (_, err) = hook(folder, Some(folder), COMMAND);
+    assert!(
+        err.starts_with("58 problems in 3 files\n38 of them"),
+        "{err}"
+    );
+    let command = r"  guardlint check a.py 'sub dir/c'\''d.py'";
+    assert!(err.lines().any(|line| line == command), "{err}");
+    for (file, shown) in [("a.py", 9), ("b.py", 3), ("sub dir/c'd.py", 8)] {
+        assert_eq!(err.matches(&format!("\n{file}:")).count(), shown, "{err}");
+    }
+
+    // Too many to name.
+    commit(folder);
+    for number in 100..400 {
+        write(&format!("src/app/x{number}.py"), 2);
+    }
+    let (_, err) = hook(folder, Some(folder), COMMAND);
+    assert!(
+        err.starts_with("600 problems in 300 files\n580 of them"),
+        "{err}"
+    );
+    assert!(err.contains(":\n  guardlint check src/app\n"), "{err}");
+    let unseen = "\nNothing is shown here of 280 files: src/app/x120.py src/app/x121.py ";
+    assert!(err.contains(unseen), "{err}");
+    assert!(err.contains(" src/app/x139.py and 260 more\n"), "{err}");
+    assert!(err.len() <= 8_000, "{}", err.len());
+    let checked = super::run(folder, &["check", "src/app"]).out;
+    assert!(checked.ends_with("600 problems in 300 files\n"));
+}
+
+#[test]
+fn long_advice_does_not_hide_findings() {
+    let config = BAN.replace("Use the attribute.", &"Use the attribute. ".repeat(500));
+    let source = "getattr(1, 'a')\n".repeat(30);
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
+    let (_, err) = hook(folder.path(), None, &edit(&folder.path().join("a.py")));
+    assert_eq!(err.matches("\na.py:").count(), 20, "{err}");
 }
 
 #[test]
@@ -355,7 +410,7 @@ fn a_hook_without_python_rules_names_the_option() {
     fs::write(own.join("sub/a.py"), "getattr(1, 'a')\n".repeat(21)).unwrap();
     let (_, err) = hook_with(&own, None, &input, &["--no-python-plugins"]);
     assert!(
-        err.contains("run `guardlint check --no-python-plugins` with"),
+        err.contains("\n  guardlint check --no-python-plugins sub/a.py\n"),
         "{err}"
     );
 }
@@ -886,6 +941,7 @@ fn a_command_may_change_files_with_different_settings() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("local/dynamic: "), "{err}");
     assert!(err.contains("local/set: "), "{err}");
+    assert!(err.starts_with("2 problems in 2 projects"), "{err}");
     // Both files are called `a.py`, so each needs its project next to it.
     let err = err.replace('\\', "/");
     let parts = [
@@ -935,7 +991,7 @@ fn a_problem_in_one_project_does_not_hide_what_is_in_the_other() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("a.py:1:1"), "{err}");
     assert!(
-        err.contains("had a problem with the changed files"),
+        err.starts_with("warning: guardlint had a problem with the changed files"),
         "{err}"
     );
     // The other one was not checked yet, and the first one is not said again.

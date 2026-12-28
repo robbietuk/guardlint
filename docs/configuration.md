@@ -518,8 +518,8 @@ Agents also change files with shell commands, such as `sed -i` or a short script
 does. A command doesn't say what it changed, so guardlint asks git:
 
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
-  file again only after another change, so the agent hears about a finding once after each change, and nothing after a
-  command that changed no Python file. New settings alone don't make it look again.
+  file again only after another change, so the agent hears about a file once after each change, and nothing after a
+  command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
 - The first time, that includes what you changed yourself and have not committed.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
@@ -532,8 +532,8 @@ For all changes:
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
 - It says how to fix the findings first, and then lists at most 20 of each rule. With many rules it lists fewer, to stay
-  below the 10,000 characters after which Claude Code cuts most output of hooks. It says how many are left
-  out, and which `guardlint check` command lists them all.
+  below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
+  out and in which files, and gives the `guardlint check` command that lists them all. Of many files, it names only some.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to

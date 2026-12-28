@@ -826,11 +826,16 @@ and the texts in JSON, and names no limit for standard error, which the hook use
 limited anyway.
 
 - **At most 20 findings of each rule,** counted apart for certain and possible ones, as decision 44 does for possible ones. When that is over
-  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings.
+  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings. Long help texts don't count against the
+  first 2,000 bytes of further findings.
 - **The total, the number left out and the advice come first,** so they survive when something cuts the text.
-- **It names the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
+- **They are spread over the files,** and files with findings that are left out are named. When those are too many, the command names the
+  folder that they are in, because after a command the agent doesn't know which files changed.
+- **Files with findings that were left out still count as looked at.** Otherwise the agent would hear about them after every
+  command until all are fixed, also when it has a reason not to.
+- **It gives the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
   a project that nobody has chosen to run.
 
-**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. After a command, the hook doesn't name a
-finding that it left out until its file changes again. pre-commit and CI still report it.
+**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. An agent that doesn't run the command
+hears nothing more about what was left out until the file changes. pre-commit and CI still report it.
 **To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.

@@ -409,13 +409,13 @@ impl Outcome {
             })
             .collect();
         let mut out = std::io::stderr().lock();
-        write!(out, "{}", for_agent(&projects)?)?;
         if let Some(error) = self.problem {
             writeln!(
                 out,
                 "warning: guardlint had a problem with the changed files: {error:#}"
             )?;
         }
+        write!(out, "{}", for_agent(&projects)?)?;
         Ok(false)
     }
 }
