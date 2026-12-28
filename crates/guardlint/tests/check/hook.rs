@@ -702,6 +702,104 @@ fn a_hook_finds_what_a_command_changed_in_a_worktree() {
     assert_eq!(hook(&tree, Some(folder.path()), COMMAND), NOTHING);
 }
 
+/// What a hook gets after a shell command of an agent that is in the folder `cwd`.
+fn command_in(cwd: impl serde::Serialize) -> String {
+    serde_json::json!({ "cwd": cwd, "tool_input": { "command": "ls" } }).to_string()
+}
+
+/// In a worktree session of Claude's desktop app, only `cwd` names the worktree.
+#[test]
+fn a_hook_finds_what_a_command_changed_where_its_input_says_the_agent_is() {
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "x = 1\n"),
+        ("sub/b.py", "x = 1\n"),
+    ]);
+    let main = folder.path();
+    let elsewhere = project(&[]);
+    let trees = [main.join(".trees/one"), elsewhere.path().join("two")];
+    for (tree, branch) in trees.iter().zip(["one", "two"]) {
+        let path = tree.to_str().unwrap();
+        git(main, &["worktree", "add", "-q", path, "-b", branch]);
+        for (number, cwd) in [tree.clone(), tree.join("sub")].iter().enumerate() {
+            fs::write(tree.join("a.py"), format!("getattr({number}, 'a')\n")).unwrap();
+            let (code, err) = hook(main, Some(main), &command_in(cwd));
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("\n1 problem in 1 file\n"), "{err}");
+            assert!(err.contains("a.py:1:1: local/dynamic"), "{err}");
+            assert_eq!(hook(main, Some(main), &command_in(cwd)), NOTHING);
+        }
+    }
+    // What changed where the session started is still found, and both at once.
+    fs::write(main.join("a.py"), "getattr(5, 'a')\n").unwrap();
+    fs::write(trees[0].join("a.py"), "getattr(6, 'a')\n").unwrap();
+    let (code, err) = hook(main, Some(main), &command_in(&trees[0]));
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(err.matches("a.py:1:1: local/dynamic").count(), 2, "{err}");
+}
+
+#[test]
+fn a_hook_says_things_once_and_goes_on_whatever_folder_its_input_names() {
+    let folder = repository(&[("guardlint.toml", BAN), ("sub/a.py", "")]);
+    let main = folder.path();
+    let outside = project(&[]);
+    let mut inputs: Vec<String> = [
+        main.to_path_buf(),
+        main.join("sub"),
+        main.join("sub/.."),
+        main.join(".git"),
+        main.join("deleted"),
+        main.join("sub/a.py"),
+        outside.path().to_path_buf(),
+        "sub".into(),
+        "deleted".into(),
+        "".into(),
+        "a\0b".into(),
+    ]
+    .iter()
+    .map(command_in)
+    .collect();
+    inputs.extend([command_in(()), command_in(5), command_in([main])]);
+    // Half of a character, which is no text.
+    inputs.push(r#"{"cwd": "\ud83d", "tool_input": {"command": "ls"}}"#.to_string());
+    for (number, input) in inputs.iter().enumerate() {
+        fs::write(main.join("sub/a.py"), format!("getattr({number}, 'a')\n")).unwrap();
+        let (code, err) = hook(main, Some(main), input);
+        assert_eq!(code, 2, "{input}: {err}");
+        assert!(err.starts_with("1 problem in 1 file\n"), "{input}: {err}");
+        assert_eq!(hook(main, Some(main), input), NOTHING, "{input}");
+    }
+}
+
+/// The input may name any folder, so that says nothing about whose code may run.
+#[test]
+fn a_folder_in_the_input_is_not_trusted() {
+    let folder = two_projects_with_python_rules();
+    let (own, other) = (folder.path().join("own"), folder.path().join("other"));
+    for project in [&own, &other] {
+        commit(project);
+        fs::write(project.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    }
+    let ran = super::add_filter(&other);
+    for (number, started_in) in [Some(&*own), None].into_iter().enumerate() {
+        fs::write(other.join("a.py"), format!("getattr({number}, 'b')\n")).unwrap();
+        let (code, err) = hook(&own, started_in, &command_in(&other));
+        assert_eq!(code, 2, "{err}");
+        assert!(ran.iter().all(|ran| !ran.exists()));
+        let theirs = if started_in.is_some() {
+            let (ours, theirs) = err.split_once("using the settings in").unwrap();
+            assert!(ours.contains("python/no-code"), "{err}");
+            assert!(err.contains(LEFT_OUT), "{err}");
+            theirs
+        } else {
+            assert!(err.contains("`CLAUDE_PROJECT_DIR` has to name"), "{err}");
+            &err
+        };
+        assert!(theirs.contains("local/dynamic"), "{err}");
+        assert!(!theirs.contains("python/no-code"), "{err}");
+    }
+}
+
 /// Two answers of the hook about `file`, which now holds `text`: after an edit, and after a command.
 fn both_ways(here: &Path, project: &Path, file: &Path, text: &str) -> [(i32, String); 2] {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
