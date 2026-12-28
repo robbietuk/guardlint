@@ -252,7 +252,8 @@ and deleting it are uses too. Some details:
   the right side for `in`: not `__radd__` and the like. In code with few type hints, use
   `unknown = "ignore"`, because `a % b` may be about numbers. Other methods that Python calls by itself,
   such as `__len__` for `len(x)`, are only found where they are named, and guardlint warns about the usual
-  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`, so ban both.
+  ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`. Ban both if the class or a parent defines
+  `__ne__`. If not, its `__ne__` is that of `object`, and a ban on it reports `!=` on almost every class.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
