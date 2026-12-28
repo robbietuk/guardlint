@@ -42,6 +42,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-unexplained-ignore` accepts a reason above a `# pyright:` setting for the whole file.** Pyright refuses one on the same line.
 - **`exceptions/no-silent-fallback` leaves out `return sys.exit(1)` and `return self.fail("why")`,** which raise, and `x = sys.exception()`,
   which keeps the error.
+- **`guardlint exceptions` lists `include` too,** since it leaves out files as `exclude` does. With `--select`, it no longer says that the
+  selected rules are not running.
+- **A `pyproject.toml` that can't be read beside a `guardlint.toml` gives a note,** because its `requires-python` is not used. An empty `match`
+  in a `[[pattern]]` gives a warning, because it never finds anything.
+- **A ban on a misspelt name in the project's own package no longer advises adding a folder to `src` that it already has.**
+- **`exclude = ["build/*.py"]` is no longer said to match nothing** when git ignores `build`.
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
 

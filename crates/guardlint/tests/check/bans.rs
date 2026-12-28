@@ -236,6 +236,18 @@ fn a_package_somewhere_in_the_project_is_found_once_src_names_its_folder() {
 }
 
 #[test]
+fn a_misspelt_name_in_a_package_that_src_has_gets_no_advice_about_src() {
+    let folder = project(&[
+        ("guardlint.toml", &bans(&["billing.data.laod"])),
+        ("billing/__init__.py", ""),
+        ("billing/data/x.py", "def load(): ...\n"),
+    ]);
+    let err = run(folder.path(), &["check"]).err;
+    assert!(err.contains("Check the spelling."), "{err}");
+    assert!(!err.contains("to `src`"), "{err}");
+}
+
+#[test]
 fn a_ban_on_a_package_in_the_project_environment_follows_types() {
     let config =
         "select = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n";

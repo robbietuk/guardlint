@@ -342,7 +342,12 @@ impl Engine {
             names.push(format!("`{name}`"));
         }
         let not_found = missing.iter().chain(only_folders.keys()).copied().collect();
-        let own = files::folders_of_packages(&config.root, &not_found);
+        let mut own = files::folders_of_packages(&config.root, &not_found);
+        // To add a folder to `src` that is in it already would change nothing.
+        let sources = config.source_roots(Path::is_dir)?;
+        own.retain(|_, folder| {
+            !sources.contains(&files::absolute(&config.root, Path::new(folder)))
+        });
         let only_folders = only_folders.into_iter().map(|(package, names)| {
             format!(
                 "there is a folder `{package}`, but nothing in it is called {} ({place}), so rules \
@@ -438,16 +443,26 @@ impl Engine {
     /// What the settings keep from being reported: a line for each kind.
     pub fn exceptions_in_settings(&self) -> Vec<String> {
         let mut found = Vec::new();
+        if !self.config.include.is_empty() {
+            let paths: Vec<_> = self
+                .config
+                .include
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            found.push(format!("only checked: {}", paths.join(", ")));
+        }
         if !self.config.exclude.is_empty() {
             let paths = self.config.exclude.join(", ");
             found.push(format!("not checked: {paths}"));
         }
-        let rules = || self.checker.rules.iter().chain(&self.unselected);
-        let off: Vec<&str> = rules()
+        // Not one that the settings turn off and `--select` turned on.
+        let mut off: Vec<&str> = self
+            .unselected
+            .iter()
             .filter(|rule| self.config.turns_off(&rule.id, rule.info().default))
             .map(|rule| rule.id.as_str())
             .collect();
-        let mut off = off;
         if self.leaves_out_python() && picked(&self.config.ignore, PYTHON) {
             off.push(PYTHON);
         }

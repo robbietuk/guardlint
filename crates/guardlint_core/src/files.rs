@@ -334,19 +334,29 @@ pub(crate) fn folders_of_packages<'a>(
         .collect()
 }
 
-/// Everything in the project, with each ignored folder itself but not what is in it.
+/// Everything in the project, with each ignored folder itself. What is in one is not listed: a Python file
+/// stands for it, since patterns such as `build/*.py` may be about that.
 pub(crate) fn with_skipped(root: &Path) -> Vec<String> {
-    walk(root)
+    let walked: BTreeSet<PathBuf> = walk(root)
         .hidden(false)
         .filter_entry(|entry| entry.file_name() != ".git")
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_dir()))
-        .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
-        .flatten()
-        .flatten()
-        .map(|entry| display_path(root, &entry.path()))
-        .collect()
+        .map(ignore::DirEntry::into_path)
+        .collect();
+    let entries = walked
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok());
+    let mut found = Vec::new();
+    for entry in entries.flatten().flatten() {
+        let path = display_path(root, &entry.path());
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !walked.contains(&entry.path()) {
+            found.push(format!("{path}/_.py"));
+        }
+        found.push(path);
+    }
+    found
 }
 
 pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
