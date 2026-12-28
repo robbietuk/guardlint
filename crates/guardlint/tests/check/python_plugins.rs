@@ -564,20 +564,57 @@ fn a_file_of_rules_can_import_another_by_its_plain_name() {
             }
         }
     }
-    // Both ways to import a file give the same module, also when files import each other.
+    // Files may import each other, and in both ways.
     let rules = [
-        ("lint/a.py", importing("import b\nfrom . import c", "a")),
+        ("lint/a.py", importing("import b, c", "a")),
         ("lint/b.py", importing("import a, c", "b")),
         ("lint/c.py", first_line("c")),
         (
             "lint/d.py",
-            importing("import c\nfrom . import c as same\nassert c is same", "d"),
+            importing("import c\nfrom . import c as same", "d"),
         ),
     ];
     let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
     let mut found = reported_by("['lint']", &rules);
     found.sort();
     assert_eq!(found, ["a: found", "b: found", "c: found", "d: found"]);
+}
+
+#[test]
+fn a_helper_can_be_imported_with_and_without_the_dot() {
+    // Only the second way lets the helper use the dot itself.
+    let lazy =
+        "def simple():\n    return 'found'\ndef lazy():\n    from ._o import W\n    return W\n";
+    let plain = first_line("a").replace("'found'", "h.simple()");
+    let dotted = first_line("z").replace("'found'", "lazy()");
+    for helper in ["_h", "h"] {
+        let rules = [
+            ("lint/a.py", format!("import {helper} as h\n{plain}")),
+            ("lint/z.py", format!("from .{helper} import lazy\n{dotted}")),
+            (&*format!("lint/{helper}.py"), lazy.to_owned()),
+            ("lint/_o.py", "W = 'found'\n".to_owned()),
+        ];
+        let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let mut found = reported_by("['lint/a.py', 'lint/z.py']", &rules);
+        found.sort();
+        assert_eq!(found, ["a: found", "z: found"], "{helper}");
+    }
+}
+
+#[test]
+fn two_rules_with_one_name_are_an_error_also_when_a_helper_makes_them() {
+    let make = "from guardlint import file_rule\ndef make(text):\n    def same(file):\n        \
+                'Says it.'\n        yield 1, text\n    file_rule(help='')(same)\n";
+    let folder = project(&[
+        ("guardlint.toml", "[python-plugins]\npaths = ['lint']\n"),
+        ("lint/_make.py", make),
+        ("lint/a.py", "from _make import make\nmake('one')\n"),
+        ("lint/b.py", "from ._make import make\nmake('two')\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    let expected = "two rules are called `python/same`";
+    assert!(outcome.err.contains(expected), "{}", outcome.err);
 }
 
 #[test]
