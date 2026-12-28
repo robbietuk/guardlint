@@ -245,6 +245,12 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
 
 ## Known gaps
 
+- A run on the whole project skips Python files with another extension, such as an executable `run.job` that starts with
+  `#!/usr/bin/env python3`. pre-commit names those, so its hook checks them.
+- If `include` has a symbolic link, a run on the project checks the files behind it under the link's path. A file that is named by its
+  real path is not checked then, and a warning says so.
+- `max-instance-attributes` misses data classes made with `@dc` after `dc = dataclass`, or with `partial(dataclass, ...)`. It counts
+  a field with the type `'ClassVar[int]'` in quotes, and with `@attrs.define(auto_attribs=False)` it counts every annotation.
 - `no-object` misses the bare `Alias = object`, which looks like any other value, and the fields in `NamedTuple("Boat", [("cargo", object)])` and
   the same for `TypedDict`, unless the type is in quotes. It also misses `Table[object]` outside an annotation when `Table` is a generic
   type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
