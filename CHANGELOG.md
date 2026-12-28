@@ -21,8 +21,15 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 
+### New
+
+- **`guardlint hook --config FILE`** uses the same settings as a `guardlint check --config FILE` in CI. The path is relative to the folder
+  that the agent was started in. Files of other projects keep their own settings. See
+  [Telling an agent after each edit](docs/configuration.md#telling-an-agent-after-each-edit).
+
 ### Fixed
 
+- **A mistake in the options of `guardlint hook` is shown to you and not to the agent:** it exits with 1 instead of 2.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays

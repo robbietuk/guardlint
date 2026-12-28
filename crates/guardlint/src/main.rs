@@ -18,7 +18,8 @@ use output::{Format, warn};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Exit codes: 0 when clean, 1 when a rule was broken or the record is stale, 2 when guardlint could not run.
+/// Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or the record is stale, 2 when
+/// guardlint could not run.
 const BROKEN: u8 = 1;
 const FAILED: u8 = 2;
 
@@ -63,6 +64,10 @@ enum Command {
     /// Reads what the agent did from standard input. Findings go to standard error with exit code 2,
     /// which is what makes Claude Code show them to the agent.
     Hook {
+        /// The configuration file of the project that the agent was started in, relative to the folder in
+        /// `CLAUDE_PROJECT_DIR`. Found automatically when not given.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Leave out the project's rules in Python, so that none of its code is run.
         #[arg(long)]
         no_python_plugins: bool,
@@ -151,7 +156,19 @@ impl Write for Output<'_> {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // Known before the rest is, because a mistake in the options must not reach the agent either.
+    let is_hook = std::env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "hook");
+    let failed = if is_hook { hook::TELL_PERSON } else { FAILED };
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if is_hook && error.use_stderr() => {
+            let _ = error.print();
+            return ExitCode::from(failed);
+        }
+        Err(error) => error.exit(),
+    };
     let format = match &cli.command {
         Command::Check { format, .. } => *format,
         _ => Format::Text,
@@ -170,7 +187,7 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             output::fail(format, &format!("{error:#}"));
-            ExitCode::from(FAILED)
+            ExitCode::from(failed)
         }
     }
 }
@@ -245,7 +262,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "recorded {count} in {}", path.display())?;
             true
         }
-        Command::Hook { no_python_plugins } => return Ok(hook::run(&here, no_python_plugins)),
+        Command::Hook {
+            config,
+            no_python_plugins,
+        } => return Ok(hook::run(&here, config, no_python_plugins)),
         Command::Exceptions { paths, shared } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, Format::Text)?;

@@ -273,6 +273,13 @@ impl Config {
         }
     }
 
+    /// What `include` names, as absolute paths.
+    pub fn included(&self) -> impl Iterator<Item = PathBuf> {
+        self.include
+            .iter()
+            .map(|entry| crate::files::absolute(&self.root, entry))
+    }
+
     /// Folders that imports start from, as absolute paths that exist, which `is_dir` tells.
     pub(crate) fn source_roots(&self, is_dir: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
         if self.src.is_empty() {

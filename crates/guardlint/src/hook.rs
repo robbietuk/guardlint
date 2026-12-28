@@ -22,7 +22,7 @@ use crate::{Shared, because_of_option, compare};
 /// The agent should look at this.
 const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
-const TELL_PERSON: u8 = 1;
+pub(crate) const TELL_PERSON: u8 = 1;
 
 /// Only what is needed here, so that nothing else in the input matters.
 #[derive(Deserialize)]
@@ -39,8 +39,8 @@ struct ToolInput {
     command: Option<IgnoredAny>,
 }
 
-pub(crate) fn run(here: &Path, no_python_plugins: bool) -> ExitCode {
-    match check(here, no_python_plugins) {
+pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> ExitCode {
+    match check(here, config, no_python_plugins) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(TELL_AGENT),
         Err(error) => {
@@ -51,7 +51,7 @@ pub(crate) fn run(here: &Path, no_python_plugins: bool) -> ExitCode {
 }
 
 /// Whether there is nothing to tell.
-fn check(here: &Path, no_python_plugins: bool) -> Result<bool> {
+fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Result<bool> {
     let Input { tool_input } = serde_json::from_reader(std::io::stdin().lock())
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
@@ -61,6 +61,7 @@ fn check(here: &Path, no_python_plugins: bool) -> Result<bool> {
     let engines = Engines {
         own_roots: own_roots(started_in.as_deref()),
         project: started_in.unwrap_or_else(|| here.to_path_buf()),
+        config,
         no_python_plugins,
     };
     if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
@@ -74,10 +75,34 @@ fn check(here: &Path, no_python_plugins: bool) -> Result<bool> {
 
 struct Engines {
     project: PathBuf,
+    /// The settings that the user chose for `project`, relative to it.
+    config: Option<PathBuf>,
     no_python_plugins: bool,
     /// Where the project that the agent was started in has its settings.
     own_roots: Vec<PathBuf>,
 }
+
+/// The settings that the user chose, for the files of one repository.
+struct Chosen {
+    file: PathBuf,
+    /// The folder that the agent was started in, or the same one in another worktree.
+    started_in: PathBuf,
+    /// The project around `started_in`, going by the settings that would be found there.
+    root: PathBuf,
+    is_other_worktree: bool,
+}
+
+/// The settings for a file.
+struct Settings {
+    found: Discovered,
+    /// The folder that holds the project. The settings that the user chose can be anywhere.
+    project: PathBuf,
+    is_chosen: bool,
+}
+
+type IsChosen = bool;
+/// Settings, notes about them, and the files that they are for.
+type Group = (Config, BTreeSet<String>, Vec<PathBuf>);
 
 /// Empty when that is not known. The folder where the agent is now says nothing about it.
 ///
@@ -185,7 +210,9 @@ impl Engines {
 
     /// Why the rules in Python of the project in `root` are left out. They are code, and nobody has chosen
     /// to run that of another project by editing a file there.
-    fn why_no_python(&self, root: &Path) -> Option<String> {
+    ///
+    /// `is_chosen` says that the settings in `root` are those that the user chose.
+    fn why_no_python(&self, root: &Path, is_chosen: bool) -> Option<String> {
         let why = because_of_option(self.no_python_plugins);
         if why.is_some() {
             return why;
@@ -197,9 +224,9 @@ impl Engines {
                     .to_string(),
             );
         }
-        let is_own = root
-            .canonicalize()
-            .is_ok_and(|root| self.own_roots.contains(&root) || self.is_in_own_worktree(&root));
+        let is_own = root.canonicalize().is_ok_and(|root| {
+            self.is_own(&root, is_chosen) || self.is_in_own_worktree(&root, is_chosen)
+        });
         (!is_own).then(|| {
             format!(
                 "the hook runs them only for the project that the agent was started in, and not \
@@ -209,37 +236,123 @@ impl Engines {
         })
     }
 
-    /// Whether this is the agent's own project in another worktree of its repository, which lists them.
-    fn is_in_own_worktree(&self, root: &Path) -> bool {
+    /// Whether `root` holds the settings of the agent's own project. Those that the user chose can be in a folder
+    /// inside it, but not in another repository there.
+    fn is_own(&self, root: &Path, is_chosen: bool) -> bool {
+        let is_same_repository = || {
+            let around = |folder| Repository::around(folder, Trust::Untrusted);
+            match (around(&self.project), around(root)) {
+                (Ok(Some(own)), Ok(Some(other))) => own.is(&other),
+                (Ok(None), Ok(None)) => true,
+                _ => false,
+            }
+        };
+        self.own_roots.iter().any(|own| own == root)
+            || (is_chosen
+                && self.own_roots.iter().any(|own| root.starts_with(own))
+                && is_same_repository())
+    }
+
+    /// Whether this is the agent's own project in another worktree of its repository.
+    fn is_in_own_worktree(&self, root: &Path, is_chosen: bool) -> bool {
+        self.own_worktree(root).is_some_and(|(own_top, top)| {
+            root.strip_prefix(&top)
+                .is_ok_and(|place| self.is_own(&own_top.join(place), is_chosen))
+        })
+    }
+
+    /// The top folders of the agent's own worktree and of the one that `folder` is in, if both are of one
+    /// repository, which lists them.
+    fn own_worktree(&self, folder: &Path) -> Option<(PathBuf, PathBuf)> {
         // Not from `own_roots`, which on Windows have a form that git may not start in. What git finds from
-        // `root` itself counts, because another repository, or files without one, can be inside a
+        // `folder` itself counts, because another repository, or files without one, can be inside a
         // worktree or where one was before.
-        let (Ok((own_top, own_history)), Ok((top, history))) = (
-            Repository::top_and_history(&self.project),
-            Repository::top_and_history(root),
-        ) else {
-            return false;
-        };
-        let Ok(root) = root.canonicalize() else {
-            return false;
-        };
-        let Ok(place) = root.strip_prefix(&top) else {
-            return false;
-        };
-        let is_same_place = self
-            .own_roots
-            .iter()
-            .any(|own| own.strip_prefix(&own_top) == Ok(place));
-        is_same_place
-            && history == own_history
+        let (own_top, own_history) = Repository::top_and_history(&self.project).ok()?;
+        let (top, history) = Repository::top_and_history(folder).ok()?;
+        let is_listed = history == own_history
             && Repository::worktrees(&self.project).is_ok_and(|tops| {
                 tops.iter()
                     .any(|listed| listed.canonicalize().is_ok_and(|listed| listed == top))
-            })
+            });
+        is_listed.then_some((own_top, top))
     }
 
-    /// The settings for a file. A repository inside the project, such as a worktree, has settings and a record
-    /// of its own.
+    /// The settings that the user chose, for files in the repository at `top`. Another worktree has its own
+    /// copy of them, unless they are outside the repository.
+    fn chosen(&self, project: &Path, top: Option<&Path>) -> Result<Option<Chosen>> {
+        let Some(config) = &self.config else {
+            return Ok(None);
+        };
+        let mut file = std::path::absolute(project.join(config))?;
+        let mut started_in = project.to_path_buf();
+        let tops = top.and_then(|top| Some((top, self.own_worktree(top)?)));
+        let other = tops.filter(|(_, (own_top, real_top))| own_top != real_top);
+        if let Some((top, (own_top, _))) = &other {
+            let there = |folder: &Path| {
+                let folder = folder.canonicalize().ok()?;
+                Some(top.join(folder.strip_prefix(own_top).ok()?))
+            };
+            if let Some(folder) = there(project) {
+                started_in = folder;
+            }
+            if let (Some(folder), Some(name)) = (file.parent().and_then(there), file.file_name()) {
+                file = folder.join(name);
+            }
+        }
+        Ok(Some(Chosen {
+            file,
+            root: Config::discover(&started_in)
+                .map_or_else(|_| started_in.clone(), |config| config.root),
+            started_in,
+            is_other_worktree: other.is_some(),
+        }))
+    }
+
+    /// The settings for a file: those that the user chose for the files of the agent's own project, and
+    /// those that are found for others.
+    fn settings(
+        project: &Path,
+        top: Option<&Path>,
+        chosen: Option<&Chosen>,
+        path: &PathBuf,
+    ) -> Result<Settings> {
+        let found = Self::settings_for(project, top, path);
+        let chosen = chosen.filter(|chosen| {
+            let is_inside = path.starts_with(&chosen.started_in)
+                && top.is_none_or(|top| chosen.started_in.starts_with(top));
+            // Without the choice, these would use the same settings as the agent's own project, or none.
+            let has_no_others = || {
+                found.as_ref().is_ok_and(|Discovered { config, .. }| {
+                    config.root == chosen.root
+                        || (config.file.is_none() && path.starts_with(&chosen.root))
+                })
+            };
+            is_inside || has_no_others()
+        });
+        let Some(chosen) = chosen else {
+            let found = found?;
+            return Ok(Settings {
+                project: found.config.root.clone(),
+                found,
+                is_chosen: false,
+            });
+        };
+        let config = Config::from_file(&chosen.file)?;
+        let mut notes = Vec::new();
+        if let Some(file) = &config.file
+            && (chosen.is_other_worktree || !project.starts_with(&config.root))
+        {
+            notes.push(uses_settings_in(file));
+        }
+        Ok(Settings {
+            found: Discovered { config, notes },
+            project: chosen.root.clone(),
+            is_chosen: true,
+        })
+    }
+
+    /// The settings that are found for a file. A repository inside the project, such as a worktree, has settings
+    /// and a record of its own.
     fn settings_for(project: &Path, top: Option<&Path>, path: &PathBuf) -> Result<Discovered> {
         let paths = std::slice::from_ref(path);
         let found = Config::discover_for(project, paths);
@@ -272,19 +385,28 @@ impl Engines {
         standing: impl Fn(&Path) -> Standing,
     ) -> Outcome {
         let mut outcome = Outcome::default();
-        let mut projects: BTreeMap<PathBuf, (Config, BTreeSet<String>, Vec<PathBuf>)> =
-            BTreeMap::new();
+        let chosen = match self.chosen(project, top) {
+            Ok(chosen) => chosen,
+            Err(error) => {
+                outcome.unchecked = paths.to_vec();
+                outcome.problem = Some(error);
+                return outcome;
+            }
+        };
+        // One folder can have the settings that the user chose, and others.
+        let mut projects: BTreeMap<(PathBuf, IsChosen), Group> = BTreeMap::new();
         for path in paths {
-            match Self::settings_for(project, top, path) {
-                Ok(found) if path.starts_with(&found.config.root) => {
-                    if is_left_out(path, &found.config, top, &standing) {
+            match Self::settings(project, top, chosen.as_ref(), path) {
+                Ok(settings) if path.starts_with(&settings.project) => {
+                    let (found, is_chosen) = (settings.found, settings.is_chosen);
+                    if is_left_out(path, &settings.project, &found.config, top, &standing) {
                         outcome.unchecked.push(path.clone());
                         continue;
                     }
-                    let root = found.config.root.clone();
-                    let group = projects.entry(root).or_insert_with_key(|root| {
+                    let place = (found.config.root.clone(), is_chosen);
+                    let group = projects.entry(place).or_insert_with_key(|(root, _)| {
                         let mut config = found.config;
-                        config.no_python_plugins = self.why_no_python(root);
+                        config.no_python_plugins = self.why_no_python(root, is_chosen);
                         (config, BTreeSet::new(), Vec::new())
                     });
                     group.1.extend(found.notes);
@@ -316,16 +438,16 @@ impl Engines {
 /// track.
 fn is_left_out(
     path: &Path,
+    project: &Path,
     config: &Config,
     top: Option<&Path>,
     standing: impl Fn(&Path) -> Standing,
 ) -> bool {
     // Such a run starts in the project, or in each folder that `include` names, and takes those as they are.
-    let include = config.include.iter().map(|folder| config.root.join(folder));
-    let start = [Some(config.root.clone()), top.map(Path::to_path_buf)]
+    let start = [Some(project.to_path_buf()), top.map(Path::to_path_buf)]
         .into_iter()
         .flatten()
-        .chain(include)
+        .chain(config.included())
         .filter(|folder| path.starts_with(folder))
         .max_by_key(|folder| folder.components().count());
     let Some(start) = start else {
