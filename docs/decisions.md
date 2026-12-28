@@ -748,6 +748,12 @@ scripts.
 - **A problem with some files doesn't hide findings in others.** The agent gets the findings, and the files with the problem are
   looked at again after the next command.
 - **Two hooks at once wait for each other**, so that a finding is said once.
+- **With two agents in one checkout, the one whose hook runs first hears it,** and the author of the change may hear nothing. A
+  record for each session would not cure that. Subagents have the `session_id` of the agent that started them, so it would have to be one for each
+  agent. A new agent would then hear about everything that nobody committed yet, or start from what others were told and still miss its own first change.
+  After that, each agent would hear about the unfinished work of all the others, and might "fix" it. Agents that were
+  each started in a worktree of their own don't have the problem, because each worktree has its own record. A subagent in a worktree, or an agent that moved
+  into one, can still take what changed in the folder where the session started, because the hook looks there too.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
   another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
   repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
