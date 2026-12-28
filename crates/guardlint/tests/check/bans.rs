@@ -1887,6 +1887,18 @@ def f(kind: type[Color], names: dict[str, int]) -> list[int]:
 }
 
 #[test]
+fn a_long_chain_of_an_operator_takes_no_longer_for_each_part() {
+    // Copying all that is before each part took 20 seconds here in a debug build.
+    let source = format!("x = {}\n", vec!["'a'"; 9_000].join(" + "));
+    let config = bans(&["builtins.str.__add__"]);
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
+    let start = std::time::Instant::now();
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.out.contains("8999 problems"), "{}", outcome.err);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+#[test]
 fn an_operator_on_an_unknown_object_follows_the_setting() {
     for (unknown, expected) in [("likely", 1), ("report", 1), ("ignore", 0)] {
         let config = format!(

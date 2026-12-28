@@ -53,8 +53,8 @@ use crate::ast::name::Name;
 use crate::ast::token::Tokens;
 use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
-    AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprContext, ExprName,
-    ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt,
+    AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprBinOp, ExprContext, ExprName,
+    ExprNoneLiteral, ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt,
     StmtImportFrom,
 };
 use crate::before::Before;
@@ -2501,10 +2501,22 @@ impl FileTypeSource for OpenFile<'_> {
 
 /// `expr.name`, which is not in the code.
 pub(crate) fn attribute_of(expr: &Expr, name: &str) -> ExprAttribute {
+    let value = match expr {
+        // ty knows the expression by its number. Copying each part of `a + b + c + ...` with all that is
+        // before it would take time that grows with the square of the length.
+        Expr::BinOp(binary) => Expr::BinOp(ExprBinOp {
+            node_index: binary.node_index.clone(),
+            range: binary.range,
+            left: Box::new(Expr::NoneLiteral(ExprNoneLiteral::default())),
+            op: binary.op,
+            right: Box::new(Expr::NoneLiteral(ExprNoneLiteral::default())),
+        }),
+        _ => expr.clone(),
+    };
     ExprAttribute {
         node_index: AtomicNodeIndex::NONE,
         range: expr.range(),
-        value: Box::new(expr.clone()),
+        value: Box::new(value),
         attr: Identifier::new(name, expr.range()),
         ctx: ExprContext::Load,
     }
