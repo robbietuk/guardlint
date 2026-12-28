@@ -190,10 +190,27 @@ finished, or only meant to last until something better comes. A few packages are
 Not in capitals, `# todo` counts with a colon, `(`, a dash or nothing behind it. In a docstring, `Todo:` at the start of a line and
 `.. todo::` count.
 
-Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another comment on the line. In the packages from PyPI,
-they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
+Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another
+comment on the line. In the packages from PyPI, they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
+
+## Banning `object` as a type
+
+On December 28, 2026, `typing/no-object` made 1,474 findings in the newest versions of ten packages: 909 in openai, 458 in anthropic, 41 in
+LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx and networkx together. `typing/no-any` made
+6,412 there. The standard library itself has hardly any type hints, so it says nothing here.
+
+- **Nothing missed by spelling,** next to a script that searched the annotations of all ten, except in two classes of openai that have a field
+  called `object`. See below.
+- **Claude read 31, picked at random,** two to five from each of the eight packages with findings. 8 could name a better type, such as a traceback, or
+  keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
+  functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
 
 ## Known gaps
+
+- `no-object` misses the bare `Alias = object`, which looks like any other value, and the fields in `NamedTuple("Boat", [("cargo", object)])` and
+  the same for `TypedDict`, unless the type is in quotes. It also misses `Table[object]` outside an annotation when `Table` is a generic
+  type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
+- In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well

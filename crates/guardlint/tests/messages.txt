@@ -1179,6 +1179,66 @@ typing/no-any
     x: Any = 1
 2:4 to 2:7 `Any` switches off type checking for everything it touches
 
+    from typing import Any
+    class Sub(Any): ...
+2:11 to 2:14 `Any` switches off type checking for everything it touches
+
+    from typing import Any
+    def f(*args: 'Any', **kwargs: 'list[Any]') -> None: ...
+2:15 to 2:18 `Any` switches off type checking for everything it touches
+2:37 to 2:40 `Any` switches off type checking for everything it touches
+
+typing/no-object
+================
+
+    def param(x: object) -> None: ...
+1:14 to 1:20 `object` accepts every value, so it does not say what this one is
+
+    def ret() -> object: ...
+1:14 to 1:20 `object` accepts every value, so it does not say what this one is
+
+    def generic(x: dict[str, object]) -> None: ...
+1:26 to 1:32 `object` accepts every value, so it does not say what this one is
+
+    def union(x: int | object) -> None: ...
+1:20 to 1:26 `object` accepts every value, so it does not say what this one is
+
+    def star(*args: object, **kwargs: object) -> None: ...
+1:17 to 1:23 `object` accepts every value, so it does not say what this one is
+1:35 to 1:41 `object` accepts every value, so it does not say what this one is
+
+    def quoted(x: 'object', y: 'list[object]') -> None: ...
+1:16 to 1:22 `object` accepts every value, so it does not say what this one is
+1:34 to 1:40 `object` accepts every value, so it does not say what this one is
+
+    var: object = 1
+1:6 to 1:12 `object` accepts every value, so it does not say what this one is
+
+    Alias = dict[str, object]
+1:19 to 1:25 `object` accepts every value, so it does not say what this one is
+
+    from typing import TypeAlias
+    Alias: TypeAlias = object
+2:20 to 2:26 `object` accepts every value, so it does not say what this one is
+
+    type Alias = list[object]
+1:19 to 1:25 `object` accepts every value, so it does not say what this one is
+
+    from typing import TypeVar
+    T = TypeVar('T', bound=object)
+2:24 to 2:30 `object` accepts every value, so it does not say what this one is
+
+    from typing import cast
+    c = cast(object, 1)
+2:10 to 2:16 `object` accepts every value, so it does not say what this one is
+
+    class Box(list[object]): ...
+1:16 to 1:22 `object` accepts every value, so it does not say what this one is
+
+    from builtins import object as Whatever
+    x: Whatever = 1
+2:4 to 2:12 `object` accepts every value, so it does not say what this one is
+
 typing/no-unexplained-ignore
 ============================
 
