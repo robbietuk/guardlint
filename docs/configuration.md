@@ -460,7 +460,9 @@ and the code that they silence. So:
   recognised if git sees the rename.
 - An exception that silenced nothing and now silences a finding is listed, also when its comment is the same. One for a
   rule that does not run is compared by the code it is about.
+- An exception for a finding that was only possible, because a type was not known, is listed once the finding is certain.
 - When exceptions silence more findings of a rule in one statement than before, all of those for that rule there are listed.
+- An exception that takes the place of another one with the same rule, function and code is not listed.
 - What the settings switch off is not compared, and not listed with `--since` or in JSON. Have a person review
   changes to the settings.
 

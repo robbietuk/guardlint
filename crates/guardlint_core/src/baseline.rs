@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::before::Commit;
 use crate::config::picks;
-use crate::engine::{Engine, Exception, Report, could_not_check};
+use crate::engine::{Engine, Exception, Report, Silenced, could_not_check};
 use crate::finding::Finding;
 use crate::place::key;
 
@@ -113,11 +113,10 @@ impl Report {
         let about_now = sum(all.iter().flat_map(commented));
         let (new, older): (Vec<_>, Vec<_>) = all.iter().partition(|exception| {
             // One that starts to silence something is new, although the comment was there.
-            silenced(exception)
-                .any(|(place, _)| silenced_now.get(&place) > silenced_before.get(&place))
+            silenced(exception).any(|(place, _)| has_more(&place, &silenced_before, &silenced_now))
                 || commented(exception).any(|(place, _)| {
                     !exception.silences.contains_key(place.1)
-                        && about_now.get(&place) > about_before.get(&place)
+                        && has_more(&place, &about_before, &about_now)
                 })
         });
         let count = older.len();
@@ -146,14 +145,14 @@ fn before(
         .with_context(|| format!("while checking the code at `{}`", commit.name))
 }
 
-type ByPlace<'a> = ((&'a str, &'a str, String), usize);
+type ByPlace<'a> = ((&'a str, &'a str, String), Silenced);
 
-/// Each file, rule and place, and how many findings the exception silences there.
+/// Each file, rule and place, and what the exception silences there.
 fn silenced(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
     exception.silences.iter().flat_map(|(rule, places)| {
-        places.iter().map(|(place, &count)| {
+        places.iter().map(|(place, &silenced)| {
             let place = (exception.path.as_str(), rule.as_str(), key(place));
-            (place, count)
+            (place, silenced)
         })
     })
 }
@@ -162,17 +161,31 @@ fn silenced(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
 fn commented(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
     exception.rules.iter().map(|rule| {
         let place = (exception.path.as_str(), rule.as_str(), key(&exception.code));
-        (place, 1)
+        let one = Silenced {
+            matches: 1,
+            ..Silenced::default()
+        };
+        (place, one)
     })
 }
 
-/// A finding that two exceptions silence counts for both, so that neither can be added unseen.
-fn sum<'a>(places: impl Iterator<Item = ByPlace<'a>>) -> Counts<'a> {
-    let mut counts = Counts::new();
-    for (place, count) in places {
-        *counts.entry(place).or_default() += count;
+type Sums<'a> = BTreeMap<(&'a str, &'a str, String), Silenced>;
+
+fn sum<'a>(places: impl Iterator<Item = ByPlace<'a>>) -> Sums<'a> {
+    let mut sums = Sums::new();
+    for (place, silenced) in places {
+        let sum = sums.entry(place).or_default();
+        sum.matches += silenced.matches;
+        sum.findings += silenced.findings;
+        sum.certain += silenced.certain;
     }
-    counts
+    sums
+}
+
+fn has_more(place: &(&str, &str, String), before: &Sums, now: &Sums) -> bool {
+    let at = |sums: &Sums| sums.get(place).copied().unwrap_or_default();
+    let (before, now) = (at(before), at(now));
+    now.matches > before.matches || now.findings > before.findings || now.certain > before.certain
 }
 
 /// The file, the rule, what is wrong if that is with an exception, and [`key`] of the place.

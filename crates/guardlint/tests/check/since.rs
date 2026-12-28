@@ -363,6 +363,22 @@ fn an_exception_that_starts_to_silence_something_is_new() {
 }
 
 #[test]
+fn two_exceptions_for_one_finding_hide_no_other() {
+    let line = format!("getattr(1, 'a')  {IGNORE} beside\n");
+    let twice = format!("{IGNORE} above\n{line}");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &twice)]);
+    let folder = folder.path();
+    assert_new_exceptions(folder, &[]);
+    write(folder, "a.py", &format!("{line}{line}"));
+    assert_new_exceptions(folder, &["a.py:1", "a.py:2"]);
+    // A second one for the same finding is seen too.
+    write(folder, "a.py", &line);
+    commit(folder);
+    write(folder, "a.py", &twice);
+    assert_new_exceptions(folder, &["a.py:2", "a.py:2"]);
+}
+
+#[test]
 fn an_exception_in_a_file_that_leaves_allow_in_is_new() {
     let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"ok\"]\n");
     let excepted = format!("getattr(1, 'a')  {IGNORE} needed\nx = 1\n");
@@ -1087,6 +1103,26 @@ fn a_finding_that_is_now_certain_is_new() {
     commit(folder.path());
     write(folder.path(), "db.py", &connect(""));
     assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn an_exception_for_a_finding_that_is_now_certain_is_new() {
+    let connect = |returns: &str| format!("import sqlite3\ndef connect(){returns}: ...\n");
+    let source = "from db import connect\n\
+                  connect().commit()  # guardlint: ignore[local/ban0] why so\n";
+    let folder = repository(&[
+        ("guardlint.toml", &bans(&["sqlite3.Connection.commit"])),
+        ("db.py", &connect("")),
+        ("a.py", source),
+    ]);
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+    assert_new_exceptions(folder.path(), &[]);
+    write(folder.path(), "db.py", &connect(" -> sqlite3.Connection"));
+    assert_new_exceptions(folder.path(), &["a.py:2"]);
+    // The other way round, it is only less clear.
+    commit(folder.path());
+    write(folder.path(), "db.py", &connect(""));
+    assert_new_exceptions(folder.path(), &[]);
 }
 
 #[test]

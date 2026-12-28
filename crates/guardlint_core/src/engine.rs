@@ -107,12 +107,23 @@ pub struct Exception {
     pub line: usize,
     pub rules: Vec<String>,
     pub reason: String,
-    /// How many findings it silences, by rule and [`Finding::place`]. Its own text is not part of that place.
+    /// What it silences, by rule and [`Finding::place`]. Its own text is not part of that place.
     #[serde(skip)]
-    pub(crate) silences: BTreeMap<String, BTreeMap<String, usize>>,
+    pub(crate) silences: BTreeMap<String, BTreeMap<String, Silenced>>,
     /// The place of the code it is about, for the rules that it silences nothing of.
     #[serde(skip)]
     pub(crate) code: String,
+}
+
+/// How much is silenced in one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Silenced {
+    /// A finding that two exceptions silence counts for both, so that neither can be added unseen.
+    pub matches: usize,
+    /// Here it counts only for the first, so that a second finding is seen when one of them moves there.
+    pub findings: usize,
+    /// Those of `findings` that are certain.
+    pub certain: usize,
 }
 
 impl Report {
@@ -1061,8 +1072,8 @@ impl Checker {
         removed: &Removed,
         config: &Config,
     ) -> (Vec<Finding>, Vec<Exception>) {
-        // By rule, the places of what each exception silences, and how many findings are there.
-        let mut used: Vec<BTreeMap<&str, BTreeMap<String, usize>>> =
+        // By rule, the places of what each exception silences.
+        let mut used: Vec<BTreeMap<&str, BTreeMap<String, Silenced>>> =
             vec![BTreeMap::new(); result.ignores.len()];
         let mut exceptions = Vec::new();
         let mut findings = result.problems;
@@ -1099,6 +1110,7 @@ impl Checker {
         for (found, lines) in result.found.iter().zip(&lines) {
             let entry = &self.rules[found.rule];
             let mut ignored = false;
+            let mut is_counted = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
                 if covers(ignore, found, lines)
                     && !is_about_inner(ignore, found)
@@ -1112,7 +1124,14 @@ impl Checker {
                         }
                         _ => found.place.clone(),
                     };
-                    *places.entry(place).or_default() += 1;
+                    let silenced = places.entry(place).or_default();
+                    silenced.matches += 1;
+                    // One without a reason is not in the list, so what it silences would be lost.
+                    if !is_counted && !ignore.reason.is_empty() {
+                        silenced.findings += 1;
+                        silenced.certain += usize::from(found.certain);
+                        is_counted = true;
+                    }
                     ignored = true;
                 }
             }
