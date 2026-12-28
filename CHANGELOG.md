@@ -56,6 +56,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban on a misspelt name in the project's own package no longer advises adding a folder to `src` that it already has.**
 - **`exclude = ["build/*.py"]` is no longer said to match nothing** when git ignores `build`.
 - **`structure/max-file-lines` counts lines that end with only a carriage return.**
+- **Two folders of rules in Python can each have a folder of helpers with the same name and without an `__init__.py`.** The second got the
+  first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
 
