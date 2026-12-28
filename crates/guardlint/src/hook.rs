@@ -70,6 +70,8 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         config,
         no_python_plugins,
     };
+    // Also when there is nothing to check, so that `guardlint setup claude --check` can tell that it runs.
+    Repository::note_hook(&engines.project);
     if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
         engines.check_edited(here.join(edited))
     } else if tool_input.command.is_some() {

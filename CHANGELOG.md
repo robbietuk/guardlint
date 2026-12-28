@@ -196,6 +196,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
   pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
   [How to use it](docs/configuration.md#github-actions).
+- **`guardlint setup claude` puts the hook into `.claude/settings.json`** and leaves the rest of the file as it is. It also adds what an
+  older hook lacks for shell commands. `--check` shows whether the hook is set up, whether its program is found, which settings it uses and when it last ran.
+  [How to use it](docs/configuration.md#telling-an-agent-after-each-edit).
 
 ## 0.4.0 (2026-12-27)
 

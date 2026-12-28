@@ -956,3 +956,23 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
+
+**Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs
+looks the same as code without findings.
+
+- **It changes the text of the file, not its parsed content,** so order, layout and unknown keys stay. A file that isn't valid JSON is
+  refused. No new library is needed.
+- **An older hook gets a second block for what it lacks,** with the same command and options. Widening its matcher would also widen that of
+  other hooks in the same block. The command says what it added.
+- **It uses the folder that it is run in,** because Claude Code reads the settings of the folder that it is started in. Guessing another one,
+  such as the top of the repository, would be wrong for those who start it elsewhere.
+- **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system.
+- **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
+- **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
+  else is kept, and nothing is sent anywhere.
+
+**What this misses:** hooks from plugins, organisations and scripts of your own, the time outside git, and whether the agent's `PATH` is the same as
+that of the terminal.
+**To change:** easy. Other agents can follow, each with a name of its own after `setup`.
