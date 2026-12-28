@@ -24,6 +24,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Operators on a class itself, as in `Color["RED"]` for a ban on `enum.EnumMeta.__getitem__`.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
@@ -170,6 +171,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   isn't stopped, but one that prints after guardlint is done can end there: send its output elsewhere.
 - **A `pyproject.toml` that is a broken link gives a note.** Its settings were dropped without a word, and the run used those of a
   folder further up, or the defaults. It still does, and the exit code is the same.
+- **A ban on a comparison that `@dataclass` writes is about that class.** With `app.Money.__eq__` banned, `==` on other data classes, enums
+  and nearly everything else was reported too, as certain. A ban on `app.Money.__lt__` with `order=True` was refused as "does not exist".
 - **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
   could come first, and the paths of the agent's own then looked like a part of that one.
 - **The warning for a ban on `__eq__` alone is true now.** It said that `==` is not found, although it is. What it misses is `!=`, and the

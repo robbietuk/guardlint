@@ -1790,6 +1790,103 @@ fn every_operator_leads_to_its_method() {
 }
 
 #[test]
+fn a_ban_on_a_comparison_that_dataclass_writes_is_about_that_class() {
+    let app = "import enum
+from dataclasses import dataclass as dc
+@dc(order=True)
+class Money:
+    amount: int
+@dc
+class Other:
+    amount: int
+class Plain: ...
+class Color(enum.Enum):
+    RED = 1
+class Child(Money):
+    def same(self, other):
+        return super().__eq__(other) or self == other
+@dc
+class Again(Money): ...
+class Own(Money):
+    def __eq__(self, other): ...
+@dc(eq=False)
+class NoEq: ...
+def frozen[T](made: T) -> T: ...
+@frozen
+class Mine: ...
+";
+    let source = "from app import *
+def f(m: Money, o: Other, p: Plain, c: Color, maybe: Money | None, many: list[Money], e):
+    m == 1  # bad
+    maybe == 1  # bad
+    many[0] == 1  # bad
+    Money.__eq__(m, 1)  # bad
+    m == 1 < 2  # bad
+    e == 1  # possible
+    o == 1
+    p == 1
+    c == 1
+    2 == 1
+    m < 1
+def g(child: Child, again: Again, own: Own, no: NoEq):
+    child == 1  # bad
+    again == 1
+    own == 1
+    no == 1
+";
+    check_marks_among("app.Money.__eq__", &[("app.py", app)], source);
+    let config = bans(&["app.Money.__eq__"]);
+    let found = findings(&[("guardlint.toml", &config), ("app.py", app)]);
+    assert_eq!(found, ["14 local/ban0"; 2]);
+    let source = "from app import *
+def f(m: Money, child: Child, again: Again, o: Other):
+    m < 1  # bad
+    child < 1  # bad
+    again < 1  # bad
+    m <= 1
+";
+    check_marks_among("app.Money.__lt__", &[("app.py", app)], source);
+    // The others have the method of `object`, which is what the name means.
+    let source = "from app import *
+def f(m: Money, own: Own, p: Plain, c: Color, no: NoEq, mine: Mine):
+    p == 1  # bad
+    mine == 1  # bad
+    c == 1  # bad
+    no == 1  # bad
+    m == 1
+    own == 1
+";
+    check_marks_among("app.Plain.__eq__", &[("app.py", app)], source);
+    let config = bans(&["app.Other.__lt__"]);
+    let folder = project(&[("guardlint.toml", &config), ("app.py", app)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.err.contains("does not exist"), "{}", outcome.err);
+}
+
+#[test]
+fn an_operator_on_a_class_leads_to_the_class_of_the_class() {
+    let source = "import enum
+class Color(enum.Enum):
+    RED = 1
+class Name(str, enum.Enum):
+    RED = 'red'
+class Box:
+    def __class_getitem__(cls, item): ...
+def f(kind: type[Color], names: dict[str, int]) -> list[int]:
+    Color['RED']  # bad
+    Name['RED']  # bad
+    Name.RED[0]
+    Box[0]
+    kind['RED']  # bad
+    names['RED']
+    dict[str, int]
+    Color.RED
+    return []
+";
+    check_marks("enum.EnumMeta.__getitem__", "", source);
+}
+
+#[test]
 fn an_operator_on_an_unknown_object_follows_the_setting() {
     for (unknown, expected) in [("likely", 1), ("report", 1), ("ignore", 0)] {
         let config = format!(

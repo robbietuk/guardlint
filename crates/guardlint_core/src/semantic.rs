@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use regex::Regex;
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
-use ruff_db::files::{File, Files, system_path_to_file};
+use ruff_db::files::{File, FileRange, Files, system_path_to_file};
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::{SourceText, SourceTextError, line_index, source_text};
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
@@ -48,12 +48,14 @@ use ty_python_semantic::{
     definitions_for_name, map_stub_definition,
 };
 
+use crate::ast::helpers::map_callable;
 use crate::ast::name::Name;
 use crate::ast::token::Tokens;
 use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprContext, ExprName,
-    ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt, StmtImportFrom,
+    ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt,
+    StmtImportFrom,
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
@@ -496,7 +498,7 @@ impl Project {
             .flatten()
             .map(|target| Some(target.definition()?.program_file(&*self.db)))
             .collect();
-        Ok(Resolver {
+        let mut resolver = Resolver {
             db: &self.db,
             probe: model,
             calls: self.db.model(&self.calls)?,
@@ -516,7 +518,19 @@ impl Project {
             may_give: RefCell::default(),
             ancestors: RefCell::default(),
             classes: RefCell::default(),
-        })
+        };
+        for (id, kind) in self.kinds.iter().enumerate() {
+            if let TargetKind::Symbol { statement, .. } = kind
+                && let Some(stmt) = body[*statement].as_expr_stmt()
+                && let Expr::Attribute(attribute) = &*stmt.value
+                && let Some(held) = attribute.value.inferred_type(&resolver.probe)
+                && let Some(class) = class_of(&resolver.probe, held)
+                && let Some(made) = resolver.generated(class, attribute.attr.as_str())
+            {
+                resolver.targets[id] = vec![made];
+            }
+        }
+        Ok(resolver)
     }
 }
 
@@ -1328,6 +1342,7 @@ impl<'db> Resolver<'db> {
         let mut found = definitions_for_attribute(model, attribute);
         if let Some(receiver) = receiver {
             self.add_overlooked(file, attribute, receiver, &mut found);
+            self.add_generated(file, attribute, receiver, &mut found);
         }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
@@ -1382,6 +1397,98 @@ impl<'db> Resolver<'db> {
                 .find(|own| !own.is_empty());
             found.extend(own.unwrap_or_default());
         }
+    }
+
+    /// Adds the comparisons that `@dataclass` writes. ty finds that of a parent instead, such as `object.__eq__`.
+    fn add_generated(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        receiver: Type<'db>,
+        found: &mut Vec<ResolvedDefinition<'db>>,
+    ) {
+        let name = attribute.attr.as_str();
+        if !COMPARISONS.contains(&name) {
+            return;
+        }
+        let mut classes = Vec::new();
+        if let Some(class) = class_of(&file.model, receiver) {
+            classes.push(class);
+        } else {
+            file.add_classes(&attribute.value, receiver, &mut classes);
+        }
+        let made: Vec<_> = classes
+            .iter()
+            .filter_map(|&class| self.generated(class, name))
+            .collect();
+        if !made.is_empty() && made.len() == classes.len() {
+            found.clear();
+        }
+        found.extend(made);
+    }
+
+    /// The comparison `name` that an object of this class has, if `@dataclass` wrote it.
+    fn generated(&self, class: Definition<'db>, name: &str) -> Option<ResolvedDefinition<'db>> {
+        self.first_generated(&self.ancestors(class), name)
+    }
+
+    /// The same, looking only in `classes`.
+    fn first_generated(
+        &self,
+        classes: &[Ancestor<'db>],
+        name: &str,
+    ) -> Option<ResolvedDefinition<'db>> {
+        if !COMPARISONS.contains(&name) {
+            return None;
+        }
+        for ancestor in classes {
+            let Ancestor::Known(class) = *ancestor else {
+                return None;
+            };
+            if !own_definitions(self.db, class, name, true).is_empty() {
+                return None;
+            }
+            if let Some(made) = made_by_dataclass(self.db, class, name) {
+                return Some(made);
+            }
+        }
+        None
+    }
+
+    /// Finds a method of the class of a class, such as `EnumMeta.__getitem__` for `Color["RED"]`.
+    pub(crate) fn metaclass_attribute_is(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        targets: &[usize],
+    ) -> Vec<usize> {
+        let made_by = attribute
+            .value
+            .inferred_type(&file.model)
+            .and_then(|held| class_of(&file.model, held))
+            .and_then(|class| self.metaclass(class));
+        made_by.map_or_else(Vec::new, |class| {
+            self.search(&self.ancestors(class), attribute, targets, true)
+                .targets
+        })
+    }
+
+    /// The class of a class: the first `metaclass=...` among those it inherits from, or `type`.
+    fn metaclass(&self, class: Definition<'db>) -> Option<Definition<'db>> {
+        for ancestor in self.ancestors(class).iter() {
+            let Ancestor::Known(class) = *ancestor else {
+                return None;
+            };
+            let module = parsed_module(self.db, class.python_file(self.db)).load(self.db);
+            let node = class.kind(self.db).as_class()?.node(&module);
+            let arguments = node.arguments.as_deref();
+            if let Some(given) = arguments.and_then(|all| all.find_keyword("metaclass")) {
+                let model = SemanticModel::new(self.db, class.program_file(self.db));
+                return class_of(&model, given.value.inferred_type(&model)?);
+            }
+        }
+        let made = KnownClass::Type.to_instance(self.db, &self.probe.program_environment());
+        class_definition(&self.probe, made)
     }
 
     /// Looks past `self.name = value` in a subclass, to the classes it inherits `name` from.
@@ -1447,7 +1554,12 @@ impl<'db> Resolver<'db> {
         if let Some(pivot) = class_of(model, pivot) {
             // `super(Parent, self)` goes by the classes of `self`.
             let object = file.class_around(&attribute.value).unwrap_or(pivot);
-            found = self.search(&self.after(pivot, object), attribute, targets, false);
+            let classes = self.after(pivot, object);
+            if let Some(made) = self.first_generated(&classes, attribute.attr.as_str()) {
+                found.targets = self.matching(&[made], targets);
+                return found;
+            }
+            found = self.search(&classes, attribute, targets, false);
         }
         // `object`, and classes made by a call, are not among those.
         if found.targets.is_empty()
@@ -2361,15 +2473,7 @@ impl FileTypeSource for OpenFile<'_> {
     }
 
     fn full_names(&self, expr: &Expr) -> Vec<String> {
-        let db = self.model.db();
-        definitions(&self.model, expr)
-            .iter()
-            .filter_map(ResolvedDefinition::definition)
-            .filter_map(|definition| {
-                let module = file_to_module(db, definition.program_file(db).resolver_file(db))?;
-                Some(format!("{}.{}", module.name(db), definition.name(db)?))
-            })
-            .collect()
+        full_names(&self.model, expr)
     }
 
     fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>> {
@@ -2535,6 +2639,18 @@ fn definitions<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Vec<ResolvedDefi
         Expr::Attribute(attribute) => definitions_for_attribute(model, attribute),
         _ => Vec::new(),
     }
+}
+
+fn full_names(model: &SemanticModel, expr: &Expr) -> Vec<String> {
+    let db = model.db();
+    definitions(model, expr)
+        .iter()
+        .filter_map(ResolvedDefinition::definition)
+        .filter_map(|definition| {
+            let module = file_to_module(db, definition.program_file(db).resolver_file(db))?;
+            Some(format!("{}.{}", module.name(db), definition.name(db)?))
+        })
+        .collect()
 }
 
 fn definitions_of_name<'db>(
@@ -3029,6 +3145,50 @@ fn own_definitions<'db>(
         .into_iter()
         .map(ResolvedDefinition::Definition)
         .collect()
+}
+
+/// The comparisons that `@dataclass` can write.
+const COMPARISONS: [&str; 5] = ["__eq__", "__lt__", "__le__", "__gt__", "__ge__"];
+
+/// The place of the comparison `name` that `@dataclass` writes for this class: that of the decorator.
+fn made_by_dataclass<'db>(
+    db: &'db dyn SemanticDb,
+    class: Definition<'db>,
+    name: &str,
+) -> Option<ResolvedDefinition<'db>> {
+    let module = parsed_module(db, class.python_file(db)).load(db);
+    let node = class.kind(db).as_class()?.node(&module);
+    let model = SemanticModel::new(db, class.program_file(db));
+    let decorator = node.decorator_list.iter().find(|decorator| {
+        let maker = map_callable(&decorator.expression);
+        full_names(&model, maker).iter().any(|name| {
+            let package = name.split('.').next();
+            let function = name.rsplit('.').next();
+            // Other libraries have a `dataclass` too.
+            function == Some("dataclass")
+                || matches!(package, Some("attr" | "attrs"))
+                    && matches!(function, Some("define" | "frozen" | "mutable"))
+        })
+    })?;
+    let (option, default) = if name == "__eq__" {
+        ("eq", true)
+    } else {
+        ("order", false)
+    };
+    let given = decorator
+        .expression
+        .as_call_expr()
+        .and_then(|call| call.arguments.find_keyword(option));
+    let is_made = given.map_or(default, |given| {
+        given
+            .value
+            .as_boolean_literal_expr()
+            .is_none_or(|given| given.value)
+    });
+    is_made.then(|| {
+        let file = class.file(db);
+        ResolvedDefinition::FileWithRange(FileRange::new(file, decorator.range()))
+    })
 }
 
 /// Whether a definition is an assignment such as `self.name = value`.

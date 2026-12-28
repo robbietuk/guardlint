@@ -255,6 +255,9 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.
 - A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
   import names the module.
+- A ban on a comparison knows those that `@dataclass` and attrs' `@define`, `@frozen` and `@mutable` write. For any other class without its
+  own `__eq__` in the code, such as one with `@attr.s`, the name means `object.__eq__`, so `==` on almost everything is reported.
+  A ban on a comparison that `@total_ordering` or `@attr.s` writes is refused, because guardlint finds no such method.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - The comment rules match wording in English, and will have false alarms.

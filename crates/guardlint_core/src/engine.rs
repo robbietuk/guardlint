@@ -1559,12 +1559,17 @@ impl<'a, 'db> Walk<'a, 'db> {
             let Some(candidates) = self.checker.names.symbols.get(method) else {
                 continue;
             };
-            // That would be a method of the class of the class.
-            if self.open.is_class(object) {
-                continue;
-            }
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
+            if self.open.is_class(object) {
+                let found = self
+                    .resolver
+                    .metaclass_attribute_is(self.open, &question, candidates);
+                for id in found {
+                    self.send(id, at.range(), Resolution::Definition, None);
+                }
+                continue;
+            }
             self.look_up_attribute(at, &question, candidates, None);
         }
     }
