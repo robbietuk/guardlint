@@ -1,9 +1,9 @@
 //! Rules that a project writes in Python.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::net::TcpListener;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{BAN, Outcome, PLUGIN, project, run, run_plugin_on};
@@ -169,13 +169,17 @@ const ENDLESS: [&str; 2] = [
     "import re; re.match('(a|a)+$', 'a' * 99 + 'b')",
 ];
 
+/// Waits for another program, which gets every output that Python can pass on.
+const PROGRAM: &str = "import subprocess, sys; subprocess.run(\
+                       [sys.executable, '-c', 'import time; time.sleep(60)'], close_fds=False)";
+
 fn after_printing(code: &str) -> String {
     format!("print('started')\n    {code}")
 }
 
 #[test]
 fn a_python_rule_that_never_ends_is_stopped_and_named() {
-    for code in ENDLESS {
+    for code in ENDLESS.into_iter().chain([PROGRAM]) {
         let code = after_printing(code);
         let folder = project(&[
             (
@@ -193,6 +197,22 @@ fn a_python_rule_that_never_ends_is_stopped_and_named() {
         }
         assert!(start.elapsed() < Duration::from_secs(20), "{code}");
     }
+}
+
+#[test]
+fn a_program_that_a_python_rule_left_running_holds_nothing_up() {
+    let start = Instant::now();
+    let left = PROGRAM.replace(".run(", ".Popen(");
+    let outcome = run_plugin(&format!("{left}; yield 1, 'bad'"));
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    // Nothing is lost or late, although the program could still print.
+    let outcome = run_plugin(&format!(
+        "{left}\n    for number in range(200_000): print(number)\n    1 / 0"
+    ));
+    let (printed, error) = outcome.err.split_once("error: ").unwrap();
+    assert!(printed.lines().eq((0..200_000).map(|n| n.to_string())));
+    assert!(error.contains("ZeroDivisionError"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
@@ -305,7 +325,14 @@ fn python_stops_when_guardlint_is_stopped() {
     for (code, limit) in ENDLESS.into_iter().zip([60, 5]) {
         let settings =
             format!("select = []\n[python-plugins]\npaths = ['rules.py']\ntime-limit = {limit}\n");
-        let code = after_printing(code);
+        // Ends when Python does.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connect = format!(
+            "import socket; kept = socket.create_connection(('127.0.0.1', {}))",
+            address.port()
+        );
+        let code = format!("{connect}\n    {}", after_printing(code));
         let folder = project(&[
             ("guardlint.toml", &settings),
             ("rules.py", &PLUGIN.replace("CODE", &code)),
@@ -327,11 +354,15 @@ fn python_stops_when_guardlint_is_stopped() {
         guardlint.kill().unwrap();
         guardlint.wait().unwrap();
 
-        // Python has the same error output, which therefore ends when Python does.
-        let (ended, end) = mpsc::channel();
-        std::thread::spawn(move || ended.send(errors.read_to_end(&mut Vec::new())));
-        let result = end.recv_timeout(Duration::from_secs(20));
-        assert!(result.is_ok(), "still running: {code}");
+        let (mut connection, _) = listener.accept().unwrap();
+        let wait = Some(Duration::from_secs(20));
+        connection.set_read_timeout(wait).unwrap();
+        // Windows can report the end as an error.
+        let ended = match connection.read(&mut [0]) {
+            Ok(size) => size == 0,
+            Err(error) => error.kind() == ErrorKind::ConnectionReset,
+        };
+        assert!(ended, "still running: {code}");
     }
 }
 

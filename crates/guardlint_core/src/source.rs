@@ -223,27 +223,84 @@ fn declared_encoding(bytes: &[u8]) -> Option<String> {
     String::from_utf8(found[1].to_vec()).ok()
 }
 
+/// One spelling for many names: `utf-7`, `UTF_7`, `utf7` and `csUTF7` give `utf7`, and
+/// `windows_936` gives `cp936`.
+fn short(name: &str) -> String {
+    let name = name.to_lowercase().replace(['-', '_', '.'], "");
+    let name = name.strip_prefix("cs").unwrap_or(&name);
+    match name.strip_prefix("windows") {
+        Some(page) => format!("cp{page}"),
+        None => name.to_string(),
+    }
+}
+
+/// Whether text that looks like ASCII, or like UTF-8, can be other code in this encoding, and
+/// guardlint can't decode it. In UTF-7, `+AAo-` in a comment ends the line.
+///
+/// These are the ones known among Python's own encodings, with their aliases. In `cp864` too, `%` is
+/// another character, but that can't hide code. `mbcs` and `oem` depend on the Windows machine.
+fn has_other_ascii(name: &str) -> bool {
+    matches!(
+        short(name).as_str(),
+        "utf7" | "u7" | "unicode11utf7" | "unicodeescape" | "rawunicodeescape"
+            // UTF-7 again, on Windows.
+            | "cp65000"
+            // Python reads the line with the declaration as ASCII, and the rest as this.
+            | "utf16" | "u16" | "utf16be" | "utf16le" | "unicodebigunmarked" | "unicodelittleunmarked"
+            | "utf32" | "u32" | "utf32be" | "utf32le"
+            | "hz" | "hzgb" | "hzgb2312" | "iso2022kr"
+            // A backslash is a yen sign here, so it escapes nothing.
+            | "shiftjis2004" | "sjis2004" | "shiftjisx0213" | "sjisx0213"
+            // The second byte of a character can be a backslash.
+            | "johab" | "cp1361" | "ms1361"
+            // These have a second set of quotes, above 127.
+            | "macarabic" | "macfarsi"
+            // These insert characters, such as one after a backslash, which then escapes nothing.
+            | "idna" | "punycode"
+            // EBCDIC.
+            | "cp037" | "037" | "ebcdiccpca" | "ebcdiccpnl" | "ebcdiccpus" | "ebcdiccpwt" | "ibm037"
+            | "ibm039" | "cp273" | "273" | "ibm273" | "cp424" | "424" | "ebcdiccphe" | "ibm424"
+            | "cp500" | "500" | "ebcdiccpbe" | "ebcdiccpch" | "ibm500" | "cp875"
+            | "cp1026" | "1026" | "ibm1026" | "cp1140" | "1140" | "cp01140" | "ccsid01140"
+            | "ebcdicus37euro" | "ibm01140" | "ibm1140"
+    )
+}
+
 /// The encoding that Python means by `name`. `None` for UTF-8, and for one that is not supported.
 fn encoding(name: &str) -> Option<&'static Encoding> {
     let name = name.to_lowercase();
-    let short = name.replace(['-', '_'], "");
+    let short = short(&name);
     let label = match short.as_str() {
-        "cp932" | "ms932" | "mskanji" | "shiftjis" | "sjis" => "shift_jis",
-        "cp936" | "ms936" => "gbk",
-        "cp949" | "ms949" | "uhc" | "euckr" => "euc-kr",
-        "cp950" | "ms950" => "big5",
+        "cp932" | "932" | "ms932" | "mskanji" | "cp31j" | "shiftjis" | "sjis" | "xmacjapanese" => {
+            "shift_jis"
+        }
+        "gbk" | "cp936" | "936" | "ms936" | "gb231280" => "gbk",
+        "gb18030" | "gb180302000" => "gb18030",
+        "cp949" | "949" | "ms949" | "uhc" | "euckr" | "ksc5601" | "ksc56011987" | "ksc56011989"
+        | "ksx1001" | "xmackorean" => "euc-kr",
+        "big5" | "big5tw" | "xmactradchinese" | "big5hkscs" | "hkscs" | "cp950" | "950"
+        | "ms950" => "big5",
         "eucjp" | "ujis" => "euc-jp",
-        "iso2022jp" => "iso-2022-jp",
+        // The others have more characters. Text with those can't be read, but it isn't misread.
+        "iso2022jp" | "iso2022jp1" | "iso2022jp2" | "iso2022jp2004" | "iso2022jp3"
+        | "iso2022jpext" => "iso-2022-jp",
+        "cp874" | "874" | "ms874" | "tis620" => "windows-874",
+        "koi8u" => "koi8-u",
+        "latin7" => "iso-8859-13",
+        "latin8" => "iso-8859-14",
         "latin9" => "iso-8859-15",
+        "latin10" | "iso885916" => "iso-8859-16",
         "macroman" => "macintosh",
         "maccyrillic" => "x-mac-cyrillic",
         // The web reads it as another encoding. Python reads only bytes below 128, as UTF-8 does.
         "ascii" | "usascii" => return None,
         _ => &name.replace('_', "-"),
     };
-    Encoding::for_label(label.as_bytes()).filter(|found| {
-        *found != encoding_rs::UTF_8 && (found.is_ascii_compatible() || *found == ISO_2022_JP)
-    })
+    Encoding::for_label(label.as_bytes())
+        .or_else(|| Encoding::for_label(short.as_bytes()))
+        .filter(|found| {
+            *found != encoding_rs::UTF_8 && (found.is_ascii_compatible() || *found == ISO_2022_JP)
+        })
 }
 
 /// Whether Python means Latin-1 by `name`. The web reads that as Windows-1252, so it is not
@@ -268,11 +325,20 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
         if is_latin_1(name) {
             return Ok(bytes.into_iter().map(char::from).collect());
         }
+        if has_other_ascii(name) {
+            return Err(invalid(format!(
+                "it declares the encoding {name}, in which plain text can be other code"
+            )));
+        }
         if let Some(encoding) = encoding(name) {
             return encoding
                 .decode_without_bom_handling_and_without_replacement(&bytes)
                 .map(std::borrow::Cow::into_owned)
-                .ok_or_else(|| invalid(format!("it is not valid {name}, which it declares")));
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "it declares the encoding {name}, and can't be read as that"
+                    ))
+                });
         }
     }
     // Python may know an encoding that guardlint does not. Most code reads the same in both.
@@ -587,6 +653,12 @@ mod tests {
             ("shiftjis", Some("Shift_JIS")),
             ("iso2022_jp", Some("ISO-2022-JP")),
             ("iso-2022-jp", Some("ISO-2022-JP")),
+            ("ISO.2022.JP", Some("ISO-2022-JP")),
+            ("iso2022_jp_2004", Some("ISO-2022-JP")),
+            ("936", Some("GBK")),
+            ("gb18030_2000", Some("gb18030")),
+            ("hkscs", Some("Big5")),
+            ("gbk-", Some("GBK")),
             ("utf_8", None),
             ("utf-16", None),
             ("ascii", None),
@@ -597,6 +669,114 @@ mod tests {
             let bytes = format!("# coding: {name}\n").into_bytes();
             let read = decode([&bytes[..], b"\x85\xe9"].concat()).unwrap();
             assert!(read.ends_with("\u{85}\u{e9}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn encodings_that_can_hide_code_are_not_read() {
+        for name in [
+            "utf-7",
+            "UTF7",
+            "u7",
+            "unicode.1.1.utf.7",
+            "unicode_escape",
+            "raw-unicode-escape",
+            "utf-16-le",
+            "hz",
+            "iso2022_kr",
+            "johab",
+            "idna",
+            "punycode",
+            "cp037",
+        ] {
+            let error = decode(format!("# coding: {name}\nx = 1\n").into_bytes()).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        // Python can read this one, so the message must not say that it is invalid.
+        let korean = b"# coding: iso2022_jp_2\n# \x1b$(C0!\x1b(B\n".to_vec();
+        let error = decode(korean).unwrap_err().to_string();
+        assert!(error.contains("can't be read as that"), "{error}");
+        // Nothing is hidden in these, and Python may know more of them.
+        for name in ["utf-8", "utf8-unix", "ascii", "cp437", "cp864", "klingon"] {
+            let source = format!("# coding: {name}\nx = 1\n");
+            assert_eq!(decode(source.clone().into_bytes()).unwrap(), source);
+        }
+    }
+
+    /// The names that are new in Python 3.14 and 3.15, for encodings that guardlint reads or refuses.
+    #[test]
+    fn new_names_of_python_are_known() {
+        for (name, found) in [
+            ("874", "windows-874"),
+            ("ms874", "windows-874"),
+            ("windows_874", "windows-874"),
+            ("cswindows874", "windows-874"),
+            ("cstis620", "windows-874"),
+            ("cseuckr", "EUC-KR"),
+            ("csksc56011987", "EUC-KR"),
+            ("iso_ir_149", "EUC-KR"),
+            ("korean", "EUC-KR"),
+            ("ks_c_5601", "EUC-KR"),
+            ("ks_c_5601_1987", "EUC-KR"),
+            ("ks_c_5601_1989", "EUC-KR"),
+            ("ksc5601", "EUC-KR"),
+            ("ksc_5601", "EUC-KR"),
+            ("ksx1001", "EUC-KR"),
+            ("ks_x_1001", "EUC-KR"),
+            ("cseucpkdfmtjapanese", "EUC-JP"),
+            ("cswindows31j", "Shift_JIS"),
+            ("csiso2022jp2", "ISO-2022-JP"),
+            ("csbig5hkscs", "Big5"),
+            ("csgb18030", "gb18030"),
+            ("csgbk", "GBK"),
+            ("windows_936", "GBK"),
+            ("csgb2312", "GBK"),
+            ("gb_2312_80", "GBK"),
+            ("cswindows1250", "windows-1250"),
+            ("cswindows1251", "windows-1251"),
+            ("cswindows1252", "windows-1252"),
+            ("cswindows1253", "windows-1253"),
+            ("cswindows1254", "windows-1254"),
+            ("cswindows1255", "windows-1255"),
+            ("cswindows1256", "windows-1256"),
+            ("cswindows1257", "windows-1257"),
+            ("cswindows1258", "windows-1258"),
+            ("latin_2", "ISO-8859-2"),
+            ("latin_3", "ISO-8859-3"),
+            ("latin_4", "ISO-8859-4"),
+            ("latin_5", "windows-1254"),
+            ("latin_6", "ISO-8859-10"),
+            ("latin_7", "ISO-8859-13"),
+            ("latin_8", "ISO-8859-14"),
+            ("latin_9", "ISO-8859-15"),
+            ("latin_10", "ISO-8859-16"),
+            ("csiso885913", "ISO-8859-13"),
+            ("csiso885914", "ISO-8859-14"),
+            ("csiso885915", "ISO-8859-15"),
+            ("csiso885916", "ISO-8859-16"),
+            ("iso_8859_8_e", "ISO-8859-8"),
+            ("iso_8859_8_i", "ISO-8859-8-I"),
+            ("csiso88598e", "ISO-8859-8"),
+            ("csiso88598i", "ISO-8859-8-I"),
+            ("cskoi8u", "KOI8-U"),
+            ("csmacintosh", "macintosh"),
+            ("mac", "macintosh"),
+        ] {
+            assert_eq!(encoding(name).map(Encoding::name), Some(found), "{name}");
+        }
+        for name in [
+            "csutf7",
+            "csunicode11utf7",
+            "cp65000",
+            "csutf16",
+            "csutf16be",
+            "csutf16le",
+            "csutf32",
+            "csutf32be",
+            "csutf32le",
+            "ccsid01140",
+        ] {
+            assert!(has_other_ascii(name), "{name}");
         }
     }
 

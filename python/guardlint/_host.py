@@ -405,6 +405,12 @@ def main() -> None:
     # Ctrl-C reaches this process too. Python would only raise an error, which a rule can catch.
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if sys.platform == "win32":
+        # The outputs of guardlint itself. A program that a rule left running must not hold them.
+        for handle in sys.argv[2:]:
+            # guardlint: ignore[exceptions/no-swallowed-errors] this process did not get that one
+            with contextlib.suppress(OSError):
+                os.set_handle_inheritable(int(handle), False)
     try:
         serve()
     # guardlint: ignore[exceptions/no-swallowed-errors] it was stopped, so nobody waits
