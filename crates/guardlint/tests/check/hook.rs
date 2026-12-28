@@ -1,13 +1,14 @@
 //! `guardlint hook`, which coding agents run after an edit.
 
-use std::fs;
-use std::io::Write;
+use std::fs::{self, TryLockError};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use tempfile::TempDir;
 
-use super::{BAN, git, project};
+use super::{BAN, PLUGIN, git, project};
 
 /// The exit code, and what is on standard error. Nothing may be on standard output.
 pub(super) fn hook(folder: &Path, project: Option<&Path>, input: &str) -> (i32, String) {
@@ -20,6 +21,16 @@ fn hook_with(
     input: &str,
     options: &[&str],
 ) -> (i32, String) {
+    let child = start_hook(folder, project, input, options);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.stdout, b"");
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn start_hook(folder: &Path, project: Option<&Path>, input: &str, options: &[&str]) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"));
     command
         .arg("hook")
@@ -41,12 +52,7 @@ fn hook_with(
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.stdout, b"");
-    (
-        output.status.code().unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
-    )
+    child
 }
 
 pub(super) fn edit(path: &Path) -> String {
@@ -417,6 +423,41 @@ fn a_hook_checks_files_again_when_the_check_could_not_run() {
     assert_eq!(hook(folder.path(), None, COMMAND).0, 1);
     fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
     assert_eq!(hook(folder.path(), None, COMMAND).0, 2);
+}
+
+#[test]
+fn a_second_hook_waits_for_what_the_first_one_remembers() {
+    // The rule tells that it runs, and then waits for an answer.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let code = format!(
+        "import socket\n    kept = socket.create_connection(('127.0.0.1', {}))\n    \
+         print('started')\n    kept.recv(1)\n    yield 1, 'bad'",
+        listener.local_addr().unwrap().port()
+    );
+    let folder = repository(&[
+        (
+            "guardlint.toml",
+            "select = []\n[python-plugins]\npaths = ['rules.py']\n",
+        ),
+        ("rules.py", &PLUGIN.replace("CODE", &code)),
+    ]);
+    let folder = folder.path();
+    fs::write(folder.join("a.py"), "x = 1\n").unwrap();
+    let mut first = start_hook(folder, Some(folder), COMMAND, &[]);
+    let mut errors = BufReader::new(first.stderr.take().unwrap());
+    let mut line = String::new();
+    errors.read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), "started");
+
+    let record = fs::File::open(folder.join(".git/guardlint-hook.json")).unwrap();
+    let locked = record.try_lock();
+    assert!(matches!(locked, Err(TryLockError::WouldBlock)));
+    let second = start_hook(folder, Some(folder), COMMAND, &[]);
+    listener.accept().unwrap().0.write_all(b"x").unwrap();
+    assert_eq!(first.wait().unwrap().code(), Some(2));
+    let second = second.wait_with_output().unwrap();
+    let err = String::from_utf8(second.stderr).unwrap();
+    assert_eq!((second.status.code().unwrap(), err), NOTHING);
 }
 
 #[test]

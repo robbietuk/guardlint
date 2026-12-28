@@ -56,15 +56,21 @@ fn run(folder: &Path, arguments: &[&str]) -> Outcome {
     }
 }
 
-/// Runs git without the settings of the person or machine that runs the tests.
-fn git(folder: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(folder)
+/// git without the settings of the person or machine that runs the tests, or of a git hook that does.
+fn git_command(folder: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", folder.join("none"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_PREFIX");
+    git
+}
+
+fn git(folder: &Path, arguments: &[&str]) {
+    let output = git_command(folder).args(arguments).output().unwrap();
     assert!(output.status.success(), "{output:?}");
 }
 

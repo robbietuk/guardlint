@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{BAN, Outcome, bans, git, project, run};
+use super::{BAN, Outcome, bans, git, git_command, project, run};
 
 const USE: &str = "def title(row):\n    return getattr(row, 'title')\n";
 
@@ -242,12 +242,9 @@ fn an_agent_hears_about_marks_of_a_merge_that_it_left_in_a_file() {
     write(folder, "a.py", USE.replace("title')", "label')"));
     commit(folder);
     // It fails, because both sides changed the same line.
-    let merge = Command::new("git")
+    let merge = git_command(folder)
         .args(PERSON)
         .args(["merge", "-q", "other"])
-        .current_dir(folder)
-        .env("GIT_CONFIG_GLOBAL", folder.join("none"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
     assert!(!merge.status.success());
