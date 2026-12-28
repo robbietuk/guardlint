@@ -129,11 +129,13 @@ jobs:
           END
           echo "a = 1" > good.py
           printf 'import os\n\nos.getenv("A")\n' > bad.py
+          python3 -m venv --without-pip environment
       - name: Code without a finding
         uses: ./
         with:
           working-directory: example
           args: good.py
+          environment: environment
       - name: Code with a finding, which has to fail
         id: finding
         continue-on-error: true

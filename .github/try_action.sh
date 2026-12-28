@@ -5,6 +5,8 @@ set -euo pipefail
 
 here=$(realpath "$(dirname "$0")")
 cd "$(mktemp -d)"
+# These must not lead the action elsewhere.
+export PIP_TARGET="$PWD/elsewhere" PIP_USER=1
 export RUNNER_TEMP="$PWD/temp" GITHUB_ACTION_PATH="$PWD/action"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
@@ -51,6 +53,8 @@ git -C server config uploadpack.allowAnySHA1InWant true
 echo "getattr(a, 'old')" > server/old.py
 commit "Start"
 start=$(git -C server rev-parse HEAD)
+git -C server tag v0
+git -C server tag v1
 git -C server switch --quiet --create change
 echo "a = 1" > server/good.py
 commit "Good"
@@ -103,9 +107,17 @@ if grep -e "file=old.py" output.txt; then exit 1; fi
 expect 1 "file=new.py" "${push[@]}" PUSHED_FROM=1234567890123456789012345678901234567890 PUSH_WAS_FORCED=true
 checkout "$main"
 expect 1 "file=old.py" "${push[@]}" PUSHED_FROM="$none" GITHUB_REF=refs/heads/main
+expect 1 "file=old.py" "${push[@]}" PUSHED_FROM="$none" GITHUB_REF=refs/tags/v1
+expect 1 "file=old.py" "${push[@]}" PUSHED_FROM="$start" GITHUB_REF=refs/tags/v1
+# A new branch without commits of its own.
+expect 0 "already has this commit" "${push[@]}" PUSHED_FROM="$none"
 
 echo "Other events, and a commit by name"
 checkout refs/pull/bad/merge
+# This one is not the server's, and has to stay as it is.
+git -C "$project" tag v1
+expect 1 "file=other.py" SINCE=v0 GITHUB_EVENT_NAME=workflow_dispatch
+if [ "$(git -C "$project" rev-parse v1)" != "$(git -C "$project" rev-parse HEAD)" ]; then exit 1; fi
 expect 1 "file=new.py" SINCE=auto GITHUB_EVENT_NAME=merge_group QUEUED_ON="$main"
 if grep -e "file=other.py" output.txt; then exit 1; fi
 expect 2 "Name a commit" SINCE=auto GITHUB_EVENT_NAME=workflow_dispatch
@@ -129,5 +141,14 @@ printf 'import shop\n\n\ndef run(client: shop.Client) -> None:\n    client.send(
 expect 0 "is not installed" WORKING_DIRECTORY=app ARGS="--select local"
 expect 1 "line=5" WORKING_DIRECTORY=app ARGS="--select local" ENVIRONMENT="../my env"
 expect 2 "no Python environment" WORKING_DIRECTORY=app ENVIRONMENT=missing
+mkdir "$project/.venv" "$project/app/src"
+expect 1 "line=5" WORKING_DIRECTORY=app ARGS="--select local" ENVIRONMENT="../my env"
 mkdir "$project/app/.venv"
-expect 2 "uses .venv" WORKING_DIRECTORY=app ENVIRONMENT="../my env"
+expect 2 "uses the .venv" WORKING_DIRECTORY=app ENVIRONMENT="../my env"
+expect 2 "uses the .venv" WORKING_DIRECTORY=app/src ENVIRONMENT="../../my env"
+# Settings further up, where `python` of something else does not count.
+mkdir -p "$project/lib/src"
+printf '[tool.guardlint]\ninclude = ["lib"]\n\n[tool.other]\npython = "3.12"\n' > "$project/pyproject.toml"
+expect 2 "uses the .venv" WORKING_DIRECTORY=lib/src ENVIRONMENT="../../my env"
+printf '[tool.other]\n\n[tool.guardlint]\npython = "my env"\n' > "$project/pyproject.toml"
+expect 2 "have \`python\`" WORKING_DIRECTORY=lib/src ENVIRONMENT="../../my env"

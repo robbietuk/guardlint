@@ -480,13 +480,14 @@ jobs:
 ```
 
 It installs guardlint from PyPI, in the version that the tag names. At a branch or a commit id, that is the version in
-`Cargo.toml` there: the last release before it, without what was changed since. It runs on Linux, macOS and Windows, and
+`Cargo.toml` there: mostly the last release before it, without what was changed since. While
+a release is being made, that version may not be on PyPI yet, and the action fails. It runs on Linux, macOS and Windows, and
 needs Python with `venv` and `pip`, which GitHub's own runners have. All settings are optional:
 
 | Setting | What it does |
 | --- | --- |
-| `since` | Reports only [what is new](#checking-only-what-a-change-adds) since this commit. `auto` takes the base of a pull request or merge queue, or what was there before a push. For a new branch or a forced push, that is where it left the default branch. For other events, name a commit. If the checkout has only the last commit, the action fetches the rest. When it can't, as with `persist-credentials: false` in a private repository, give `actions/checkout` `fetch-depth: 0` |
-| `environment` | The folder of [the environment with your packages](#bans-a-function-class-method-or-module). Not needed if that is `.venv`, active, or the Python that `actions/setup-python` set up. An environment that one step activates is not active in the next, so name it here |
+| `since` | Reports only [what is new](#checking-only-what-a-change-adds) since this commit. `auto` takes the base of a pull request or merge queue, or what was there before a push. For a new branch or a forced push, that is where it left the default branch. For a pushed tag, or if nothing says where the default branch was, it checks everything. For other events, name a commit. If the checkout has only the last commit, the action fetches the rest. When it can't, as with `persist-credentials: false` in a private repository, give `actions/checkout` `fetch-depth: 0` |
+| `environment` | The folder of [the environment with your packages](#bans-a-function-class-method-or-module). Not needed if that is `.venv`, active, or the Python that `actions/setup-python` set up. An environment that one step activates is not active in the next, so name it here. It is an error if `python` in guardlint's settings or a `.venv` next to them comes first. With `--config` in `args`, look at that yourself |
 | `working-directory` | Where to run guardlint. `environment` and paths in `args` are relative to it |
 | `args` | More arguments for `guardlint check`, such as `--exact-baseline`. Spaces separate them, also inside quotes |
 
