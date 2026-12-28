@@ -866,6 +866,18 @@ lower case, `todo:` in a docstring, which is mostly a parameter, and "todo" with
 "# todo items are sorted" starts, and "todo" means "all" in Spanish and Portuguese. Ruff's `FIX` finds the ones that start a comment.
 **What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`, "# Todo" as a title, and "# Todo: el texto".
 **To change:** easy. It is one pattern.
+## 67. A reason in another comment does not count as an exception
+
+**Why:** the owner decided it on 28 December 2026. Code sometimes says already why it is right, in a comment above or after a
+`noqa`, and guardlint still asks for the reason in its own form. But only an exception names the rule, is listed by
+`guardlint exceptions`, and is reported when it is no longer needed. The guide shows
+[how to write the reason once](configuration.md#when-a-comment-already-gives-the-reason).
+**Instead of:**
+
+- accepting the comment above a `type: ignore`. guardlint can't tell whether it is about the ignore.
+- accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same
+  question, but the rules would then miss matches that nothing lists.
+
 ## 68. Releases on GitHub carry the programs from the wheels
 
 **Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
