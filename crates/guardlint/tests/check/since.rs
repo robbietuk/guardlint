@@ -292,6 +292,27 @@ fn recorded_violations_are_left_out_as_well() {
 }
 
 #[test]
+fn older_violations_keep_the_record_from_shrinking_too() {
+    let record = r#"{"violations": {"a.py": {"typing/no-cast": {"x = cast(int, y)": 1}}}}"#;
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("guardlint-baseline.json", record),
+    ]);
+    let outcome = check(folder.path());
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    let advice = "while there are new violations. After fixing those, run `guardlint baseline`";
+    assert!(outcome.err.contains(advice), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 2);
+    write(folder.path(), "a.py", "x = 1\n");
+    let outcome = check(folder.path());
+    let advice = "guardlint. Run `guardlint baseline`";
+    assert!(outcome.err.contains(advice), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(check(folder.path()).err, "");
+}
+
+#[test]
 fn the_comparison_is_with_where_the_change_began() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
     let folder = folder.path();
