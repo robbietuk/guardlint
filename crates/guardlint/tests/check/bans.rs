@@ -1790,62 +1790,6 @@ fn every_operator_leads_to_its_method() {
 }
 
 #[test]
-fn type_aliases_that_ty_never_finishes_are_reported() {
-    let aliases = "from typing import Dict, List, Union
-def tree(rows):
-    global Tree
-    Branch = Dict[str, 'Tree']
-    Row = List['Tree']
-    Tree = Union[Branch, Row, None]
-    rows.append(1)
-";
-    let ban =
-        |name: &str| format!("select = []\n[[ban]]\nid = 'x'\nnames = ['{name}']\nmessage = 'm'\n");
-    let config = ban("builtins.list.append");
-    let dir = project(&[
-        ("guardlint.toml", &config),
-        ("aliases.py", aliases),
-        ("other.py", "[1].append(2)\n"),
-    ]);
-    let outcome = run(dir.path(), &["check"]);
-    assert_eq!(outcome.code, 1, "{}", outcome.err);
-    let reported = "aliases.py:1:1: guardlint/not-checked: this file, or one that it imports, has type aliases";
-    assert!(outcome.out.contains(reported), "{}", outcome.out);
-    assert!(
-        outcome.out.contains("other.py:1:1: local/x"),
-        "{}",
-        outcome.out
-    );
-
-    let advised = aliases.replace("Union[Branch, Row, None]", "Branch | Row | None");
-    std::fs::write(dir.path().join("aliases.py"), advised).unwrap();
-    let outcome = run(dir.path(), &["check"]);
-    assert!(
-        outcome.out.contains("aliases.py:7:5: local/x"),
-        "{}",
-        outcome.out
-    );
-    assert!(!outcome.out.contains("not-checked"), "{}", outcome.out);
-
-    // Here the question comes from the settings, before any file is read.
-    let module = "from typing import Dict, List, Union
-Rows = List['Tree']
-Branch = Dict[str, 'Tree']
-Tree = Union[Rows, Branch, None]
-";
-    let dir = project(&[("guardlint.toml", &ban("trees.Rows")), ("trees.py", module)]);
-    let outcome = run(dir.path(), &["check"]);
-    assert_eq!(outcome.code, 2, "{}", outcome.out);
-    assert!(
-        outcome
-            .err
-            .contains("a module that the rules name has type aliases"),
-        "{}",
-        outcome.err
-    );
-}
-
-#[test]
 fn an_operator_on_an_unknown_object_follows_the_setting() {
     for (unknown, expected) in [("likely", 1), ("report", 1), ("ignore", 0)] {
         let config = format!(

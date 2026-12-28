@@ -304,7 +304,7 @@ overloaded("a")  #! local/several
 
 ## Type aliases that refer to each other
 
-The brackets of `List` and other types call no method of a list, so they are not looked at. ty can take forever for these.
+The brackets of `List` and other types call no method of a list, so ty is not asked about them. It could take forever.
 
 ```toml
 select = []
@@ -338,12 +338,56 @@ Rows = List["Json"]
 Json = Union[Boxes, Rows, None]
 ```
 
-```python variables.py
-from typing import List
+## Brackets of values that look like a type
+
+A name counts as a type only when it refers to nothing but a class or a form of `typing`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["builtins.list.__getitem__", "builtins.dict.__getitem__", "own.Shelf.__getitem__"]
+message = "No."
+```
+
+```python own.py
+class Shelf:
+    def __getitem__(self, key: str) -> int: ...
+
+class Crate:
+    def __class_getitem__(cls, item: str) -> str: ...
+
+class Meta(type):
+    def __getitem__(cls, key: str) -> int: ...
+
+class Named(metaclass=Meta): ...
+
+def swapped(cls: type) -> dict[str, int]: ...
+
+@swapped
+class Table: ...
+```
+
+```python
+import typing
+import own
+from own import Crate, Named, Shelf, Table
+from typing import List, __all__ as names
 
 class Rows: ...
 
-def reads(List: list[int], rows: dict[str, int]) -> int:
+Shelf["a"]
+own.Shelf["a"]
+Crate["a"]
+Named["a"]
+Shelf()["a"]  #! local/no-item
+Table["a"]  #! local/no-item
+own.Table["a"]  #! local/no-item
+names[0]  #! local/no-item
+typing.__all__[0]  #! local/no-item
+
+def shadowed(List: list[int], rows: dict[str, int]) -> int:
     Rows = [1]
     return (
         List[0]  #! local/no-item

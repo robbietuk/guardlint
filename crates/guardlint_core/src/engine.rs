@@ -27,8 +27,8 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, ENDLESS, ENDLESS_HELP, FileTypeSource, OpenFile, Project, Read, Resolver,
-    TargetKind, attribute_of, find_environment,
+    Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver, TargetKind,
+    attribute_of, find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -820,12 +820,6 @@ impl Checker {
                     "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to \
                      list it in `exclude`."
                 },
-            ),
-            Err(panic) if resolver.is_endless(&*panic) => result.problem(
-                NOT_CHECKED,
-                1,
-                format!("this file, or one that it imports, has {ENDLESS}, so it was not fully checked"),
-                ENDLESS_HELP,
             ),
             Err(_) => result.problem(
                 INTERNAL_ERROR,

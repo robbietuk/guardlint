@@ -3,16 +3,12 @@
 //! ty's libraries change without notice, so everything the rest of guardlint needs from
 //! them goes through here: opening a project, resolving names, and naming types.
 
-use std::any::Any;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -25,7 +21,6 @@ use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
-use salsa::{Cancelled, DatabaseKeyIndex, Event, EventKind};
 use tempfile::TempDir;
 use ty_module_resolver::{
     Db as ModuleDb, FallibleStrategy, SearchPath, SearchPathSettings, file_to_module,
@@ -80,8 +75,6 @@ static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
-    /// Whether [`stop_endless`] stopped anything.
-    stopped: Arc<AtomicBool>,
     files: Arc<Files>,
     system: PythonFiles,
     vendored: VendoredFileSystem,
@@ -307,13 +300,8 @@ impl Project {
         let inside = utf8(&folder.path().canonicalize()?)?;
         let probe = inside.join("guardlint_probe.py");
         let calls = inside.join("guardlint_calls.py");
-        let stopped = Arc::new(AtomicBool::new(false));
         let db = Database {
-            storage: salsa::Storage::new(Some(Box::new({
-                let stopped = stopped.clone();
-                move |event| stop_endless(&event, &stopped)
-            }))),
-            stopped,
+            storage: salsa::Storage::new(None),
             files: Arc::new(Files::default()),
             system,
             vendored,
@@ -471,15 +459,6 @@ impl Project {
     }
 
     pub(crate) fn resolver(&self) -> Result<Resolver<'_>> {
-        catch_unwind(AssertUnwindSafe(|| self.look_up_targets())).unwrap_or_else(|panic| {
-            if self.db.is_endless(&*panic) {
-                bail!("a module that the rules name has {ENDLESS}. {ENDLESS_HELP}");
-            }
-            resume_unwind(panic)
-        })
-    }
-
-    fn look_up_targets(&self) -> Result<Resolver<'_>> {
         let model = self.db.model(&self.probe)?;
         let module = parsed_module(&*self.db, model.python_file()).load(&*self.db);
         let body = &module.syntax().body;
@@ -542,13 +521,6 @@ impl Project {
 }
 
 impl Database {
-    /// Whether a question ended with `panic` because ty may never finish a type.
-    fn is_endless(&self, panic: &(dyn Any + Send)) -> bool {
-        // Once a type was stopped, asking for it again ends with this.
-        let again = matches!(panic.downcast_ref(), Some(Cancelled::PropagatedPanic));
-        panic.is::<Endless>() || (again && self.stopped.load(Ordering::Relaxed))
-    }
-
     fn model(&self, path: &SystemPath) -> Result<SemanticModel<'_>> {
         let file = system_path_to_file(self, path)
             .map_err(|error| anyhow::anyhow!("could not read {path}: {error}"))?;
@@ -846,11 +818,6 @@ impl<'a> Visitor<'a> for Blocks {
 }
 
 impl<'db> Resolver<'db> {
-    /// See [`Database::is_endless`].
-    pub(crate) fn is_endless(&self, panic: &(dyn Any + Send)) -> bool {
-        self.db.is_endless(panic)
-    }
-
     pub(crate) fn open(&self, path: &Path) -> Result<OpenFile<'db>> {
         let model = self.db.model(&utf8(path)?)?;
         let source = source_text(self.db, model.file());
@@ -2356,9 +2323,9 @@ impl<'db> OpenFile<'db> {
                 standard_module(db, one.program_file(db)).is_some()
                     || class.node(&module).decorator_list.is_empty()
             }
-            Some(all) => all
-                .iter()
-                .all(|&definition| is_in_typing(&self.model, definition)),
+            Some(all) => all.iter().all(|&definition| {
+                is_in_typing(&self.model, definition) && is_special_form(db, definition)
+            }),
         }
     }
 
@@ -2460,50 +2427,6 @@ impl FileTypeSource for OpenFile<'_> {
                 Some(Some(definition.full_range(db, &module).range()))
             })
             .collect()
-    }
-}
-
-/// Where ty may never finish a type.
-pub(crate) const ENDLESS: &str =
-    "type aliases that refer to each other in a way that may take forever to work out";
-pub(crate) const ENDLESS_HELP: &str = "In those aliases, write `A | B | None` instead of `Union[A, B, None]` and `Optional`, or \
-     mark each alias with `TypeAlias` from `typing`, as in `Tree: TypeAlias = Union[Branch, Leaf]`.";
-
-/// What a thread stops with when ty may never finish a type. See [`stop_endless`].
-struct Endless;
-
-/// Stops ty when a type that depends on itself takes too long, and notes that in `stopped`. ty works
-/// such a type out in rounds. For some type aliases that refer to each other, each round takes twice
-/// as long as the last or more, up to 200 rounds. In 6,500 files of installed packages, no type took
-/// more than 8. The time alone would also stop others on a slow machine.
-fn stop_endless(event: &Event, stopped: &AtomicBool) {
-    const ROUNDS: u8 = 10;
-    const TIME: Duration = Duration::from_secs(1);
-    thread_local! {
-        static STARTED: RefCell<HashMap<DatabaseKeyIndex, Instant>> = RefCell::default();
-    }
-    match &event.kind {
-        &EventKind::WillIterateCycle {
-            database_key,
-            iteration,
-        } => {
-            let since = STARTED.with_borrow_mut(|started| {
-                let now = Instant::now();
-                if iteration == 1 {
-                    started.insert(database_key, now);
-                }
-                *started.entry(database_key).or_insert(now)
-            });
-            if iteration > ROUNDS && since.elapsed() > TIME {
-                STARTED.with_borrow_mut(HashMap::clear);
-                stopped.store(true, Ordering::Relaxed);
-                resume_unwind(Box::new(Endless));
-            }
-        }
-        EventKind::DidFinalizeCycle { database_key, .. } => {
-            STARTED.with_borrow_mut(|started| started.remove(database_key));
-        }
-        _ => {}
     }
 }
 
@@ -2965,6 +2888,27 @@ fn is_in_typing<'db>(model: &SemanticModel<'db>, definition: Definition<'db>) ->
             .and_then(|module| module.file(model.db()))
             == Some(definition.file(model.db()))
     })
+}
+
+/// Whether the stub of `typing` defines a form that takes types in brackets, such as `Union` or
+/// `List`, and not a value such as `__all__`.
+fn is_special_form<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool {
+    let module = parsed_module(db, definition.python_file(db)).load(db);
+    let is_named = |expr: &Expr, name: &str| expr.as_name_expr().is_some_and(|it| it.id == name);
+    match definition.kind(db) {
+        DefinitionKind::Class(_) => true,
+        DefinitionKind::AnnotatedAssignment(form) => match form.annotation(&module) {
+            // `Generic: type[_Generic]`
+            Expr::Subscript(held) => is_named(&held.value, "type"),
+            held => is_named(held, "_SpecialForm"),
+        },
+        // `List = _Alias()`
+        DefinitionKind::Assignment(form) => form
+            .value(&module)
+            .as_call_expr()
+            .is_some_and(|call| is_named(&call.func, "_Alias")),
+        _ => false,
+    }
 }
 
 /// Like [`base_of`], but going by the names in the code and not by types.
