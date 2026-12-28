@@ -308,11 +308,16 @@ fn version_notes(docstring: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// What a pattern finds: the group that matched, if it has groups.
+/// What a pattern finds: the group that matched, if it has groups. What stood around the group can be
+/// the start of the next one, as in "New: no longer sorts".
 fn matches<'t>(regex: &Regex, text: &'t str) -> impl Iterator<Item = regex::Match<'t>> {
-    regex.captures_iter(text).filter_map(|found| {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let found = regex.captures_at(text, at)?;
         let group = found.iter().skip(1).flatten().next();
-        group.or_else(|| found.get(0))
+        let wording = group.or_else(|| found.get(0))?;
+        at = wording.end();
+        Some(wording)
     })
 }
 

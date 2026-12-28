@@ -331,6 +331,20 @@ fn a_note_on_a_change_can_be_allowed_by_its_words() {
         let outcome = run(folder.path(), &["test"]);
         assert_eq!(outcome.code, 0, "{allow}: {}{}", outcome.out, outcome.err);
     }
+    for (comment, allow, all, left) in [
+        ("# New: no longer sorts", "new:", 2, 1),
+        ("# NEW:previously 2", "new", 2, 1),
+        ("# Fixed: no longer sorts", "fixed", 2, 1),
+        ("# Originally this now returns x", "originally", 2, 1),
+        ("# Originally, previously 2", "originally", 2, 1),
+        ("# Formerly this now uses x", "formerly", 2, 1),
+        ("# New: no longer sorts", "no longer", 2, 1),
+        ("# New: /items is no longer slow", "new:", 1, 1),
+    ] {
+        assert_eq!(messages(rule, "", comment).len(), all, "{comment}");
+        let found = messages(rule, &format!("allow = [\"{allow}\"]"), comment);
+        assert_eq!(found.len(), left, "{allow}: {comment}: {found:?}");
+    }
     let wrapped = "\"\"\"Of all shops, this now\n    returns a list.\"\"\"\n";
     assert_eq!(messages(rule, "", wrapped).len(), 1);
     assert!(messages(rule, "allow = [\"now returns\"]", wrapped).is_empty());
