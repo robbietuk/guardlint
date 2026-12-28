@@ -2,12 +2,13 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use guardlint_core::{Config, Engine};
 use serde_json::Value;
+use tempfile::TempDir;
 
 use super::{built_in, findings, project, run};
 
@@ -428,6 +429,28 @@ def passed_on():
     );
 }
 
+/// Runs a check, and stops it when it takes far longer than a slow machine needs.
+fn check_quickly(folder: &TempDir, what: &str) -> ExitStatus {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .arg("check")
+        .current_dir(folder.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = command.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            command.kill().unwrap();
+            command.wait().unwrap();
+            panic!("{what} takes too long");
+        }
+        sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn deeply_nested_branches_in_a_handler_are_read_quickly() {
     let nested = |levels: &[&str], innermost: &str| {
@@ -456,24 +479,7 @@ fn deeply_nested_branches_in_a_handler_are_read_quickly() {
                 ),
                 ("a.py", &nested(levels, innermost)),
             ]);
-            let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
-                .arg("check")
-                .current_dir(folder.path())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap();
-            let start = Instant::now();
-            let status = loop {
-                if let Some(status) = command.try_wait().unwrap() {
-                    break status;
-                }
-                if start.elapsed() > Duration::from_secs(20) {
-                    command.kill().unwrap();
-                    command.wait().unwrap();
-                    panic!("{levels:?} with `{innermost}` takes too long");
-                }
-                sleep(Duration::from_millis(10));
-            };
+            let status = check_quickly(&folder, &format!("{levels:?} with `{innermost}`"));
             assert_eq!(
                 status.code(),
                 Some(expected),
@@ -1389,6 +1395,36 @@ fn a_test_that_accepts_anything_is_told_which_name_it_is_about() {
             "9 this also catches the assertion above it, so the test passes when that fails",
         ]
     );
+}
+
+/// Each of these took minutes when the rules looked at the rest of the test again for every level or statement.
+#[test]
+fn a_huge_generated_test_is_read_quickly() {
+    let nested = format!("    y = {}A{}\n", "(".repeat(60), " == 1)".repeat(60));
+    let fails = "    if y:\n        pytest.fail('no')\n".repeat(3000);
+    let ifs = "    if x:\n        assert x.a == 1\n".repeat(3000);
+    let returns = "    if not x:\n        return\n".repeat(10_000);
+    let asserts = "    assert x.a == 1\n".repeat(10_000);
+    let attempts =
+        "    try:\n        z = 1\n        assert f() == 1\n    except Exception:\n        pass\n";
+    let attempts = attempts.repeat(10_000);
+    for (what, body, expected) in [
+        ("a nested comparison", nested, 0),
+        ("many `if`s", fails + &ifs, 1),
+        ("many `return`s", returns + &asserts, 1),
+        ("many `try`s", attempts + &asserts, 1),
+        ("many statements", "    x.a = 1\n".repeat(50_000), 0),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", "select = [\"tests\"]\n"),
+            ("test_a.py", &format!("def test_f():\n    x = f()\n{body}")),
+        ]);
+        assert_eq!(
+            check_quickly(&folder, what).code(),
+            Some(expected),
+            "{what}"
+        );
+    }
 }
 
 #[test]

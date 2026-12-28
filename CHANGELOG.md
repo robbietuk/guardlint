@@ -125,6 +125,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **After a file is renamed, a `check` of the whole project no longer advises a command that then refuses.** `guardlint baseline` can't take out recorded violations
   while there are new ones, so the note now says to fix those first, and what a person can do when code only moved.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
+- The rules in `tests` no longer hang on a generated test with deeply nested comparisons or thousands of `if`, `try` or other statements.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
 - **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
