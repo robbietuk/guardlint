@@ -839,7 +839,7 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
 
-## 65. Releases on GitHub carry the programs from the wheels
+## 68. Releases on GitHub carry the programs from the wheels
 
 **Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
 tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
