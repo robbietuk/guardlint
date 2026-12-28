@@ -310,14 +310,6 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
         ("x = None", "if x is None:\n    raise RuntimeError\n"),
         ("x = 'none'", "if x == 'none':\n    raise RuntimeError\n"),
         ("ok = False", "if not ok:\n    raise RuntimeError\n"),
-        (
-            "x = None",
-            "with lock:\n    if x is None:\n        raise RuntimeError\n",
-        ),
-        (
-            "failed = True",
-            "finally:\n    if failed:\n        raise RuntimeError\n",
-        ),
         ("assert not True", ""),
         ("if b: assert False", ""),
     ] {
@@ -397,12 +389,12 @@ fn a_flag_that_leads_to_a_raise_is_no_silent_fallback() {
 }
 
 #[test]
-fn a_flag_is_followed_out_of_blocks_and_loops() {
+fn a_flag_is_followed_out_of_branches_and_loops() {
     let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
     // The body of a loop with the `try`, how the handler ends, and what is after the loop.
     let run = |before: &str, end: &str, after: &str| {
         format!(
-            "def f():\n    for each in b:\n        {before}\n        with lock:\n            try:\n                \
+            "def f():\n    for each in b:\n        {before}\n        if each:\n            try:\n                \
              a()\n            except KeyError:\n                failed = True\n                {end}\n{after}"
         )
     };
@@ -532,18 +524,64 @@ fn a_flag_that_is_set_in_an_unusual_way_is_not_followed() {
 }
 
 #[test]
-fn a_raise_that_something_around_it_drops_does_not_count() {
+fn a_flag_is_not_followed_out_of_other_blocks() {
     let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
-    let inner = "    try:\n        a()\n    except KeyError:\n        x = None\n    if x is None:\n        raise RuntimeError\n";
-    for (around, after, expected) in [
-        ("with lock:\n", "", 0),
-        ("try:\n", "finally:\n    print(1)\n", 0),
-        ("with suppress(RuntimeError):\n", "", 1),
-        ("while b:\n  try:\n", "  finally:\n    break\n", 1),
+    let hides = "try:\n    a()\nexcept KeyError:\n    x = None\n";
+    let check = "if x is None:\n    raise RuntimeError\n";
+    let inside = |text: &str| {
+        let lines = text.lines().map(|line| format!("    {line}\n"));
+        lines.collect::<String>()
+    };
+    // What is before the `try`, whether the check is in the same block, and what is after that.
+    for (before, is_near, after, expected) in [
+        ("if b:\n", true, "", 0),
+        ("if b:\n", false, "", 0),
+        ("if b:\n    pass\nelif c:\n", false, "else:\n    pass\n", 0),
+        ("for y in b:\n", true, "", 0),
+        ("for y in b:\n    pass\nelse:\n", false, "", 0),
+        ("while b:\n", false, "", 0),
+        ("class A:\n", true, "", 0),
+        ("with lock:\n", true, "", 1),
+        ("with suppress(RuntimeError):\n", true, "", 1),
+        ("with lock:\n", false, "", 1),
+        ("match b:\n  case 1:\n", false, "", 1),
+        ("try:\n", true, "finally:\n    c()\n", 1),
+        ("while b:\n  try:\n", true, "  finally:\n    break\n", 1),
+        (
+            "try:\n",
+            false,
+            "except OSError:\n    x = 1\n    log()\n",
+            1,
+        ),
+        ("try:\n    c()\nexcept OSError:\n", false, "", 1),
+        (
+            "try:\n    c()\nexcept OSError:\n    raise\nelse:\n",
+            false,
+            "",
+            1,
+        ),
+        ("try:\n    c()\nfinally:\n", false, "", 1),
     ] {
-        let source = format!("{around}{inner}{after}");
+        let (near, far) = if is_near { (check, "") } else { ("", check) };
+        let block = inside(&inside(&format!("{hides}{near}")));
+        let source = format!("{before}{block}{after}{far}");
         assert_eq!(lines(&source), expected, "{source}");
     }
+    for between in [
+        "with lock:\n    raise Redirect(x)\n",
+        "try:\n    c()\nfinally:\n    pass\n",
+        "match b:\n    case 1: pass\n",
+        "finally:\n    raise Redirect(x)\n",
+        "for y in b:\n    pass\nelse:\n    raise Redirect(x)\n",
+        "if b:\n    raise Redirect(x)\nelse:\n    raise Redirect(1)\n",
+    ] {
+        let source = format!("{hides}{between}{check}");
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+    let star = "try:\n    a()\nexcept* KeyError:\n    x = None\nexcept* OSError as error:\n    log(error)\n    x = 1\n";
+    assert_eq!(lines(&format!("{star}{check}")), 1);
+    let generator = format!("def f():\n{}", inside(&format!("{hides}yield x\n{check}")));
+    assert_eq!(lines(&generator), 1);
 }
 
 #[test]

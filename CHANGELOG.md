@@ -42,8 +42,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   code that reads annotations with those names, such as `inspect.signature`, fails. The help says what to do about it.
 - `exceptions/no-silent-fallback` no longer hangs on an `except` with deeply nested `if` or `match` blocks that only raise.
 - **`exceptions/no-silent-fallback` leaves out handlers that hide nothing:** one that ends in `assert False`, and one that sets a flag which
-  always leads to a raise after the `try`, as in `failed = True` and later `if failed: raise`. For `exceptions/no-error-hiding-helper`,
-  `assert False` counts as a raise too.
+  always leads to a raise after the `try`, as in `failed = True` and later `if failed: raise`. It only sees that in simple code, such as
+  without `with` or another `try` around it. For `exceptions/no-error-hiding-helper`, `assert False` counts as a raise too.
 - `guesses/no-number-for-unknown` also finds `x if x else 0`, `0 if not x else x`, and the same with `if`, as in `if not x: x = 0`. They do
   what `x or 0` does, which it found already.
 - **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows

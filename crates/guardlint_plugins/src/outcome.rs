@@ -7,12 +7,9 @@ use guardlint_core::ast::comparable::ComparableExpr;
 use guardlint_core::ast::helpers::Truthiness;
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_keyword, walk_stmt};
 use guardlint_core::ast::{
-    BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, Keyword, Stmt, StmtIf, StmtTry, StmtWith,
-    UnaryOp,
+    BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, Keyword, Stmt, StmtIf, StmtTry, UnaryOp,
 };
 use guardlint_core::{FileContext, Ranged, TextRange, TextSize, TokenKind};
-
-use crate::last_name;
 
 /// How many statements to read for one handler. A flag is looked at long before that, and without a
 /// limit, a file with thousands of handlers would take minutes.
@@ -21,6 +18,9 @@ const MAX_READ: usize = 1000;
 /// Whether what a handler sets always leads to a raise after its `try`, as in `failed = True` there and
 /// `if failed: raise` later. A raise that would come anyway, or that depends on something else too, says
 /// nothing about this error: `port = 80` stays a fallback when `if port > 65535: raise` follows.
+///
+/// This only follows what it can follow completely, and gives up on everything else: the `try` may only be
+/// inside `if` and loops, up to its function, and only the statements in [`After::follow`] may come between.
 /// `names` holds what was found out about the file, for the next handler in it.
 pub(crate) fn leads_to_raise<'a>(
     file: &'a FileContext,
@@ -90,50 +90,25 @@ impl<'a> After<'a> {
         }
     }
 
+    /// Leaves the statement around the `try`. In any other, such as `with` or another `try`, something may
+    /// drop the raise or run in between.
     fn leave_stmt(&mut self, stmt: &'a Stmt) -> Way {
-        let start = self.attempt.start();
         match stmt {
-            Stmt::Try(attempt) if attempt.range() == self.attempt.range() => {
-                let way = self.follow_handler();
-                self.finish(way, &attempt.finalbody)
+            Stmt::Try(attempt)
+                if attempt.range() == self.attempt.range()
+                    && !attempt.is_star
+                    && attempt.finalbody.is_empty() =>
+            {
+                self.follow_handler()
             }
-            Stmt::Try(attempt) => {
-                if self.is_in(&attempt.finalbody) {
-                    return self.leave(&attempt.finalbody);
-                }
-                let way = if self.is_in(&attempt.body) {
-                    match self.leave(&attempt.body) {
-                        Way::GoesOn => self.follow(&attempt.orelse, false),
-                        way => way,
-                    }
-                } else if self.is_in(&attempt.orelse) {
-                    self.leave(&attempt.orelse)
-                } else {
-                    let mut handlers = crate::exceptions::handlers_of(attempt);
-                    let around = handlers.find(|each| self.is_in(&each.body));
-                    around.map_or(Way::Leaves, |each| self.leave(&each.body))
-                };
-                self.finish(way, &attempt.finalbody)
-            }
+            Stmt::If(branches) if self.is_in(&branches.body) => self.leave(&branches.body),
             Stmt::If(branches) => {
+                let start = self.attempt.start();
                 let others = &branches.elif_else_clauses;
                 let index = others.partition_point(|clause| clause.end() <= start);
-                if self.is_in(&branches.body) {
-                    self.leave(&branches.body)
-                } else {
-                    let around = others.get(index);
-                    around.map_or(Way::Leaves, |clause| self.leave(&clause.body))
-                }
+                let around = others.get(index);
+                around.map_or(Way::Leaves, |clause| self.leave(&clause.body))
             }
-            Stmt::Match(choice) => {
-                let index = choice.cases.partition_point(|case| case.end() <= start);
-                let around = choice.cases.get(index);
-                around.map_or(Way::Leaves, |case| self.leave(&case.body))
-            }
-            Stmt::With(block) => match self.leave(&block.body) {
-                Way::Fails if suppresses(block) => Way::Leaves,
-                way => way,
-            },
             Stmt::For(each) => self.leave_loop(&each.body, &each.orelse),
             Stmt::While(each) => self.leave_loop(&each.body, &each.orelse),
             Stmt::FunctionDef(function) => self.leave_scope(&function.body),
@@ -160,27 +135,14 @@ impl<'a> After<'a> {
             Way::GoesOn | Way::Continues => {}
             way => return way,
         }
-        // The next rounds may set something else, or return before anything looks at it.
+        // The next rounds may set something else, or leave before anything looks at it.
         let effects = self.read(body);
         self.forget_changed(&effects);
-        if effects.returns {
+        if effects.returns || (effects.jumps && !orelse.is_empty()) {
             Way::Leaves
-        } else if effects.jumps {
-            self.pass(orelse)
         } else {
             self.follow(orelse, false)
         }
-    }
-
-    /// `finally` runs however the block before it ends.
-    fn finish(&mut self, way: Way, finalbody: &'a [Stmt]) -> Way {
-        let last = match way {
-            Way::Leaves => return way,
-            // It is decided, unless a `return` in here drops the error that was raised.
-            Way::Fails => self.pass(finalbody),
-            _ => self.follow(finalbody, false),
-        };
-        if last == Way::GoesOn { way } else { last }
     }
 
     fn is_in(&self, body: &[Stmt]) -> bool {
@@ -218,15 +180,26 @@ impl<'a> After<'a> {
     /// Follows a block from its start. `is_chosen` says whether it only runs because of what the handler set.
     fn follow(&mut self, body: &'a [Stmt], is_chosen: bool) -> Way {
         for stmt in body {
+            if !self.spend() {
+                return Way::Leaves;
+            }
             let way = match stmt {
                 _ if always_raises(stmt) && is_chosen => Way::Fails,
-                _ if always_raises(stmt) => Way::Leaves,
                 Stmt::Assert(assert) if self.decides(&assert.test) == Some(false) => Way::Fails,
                 Stmt::Break(_) => Way::Breaks,
                 Stmt::Continue(_) => Way::Continues,
                 Stmt::If(branches) => self.choose(branches, is_chosen),
-                Stmt::With(block) if !suppresses(block) => self.follow(&block.body, is_chosen),
-                _ => self.pass(std::slice::from_ref(stmt)),
+                Stmt::Assert(_) if !always_raises(stmt) => Way::GoesOn,
+                Stmt::Expr(_)
+                | Stmt::Assign(_)
+                | Stmt::AnnAssign(_)
+                | Stmt::AugAssign(_)
+                | Stmt::Delete(_)
+                | Stmt::Pass(_)
+                | Stmt::Import(_)
+                | Stmt::ImportFrom(_)
+                | Stmt::FunctionDef(_) => self.pass(std::slice::from_ref(stmt)),
+                _ => Way::Leaves,
             };
             if way != Way::GoesOn {
                 return way;
@@ -244,6 +217,9 @@ impl<'a> After<'a> {
         let mut is_flag = true;
         let mut is_sure = true;
         for (test, body) in first.chain(others) {
+            if !self.spend() {
+                return Way::Leaves;
+            }
             let result = test.map_or(Some(true), |test| holds(test, &self.known));
             if result == Some(false) {
                 is_flag &= test.is_some_and(|test| self.is_flag(test));
@@ -286,11 +262,19 @@ impl<'a> After<'a> {
             })
     }
 
+    /// Counts one more thing that was read. Says whether there was any left to read.
+    fn spend(&mut self) -> bool {
+        let left = self.left.checked_sub(1);
+        self.left = left.unwrap_or_default();
+        left.is_some()
+    }
+
     /// Goes past statements without following what happens inside.
     fn pass(&mut self, stmts: &'a [Stmt]) -> Way {
         let effects = self.read(stmts);
         self.forget_changed(&effects);
-        if effects.returns || effects.jumps {
+        // A raise in here has nothing to do with what the handler set.
+        if effects.returns || effects.raises || effects.jumps {
             Way::Leaves
         } else {
             Way::GoesOn
@@ -324,14 +308,6 @@ fn range_of(body: &[Stmt]) -> TextRange {
         (Some(first), Some(last)) => TextRange::new(first.start(), last.end()),
         _ => TextRange::default(),
     }
-}
-
-/// `with suppress(...)`, which may drop the error that is raised in it.
-fn suppresses(block: &StmtWith) -> bool {
-    block.items.iter().any(|item| {
-        let call = item.context_expr.as_call_expr();
-        call.is_some_and(|call| last_name(&call.func) == Some("suppress"))
-    })
 }
 
 /// Whether a condition is true, or `None` when that is not clear.
@@ -392,6 +368,7 @@ fn are_equal(left: &Expr, right: &Expr) -> Option<bool> {
 #[derive(Default)]
 struct Effects<'a> {
     returns: bool,
+    raises: bool,
     /// Whether a `break` or `continue` gets out of these statements.
     jumps: bool,
     /// The names in plain assignments, each with its value if that is a constant. A name that is set in any
@@ -436,6 +413,7 @@ impl<'a> Visitor<'a> for Effects<'a> {
             // What these assign to is their own.
             Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
             Stmt::Return(_) => self.returns = true,
+            Stmt::Raise(_) => self.raises = true,
             Stmt::Break(_) | Stmt::Continue(_) => self.jumps |= self.loops == 0,
             Stmt::For(each) => self.visit_loop(&each.body, &each.orelse),
             Stmt::While(each) => self.visit_loop(&each.body, &each.orelse),
@@ -463,7 +441,7 @@ fn assigned(stmt: &Stmt) -> Option<(&[Expr], Option<&Expr>)> {
 /// `def`, a `for`, `:=` or `nonlocal`, to name a few. Whatever is not known to leave the name alone is in
 /// here, so that no way to set it can be forgotten.
 pub(crate) struct OtherUses<'a> {
-    /// By name, with those that have more than ASCII letters under `""`.
+    /// By name, with those that have more than ASCII letters under `""`. Each `yield` is there too.
     places: HashMap<&'a str, Vec<TextSize>>,
     /// `from x import *` may set any name.
     has_star_import: bool,
@@ -475,15 +453,19 @@ impl<'a> OtherUses<'a> {
         plain.visit_body(&file.module().body);
         let mut places: HashMap<_, Vec<_>> = HashMap::new();
         for token in file.tokens() {
+            let (kind, start) = (token.kind(), token.start());
             // `match` and `type` may be names too.
-            let is_name = token.kind() == TokenKind::Identifier || token.kind().is_soft_keyword();
-            if is_name && !plain.places.contains(&token.start()) {
+            let is_name = kind == TokenKind::Identifier || kind.is_soft_keyword();
+            if is_name && !plain.places.contains(&start) {
                 // Python takes some other letters for these, such as `ﬁ` for `fi`.
                 let name = Some(file.text(token.range())).filter(|name| name.is_ascii());
                 places
                     .entry(name.unwrap_or_default())
                     .or_default()
-                    .push(token.start());
+                    .push(start);
+            } else if kind == TokenKind::Yield {
+                // Whoever runs a generator may stop here, before anything looks at a flag.
+                places.entry("").or_default().push(start);
             }
         }
         Self {
