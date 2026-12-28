@@ -56,6 +56,13 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   lambda as its default, as in `quiet(load)` after `def quiet(step=lambda: None)`.
 - **`guesses/no-cause-from-error-text` knows more places where the text of an error comes from:** `process.communicate()[1]`, `error.output`,
   `str(error.reason)`, `future.exception()`, the errors in a group that `except*` caught, and a type in quotes, as in `error: "OSError"`.
+- **Four more rules that are on by default find more** of what they are for:
+  - `exceptions/no-error-as-result`: a shortened text, such as `str(error)[:200]`.
+  - `tests/no-skip-on-error`: `except AssertionError: pytest.skip(...)` around an assertion, and `raise pytest.skip.Exception(...)`.
+  - `tests/no-test-detection`: `"pytest" in sys.modules.keys()`.
+  - `exceptions/no-error-hiding-helper`: a helper that returns from both sides of an `if` in its handler.
+- **`guesses/no-cause-from-error-text` follows error text** through `clean((p.stderr or "").strip()).lower()`, `clean(text=p.stderr).lower()` and
+  `match (p.returncode, p.stderr): case (1, text) if "denied" in text`.
 - **`modern/no-manual-file-digest` finds two more loops:** one that reads once before it starts, and one that ends with `return`.
 - **`modern/no-manual-deprecation` also finds a message that is a constant of a class,** such as `Messages.OLD`.
 - **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
@@ -159,6 +166,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guesses/no-unproven-import`** accepts `assert module.__file__ == path`, unless `path` may be `None` too, and a `raise` after the block
   around the check.
 - **`guesses/no-cause-from-error-text`** no longer takes punctuation for words, as in `message.endswith(".")`.
+- **`tests/no-guarded-assert` has fewer false alarms.** It knows more that a test is given: a value with a type or `:=`, `parametrize` on a class
+  or with `argnames=`, `environ` and `getenv` imported from `os`, `getoption(...)` and `shutil.which(...)`. It leaves out two `if`s with opposite tests that both
+  check something, and more ways to say that nothing is there, such as `0 == len(x)`, `text.count("a") == 0` and `frozenset()`.
+- **`tests/no-either-or-assert`** leaves out Python's own encodings, as in `sys.getdefaultencoding() in ("utf-8", "ascii")`.
+- **`exceptions/no-error-hiding-helper`** sees that a helper raises when the result it kept with `:=` is missing.
+- **`structure/no-discarded-argument`** also finds `_: int = x` and `_unused = x`.
 - **A file whose encoding can hide code is reported.** One that declares `utf-7`, `unicode_escape` or another encoding of Python that is
   known to allow it passed with 0 problems, even with code in what looks like a comment. Now it is a `guardlint/syntax-error`, also
   when it hides nothing. To fix it, save the file as UTF-8 and remove the declaration. More of Python's names for Chinese, Japanese
