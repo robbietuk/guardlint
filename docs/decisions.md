@@ -837,6 +837,9 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 - **A repository inside the project uses its own settings,** as pre-commit does there. That covers worktrees, clones and submodules. One without
   settings follows those around it, as before.
 - **The settings file is named,** because an agent must not repair `src/a.py` in the wrong folder.
+- **`--config` chooses the settings of the agent's own project only,** since the same command hears about files of others. In another worktree
+  it means the file at the same place there, and it is an error if that is missing, as it is for `check`. It is no permission to run Python from elsewhere: rules
+  in Python run only if the file is in the agent's project and in the same repository.
 - **Ignored files and untracked hidden files are left out.** A folder that `include` names is taken as it is, as in a run. They are not remembered, so the hook looks at them once git tracks them.
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.

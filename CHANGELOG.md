@@ -92,6 +92,13 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   stands for two entries with `**`: for any dictionary that isn't empty, write `{$$$_: $_}`.
 - **A file with rules in Python can import another one by its plain name,** as in `import other_rules`. Before, that often stopped the
   run with "two rules are called ...", although there was only one.
+- **`guardlint hook --config FILE`** uses the same settings as a `guardlint check --config FILE` in CI. The path is relative to the folder
+  that the agent was started in. Files of other projects keep their own settings. See
+  [Telling an agent after each edit](docs/configuration.md#telling-an-agent-after-each-edit).
+
+- **`guardlint hook` finds new hidden files that an `include` entry with `..` in the middle names,** such as `src/../.ci`, as `guardlint check`
+  does.
+- **A mistake in the options of `guardlint hook` is shown to you and not to the agent:** it exits with 1 instead of 2.
 
 ## 0.4.0 (2026-12-27)
 
