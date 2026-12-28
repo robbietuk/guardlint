@@ -90,6 +90,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### Fixed
 
+- **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
+  Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
 - **`typing/no-unexplained-ignore` accepts a reason above a `# pyright:` setting for the whole file.** Pyright refuses one on the same line.
 - **A script that starts with a shell, such as `#!/usr/bin/env -S bash python-setup`, no longer counts as Python.**
 - **A file that may be Python but could not be read gives a warning.** That is one without an extension, or one that git tracks although it

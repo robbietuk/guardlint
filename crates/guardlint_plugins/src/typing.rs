@@ -89,9 +89,10 @@ impl Plugin for Typing {
                 info: describe(
                     "no-unexplained-ignore",
                     "Bans switching off a check without saying why.",
-                    "Fix what the checker found. To see it, delete the comment and run the \
-                     checker that it is for, with the project's settings. If nothing is found, \
-                     leave the comment out. If the code is meant to be like this, such as a \
+                    "Check that the comment is still needed, and delete it if not. To see, run its \
+                     checker without it, with the project's settings. Ruff's `RUF100` finds each \
+                     `noqa` that Ruff does not need. If the checker finds something, fix that. If \
+                     the code is meant to be like this, such as a \
                      re-export, or the checker is wrong, name the exact code and add the reason: \
                      `# type: ignore[arg-type]  # the stub is out of date`. The reason for a `# \
                      mypy:` or `# pyright:` setting goes in a comment on the line above, and so does \

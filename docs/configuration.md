@@ -419,6 +419,21 @@ written only once:
       return "grey"
   ```
 
+### Comments that switch off nothing
+
+`typing/no-unexplained-ignore` reports a `noqa` or `type: ignore` without a reason, needed or not. A reason on one that does
+nothing makes it look needed, so delete those first. guardlint does not work out which they are, but the checkers do:
+
+| Comment | What finds the unneeded ones |
+| --- | --- |
+| `noqa` | Ruff's `RUF100`. Add it to the project's rules, or use `--extend-select RUF100`: after `--select RUF100`, Ruff runs no other rule, and calls needed ones unused too |
+| `type: ignore` | mypy's `warn_unused_ignores`, or Pyright's `reportUnnecessaryTypeIgnoreComment` |
+| `pyright: ignore` | Pyright's `reportUnnecessaryTypeIgnoreComment` |
+
+If the project also runs Flake8, `RUF100` can call a `noqa` unused that Flake8 needs. List those codes in Ruff's `lint.external`.
+
+When many lines ignore the same code, one setting for the folder, such as Ruff's `per-file-ignores`, is better than a reason on each.
+
 ### Rules that take no exceptions
 
 An agent can fix a finding or write an exception, and guardlint can't tell a reason from an excuse. For a rule

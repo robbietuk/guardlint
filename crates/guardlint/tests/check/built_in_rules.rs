@@ -528,6 +528,20 @@ d = 1
 }
 
 #[test]
+fn the_help_for_a_bare_ignore_starts_with_deleting_it() {
+    let config = "select = [\"typing/no-unexplained-ignore\"]\n";
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("a.py", "x = 1  # noqa: E501\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let delete = outcome.out.find("delete it if not");
+    let explain = outcome.out.find("add the reason");
+    assert!(delete.is_some() && delete < explain, "{}", outcome.out);
+    assert!(outcome.out.contains("`RUF100`"), "{}", outcome.out);
+}
+
+#[test]
 fn many_unclosed_brackets_in_a_comment_are_read_quickly() {
     let source = format!("x = 1  {}\n", "# type: ignore [".repeat(40_000));
     let start = Instant::now();
