@@ -84,7 +84,8 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         engines.check_edited(here.join(edited))
     } else if tool_input.command.is_some() {
         let now = serde_json::from_slice(&input).map(|Now { cwd }| here.join(cwd));
-        engines.check_changed(here, now.ok().filter(|folder| folder.is_dir()))
+        let now = now.ok().filter(|folder| folder.is_dir());
+        engines.check_changed(here, now.as_deref())
     } else {
         Ok(true)
     }
@@ -203,7 +204,7 @@ impl Engines {
     /// The command may have changed any file. Those that git knows about in the project, and where the
     /// agent is now, are looked at once after each change. That is `here`, or `now` if the input names
     /// another folder.
-    fn check_changed(&self, here: &Path, now: Option<PathBuf>) -> Result<bool> {
+    fn check_changed(&self, here: &Path, now: Option<&Path>) -> Result<bool> {
         let mut outcome = Outcome::default();
         let mut repositories: Vec<Repository> = Vec::new();
         // The same as for its rules in Python.
@@ -213,7 +214,7 @@ impl Engines {
             Trust::Trusted
         };
         let mut folders = vec![(&*self.project, own)];
-        for folder in [Some(here), now.as_deref()].into_iter().flatten() {
+        for folder in [Some(here), now].into_iter().flatten() {
             // Asking git takes time. Nobody has chosen to trust these.
             if !folders.iter().any(|(known, _)| *known == folder) {
                 folders.push((folder, Trust::Untrusted));
