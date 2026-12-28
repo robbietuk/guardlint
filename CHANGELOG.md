@@ -72,6 +72,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `typing/no-any` no longer suggests `object`.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
+- **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
+  leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
+  "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.
+  If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
+  Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
 ### Fixed
 
