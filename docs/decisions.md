@@ -331,8 +331,8 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 **What this misses:** a banned module that another project file imports under a new name,
 `self.save()` after a class only sometimes does `self.save = other`, and, for names from such a
 star import, `name += 1` and a function inside a function that uses `global`.
-Also `import_module` calls with a computed or relative name, with `fromlist`, or where the file does
-not import `import_module` or `importlib` by name.
+Also `import_module` calls with a computed name, or where the file does not import `import_module` or
+`importlib` by name, or calls it by another one, as in `load = importlib.import_module`.
 
 ## 30. A string counts as a type when ty reads it as one, or when it stands where a type goes
 

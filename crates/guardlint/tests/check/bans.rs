@@ -236,6 +236,18 @@ fn a_package_somewhere_in_the_project_is_found_once_src_names_its_folder() {
 }
 
 #[test]
+fn a_misspelt_name_in_a_package_that_src_has_gets_no_advice_about_src() {
+    let folder = project(&[
+        ("guardlint.toml", &bans(&["billing.data.laod"])),
+        ("billing/__init__.py", ""),
+        ("billing/data/x.py", "def load(): ...\n"),
+    ]);
+    let err = run(folder.path(), &["check"]).err;
+    assert!(err.contains("Check the spelling."), "{err}");
+    assert!(!err.contains("to `src`"), "{err}");
+}
+
+#[test]
 fn a_ban_on_a_package_in_the_project_environment_follows_types() {
     let config =
         "select = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n";
@@ -1145,6 +1157,30 @@ def g(__import__): __import__("subprocess")
     assert_eq!(banned_lines("subprocess", source), marked_lines(source));
     let source = "__import__('nosuchpkg.api')  # bad\n";
     assert_eq!(banned_lines("nosuchpkg", source), marked_lines(source));
+
+    let source = r#"from importlib import import_module
+import_module(".etree", "xml")  # bad
+import_module(".etree", package="xml")  # bad
+import_module("..etree.ElementTree", "xml.dom")  # bad
+import_module(".", "xml.etree")  # bad
+import_module(".etree", "xml.dom")
+import_module("..etree", "xml")
+import_module(".etree", __package__)
+import_module(".etree")
+__import__("xml", fromlist=["dom", "etree"])  # bad
+__import__("xml", None, None, ("etree",))  # bad
+__import__("xml", fromlist=["dom"])
+__import__("xml", fromlist=names)
+__import__("xml", {}, {}, ["etree"], 1)
+__import__("xml", {}, {}, ["etree"], 0)  # bad
+"#;
+    assert_eq!(banned_lines("xml.etree", source), marked_lines(source));
+
+    // Each name once, although `xml` covers both parts.
+    let config = bans(&["xml', 'xml.etree"]);
+    let source = "__import__('xml', fromlist=['etree', 'dom'])\n";
+    let found = findings(&[("guardlint.toml", &config), ("a.py", source)]);
+    assert_eq!(found, ["1 local/ban0", "1 local/ban0"]);
 }
 
 #[test]

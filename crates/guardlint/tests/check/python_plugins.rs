@@ -720,10 +720,30 @@ fn a_file_of_rules_does_not_replace_a_module_with_its_name() {
 }
 
 #[test]
-fn folders_of_rules_may_have_any_name() {
+fn folders_of_rules_can_each_have_a_folder_of_helpers_with_the_same_name() {
+    let rule = |name: &str| {
+        let rule = first_line(name).replace("'found'", "W");
+        format!("from _h.w import W\n{rule}")
+    };
     let rules = [
+        ("one/a.py", rule("a")),
+        ("one/_h/w.py", "W = 'one'\n".to_string()),
+        ("two/b.py", rule("b")),
+        ("two/_h/w.py", "W = 'two'\n".to_string()),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['one', 'two']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: one", "b: two"]);
+}
+
+#[test]
+fn folders_of_rules_may_have_any_name() {
+    let helped = format!("from ._helpers import W\n{}", first_line("c"));
+    let rules = [
+        ("lint/v1.2/_helpers.py", "W = 1\n".to_string()),
         ("lint/my rules/a b.py", first_line("a")),
-        ("lint/v1.2/c.d.py", first_line("c")),
+        ("lint/v1.2/c.d.py", helped),
         ("lint/v1.2/e.py", first_line("e")),
     ];
     let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
