@@ -20,6 +20,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
+  path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
+  This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
 
 ### Fixed
 
