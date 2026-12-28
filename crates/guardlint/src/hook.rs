@@ -3,6 +3,7 @@
 //! The codes and streams are those of <https://code.claude.com/docs/en/hooks>: with exit code 2, the
 //! agent sees what is on standard error. With any other code, only the person does.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -187,7 +188,7 @@ impl Engines {
                 let _ = repository.remember(&edited, had);
             }
         }
-        outcome.tell()
+        outcome.tell(&self.project)
     }
 
     /// The command may have changed any file. Those that git knows about in the project, and where the
@@ -215,7 +216,7 @@ impl Engines {
                 outcome.problem = Some(error);
             }
         }
-        outcome.tell()
+        outcome.tell(&self.project)
     }
 
     fn check_repository(&self, repository: &Repository, outcome: &mut Outcome) -> Result<()> {
@@ -585,13 +586,19 @@ struct Outcome {
 }
 
 impl Outcome {
-    /// Prints what was found, and says whether that is nothing.
-    fn tell(mut self) -> Result<bool> {
+    /// Prints what was found, and says whether that is nothing. `project` is the folder that the agent was
+    /// started in.
+    fn tell(mut self, project: &Path) -> Result<bool> {
         if self.found.is_empty() {
             return self.problem.map_or(Ok(true), Err);
         }
-        // The agent's own project has no note, and must not look like a part of another one.
-        self.found.sort_by_key(|found| !found.notes.is_empty());
+        // Nothing names the agent's own project, so it must not look like a part of another one. Of the
+        // projects around that folder, it is the innermost.
+        self.found.sort_by_key(|found| {
+            let root = found.engine.root();
+            let depth = project.starts_with(root).then(|| root.components().count());
+            Reverse(depth)
+        });
         let mut out = std::io::stderr().lock();
         for found in &self.found {
             // Paths are relative to each project, so this has to be next to them.
