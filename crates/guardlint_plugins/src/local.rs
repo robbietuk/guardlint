@@ -9,7 +9,10 @@ use guardlint_core::{
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::range_in;
+use crate::{range_in, size};
+
+/// How many letters of the code a message shows.
+const LONGEST_SHOWN: usize = 60;
 
 pub(crate) struct Local;
 
@@ -208,30 +211,32 @@ impl Rule for PatternRule {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        for pattern in &self.patterns {
-            for found in pattern.find(file) {
-                let text = file.text(found.range);
-                let mut shown: String = text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(60)
-                    .collect();
-                if shown.len() < text.len() {
-                    shown.push_str(" …");
-                }
-                if found.certain {
-                    report.report(found.range, format!("`{shown}` has a banned shape"));
-                } else {
-                    report.report_possible(
-                        found.range,
-                        format!(
-                            "`{shown}` may have a banned shape: it can be compared with the \
+        let mut matches: Vec<_> = self.patterns.iter().flat_map(|it| it.find(file)).collect();
+        // Code that fits several of the patterns is one finding, and a certain one if any of them is.
+        matches.sort_by_key(|it| (it.range.start(), it.range.end(), !it.certain));
+        matches.dedup_by_key(|it| it.range);
+        for found in matches {
+            let text = file.text(found.range);
+            let mut shown: String = text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(LONGEST_SHOWN)
+                .collect();
+            if shown.len() < text.len() {
+                shown.push_str(" …");
+            }
+            if found.certain {
+                report.report(found.range, format!("`{shown}` has a banned shape"));
+            } else {
+                report.report_possible(
+                    found.range,
+                    format!(
+                        "`{shown}` may have a banned shape: it can be compared with the \
                              pattern in too many ways to try them all"
-                        ),
-                    );
-                }
+                    ),
+                );
             }
         }
     }
@@ -294,8 +299,34 @@ struct TextRule {
 impl TextRule {
     fn search(&self, file: &FileContext, range: TextRange, report: &mut Reporter) {
         for found in self.regex.find_iter(file.text(range)) {
-            let shown = found.as_str().trim().lines().next().unwrap_or_default();
-            report.report(range_in(range, found), format!("`{shown}` is banned text"));
+            let shown = found.as_str().trim();
+            if shown.is_empty() {
+                let mut letters = found.as_str().chars();
+                let shown: String = letters
+                    .by_ref()
+                    .take(LONGEST_SHOWN)
+                    .flat_map(char::escape_debug)
+                    .collect();
+                let more = if letters.next().is_some() { " …" } else { "" };
+                let message = if found.is_empty() {
+                    "this place is banned: the regex matches here without taking any text"
+                        .to_string()
+                } else {
+                    format!("the white space `{shown}{more}` is banned")
+                };
+                report.report(range_in(range, found), message);
+                continue;
+            }
+            // `^\s*` also takes the empty lines above, and the finding is not about those.
+            let start = found.end() - found.as_str().trim_start().len();
+            let place = TextRange::new(size(start), size(found.end())) + range.start();
+            let first = shown.lines().next().unwrap_or_default();
+            let more = if first.len() < shown.len() {
+                " …"
+            } else {
+                ""
+            };
+            report.report(place, format!("`{first}{more}` is banned text"));
         }
     }
 }

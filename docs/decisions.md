@@ -81,7 +81,8 @@ flagged when it is an assignment.
 **Why:** a typo would otherwise switch the rule off without anyone noticing. A package that is
 not installed is different: that is a warning, and matching falls back to import names. So is a
 folder with the package's name but no such module in it, such as `docker/` with a Dockerfile, or one
-part of a namespace package. A misspelt name in a namespace package is therefore only a warning.
+part of a namespace package. A misspelt name in a namespace package is therefore only a warning. The same goes for a name
+that a module mentions and may make with its `__getattr__`.
 **Why not an error:** lint jobs often run without the project's dependencies, and functions are
 still found by import name there, also where one of the project's own modules re-exports them.
 Installed packages are not searched for re-exports, because that takes time and seldom finds any. A
@@ -181,6 +182,8 @@ counted as handling the error. A call now counts only when it is a statement of 
 A call in a condition, a loop's header, `with` or `yield` does not count either: it only chooses or
 builds the fallback. On Django, networkx, Rich, httpx and Flask with what they need, that added 21
 findings to 864. A line with only `error` on it, or `_ = error`, is not a use of the error.
+Two calls count also when they are returned, because they say what went wrong: one to a logger, as in `return log.warning(...)`,
+and `sys.exit(...)`.
 **What this still misses:** `cache.clear(); return None`, since nothing says which calls record.
 **To change:** easy.
 
