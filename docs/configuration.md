@@ -549,6 +549,11 @@ For all changes:
   unless `include` names their folder.
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
+- If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
+  relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
+  the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
+  place in that worktree, and has to have it, unless you name a file outside the repository. Other
+  projects, and other repositories inside this one, keep their own settings.
 - It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
@@ -558,10 +563,12 @@ For all changes:
   run. That also goes for a project in a subfolder when the folder that the agent was started in
   has no settings. A note says so next to what was found, but nobody sees it when nothing was. An agent that you start in that
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
+  With `--config`, they run only if that file is in the project and in the same repository. There, a link counts as the file that it
+  leads to, unless the project uses that file without `--config` too.
 - On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
   the agent hears about every old one in each file that it touches.
 - The agent also hears about code that is only half finished. That costs it some attention.
-- When guardlint can't run, for example because of a mistake in the settings, it exits with 1. Claude
+- When guardlint can't run, for example because of a mistake in the settings or the options, it exits with 1. Claude
   Code then tells you, and the agent carries on. It does the same for a file outside `include` when something
   that `include` names does not exist, unless `exclude` covers the file or git ignores it. After shell commands it
   says so each time, as long as the file differs from the last commit. So put a folder that is generated later in `include` only
