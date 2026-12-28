@@ -41,11 +41,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Seven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -56,9 +56,17 @@ are not checked.
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
+| `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
 ```toml
 extend-select = ["comments/no-unfinished"]
+```
+
+`typing/no-object` leaves out sentinels such as `object()`, base classes, and the `other` of `__eq__` and `__ne__`, which has to be `object`. Ruff and
+Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules, or Pyrefly's `explicit-any` for `Any`:
+
+```toml
+extend-select = ["typing/no-any", "typing/no-object"]
 ```
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
@@ -238,7 +246,8 @@ good = ["{}.get('key')"]
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
 other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
-and deleting it are uses too. Some details:
+and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
+from where it surely replaces the import. Some details:
 
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
