@@ -41,11 +41,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Seven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -56,9 +56,17 @@ are not checked.
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
+| `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
 ```toml
 extend-select = ["comments/no-unfinished"]
+```
+
+`typing/no-object` leaves out sentinels such as `object()`, base classes, and the `other` of `__eq__` and `__ne__`, which has to be `object`. Ruff and
+Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules, or Pyrefly's `explicit-any` for `Any`:
+
+```toml
+extend-select = ["typing/no-any", "typing/no-object"]
 ```
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
@@ -356,6 +364,30 @@ Some findings have no code on their line:
 - **A line that ends with a backslash.** Put it above the first of the joined lines. For the lines
   after the first, the end of the last one works too.
 - **A whole file.** Put it anywhere before the first code.
+
+### When a comment already gives the reason
+
+An exception names its rule, `guardlint exceptions` lists it, and it is reported once it is no longer needed.
+Another comment does none of this for guardlint's rules, so it does not replace one. The reason still has to be
+written only once:
+
+- **Only `typing/no-unexplained-ignore` reports the line.** No exception is needed. Move the reason from the line above
+  to the end of the `type: ignore` or `noqa`:
+
+  ```python
+  Handle = Any  # type: ignore[explicit-any]  # the compiled module has no types
+  ```
+
+- **Another rule reports it.** Move the reason into one exception that names both rules, above the line or at the end
+  of it, and leave only the code after the `noqa` or `type: ignore`:
+
+  ```python
+  try:
+      return plugins.find(name)
+  # guardlint: ignore[exceptions/no-silent-fallback, typing/no-unexplained-ignore] plugins raise anything
+  except Exception:  # noqa: BLE001
+      return "grey"
+  ```
 
 ### Rules that take no exceptions
 

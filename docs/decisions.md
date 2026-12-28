@@ -162,6 +162,7 @@ They were off and not deleted at first, so that this was easy to undo. On 28 Dec
 `no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
 `S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
 **To change:** easy: remove `off_by_default` from the rule. A deleted rule has to come back from git's history.
+For `object`, see [decision 69](#69-any-and-object-are-banned-by-two-rules-both-off-by-default).
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -847,6 +848,18 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
 
+## 67. A reason in another comment does not count as an exception
+
+**Why:** the owner decided it on 28 December 2026. Code sometimes says already why it is right, in a comment above or after a
+`noqa`, and guardlint still asks for the reason in its own form. But only an exception names the rule, is listed by
+`guardlint exceptions`, and is reported when it is no longer needed. The guide shows
+[how to write the reason once](configuration.md#when-a-comment-already-gives-the-reason).
+**Instead of:**
+
+- accepting the comment above a `type: ignore`. guardlint can't tell whether it is about the ignore.
+- accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same
+  question, but the rules would then miss matches that nothing lists.
+
 ## 68. Releases on GitHub carry the programs from the wheels
 
 **Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
@@ -859,3 +872,18 @@ runs it on every package that it builds.
 
 **What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
 **To change:** easy, but other projects may rely on the names.
+## 69. `Any` and `object` are banned by two rules, both off by default
+
+**Why:** the owner approved a ban on both on 28 December 2026. `Any` switches checking off, and `object` accepts everything, so both let code avoid
+saying what a value is. Neither Ruff nor Pyrefly finds `object`, and a plain ban on the name also reports `object()`.
+
+- **Two rules, not one.** `no-any` has users, settings and records already, and a project may want only one of them. `no-any` stays although Pyrefly's
+  `explicit-any` finds the same, so that a ban on both does not depend on another tool.
+- **Off by default.** Of 31 findings of `no-object` that were read, 23 were right as they are: see [how well it works](evaluation.md#banning-object-as-a-type).
+- **Only the `other` of `__eq__` and `__ne__` is left out,** because `object` itself has it like that and type checkers want the same. In other places where
+  `object` may be right, such as `__contains__` or a `TypeGuard`, a narrower type is often possible, so they need an exception with a reason.
+- **`*args: object` counts,** also when it is only passed on: a `ParamSpec` says what is passed.
+- **`no-any` no longer suggests `object`.** That led straight from one ban into the other.
+
+**What this misses:** the bare `Alias = object`, which could be a value.
+**To change:** easy.
