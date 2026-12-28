@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 use guardlint_core::ast::token::TokenKind;
+use guardlint_core::ast::visitor::{Visitor, walk_stmt};
+use guardlint_core::ast::{Expr, Stmt, StmtFunctionDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
     directives,
@@ -22,15 +24,18 @@ impl Plugin for Typing {
                 info: off_by_default(describe(
                     "no-any",
                     "Bans typing.Any.",
-                    "Write the real type. If it is not known here, use `object` and check it with \
-                     isinstance, or describe what you need with a Protocol or a type parameter. \
-                     An alias for Any, a `cast`, a `# type: ignore` or leaving the type out hides \
-                     just as much.",
+                    "Write the real type, or a union if there are several. If the code only calls some \
+                     methods, describe them with a Protocol. If it gives back what it was given, use a \
+                     type parameter. For a dictionary with known keys, use a dataclass or a TypedDict. \
+                     `object`, an alias for Any, a `cast`, a `# type: ignore` or leaving the type out \
+                     says no more about the value.",
                     &[
                         "from typing import Any\nx: Any = 1",
                         "import typing as t\ndef f(x: dict[str, t.Any]) -> None: ...",
                         "from typing import Any as Whatever\ndef f() -> Whatever: ...",
                         "from typing_extensions import Any\nx: Any = 1",
+                        "from typing import Any\nclass Sub(Any): ...",
+                        "from typing import Any\ndef f(*args: 'Any', **kwargs: 'list[Any]') -> None: ...",
                     ],
                     &[
                         "x: object = 1",
@@ -39,6 +44,46 @@ impl Plugin for Typing {
                     ],
                 )),
                 targets: vec![Target::new("typing.Any")],
+            }),
+            Box::new(ObjectType {
+                info: off_by_default(describe(
+                    "no-object",
+                    "Bans object as a type.",
+                    "Write what the code needs from the value. If it calls some methods, describe them with \
+                     a Protocol. If it tells a few types apart with isinstance, write a union of them. If it \
+                     gives back or hands on what it was given, use a type parameter, or a ParamSpec for \
+                     `*args` and `**kwargs`. For a dictionary with known keys, use a dataclass or a \
+                     TypedDict. `Any`, an alias for `object`, a `cast` or leaving the type out says even \
+                     less. If every value really is fine, as in `__contains__` or a function that only \
+                     prints it, add an exception with that reason.",
+                    &[
+                        "def param(x: object) -> None: ...",
+                        "def ret() -> object: ...",
+                        "def generic(x: dict[str, object]) -> None: ...",
+                        "def union(x: int | object) -> None: ...",
+                        "def star(*args: object, **kwargs: object) -> None: ...",
+                        "def quoted(x: 'object', y: 'list[object]') -> None: ...",
+                        "var: object = 1",
+                        "Alias = dict[str, object]",
+                        "from typing import TypeAlias\nAlias: TypeAlias = object",
+                        "type Alias = list[object]",
+                        "from typing import TypeVar\nT = TypeVar('T', bound=object)",
+                        "from typing import cast\nc = cast(object, 1)",
+                        "class Box(list[object]): ...",
+                        "from builtins import object as Whatever\nx: Whatever = 1",
+                    ],
+                    &[
+                        "_MISSING = object()",
+                        "class Legacy(object): ...",
+                        "class P: ...\nnew = object.__new__(P)",
+                        "setter = object.__setattr__",
+                        "flag = isinstance(1, object)",
+                        "class P:\n    def __eq__(self, other: object) -> bool: ...\n    \
+                         def __ne__(self, other: object) -> bool: ...",
+                        "class object: ...\nx: object = object()",
+                    ],
+                )),
+                targets: vec![Target::new("builtins.object")],
             }),
             Box::new(UnexplainedIgnore {
                 info: describe(
@@ -142,6 +187,92 @@ impl Rule for AnyType {
             "`Any` switches off type checking for everything it touches",
         );
     }
+}
+
+struct ObjectType {
+    info: RuleInfo,
+    targets: Vec<Target>,
+}
+
+impl Rule for ObjectType {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn wants_types(&self) -> bool {
+        true
+    }
+
+    fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
+        if found.is_type && !is_compared_with(file, found.range) {
+            report.report(
+                found.range,
+                "`object` accepts every value, so it does not say what this one is",
+            );
+        }
+    }
+}
+
+/// Whether this is the type of what `__eq__` or `__ne__` compares with. Python's own classes have
+/// `object` there, and type checkers want the same in every other class.
+fn is_compared_with(file: &FileContext, range: TextRange) -> bool {
+    struct Finder<'a> {
+        range: TextRange,
+        /// The innermost function around the place, if it is a method.
+        method: Option<&'a StmtFunctionDef>,
+        in_class: bool,
+    }
+    impl<'a> Visitor<'a> for Finder<'a> {
+        fn visit_body(&mut self, body: &'a [Stmt]) {
+            let at = body.partition_point(|stmt| stmt.end() < self.range.end());
+            if let Some(stmt) = body.get(at) {
+                self.visit_stmt(stmt);
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if !stmt.range().contains_range(self.range) {
+                return;
+            }
+            match stmt {
+                Stmt::ClassDef(_) => {
+                    self.in_class = true;
+                    self.method = None;
+                }
+                Stmt::FunctionDef(function) => {
+                    self.method = self.in_class.then_some(function);
+                    self.in_class = false;
+                }
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    if !file.mentions("__eq__") && !file.mentions("__ne__") {
+        return false;
+    }
+    let mut finder = Finder {
+        range,
+        method: None,
+        in_class: false,
+    };
+    finder.visit_body(&file.module().body);
+    let Some(method) = finder.method else {
+        return false;
+    };
+    let other = method.parameters.iter_non_variadic_params().nth(1);
+    let annotation = other.and_then(|other| other.parameter.annotation.as_deref());
+    matches!(method.name.as_str(), "__eq__" | "__ne__")
+        && annotation.is_some_and(|annotation| {
+            // Only `object` itself, in quotes or not, and not `list[object]` or `object | None`.
+            annotation.range().contains_range(range) && !file.text(annotation).contains(['[', '|'])
+        })
 }
 
 struct UnexplainedIgnore {

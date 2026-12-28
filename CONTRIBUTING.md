@@ -123,7 +123,7 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
    before PyPI has it.
 3. The *Release to PyPI* workflow runs everything CI does, builds the packages and then waits.
    Check that the commit is on `main`, then approve it on its page to upload them. It then
-   installs guardlint from PyPI and puts the changelog in a release on GitHub.
+   installs guardlint from PyPI, puts the changelog in a release on GitHub, and attaches the program from each package to it.
 4. Within about six hours, [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit/tags) gets the
    same tag by itself. If not, [its README](https://github.com/robbietuk/guardlint-pre-commit#how-this-repository-is-updated)
    says what to look at. When a release adds or drops a system, change the list in its `update.py` too.
@@ -131,6 +131,7 @@ Add a line to `CHANGELOG.md` under `## Unreleased` for each change that a user w
 A version on PyPI can't be replaced. The workflow stops before it builds if the tag is not on
 `main`, or if the `pypi` environment has no required reviewer, and before it uploads if the tag,
 version and changelog disagree. If a job after the approval fails, run only the failed jobs again.
+Leave *immutable releases* off in the repository settings, because the programs are attached to a release that is already published.
 
 PyPI trusts the workflow through a publisher set up there. In the repository settings, the `pypi`
 environment is limited to tags matching `v*` and has the owner as required reviewer, with

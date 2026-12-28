@@ -68,7 +68,9 @@ Built-in rules ask questions through `FileContext` instead.
 **Why:** working out what a name refers to is the slow part. A name is resolved only if it is
 spelled like the target or imported under another name from somewhere that leads to it.
 Where the file also assigns to that name, as in `print = partial(print)`, what the name holds
-at each use decides.
+at each use decides. An import stops counting once something surely takes its name over: a function or
+class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
+keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
 **What this misses:** a target reached through an attribute with a different name, such as
 `compat.read` where `compat` renamed `getattr`. The place that created the other name is
 flagged when it is an assignment.
@@ -160,6 +162,7 @@ They were off and not deleted at first, so that this was easy to undo. On 28 Dec
 `no-swallowed-errors` joined them later. The comparison had used Ruff's defaults, and with `check-typed-exception` its
 `S110` and `S112` find 311 of 319 on six packages. The cost: without any settings, nobody hears about swallowed errors.
 **To change:** easy: remove `off_by_default` from the rule. A deleted rule has to come back from git's history.
+For `object`, see [decision 69](#69-any-and-object-are-banned-by-two-rules-both-off-by-default).
 
 ## 19. A run that finds no Python files, or runs no rule, is an error
 
@@ -860,3 +863,30 @@ which could disagree with the tag.
 
 **What this misses:** at a branch, the action is newer than the guardlint that it installs.
 **To change:** easy, except the names of the settings.
+## 68. Releases on GitHub carry the programs from the wheels
+
+**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
+tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
+runs it on every package that it builds.
+
+- **It comes after everything else,** so a failure there leaves PyPI and the release's notes as they are. Running the job again replaces the files with the same ones.
+- **The names have the system as Rust spells it, and no version.** mise and ubi recognise that, and a link to the newest release stays the same.
+- **GitHub signs where the files were built.** `gh attestation verify FILE --repo robbietuk/guardlint` checks it.
+
+**What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
+**To change:** easy, but other projects may rely on the names.
+## 69. `Any` and `object` are banned by two rules, both off by default
+
+**Why:** the owner approved a ban on both on 28 December 2026. `Any` switches checking off, and `object` accepts everything, so both let code avoid
+saying what a value is. Neither Ruff nor Pyrefly finds `object`, and a plain ban on the name also reports `object()`.
+
+- **Two rules, not one.** `no-any` has users, settings and records already, and a project may want only one of them. `no-any` stays although Pyrefly's
+  `explicit-any` finds the same, so that a ban on both does not depend on another tool.
+- **Off by default.** Of 31 findings of `no-object` that were read, 23 were right as they are: see [how well it works](evaluation.md#banning-object-as-a-type).
+- **Only the `other` of `__eq__` and `__ne__` is left out,** because `object` itself has it like that and type checkers want the same. In other places where
+  `object` may be right, such as `__contains__` or a `TypeGuard`, a narrower type is often possible, so they need an exception with a reason.
+- **`*args: object` counts,** also when it is only passed on: a `ParamSpec` says what is passed.
+- **`no-any` no longer suggests `object`.** That led straight from one ban into the other.
+
+**What this misses:** the bare `Alias = object`, which could be a value.
+**To change:** easy.

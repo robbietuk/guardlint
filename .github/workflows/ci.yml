@@ -91,6 +91,9 @@ jobs:
       - run: uvx ruff@0.16.9 format --check python benchmark .github
       - run: uvx ruff@0.16.9 check python benchmark .github
       - run: uvx pyrefly@1.5.3 check
+      # What it tests runs after the upload to PyPI, so it must not stop one.
+      - run: python3 -m unittest discover .github
+        if: github.ref_type != 'tag'
 
   # The action.yml that other projects use, from this commit.
   action:
