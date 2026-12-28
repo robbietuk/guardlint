@@ -1716,6 +1716,99 @@ if sys.platform == 'win32':
 }
 
 #[test]
+fn a_ban_on_a_method_covers_code_for_every_python() {
+    let source = "import sqlite3
+import sys
+from sys import version_info
+from compat import OLD
+class Repo:
+    def commit(self): ...
+def save(db: sqlite3.Connection, repo: Repo, thing):
+    if sys.version_info < (3, 0):
+        db.commit()  # bad
+        repo.commit()
+        thing.commit()  # possible
+        with sqlite3.connect('a') as made:
+            made.commit()  # bad
+    elif version_info >= (3, 99):
+        db.commit()  # bad
+    elif OLD:
+        db.commit()  # bad
+    else:
+        db.commit()  # bad
+if sys.version_info[0] == 2:
+    class Old(sqlite3.Connection):
+        def save(self, db: sqlite3.Connection, repo: Repo):
+            self.commit()  # bad
+            db.commit()  # bad
+            repo.commit()
+";
+    let compat = ("compat.py", "import sys\nOLD = sys.version_info < (3, 0)\n");
+    check_marks_among("sqlite3.Connection.commit", &[compat], source);
+    // The target is in the same file, and the file is the start of a package.
+    let library = "import sys
+from .db import Db
+class Own:
+    def save(self): ...
+def f(own: Own, db: Db):
+    if sys.version_info < (3, 0):
+        own.save()  # mark
+        db.save()  # other
+";
+    for (target, mark, other) in [
+        ("lib.Own.save", "bad", "none"),
+        ("lib.db.Db.save", "none", "bad"),
+    ] {
+        let library = library.replace("mark", mark).replace("other", other);
+        let db = ("lib/db.py", "class Db:\n    def save(self): ...\n");
+        let folder = project(&[
+            ("guardlint.toml", &bans(&[target])),
+            ("lib/__init__.py", &library),
+            db,
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        let line = if mark == "bad" { 7 } else { 8 };
+        assert!(
+            outcome.out.contains(&format!("__init__.py:{line}:")),
+            "{}",
+            outcome.out
+        );
+        assert!(
+            outcome.out.ends_with("1 problem in 2 files\n"),
+            "{}",
+            outcome.out
+        );
+        assert!(!outcome.out.contains("this may be"), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn a_ban_covers_code_for_another_python_with_unknown_ignored() {
+    let config = "select = []
+[[ban]]
+id = 'no-direct-commit'
+names = ['sqlite3.Connection.commit', 'sys.version_info.count', 'builtins.str.__mod__']
+message = 'Use `with db:`.'
+unknown = 'ignore'
+";
+    let source = "import sqlite3
+import sys
+def save(db: sqlite3.Connection, thing, text: str, number: int):
+    if sys.version_info < (3, 0):
+        db.commit()
+        thing.commit()
+        text % 1
+        number % 1
+    return
+    db.commit()
+";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["5 local/no-direct-commit", "7 local/no-direct-commit"]
+    );
+}
+
+#[test]
 fn a_ban_on_an_operator_method_finds_the_operator() {
     let source = "from pathlib import Path
 class Text(str): ...

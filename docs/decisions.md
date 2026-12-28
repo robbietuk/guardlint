@@ -647,8 +647,7 @@ a category of the project's own.
 
 **Why:** ty gave code for other systems no type. A ban on a method missed it with `unknown = "ignore"`,
 and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
-**What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
-still has no types, and what it finds is only possible.
+The same for `sys.version_info` takes a second look: see [decision 79](#79-bans-look-at-code-for-another-version-of-python-a-second-time).
 **To change:** easy.
 
 ## 53. A rule can refuse exceptions, and rules in Python can be left out
@@ -956,3 +955,17 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 79. Bans look at code for another version of Python a second time
+
+**Why:** ty needs one version, and gives code for others no type. A ban on a method missed that code with `unknown = "ignore"`,
+without a word. ty has no "any version", as it has for systems.
+**How:** only when a banned name comes up in such code, guardlint opens the project once more and hides the name `version_info` from ty.
+ty then can't tell which version a condition is about, so it gives the code for each of them types.
+**Instead of** asking again with an older or newer version: there may be several to try, and for Python 2 ty has no standard library.
+
+**What it costs:** about 0.1 seconds of work for a run that needs it, and next to nothing for one that does not. On 815 files of SQLAlchemy, pip and
+others, a ban on 3 methods took about 11% more processor time, and one on 10 of the most common methods, such as `list.append`, about 20%.
+
+**What this misses:** a constant such as `six.PY2` from an installed package. Code after a `return` still has no types.
+**To change:** easy.

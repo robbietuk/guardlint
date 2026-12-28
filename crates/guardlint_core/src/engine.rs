@@ -1559,8 +1559,10 @@ impl<'a, 'db> Walk<'a, 'db> {
             let Some(candidates) = self.checker.names.symbols.get(method) else {
                 continue;
             };
+            let again = self.resolver.for_any_version(self.open, object, candidates);
+            let open = again.map_or(self.open, |(_, open)| open);
             // That would be a method of the class of the class.
-            if self.open.is_class(object) {
+            if open.is_class(object) {
                 continue;
             }
             // ty looks attributes up from code, so ask as if the method were named.
@@ -1951,18 +1953,23 @@ impl<'a, 'db> Walk<'a, 'db> {
         candidates: &[usize],
         call: Option<&'a ExprCall>,
     ) {
-        let found = self.resolver.attribute_is(self.open, attribute, candidates);
+        let object = &attribute.value;
+        let again = (!self.in_string)
+            .then(|| self.resolver.for_any_version(self.open, object, candidates))
+            .flatten();
+        let (resolver, open) = again.unwrap_or((self.resolver, self.open));
+        let found = resolver.attribute_is(open, attribute, candidates);
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
         if !found.targets.is_empty() {
             return;
         }
-        let unreachable = self.open.is_unreachable(&attribute.value);
+        let unreachable = open.is_unreachable(&attribute.value);
         if !unreachable
             && !found.may_be_inherited
-            && !self.open.is_unknown(&attribute.value)
-            && !self.open.is_known_by_hasattr(&attribute.value)
+            && !open.is_unknown(&attribute.value)
+            && !open.is_known_by_hasattr(&attribute.value)
         {
             return;
         }

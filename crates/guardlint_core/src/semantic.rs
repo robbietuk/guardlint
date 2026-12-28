@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -39,7 +39,9 @@ use ty_python_core::{
 };
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
-use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
+use ty_python_semantic::types::ide_support::{
+    UnreachableKind, static_member_type_for_attribute, unreachable_ranges,
+};
 use ty_python_semantic::types::{KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
@@ -230,6 +232,9 @@ pub(crate) struct Project {
     pub on_demand: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
+    /// See [`Resolver::for_any_version`]. All threads share the first, once one of them needs it.
+    shared_any_version: Arc<Mutex<Option<ManuallyDrop<Database>>>>,
+    any_version: OnceCell<Box<Project>>,
 }
 
 impl Project {
@@ -328,6 +333,8 @@ impl Project {
             only_folders: Vec::new(),
             on_demand: Vec::new(),
             probe_folder: Arc::new(folder),
+            shared_any_version: Arc::default(),
+            any_version: OnceCell::new(),
         };
         project.write_probe(names, is_old)?;
         Ok(project)
@@ -455,7 +462,25 @@ impl Project {
             only_folders: self.only_folders.clone(),
             on_demand: self.on_demand.clone(),
             probe_folder: self.probe_folder.clone(),
+            shared_any_version: self.shared_any_version.clone(),
+            any_version: OnceCell::new(),
         }
+    }
+
+    /// See [`Resolver::for_any_version`].
+    fn for_any_version(&self) -> &Self {
+        self.any_version.get_or_init(|| {
+            let mut shared = self
+                .shared_any_version
+                .lock()
+                .expect("no thread panics here");
+            let db = shared
+                .get_or_insert_with(|| ManuallyDrop::new(self.db.for_any_version(&self.probe)));
+            Box::new(Self {
+                db: db.clone(),
+                ..self.share()
+            })
+        })
     }
 
     pub(crate) fn resolver(&self) -> Result<Resolver<'_>> {
@@ -497,6 +522,8 @@ impl Project {
             .map(|target| Some(target.definition()?.program_file(&*self.db)))
             .collect();
         Ok(Resolver {
+            project: self,
+            any_version: OnceCell::new(),
             db: &self.db,
             probe: model,
             calls: self.db.model(&self.calls)?,
@@ -521,6 +548,19 @@ impl Project {
 }
 
 impl Database {
+    /// The same project without anything known about its files yet. See [`PythonFiles::for_any_version`].
+    fn for_any_version(&self, probe: &SystemPath) -> Self {
+        let own = probe.parent().unwrap_or(probe);
+        let db = Self {
+            storage: salsa::Storage::new(None),
+            files: Arc::default(),
+            system: self.system.for_any_version(own),
+            ..self.clone()
+        };
+        db.settings.search_paths.try_register_static_roots(&db);
+        db
+    }
+
     fn model(&self, path: &SystemPath) -> Result<SemanticModel<'_>> {
         let file = system_path_to_file(self, path)
             .map_err(|error| anyhow::anyhow!("could not read {path}: {error}"))?;
@@ -624,6 +664,8 @@ impl Database {
 
 /// One thread's view of the project, with every target already resolved.
 pub(crate) struct Resolver<'db> {
+    project: &'db Project,
+    any_version: OnceCell<Option<Box<Resolver<'db>>>>,
     db: &'db Database,
     probe: SemanticModel<'db>,
     calls: SemanticModel<'db>,
@@ -747,12 +789,16 @@ pub(crate) struct OpenFile<'db> {
     pub source: SourceText,
     pub lines: LineIndex,
     known: Rc<KnownBindings<'db>>,
+    /// See [`Resolver::for_any_version`].
+    any_version: OnceCell<Option<Box<OpenFile<'db>>>>,
 }
 
 /// What was worked out about the names that a file binds more than once.
 #[derive(Default)]
 struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
+    /// Whether the file has the word `version_info`.
+    names_version: OnceCell<bool>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
 }
@@ -832,8 +878,43 @@ impl<'db> Resolver<'db> {
             source,
             lines: line_index(self.db, model.file()),
             known: Rc::default(),
+            any_version: OnceCell::new(),
             model,
         })
+    }
+
+    /// A second look for code that never runs, which ty gives no type: this file in the project as it is
+    /// when the version of Python is not known. `None` when that does not help, as after a `return`.
+    ///
+    /// Not for the code inside a string.
+    pub(crate) fn for_any_version<'a>(
+        &'a self,
+        file: &'a OpenFile<'db>,
+        object: &Expr,
+        targets: &[usize],
+    ) -> Option<(&'a Self, &'a OpenFile<'db>)> {
+        if !file.may_be_for_another_version(object) {
+            return None;
+        }
+        let resolver = self
+            .any_version
+            .get_or_init(|| Some(Box::new(self.project.for_any_version().resolver().ok()?)))
+            .as_deref()?;
+        let open = file
+            .any_version
+            .get_or_init(|| {
+                let path = file.model.file().path(self.db).as_system_path()?;
+                let open = resolver.open(path.as_std_path()).ok()?;
+                // Someone may have changed the file since. Then its nodes are not the same.
+                let is_same = *open.source == *PythonFiles::hide_version(&file.source);
+                is_same.then(|| Box::new(open))
+            })
+            .as_deref()?;
+        // A target that is itself called `version_info` can't be found there.
+        let has_all = targets
+            .iter()
+            .all(|&id| resolver.targets[id].is_empty() == self.targets[id].is_empty());
+        (has_all && !open.is_unreachable(object)).then_some((resolver, open))
     }
 
     /// Whether what a call to a target gives is known, and does not have `method`, which is one of
@@ -2271,8 +2352,30 @@ impl<'db> OpenFile<'db> {
             source: self.source.clone(),
             lines: self.lines.clone(),
             known: self.known.clone(),
+            any_version: OnceCell::new(),
         };
         Some((inside, file))
+    }
+
+    /// Whether ty may know no type for `object` only because the code is for another version of Python.
+    fn may_be_for_another_version(&self, object: &Expr) -> bool {
+        let is_never = self.is_unreachable(object);
+        // In a function inside such code, types are unknown instead.
+        if !is_never && !self.is_unknown(object) {
+            return false;
+        }
+        let known = &self.known.names_version;
+        if *known.get_or_init(|| self.source.contains("version_info")) && is_never {
+            return true;
+        }
+        let ranges = unreachable_ranges(self.model.db(), self.model.program_file());
+        let next = ranges.partition_point(|dead| dead.range.end() <= object.start());
+        ranges.get(next).is_some_and(|dead| {
+            // The condition may also be a constant from another file.
+            let may_be_version =
+                known.get() == Some(&true) || dead.kind == UnreachableKind::CurrentAnalysis;
+            may_be_version && dead.range.contains_range(object.range())
+        })
     }
 
     /// What the brackets after an expression hold.
