@@ -154,6 +154,36 @@ notes.ipynb:3 local/dynamic
 notes.ipynb:4 local/dynamic
 ```
 
+## A notebook for another language
+
+It says so in its details. Its code is not Python with mistakes, so nobody is asked to correct it.
+
+```toml
+include = ["trend.ipynb", "a.py"]
+select = []
+[[ban]]
+id = "dynamic"
+names = ["builtins.getattr"]
+message = "Use the attribute."
+```
+
+```json trend.ipynb
+{
+ "cells": [
+  {"cell_type": "code", "metadata": {}, "execution_count": null, "outputs": [],
+   "source": ["x <- c(1, 2)\n", "y <- x %>% sum()"]},
+  {"cell_type": "code", "metadata": {}, "execution_count": null, "outputs": [], "source": ["getattr(x, 'y')"]}
+ ],
+ "metadata": {"kernelspec": {"display_name": "R", "language": "R", "name": "ir"}, "language_info": {"name": "R"}},
+ "nbformat": 4,
+ "nbformat_minor": 2
+}
+```
+
+```python
+getattr(1, "real")  #! local/dynamic
+```
+
 ## One file for Python 2 does not stop the others
 
 Old demos keep the `print` statement, octal numbers and backticks. Each such file is one finding, on the first line that

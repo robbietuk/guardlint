@@ -13,7 +13,7 @@ need different ones are an error, unless `--config` names the file to use.
 ```toml
 include = ["src"]              # what to check when no path is given; default: everything
 exclude = ["src/vendored"]     # files and folders to skip; .gitignore is honoured already
-src = ["src"]                  # where imports start; default: `src` if it exists, and the root
+src = ["src"]                  # where imports start; default: the root, and `src` if it exists
 python = ".venv"               # the project's environment; default: .venv, then the active one
 target-version = "py312"       # the oldest Python supported; default: from requires-python
 
@@ -27,6 +27,12 @@ runs Python. A file that git tracks is checked even when `.gitignore` lists it. 
 command line, as pre-commit does, is skipped when it is outside `include` or in `exclude`, so that
 the hook and a run on the whole project agree. A folder outside `include` is checked when it is
 named, but `exclude` always applies.
+
+Jupyter notebooks (`.ipynb`) are checked when they are named, on the command line or in `include`, or edited by an agent that uses
+[the hook](#telling-an-agent-after-each-edit). One whose `language_info` or `kernelspec` gives another
+language is left out. The name of the kernel alone, such as `ir` for R, does not count. A line number
+counts through the code cells, as if they were one file. An empty cell counts as one line, and a cell in another
+language, such as `%%bash`, does not count.
 
 Files and folders whose name starts with a dot are checked once git tracks them, as in `.github/scripts`. Until then
 they are skipped, because most of them belong to tools. Symbolic links are always skipped. To check
@@ -60,6 +66,9 @@ are not checked.
 ```toml
 extend-select = ["guesses/no-get-chain"]
 ```
+
+`max-instance-attributes` counts what methods set on `self`, and the fields of data classes, attrs classes and `NamedTuple`. It
+does not count the fields of pydantic models.
 
 `typing/no-object` leaves out sentinels such as `object()`, base classes, and the `other` of `__eq__` and `__ne__`, which has to be `object`. Ruff and
 Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules, or Pyrefly's `explicit-any` for `Any`:
@@ -147,10 +156,11 @@ Some of these need more than a glance:
   not for modules that some systems lack, such as `readline` and `ssl`, or that a later Python dropped.
 - **`no-manual-cached-property`** leaves out an attribute that anything else in the class uses, a
   property with a setter or a lock, and classes with `__slots__`. It does not see code outside the class.
-- **`no-manual-deprecation`** leaves out a message that is not the same for every call.
+- **`no-manual-deprecation`** leaves out a message that is not the same for every call. It also leaves out tests and
+  helpers with `warn` in their name, when all they do is warn.
 - **`no-gather`** leaves out `return_exceptions=True`, which `TaskGroup` can't do.
 - **`no-dict-unpack-merge`** leaves out what is known not to have `|`, such as a `Mapping`, and where `|`
-  does something else, as for a `Counter`.
+  does something else, as for a `Counter`. It also leaves out a `TypedDict`, where `|` can give another type.
 - **`no-manual-event-loop`, `no-default-executor`, `no-manual-file-digest`** and **`no-dict-unpack-merge`**
   report an object with no known type as possible.
 - **`no-future-annotations`** and **`no-type-checking-imports`** ban what Ruff's `FA` and `TC` rules ask for
@@ -254,13 +264,16 @@ from where it surely replaces the import. Some details:
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. `unknown` decides what happens then:
   - `"likely"`, the default, leaves out what can hardly be the target. A ban on `json.dumps`, a
-    function in a module, does not report `thing.dumps()`. And `await thing.execute()` is not
+    function in a module, does not report `thing.dumps()`. A module that `import plots` brings in is not a
+    `socket.socket`, so a ban on `socket.socket.close` does not report `plots.close()`. And `await thing.execute()` is not
     `sqlite3.Connection.execute`, because what that returns can't be awaited.
   - `"ignore"` leaves out all of them. Use it for a method with a common name, such as `get`, `close`
     or `execute`, in code with few type hints. Only uses that are certain are left.
   - `"report"` leaves out nothing.
 
   `check` prints the first 20 of these for each rule, and how many more there are.
+- **Names that a package imports only when needed**, with a `__getattr__` in the module. guardlint warns, and matches
+  by import name only. To find every use, ban both names, such as `shop.Box` and `shop.box.Box`, where it is defined.
 - **Packages that are not installed.** guardlint warns, and matches by import name only. It follows
   imports through the project's own modules, but not through other installed packages.
   Methods can't be matched that way. If the package is part of the project, as in a monorepo, add
@@ -276,6 +289,8 @@ from where it surely replaces the import. Some details:
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.
+- **Files beside a script.** `import helpers` in a script leads to the `helpers.py` beside it, but not when the folder
+  has an `__init__.py`. Then add the folder to `src`, and list the default folders there too.
 - **Names in `typing` that have a newer home.** `typing.Callable` and `collections.abc.Callable` are two names,
   and a ban on one leaves the other alone. The same goes for the rest of `collections.abc`, for
   `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
@@ -299,12 +314,16 @@ message = "Handle the error, or let it propagate."
 ```
 
 `$X` stands for one expression, statement or name, and `$$$X` for any number. A blank used
-twice must hold the same text both times, except `$_` and `$$$_`. `match` can be a list.
+twice must hold the same text both times, except `$_` and `$$$_`. Spaces, line breaks and brackets count in that
+text: `[$X for $X in $Y]` finds `[(k, v) for (k, v) in pairs]`, but not `[(k, v) for k, v in pairs]`. `match` can be a list.
 Patterns compare spelling: use a ban when an alias matters.
 
 A pattern says what must be there. More decorators, bases, handlers of a `try`, an
-`as` name, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
-`if $X: $$$_` does not match an `if` with an `else`.
+`as` name of an `except` or a `with`, and an `else` or `finally` of a `try` are fine. Anything else has to be there or not as in the pattern, and an `else` or `finally` in the pattern has to be in the code:
+`if $X: $$$_` does not match an `if` with an `else`. An `elif` counts as an `if`, together with the branches after it.
+That is only so when the whole pattern is an `if`: one with an `if` inside an `else` does not match an `elif`.
+A pattern can't ask for a `with` or an `except` that has no `as` name.
+The `as` name of an import or a `case` has to be in the pattern: `import numpy` does not match `import numpy as np`.
 
 - **Arguments.** Named arguments and `**x` match in any order, and `$$$X` takes the rest. So
   `subprocess.run($$$_, shell=True)` finds `shell=True` wherever it is. The same goes for the
@@ -318,6 +337,10 @@ A pattern says what must be there. More decorators, bases, handlers of a `try`, 
   return type, `async`. That includes more decorators or bases than the pattern names. Parameters
   are different: `def $F():` has none, and `def $F($$$_):` has any. After a parameter with a default,
   write `**` before the blank: `def $F($$$_, $X=[], **$$$_): $$$_` finds every `[]` as a default.
+  A `*` or `/` in the pattern makes it count how a parameter can be given: `def $F($$$_, *, $X=True, **$$$_): $$$_` is about flags
+  that can only be given by name. Before the `*` are those that can be given by position.
+  `$$$_` after a `*` takes only those given by name, and before a `/` only those given by position. Elsewhere it takes any.
+  It may also stand for none, so to ask for a parameter that can only be given by name, write one: `def $F($$$_, *, $X, $$$_): $$$_`.
 - **Blanks** stand for something whole, not for part of a name, of the path in an import, or of the text in a string.
   Their own names have only capital letters, digits and `_`. So `$NAME_view()`, `import $X.testing` and `$Func()` are errors.
 
@@ -330,6 +353,12 @@ regex = "^#\\s*[-=]{5,}"
 in = "comments"           # or "strings", or "file", the default
 message = "Remove the banner. Split the module if it needs sections."
 ```
+
+- **`^` and `$`** are the ends of each line. Inside the expression, write `\r?\n` for the end of a line, or it finds nothing
+  in files with Windows line ends. `^\s*` also takes empty lines, and the finding is where the text after them starts.
+- **`in = "strings"`** searches a string as it is written, with its quotes and prefix. So `^SELECT` does not find `"SELECT 1"`,
+  but `^([A-Za-z]*["']+)?SELECT` does. An f-string is searched in the parts between its brackets, which have no quotes, and
+  strings joined by standing side by side are searched one by one. For text around a value, as in `f"SELECT {x} FROM y"`, search the file.
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
 
@@ -344,7 +373,9 @@ value = getattr(module, name)  # guardlint: ignore[attributes/no-dynamic-access]
 
 At the end of a line that starts with a closing bracket, a comment covers everything from the line where
 that bracket opened. So it still works after a formatter has split the line. The same goes for
-a value that a formatter put between brackets, with the comment on its line.
+a value that a formatter put between brackets, with the comment on its line. A line that ends by opening a
+bracket, or that holds several arguments, can lose its exception that way: the formatter leaves the comment on another line
+than the code. Put the exception above the whole statement there.
 
 A comment on its own line covers the statement below it, however many lines that takes. For a
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
@@ -357,7 +388,8 @@ lists them all with their reasons, for review.
 Some findings have no code on their line:
 
 - **A comment.** Put the exception right above it, or at the end of it. An exception above
-  several comments covers only the first.
+  several comments covers only the first, and one at the end of a
+  comment in which its rule finds something covers only that comment.
 - **Text inside a long string or docstring.** Put it above the string, or after its last line.
 - **A line that ends with a backslash.** Put it above the first of the joined lines. For the lines
   after the first, the end of the last one works too.
@@ -451,7 +483,7 @@ To keep agents from getting around the record:
 `origin/main`, and nothing has to be recorded first. Any commit works, as in `--since HEAD` for what is not
 committed yet. What has not been committed or added to git counts as part of the change.
 
-In GitHub Actions, for a pull request:
+In GitHub Actions, [the action](#github-actions) finds the commit by itself. Without it, for a pull request:
 
 ```yaml
 - uses: actions/checkout@v7
@@ -483,6 +515,41 @@ guardlint reads the old version of each file that has findings, and compares the
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.
+
+## GitHub Actions
+
+This workflow checks the whole project and shows the findings in the pull request:
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  guardlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Install the project's packages here, if your rules are about any.
+      - uses: robbietuk/guardlint@v0.5.0  # the first version with the action; take the newest
+```
+
+It installs guardlint from PyPI, in the version that the tag names. At a branch or a commit id, that is the version in
+`Cargo.toml` there: mostly the last release before it, without what was changed since. While
+a release is being made, that version may not be on PyPI yet, and the action fails. It runs on Linux, macOS and Windows, and
+needs Python with `venv` and `pip`, which GitHub's own runners have. All settings are optional:
+
+| Setting | What it does |
+| --- | --- |
+| `since` | Reports only [what is new](#checking-only-what-a-change-adds) since this commit. `auto` takes the base of a pull request or merge queue, or what was there before a push. For a new branch or a forced push, that is where it left the default branch. For a pushed tag, or if nothing says where the default branch was, it checks everything. For other events, name a commit. If the checkout has only the last commit, the action fetches the rest. When it can't, as with `persist-credentials: false` in a private repository, give `actions/checkout` `fetch-depth: 0` |
+| `environment` | The folder of [the environment with your packages](#bans-a-function-class-method-or-module). Not needed if that is `.venv`, active, or the Python that `actions/setup-python` set up. An environment that one step activates is not active in the next, so name it here. It is an error if `python` in guardlint's settings or a `.venv` next to them comes first. With `--config` in `args`, look at that yourself |
+| `working-directory` | Where to run guardlint. `environment` and paths in `args` are relative to it |
+| `args` | More arguments for `guardlint check`, such as `--exact-baseline`. Spaces separate them, also inside quotes |
+
+If guardlint is among your project's own dependencies, run that one instead, so that there is one version to upgrade:
+`uv run guardlint check --format github`.
 
 ## pre-commit
 
@@ -570,8 +637,8 @@ Agents also change files with shell commands, such as `sed -i` or a short script
 does. A command doesn't say what it changed, so guardlint asks git:
 
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
-  file again only after another change, so the agent hears about a finding once after each change, and nothing after a
-  command that changed no Python file. New settings alone don't make it look again.
+  file again only after another change, so the agent hears about a file once after each change, and nothing after a
+  command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
 - The first time, that includes what you changed yourself and have not committed.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
@@ -583,6 +650,10 @@ For all changes:
   unless `include` names their folder.
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
+- It says how to fix the findings first, and then lists at most 20 of each rule. With many rules it lists fewer, to stay
+  below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
+  out and in which files, and gives the `guardlint check` command that lists them all. When there are too many files to name, the command has their folder. It then leaves out
+  hidden files that git does not track.
 - If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
   relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same

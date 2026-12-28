@@ -373,3 +373,59 @@ boats = load(
     deep=True,
 )  # type: ignore[no-untyped-call]  # the loader has no types
 ```
+
+## A licence notice above a setting for mypy
+
+Its last line stands where a reason would, whatever it starts with.
+
+```python app/tables.py
+# app/tables.py
+# Copyright (C) 2020 The Harbour Authors
+#
+# This module is part of Harbour and is released under
+# the MIT License: https://example.org/mit
+# mypy: ignore-errors  #! typing/no-unexplained-ignore
+```
+
+```python app/notice.py
+# See the LICENSE file for details.
+# mypy: allow-untyped-defs  #! typing/no-unexplained-ignore
+```
+
+```python app/reason.py
+# Copyright (C) 2020 The Harbour Authors
+# The license server has no stubs.
+# mypy: ignore-errors
+```
+
+## Instructions to two tools behind one sign
+
+The second is no reason for the first, with or without a `#` of its own.
+
+```python
+import app.files  # NOQA isort:skip  #! typing/no-unexplained-ignore
+import app.views  # noqa: E402, isort:skip  #! typing/no-unexplained-ignore
+x = 1  # noqa: E501 fmt: skip  #! typing/no-unexplained-ignore
+y = 2  # noqa: E501 pragma: no cover  #! typing/no-unexplained-ignore
+z = 3  # noqa: E501 pylint: disable=line-too-long  #! typing/no-unexplained-ignore
+import app.urls  # noqa isort:skip the settings have to come first
+```
+
+## A reason that mentions a licence
+
+It goes on after the word, as a notice does not.
+
+```python app/keys.py
+# Untyped, see the license package for why
+# mypy: ignore-errors
+```
+
+```python app/vendored.py
+# Vendored from Harbour under the BSD license, so not typed
+# mypy: ignore-errors
+```
+
+```python app/notice.py
+# Use of this code is governed by a BSD-style license that can be found in the LICENSE file.
+# mypy: ignore-errors  #! typing/no-unexplained-ignore
+```

@@ -155,10 +155,15 @@ pub(crate) fn find(
             if exclude.matches(&display_path(root, &path)) {
                 continue;
             }
-            if include.is_empty() || include.iter().any(|included| path.starts_with(included)) {
-                found.files.push(path);
-            } else {
+            if !include.is_empty() && !include.iter().any(|included| path.starts_with(included)) {
                 outside += 1;
+            } else if let Some(language) = other_language(&path) {
+                found.notes.push(format!(
+                    "{} was not checked, because it is a notebook for {language}",
+                    display_path(root, &path)
+                ));
+            } else {
+                found.files.push(path);
             }
             continue;
         }
@@ -222,6 +227,36 @@ pub fn is_python(path: &Path) -> bool {
         Some(extension) => ["py", "pyi", "pyw"].iter().any(|known| extension == *known),
         None => first_bytes(path).is_ok_and(|start| runs_python(&start)),
     }
+}
+
+/// The language that a notebook says it is for, when that is not Python, ready to be shown. One that says nothing is taken for
+/// Python, and so is one that can't be read, because that is worth telling.
+fn other_language(path: &Path) -> Option<String> {
+    if path
+        .extension()
+        .is_none_or(|extension| extension != "ipynb")
+    {
+        return None;
+    }
+    let text = std::fs::read(path).ok()?;
+    let notebook: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let named = ["/language_info/name", "/kernelspec/language"]
+        .into_iter()
+        .filter_map(|place| notebook.pointer(&format!("/metadata{place}"))?.as_str())
+        .filter(|name| !name.is_empty());
+    let mut language = None;
+    for name in named {
+        // Also `ipython` and `pyspark`. Sage changes Python a little.
+        let lower = name.to_lowercase();
+        if ["python", "pyspark", "sage"]
+            .iter()
+            .any(|known| lower.contains(known))
+        {
+            return None;
+        }
+        language = language.or_else(|| Some(name.escape_debug().to_string()));
+    }
+    language
 }
 
 fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {

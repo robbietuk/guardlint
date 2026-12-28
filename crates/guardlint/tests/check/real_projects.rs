@@ -164,7 +164,16 @@ fn a_renamed_file_has_to_be_recorded_again() {
     git(folder, &["mv", "a.py", "b.py"]);
     let outcome = run(folder, &["check"]);
     assert_eq!(places(&outcome), ["b.py:2"]);
-    assert!(outcome.err.contains("1 recorded"), "{}", outcome.err);
+    assert!(
+        outcome.err.contains("1 recorded violation is gone"),
+        "{}",
+        outcome.err
+    );
+    assert!(outcome.err.contains("--allow-more"), "{}", outcome.err);
+    // Those that were there before the change are not recorded either.
+    let outcome = run(folder, &["check", "--since", "main"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(outcome.err.contains("--allow-more"), "{}", outcome.err);
 
     let refused = run(folder, &["baseline"]);
     assert_eq!(refused.code, 2, "{}", refused.out);
@@ -253,7 +262,7 @@ fn an_agent_hears_about_marks_of_a_merge_that_it_left_in_a_file() {
     assert!(!merge.status.success());
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("a.py:2:1: guardlint/syntax-error"), "{err}");
+    assert!(err.contains("\na.py:2:1: guardlint/syntax-error"), "{err}");
     // Solved with what `main` has already, or with what the other side brings.
     write(folder, "a.py", USE.replace("title')", "label')"));
     assert_eq!(new_since_main(folder), [""; 0]);
@@ -287,7 +296,7 @@ fn work_that_is_put_aside_and_taken_back_is_told_again() {
     git(folder, &["stash", "pop", "-q"]);
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("a.py:2:12: local/dynamic"), "{err}");
+    assert!(err.contains("\na.py:2:12: local/dynamic"), "{err}");
     commit(folder);
     assert_eq!(hook_after_command(folder), (0, String::new()));
 }
@@ -305,13 +314,13 @@ fn an_agent_hears_about_a_file_that_a_command_renamed_or_a_merge_brought() {
     git(folder, &[&PERSON[..], &merge].concat());
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("b.py:2:"), "{err}");
+    assert!(err.contains("\nb.py:2:"), "{err}");
     commit(folder);
     git(folder, &["mv", "a.py", "c.py"]);
     let (code, err) = hook_after_command(folder);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("c.py:2:"), "{err}");
-    assert!(err.ends_with("1 problem in 1 file\n"), "{err}");
+    assert!(err.contains("\nc.py:2:"), "{err}");
+    assert!(err.starts_with("1 problem in 1 file\n"), "{err}");
 }
 
 #[test]
@@ -356,7 +365,7 @@ fn an_agent_hears_about_the_notebook_that_it_edited() {
     };
     let (code, err) = edit(&["!ls\nx = 1", "getattr(x, 'real')"]);
     assert_eq!(code, 2, "{err}");
-    assert!(err.starts_with("n.ipynb:3:1: local/dynamic"), "{err}");
+    assert!(err.contains("\nn.ipynb:3:1: local/dynamic"), "{err}");
     assert_eq!(edit(&["!ls\nx = 1", "x.real"]), (0, String::new()));
 }
 
@@ -468,4 +477,83 @@ fn bytes_that_are_no_code_are_reported_for_that_file_only() {
     for line in ["wide.py:1:1: guardlint/", "zero.py:1:1: guardlint/"] {
         assert!(outcome.out.contains(line), "{}", outcome.out);
     }
+}
+
+#[test]
+fn a_notebook_that_does_not_say_its_language_is_for_python() {
+    let folder = repository(&[]);
+    let folder = folder.path();
+    let check = |details: &Value| {
+        let text = notebook(&["getattr(x, 'real')"], "");
+        let mut content: Value = serde_json::from_str(&text).unwrap();
+        content["metadata"] = details.clone();
+        write(folder, "n.ipynb", content.to_string());
+        run(folder, &["check", "n.ipynb"])
+    };
+    for details in [
+        json!({}),
+        json!({"kernelspec": {"name": "python3", "display_name": "Python 3"}}),
+        json!({"kernelspec": {"name": "x", "display_name": "x", "language": ""}}),
+        json!({"language_info": {"name": "ipython"}}),
+        json!({"language_info": {"name": "pyspark"}}),
+        json!({"kernelspec": {"name": "x", "display_name": "x", "language": "R"},
+               "language_info": {"name": "python"}}),
+    ] {
+        let outcome = check(&details);
+        assert_eq!(places(&outcome), ["n.ipynb:1"], "{details}");
+        assert_eq!(outcome.err, "", "{details}");
+    }
+    let outcome = check(&json!({"language_info": {"name": "julia"}}));
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("n.ipynb was not checked") && outcome.err.contains("julia"),
+        "{}",
+        outcome.err
+    );
+    let outcome = check(&json!({"language_info": {"name": "R\u{1b}[2K"}}));
+    assert!(!outcome.err.contains('\u{1b}'), "{:?}", outcome.err);
+    let input = json!({"tool_input": {"notebook_path": "n.ipynb"}});
+    assert_eq!(hook(folder, &input), (0, String::new()));
+}
+
+#[test]
+fn a_notebook_that_cannot_be_read_gets_advice_for_a_notebook() {
+    let old = json!({"nbformat": 3, "nbformat_minor": 0, "metadata": {}, "worksheets": []});
+    let folder = repository(&[
+        ("old.ipynb", &old.to_string()),
+        ("cut.ipynb", "{\"cells\": ["),
+    ]);
+    for name in ["old.ipynb", "cut.ipynb"] {
+        let outcome = run(folder.path(), &["check", name]);
+        assert_eq!(places(&outcome), [format!("{name}:1")]);
+        assert!(outcome.out.contains("in Jupyter"), "{}", outcome.out);
+        assert!(!outcome.out.contains("UTF-8"), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn the_record_can_shrink_once_every_file_can_be_checked() {
+    let folder = repository(&[("a.py", USE)]);
+    let folder = folder.path();
+    record(folder);
+    write(folder, "a.py", "x = 1\n");
+    write(folder, "d.py", "x = (\n");
+    let outcome = run(folder, &["check"]);
+    assert!(
+        outcome.err.contains("once every file can be checked"),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(run(folder, &["baseline"]).code, 2);
+    // An exception that nothing needs does not stand in the way.
+    let unused = "x = 1  # guardlint: ignore[local/dynamic] it was needed\n";
+    write(folder, "d.py", unused);
+    let outcome = run(folder, &["check"]);
+    assert_eq!(places(&outcome), ["d.py:1"]);
+    assert!(
+        outcome.err.contains("gone. Run `guardlint baseline`"),
+        "{}",
+        outcome.err
+    );
+    assert_eq!(run(folder, &["baseline"]).code, 0);
 }

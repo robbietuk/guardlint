@@ -226,6 +226,9 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
+- `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
+  such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
+  `[error for error in old]` for a use of the caught error.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
@@ -235,6 +238,8 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
 - `no-number-for-unknown` takes `if not x: return 0` as an answer for a missing value only if `return x` is the next statement or in the
   `else`. After `if not items: return 0`, a calculation with `items` is more common, and there 0 may be right. It doesn't read an `elif`.
 - No rule sees into a program that is kept in a string.
+- In a notebook, code on the line of a magic command is not checked, as in `%time load(path)`, and neither is a cell that starts
+  with `%%python`. The lines below `%%time`, `%%timeit` and `%%capture` are checked.
 - A type in quotes is missed outside annotations, base classes and the like, as in
   `Rows = Table["Any"]`, when that code never runs or `Table` is from a package that is not installed.
 - In a decorator on a function, a generic type alias hides a type in quotes: `Maybe["Any"]` after
@@ -243,7 +248,13 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
 - In an annotation, `Float["Any"]` is reported when `Float` is from a package that is not installed,
   because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
+- Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
 - A target reached through an attribute that renames it is missed. See decision 9.
+- A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
+- With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.
+  A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.
+- A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
+  import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - The comment rules match wording in English, and will have false alarms.

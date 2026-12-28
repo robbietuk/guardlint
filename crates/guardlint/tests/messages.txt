@@ -1515,6 +1515,20 @@ structure/max-instance-attributes
         shared: ClassVar[int] = 1
 4:7 to 4:8 `A` has 8 attributes, and the limit is 7
 
+    from dataclasses import dataclass
+    from typing import ClassVar, NamedTuple
+    class A(NamedTuple):
+        a0: int
+        a1: int
+        a2: int
+        a3: int
+        a4: int
+        a5: int
+        a6: int
+        a7: int
+        shared: ClassVar[int] = 1
+3:7 to 3:8 `A` has 8 attributes, and the limit is 7
+
     class A:
         if True:
             def __init__(self):
@@ -1801,11 +1815,11 @@ modern/no-os-walk
 
     import os
     for root, dirs, files in os.walk('.'): ...
-2:26 to 2:33 `walk` gives names as text, where `Path.walk` gives paths
+2:26 to 2:33 `walk` gives the folder as text, where `Path.walk` gives a `Path`
 
     from os import walk
     found = list(walk('.', topdown=False))
-2:14 to 2:18 `walk` gives names as text, where `Path.walk` gives paths
+2:14 to 2:18 `walk` gives the folder as text, where `Path.walk` gives a `Path`
 
 modern/no-os-chdir
 ==================
@@ -1896,6 +1910,25 @@ modern/no-manual-file-digest
         for chunk in iter(partial(file.read, 4096), b''):
             digest.update(chunk)
 5:18 to 5:53 this reads and hashes a file piece by piece
+
+    import hashlib
+    def f(file) -> None:
+        digest = hashlib.md5()
+        chunk = file.read(4096)
+        while chunk:
+            digest.update(chunk)
+            chunk = file.read(4096)
+5:11 to 5:16 this reads and hashes a file piece by piece
+
+    import hashlib
+    def f(file) -> str:
+        digest = hashlib.md5()
+        while True:
+            chunk = file.read(4096)
+            if not chunk:
+                return digest.hexdigest()
+            digest.update(chunk)
+4:11 to 4:15 this reads and hashes a file piece by piece
 
     def f(file, digest) -> None:
         while True:

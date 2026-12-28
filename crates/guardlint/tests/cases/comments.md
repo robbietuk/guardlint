@@ -358,3 +358,24 @@ def open_till():
 def close_till():
     return None  # noqa: RET501  # returns nothing for now  #! comments/no-unfinished
 ```
+
+## Wording that goes on in the next line of a docstring
+
+Where an editor broke the line makes no difference. An empty line ends the sentence.
+
+```python
+def price(order):
+    """Add up the lines.
+
+    A plain list is still accepted, for backwards  #! comments/no-compat "“backwards compatibility”"
+    compatibility with the first till, which is no  #! comments/no-change-notes "“no longer”"
+    longer sold.
+
+    Tax is not  #! comments/no-unfinished
+    implemented yet.
+
+    Returned if the answer is no
+
+    longer texts are cut.
+    """
+```

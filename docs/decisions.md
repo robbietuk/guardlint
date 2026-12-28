@@ -81,7 +81,8 @@ flagged when it is an assignment.
 **Why:** a typo would otherwise switch the rule off without anyone noticing. A package that is
 not installed is different: that is a warning, and matching falls back to import names. So is a
 folder with the package's name but no such module in it, such as `docker/` with a Dockerfile, or one
-part of a namespace package. A misspelt name in a namespace package is therefore only a warning.
+part of a namespace package. A misspelt name in a namespace package is therefore only a warning. The same goes for a name
+that a module mentions and may make with its `__getattr__`.
 **Why not an error:** lint jobs often run without the project's dependencies, and functions are
 still found by import name there, also where one of the project's own modules re-exports them.
 Installed packages are not searched for re-exports, because that takes time and seldom finds any. A
@@ -181,6 +182,8 @@ counted as handling the error. A call now counts only when it is a statement of 
 A call in a condition, a loop's header, `with` or `yield` does not count either: it only chooses or
 builds the fallback. On Django, networkx, Rich, httpx and Flask with what they need, that added 21
 findings to 864. A line with only `error` on it, or `_ = error`, is not a use of the error.
+Two calls count also when they are returned, because they say what went wrong: one to a logger, as in `return log.warning(...)`,
+and `sys.exit(...)`.
 **What this still misses:** `cache.clear(); return None`, since nothing says which calls record.
 **To change:** easy.
 
@@ -867,6 +870,27 @@ lower case, `todo:` in a docstring, which is mostly a parameter, and "todo" with
 **What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`, "# Todo" as a title, "# Todo: el texto",
 code in a comment about a variable of that name, as in `# todo: list[str] = []` and `# todo(item)`, and "for now-deprecated".
 **To change:** easy. It is one pattern.
+## 65. The hook lists only the first findings, after how to fix them
+
+**Why:** 5,000 banned calls in one file gave the agent 294,183 bytes, with the advice at the end. Claude Code cuts a hook's output
+above 10,000 characters to a preview of the first 2,000. Its [documentation](https://code.claude.com/docs/en/hooks) says that about standard output
+and the texts in JSON, and names no limit for standard error, which the hook uses. We take the same one, because the agent's attention is
+limited anyway.
+
+- **At most 20 findings of each rule,** counted apart for certain and possible ones, as decision 44 does for possible ones. When that is over
+  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings. Long help texts don't count against the
+  first 2,000 bytes of further findings.
+- **The total, the number left out and the advice come first,** so they survive when something cuts the text.
+- **They are spread over the files,** and files with findings that are left out are named. When those are too many, the command names the
+  folder that they are in, because after a command the agent doesn't know which files changed.
+- **Files with findings that were left out still count as looked at.** Otherwise the agent would hear about them after every
+  command until all are fixed, also when it has a reason not to.
+- **It gives the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
+  a project that nobody has chosen to run.
+
+**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. An agent that doesn't run the command
+hears nothing more about what was left out until the file changes. pre-commit and CI still report it.
+**To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.
 
 ## 67. A reason in another comment does not count as an exception
 
@@ -908,3 +932,20 @@ saying what a value is. Neither Ruff nor Pyrefly finds `object`, and a plain ban
 
 **What this misses:** the bare `Alias = object`, which could be a value.
 **To change:** easy.
+
+## 70. The GitHub Action installs the version in the `Cargo.toml` beside it
+
+**Why:** a release's tag has to be the version in its `Cargo.toml`, or the release stops. So the file always says which
+version belongs to the action, also at a commit id, which is the safest way to name an action. Releasing needs no extra step.
+**Instead of** reading the tag that the workflow names, which says nothing at a branch or a commit id, or a setting for the version,
+which could disagree with the tag.
+
+- **Everything is checked unless `since` is given,** because a change in one file can affect another.
+- **`since: auto` fails for events that it does not know.** `pull_request_target` is one: it checks out the main branch, so
+  nothing would be new, and the check would always pass. For a pushed tag it checks everything, for the same reason.
+- **It uses no other actions and gets no token,** so there is nothing else to trust or keep up to date. It installs with the
+  runner's Python, in a folder of its own.
+
+**What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
+version and the upload to PyPI, it fails there.
+**To change:** easy, except the names of the settings.

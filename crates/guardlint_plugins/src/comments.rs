@@ -23,7 +23,7 @@ impl Plugin for Comments {
 
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let compat = Phrases::new(
-            r"(?i)\b(?:backwards?[\s-]compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
+            r"(?i)\b(?:backwards?(?:-| )compat\w*|legacy|(?:kept|keep|retained|here) for compat\w*|for (?:old|older|existing) (?:callers|code|versions))\b",
             "may mean that old behaviour is being kept",
             describe(
                 "no-compat",
@@ -45,9 +45,9 @@ impl Plugin for Comments {
             concat!(
                 r"(?m)\b(?:TODOs?|FIXMEs?|XXX|HACK[Ss]?)\b",
                 // In lower case it is often a word of the program, so what stands around it counts.
-                r"|(?:^|\s)#[# \t]*(?:([Tt]o[Dd]o)(?:[ \t]*(?:[:(–—]|$)|[ \t]+-)|(@todo|[Ff]ix[Mm]e)\b)",
+                r"|(?:^|\s)#[#[:blank:]]*(?:([Tt]o[Dd]o)(?:[[:blank:]]*(?:[:(–—]|$)|[[:blank:]]+-)|(@todo|[Ff]ix[Mm]e)\b)",
                 // A section of a docstring. In lower case it describes a parameter.
-                r#"|^(?:[ \t]*|[rR]?["']{1,3}[ \t]*)(To[Dd]o)[ \t]*:|(?i:\.\. (todo)::)"#,
+                r#"|^(?:[[:blank:]]*|[rR]?["']{1,3}[[:blank:]]*)(To[Dd]o)[[:blank:]]*:|(?i:\.\. (todo)::)"#,
                 r"|(?i:\b(?:for now|for the time being|not (?:yet implemented|implemented yet)|in a real implementation|real implementation would|temporary (?:fix(?:es)?|hacks?|solutions?|implementations?|work-?arounds?))\b)",
             ),
             "may mean that this is not finished",
@@ -129,14 +129,17 @@ struct Phrases {
 }
 
 impl Phrases {
+    /// A space in `regex` also stands for the end of a line and how far the next one is indented. So one
+    /// inside brackets has to be written as `[:blank:]`.
     fn new(regex: &str, problem: &'static str, info: RuleInfo) -> Self {
+        let regex = regex.replace(' ', r"(?:[ \t]+|[ \t\r]*\n[ \t]*)");
         Self {
             info,
-            regex: Regex::new(regex).expect("built-in patterns are valid"),
+            regex: Regex::new(&regex).expect("built-in patterns are valid"),
             anywhere: Regex::new(
                 &[r"\b", "^", "$"]
                     .iter()
-                    .fold(regex.to_string(), |r, edge| r.replace(edge, "")),
+                    .fold(regex.clone(), |r, edge| r.replace(edge, "")),
             )
             .expect("built-in patterns are valid without what they start and end at"),
             problem,
@@ -224,9 +227,10 @@ impl Rule for Phrases {
                 if is_inside(&words, &versions) {
                     continue;
                 }
+                let words: Vec<_> = text[words].split_whitespace().collect();
                 report.report(
                     range_in(place, found),
-                    format!("“{}” {}", &text[words], self.problem),
+                    format!("“{}” {}", words.join(" "), self.problem),
                 );
             }
         }
