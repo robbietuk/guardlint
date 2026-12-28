@@ -476,7 +476,7 @@ To keep agents from getting around the record:
 `origin/main`, and nothing has to be recorded first. Any commit works, as in `--since HEAD` for what is not
 committed yet. What has not been committed or added to git counts as part of the change.
 
-In GitHub Actions, for a pull request:
+In GitHub Actions, [the action](#github-actions) finds the commit by itself. Without it, for a pull request:
 
 ```yaml
 - uses: actions/checkout@v7
@@ -508,6 +508,41 @@ guardlint reads the old version of each file that has findings, and compares the
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.
+
+## GitHub Actions
+
+This workflow checks the whole project and shows the findings in the pull request:
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  guardlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Install the project's packages here, if your rules are about any.
+      - uses: robbietuk/guardlint@v0.5.0  # the first version with the action; take the newest
+```
+
+It installs guardlint from PyPI, in the version that the tag names. At a branch or a commit id, that is the version in
+`Cargo.toml` there: mostly the last release before it, without what was changed since. While
+a release is being made, that version may not be on PyPI yet, and the action fails. It runs on Linux, macOS and Windows, and
+needs Python with `venv` and `pip`, which GitHub's own runners have. All settings are optional:
+
+| Setting | What it does |
+| --- | --- |
+| `since` | Reports only [what is new](#checking-only-what-a-change-adds) since this commit. `auto` takes the base of a pull request or merge queue, or what was there before a push. For a new branch or a forced push, that is where it left the default branch. For a pushed tag, or if nothing says where the default branch was, it checks everything. For other events, name a commit. If the checkout has only the last commit, the action fetches the rest. When it can't, as with `persist-credentials: false` in a private repository, give `actions/checkout` `fetch-depth: 0` |
+| `environment` | The folder of [the environment with your packages](#bans-a-function-class-method-or-module). Not needed if that is `.venv`, active, or the Python that `actions/setup-python` set up. An environment that one step activates is not active in the next, so name it here. It is an error if `python` in guardlint's settings or a `.venv` next to them comes first. With `--config` in `args`, look at that yourself |
+| `working-directory` | Where to run guardlint. `environment` and paths in `args` are relative to it |
+| `args` | More arguments for `guardlint check`, such as `--exact-baseline`. Spaces separate them, also inside quotes |
+
+If guardlint is among your project's own dependencies, run that one instead, so that there is one version to upgrade:
+`uv run guardlint check --format github`.
 
 ## pre-commit
 
@@ -595,8 +630,8 @@ Agents also change files with shell commands, such as `sed -i` or a short script
 does. A command doesn't say what it changed, so guardlint asks git:
 
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
-  file again only after another change, so the agent hears about a finding once after each change, and nothing after a
-  command that changed no Python file. New settings alone don't make it look again.
+  file again only after another change, so the agent hears about a file once after each change, and nothing after a
+  command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
 - The first time, that includes what you changed yourself and have not committed.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
@@ -608,6 +643,10 @@ For all changes:
   unless `include` names their folder.
 - In a worktree, or another repository inside the project, it uses the settings and
   the record there, if there are any. It names the settings file, because the same paths exist twice.
+- It says how to fix the findings first, and then lists at most 20 of each rule. With many rules it lists fewer, to stay
+  below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
+  out and in which files, and gives the `guardlint check` command that lists them all. When there are too many files to name, the command has their folder. It then leaves out
+  hidden files that git does not track.
 - If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
   relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same

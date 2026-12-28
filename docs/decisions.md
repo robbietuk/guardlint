@@ -850,6 +850,28 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
 
+## 65. The hook lists only the first findings, after how to fix them
+
+**Why:** 5,000 banned calls in one file gave the agent 294,183 bytes, with the advice at the end. Claude Code cuts a hook's output
+above 10,000 characters to a preview of the first 2,000. Its [documentation](https://code.claude.com/docs/en/hooks) says that about standard output
+and the texts in JSON, and names no limit for standard error, which the hook uses. We take the same one, because the agent's attention is
+limited anyway.
+
+- **At most 20 findings of each rule,** counted apart for certain and possible ones, as decision 44 does for possible ones. When that is over
+  8,000 bytes, there are fewer of each rule, but at least one. The rest is left for warnings. Long help texts don't count against the
+  first 2,000 bytes of further findings.
+- **The total, the number left out and the advice come first,** so they survive when something cuts the text.
+- **They are spread over the files,** and files with findings that are left out are named. When those are too many, the command names the
+  folder that they are in, because after a command the agent doesn't know which files changed.
+- **Files with findings that were left out still count as looked at.** Otherwise the agent would hear about them after every
+  command until all are fixed, also when it has a reason not to.
+- **It gives the command that lists them all.** That leaves out rules in Python if the hook did, because the agent must not run the code of
+  a project that nobody has chosen to run.
+
+**What this misses:** with a hundred rules or long help texts, one finding of each can still be too long. An agent that doesn't run the command
+hears nothing more about what was left out until the file changes. pre-commit and CI still report it.
+**To change:** easy: `FOR_AGENT` and `AGENT_READS` in `output.rs`.
+
 ## 67. A reason in another comment does not count as an exception
 
 **Why:** the owner decided it on 28 December 2026. Code sometimes says already why it is right, in a comment above or after a
@@ -874,6 +896,7 @@ runs it on every package that it builds.
 
 **What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
 **To change:** easy, but other projects may rely on the names.
+
 ## 69. `Any` and `object` are banned by two rules, both off by default
 
 **Why:** the owner approved a ban on both on 28 December 2026. `Any` switches checking off, and `object` accepts everything, so both let code avoid
@@ -889,3 +912,20 @@ saying what a value is. Neither Ruff nor Pyrefly finds `object`, and a plain ban
 
 **What this misses:** the bare `Alias = object`, which could be a value.
 **To change:** easy.
+
+## 70. The GitHub Action installs the version in the `Cargo.toml` beside it
+
+**Why:** a release's tag has to be the version in its `Cargo.toml`, or the release stops. So the file always says which
+version belongs to the action, also at a commit id, which is the safest way to name an action. Releasing needs no extra step.
+**Instead of** reading the tag that the workflow names, which says nothing at a branch or a commit id, or a setting for the version,
+which could disagree with the tag.
+
+- **Everything is checked unless `since` is given,** because a change in one file can affect another.
+- **`since: auto` fails for events that it does not know.** `pull_request_target` is one: it checks out the main branch, so
+  nothing would be new, and the check would always pass. For a pushed tag it checks everything, for the same reason.
+- **It uses no other actions and gets no token,** so there is nothing else to trust or keep up to date. It installs with the
+  runner's Python, in a folder of its own.
+
+**What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
+version and the upload to PyPI, it fails there.
+**To change:** easy, except the names of the settings.

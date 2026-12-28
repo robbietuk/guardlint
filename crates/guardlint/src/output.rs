@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 
 use anyhow::Result;
 use clap::ValueEnum;
@@ -20,6 +20,18 @@ pub(crate) enum Format {
 /// How many findings of one rule that may be something else are shown as text. An agent can't read
 /// thousands, and the first ones tell whether the rest are worth it.
 const POSSIBLE: usize = 20;
+
+/// The same in the hook, for findings that are certain too.
+const FOR_AGENT: usize = 20;
+
+/// How long the text for the agent may be, in bytes. Claude Code cuts output of a hook above 10,000
+/// characters to a preview of 2,000, and does not ask the agent to read the rest. That is what
+/// <https://code.claude.com/docs/en/hooks> says about other output. It names no limit for standard error.
+/// The rest is for warnings, which are printed before.
+const AGENT_READS: usize = 8_000;
+
+/// How much of that is for more than one finding of each rule, however long the advice is.
+const AT_LEAST: usize = 2_000;
 
 pub(crate) fn print(
     out: &mut impl Write,
@@ -112,52 +124,247 @@ pub(crate) fn exceptions(
 }
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
-    let mut help = BTreeSet::new();
-    let mut possible: BTreeMap<&str, usize> = BTreeMap::new();
-    for finding in &compared.new {
-        let Finding {
-            path,
-            span,
-            rule,
-            message,
-            ..
-        } = finding;
-        let is_shown = finding.certain || {
-            let seen = possible.entry(rule).or_default();
-            *seen += 1;
-            *seen <= POSSIBLE
-        };
-        if is_shown {
+    let (shown, left_out) = first(&compared.new, usize::MAX, POSSIBLE);
+    list(out, &shown, &left_out)?;
+    how_to_fix(out, &compared.new)?;
+    if !compared.new.is_empty() {
+        writeln!(out)?;
+    }
+    summary(out, compared, files)
+}
+
+/// What the hook found in one project.
+pub(crate) struct ForAgent<'a> {
+    pub(crate) notes: &'a BTreeSet<String>,
+    pub(crate) compared: &'a Compared,
+    pub(crate) files: usize,
+    pub(crate) root: &'a Path,
+    /// The file with the settings, in `root`, if it is not the one that is found there.
+    pub(crate) chosen: Option<&'a str>,
+    pub(crate) no_python_plugins: bool,
+}
+
+/// What the hook prints: as many findings of each rule as the agent gets to read, after how to fix them.
+/// Whatever cuts the text, the start is what is left.
+pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
+    let spread: Vec<_> = projects
+        .iter()
+        .map(|project| (project, over_files(&project.compared.new)))
+        .collect();
+    let print = |limit| -> Result<String> {
+        let mut out = Vec::new();
+        if projects.len() > 1 {
+            let all = projects.iter().map(|project| project.compared.new.len());
+            let problems = count(all.sum(), "problem");
             writeln!(
                 out,
-                "{}:{}:{}: {rule}: {}",
-                visible(path),
-                span.line,
-                span.column,
-                visible(message)
+                "{problems} in {} projects, one after another",
+                projects.len()
             )?;
         }
-        if !finding.help.is_empty() {
-            help.insert((rule, &finding.help));
+        for (project, findings) in &spread {
+            project.print(&mut out, findings, limit)?;
         }
+        Ok(String::from_utf8(out)?)
+    };
+    let mut text = print(1)?;
+    let room = AGENT_READS.max(text.len() + AT_LEAST);
+    for limit in 2..=FOR_AGENT {
+        let longer = print(limit)?;
+        if longer.len() > room {
+            break;
+        }
+        text = longer;
     }
-    for (rule, seen) in possible {
-        if seen > POSSIBLE {
-            writeln!(
+    Ok(text)
+}
+
+/// The first finding of each rule in every file, then the second ones, and so on.
+fn over_files(findings: &[Finding]) -> Vec<&Finding> {
+    let mut seen = BTreeMap::new();
+    let mut ranked: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            let rank = seen
+                .entry((&finding.path, &finding.rule, finding.certain))
+                .or_insert(0);
+            *rank += 1;
+            (*rank, finding)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, finding)| finding).collect()
+}
+
+impl ForAgent<'_> {
+    fn print(&self, out: &mut impl Write, findings: &[&Finding], limit: usize) -> Result<()> {
+        // Paths are relative to each project, so this has to be next to them.
+        for note in self.notes {
+            writeln!(out, "note: {note}")?;
+        }
+        let (mut shown, left_out) = first(findings.iter().copied(), limit, limit);
+        shown.sort_by_key(|finding| (&finding.path, finding.span.line, finding.span.column));
+        summary(out, self.compared, self.files)?;
+        if !left_out.is_empty() {
+            self.where_the_others_are(out, &shown, &left_out, limit)?;
+        }
+        how_to_fix(out, shown.iter().copied())?;
+        writeln!(out)?;
+        list(out, &shown, &left_out)
+    }
+
+    /// After a command, the agent does not know which files were checked.
+    fn where_the_others_are(
+        &self,
+        out: &mut impl Write,
+        shown: &[&Finding],
+        left_out: &[&Finding],
+        limit: usize,
+    ) -> Result<()> {
+        let mut command = "guardlint check".to_string();
+        if let Some(file) = self.chosen {
+            command = format!("{command} --config {}", quoted(file));
+        }
+        // Otherwise the agent would run code that the hook has left out on purpose.
+        if self.no_python_plugins {
+            command += " --no-python-plugins";
+        }
+        // As text, it does not list all of these either.
+        if left_out.iter().any(|finding| !finding.certain) {
+            command += " --format json";
+        }
+        let mut files: BTreeSet<&str> = left_out.iter().map(|finding| &*finding.path).collect();
+        let are_named = files.len() <= limit;
+        if are_named {
+            for file in &files {
+                command = format!("{command} {}", quoted(file));
+            }
+        } else if let Some(folder) = folder_of(self.root, &files) {
+            command = format!("{command} {}", quoted(&folder));
+        }
+        writeln!(
+            out,
+            "This leaves out {} of them, and does not mention those again until their files change. To \
+             see {}, run this in {}:\n  {command}",
+            left_out.len(),
+            // Of a folder, hidden files that git does not track are left out.
+            if are_named { "them all" } else { "more" },
+            visible(&self.root.display().to_string())
+        )?;
+        for finding in shown {
+            files.remove(&*finding.path);
+        }
+        if !are_named && !files.is_empty() {
+            let names: Vec<_> = files.iter().take(limit).map(|file| quoted(file)).collect();
+            write!(
                 out,
-                "{rule}: {} more that may be something else. `--format json` lists them. If most of \
-                 these are, leave them out with {}.",
-                seen - POSSIBLE,
-                if rule.starts_with("python/") {
-                    "`unknown=False` in `@rule`"
-                } else {
-                    "`unknown = \"ignore\"` in the ban"
-                }
+                "Nothing is shown here of {}: {}",
+                count(files.len(), "file"),
+                names.join(" ")
             )?;
+            if files.len() > limit {
+                write!(out, " and {} more", files.len() - limit)?;
+            }
+            writeln!(out)?;
         }
+        Ok(())
     }
+}
+
+/// The innermost folder that all of these are in, unless that is `root`, which their paths are relative to.
+fn folder_of(root: &Path, files: &BTreeSet<&str>) -> Option<String> {
+    // Those outside `root` are absolute, as with settings that the user chose in a folder beside the code.
+    let files: Vec<_> = files.iter().map(|file| root.join(file)).collect();
+    let is_around_all = |folder: &&Path| files.iter().all(|file| file.starts_with(folder));
+    let folder = files.first()?.ancestors().skip(1).find(is_around_all)?;
+    let folder = folder.strip_prefix(root).unwrap_or(folder);
+    // As in the paths of findings.
+    let name = folder.to_string_lossy().replace(MAIN_SEPARATOR, "/");
+    (!name.is_empty()).then_some(name)
+}
+
+/// A path as a shell takes it, so that a name of a file can't be a command.
+fn quoted(path: &str) -> String {
+    let mut path = visible(path);
+    if path.starts_with('-') {
+        path.insert_str(0, "./");
+    }
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "_-./".contains(letter);
+    if path.chars().all(is_plain) {
+        path
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+/// The first findings of each rule, so many that are certain and so many that are possible, and then the
+/// others.
+fn first<'a>(
+    findings: impl IntoIterator<Item = &'a Finding>,
+    certain: usize,
+    possible: usize,
+) -> (Vec<&'a Finding>, Vec<&'a Finding>) {
+    let mut seen: BTreeMap<_, usize> = BTreeMap::new();
+    findings.into_iter().partition(|finding| {
+        let seen = seen.entry((&finding.rule, finding.certain)).or_default();
+        *seen += 1;
+        *seen <= if finding.certain { certain } else { possible }
+    })
+}
+
+fn list(out: &mut impl Write, shown: &[&Finding], left_out: &[&Finding]) -> Result<()> {
+    for Finding {
+        path,
+        span,
+        rule,
+        message,
+        ..
+    } in shown
+    {
+        writeln!(
+            out,
+            "{}:{}:{}: {rule}: {}",
+            visible(path),
+            span.line,
+            span.column,
+            visible(message)
+        )?;
+    }
+    let mut others: BTreeMap<_, usize> = BTreeMap::new();
+    for finding in left_out {
+        *others.entry((&finding.rule, finding.certain)).or_default() += 1;
+    }
+    for ((rule, certain), more) in others {
+        if certain {
+            writeln!(out, "{rule}: {more} more")?;
+            continue;
+        }
+        writeln!(
+            out,
+            "{rule}: {more} more that may be something else. `--format json` lists them. If most of \
+             these are, leave them out with {}.",
+            if rule.starts_with("python/") {
+                "`unknown=False` in `@rule`"
+            } else {
+                "`unknown = \"ignore\"` in the ban"
+            }
+        )?;
+    }
+    Ok(())
+}
+
+fn how_to_fix<'a>(
+    out: &mut impl Write,
+    findings: impl IntoIterator<Item = &'a Finding> + Clone,
+) -> Result<()> {
     // Each is printed once, so that many findings do not bury the instruction. A rule about
     // exceptions has several.
+    let help: BTreeSet<_> = findings
+        .clone()
+        .into_iter()
+        .filter(|finding| !finding.help.is_empty())
+        .map(|finding| (&finding.rule, &finding.help))
+        .collect();
     if !help.is_empty() {
         writeln!(out, "\nHow to fix:")?;
         for (rule, text) in help {
@@ -166,24 +373,21 @@ fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     }
     // Problems with a file or an exception are guardlint's own, and have no way around them.
     let is_about_a_rule = |finding: &Finding| !finding.rule.starts_with("guardlint/");
-    if compared.new.iter().any(is_about_a_rule) {
+    if findings.clone().into_iter().any(is_about_a_rule) {
         writeln!(
             out,
             "\nLook at each one and fix the cause. Code that does the same in a way that \
              guardlint misses is not a fix."
         )?;
     }
-    if compared.new.iter().any(|finding| finding.can_except) {
+    if findings.into_iter().any(|finding| finding.can_except) {
         writeln!(
             out,
             "If the rule does not apply there, say why on that line:\n  \
              # guardlint: ignore[plugin/rule] the reason"
         )?;
     }
-    if !compared.new.is_empty() {
-        writeln!(out)?;
-    }
-    summary(out, compared, files)
+    Ok(())
 }
 
 fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
