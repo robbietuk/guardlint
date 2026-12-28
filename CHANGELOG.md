@@ -32,6 +32,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### Fixed
 
+- **`guardlint hook` finds new hidden files that an `include` entry with `..` in the middle names,** such as `src/../.ci`, as `guardlint check`
+  does.
 - **A mistake in the options of `guardlint hook` is shown to you and not to the agent:** it exits with 1 instead of 2.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
