@@ -267,22 +267,22 @@ impl Engines {
                 root.display()
             ));
         }
-        // Settings that are links count as belonging to the folder of the file that they lead to. Not those that
-        // the agent's own project has always had, since projects share a file that way.
-        let is_found_at_start = || {
-            root.canonicalize()
-                .is_ok_and(|root| self.own_roots.contains(&root))
-        };
-        if !is_chosen && is_found_at_start() {
-            return None;
-        }
+        // Settings that are links count as belonging to the folder of the file that they lead to. The file that the
+        // agent's own project uses can be anywhere, since projects share one that way.
         let file = file?;
         let real = file.canonicalize().ok();
         let folder = real.as_deref().and_then(Path::parent);
+        let is_shared = || {
+            self.own_roots.iter().any(|own| {
+                let own = Config::discover(own).ok().and_then(|config| config.file);
+                own.is_some_and(|own| real.is_some() && own.canonicalize().ok() == real)
+            })
+        };
         let is_own = folder.is_some_and(|folder| {
             root.canonicalize().is_ok_and(|root| root == folder)
                 || self.is_own(folder, true)
                 || self.is_in_own_worktree(folder, true)
+                || is_shared()
         });
         (!is_own).then(|| {
             format!(
@@ -306,7 +306,11 @@ impl Engines {
         let has_no_repository_between = |own: &PathBuf| {
             root.ancestors()
                 .take_while(|folder| folder != own)
-                .all(|folder| !folder.join(".git").exists() || started_in.starts_with(folder))
+                .all(|folder| {
+                    let is_bare = folder.join("HEAD").is_file() && folder.join("objects").is_dir();
+                    let is_top = is_bare || folder.join(".git").symlink_metadata().is_ok();
+                    !is_top || started_in.starts_with(folder)
+                })
         };
         is_chosen
             && self

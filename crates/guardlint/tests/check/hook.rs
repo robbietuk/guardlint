@@ -792,19 +792,31 @@ fn settings_that_are_links_belong_to_the_folder_of_their_file() {
             expect(answers, runs);
         }
     }
-    // The same for settings that are found.
-    for (link, runs) in [("ours.toml", true), ("theirs.toml", false)] {
-        for place in [&own, &tree] {
-            let found = place.join("guardlint.toml");
-            let before = fs::read(&found).unwrap();
+    // The same for settings that are found. The agent's own project may share a file with others, and then its
+    // other worktrees may too, but not another file.
+    let third = folder.path().join("third.toml");
+    fs::copy(other.join("guardlint.toml"), &third).unwrap();
+    let theirs = other.join("guardlint.toml");
+    let plain = own.join("guardlint.toml");
+    let inside = own.join(".trees/in");
+    git(&own, &["worktree", "add", "-q", inside.to_str().unwrap()]);
+    for tree in [&tree, &inside] {
+        let found = tree.join("guardlint.toml");
+        let answers_for = |target: &Path, runs: bool| {
             fs::remove_file(&found).unwrap();
-            symlink(place.join(link), &found).unwrap();
-            // The agent's own project may share a file with others.
-            let runs = runs || place == &own;
-            expect(both_ways(place, &own, &place.join("sub/a.py"), bad), runs);
-            fs::remove_file(&found).unwrap();
-            fs::write(&found, before).unwrap();
-        }
+            symlink(target, &found).unwrap();
+            expect(both_ways(tree, &own, &tree.join("sub/a.py"), bad), runs);
+        };
+        answers_for(&tree.join("ours.toml"), true);
+        answers_for(&theirs, false);
+        let before = fs::read(&plain).unwrap();
+        fs::remove_file(&plain).unwrap();
+        symlink(&theirs, &plain).unwrap();
+        expect(both_ways(&own, &own, &own.join("sub/a.py"), bad), true);
+        answers_for(&theirs, true);
+        answers_for(&third, false);
+        fs::remove_file(&plain).unwrap();
+        fs::write(&plain, before).unwrap();
     }
 }
 
@@ -862,6 +874,14 @@ fn a_repository_inside_the_project_is_known_by_its_history() {
     fs::remove_dir_all(own.join(".git")).unwrap();
     git(&inner, &["config", "core.bare", "true"]);
     let options = ["--config", "inner/guardlint.toml"];
+    let (_, err) = hook_with(&own, Some(&own), &edit(&file), &options);
+    assert!(err.contains("local/dynamic"), "{err}");
+    assert!(!err.contains("python/no-code"), "{err}");
+    // A bare one has its files where others have `.git`.
+    for name in ["HEAD", "objects", "refs", "config"] {
+        fs::rename(inner.join(".git").join(name), inner.join(name)).unwrap();
+    }
+    fs::remove_dir_all(inner.join(".git")).unwrap();
     let (_, err) = hook_with(&own, Some(&own), &edit(&file), &options);
     assert!(err.contains("local/dynamic"), "{err}");
     assert!(!err.contains("python/no-code"), "{err}");
