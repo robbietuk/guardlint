@@ -6,7 +6,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use super::{BAN, Outcome, bans, git, project, run};
+use super::{BAN, Outcome, bans, git, git_command, project, run};
 
 fn commit(folder: &Path) {
     git(folder, &["add", "-A"]);
@@ -708,6 +708,42 @@ fn a_limit_on_renames_in_the_settings_of_git_does_not_count() {
 }
 
 #[test]
+fn too_many_renames_for_git_are_a_note() {
+    let files = [("a.py", ""), ("0.txt", "0\n"), ("1.txt", "1\n")];
+    let folder = repository(&[&[("guardlint.toml", BAN)][..], &files].concat());
+    let folder = folder.path();
+    // One more than the limit. They are only in the index, since that many files on disk are slow.
+    let give_git = |arguments: &[&str], line: &dyn Fn(u32) -> String| {
+        let list = folder.join(".git/list");
+        fs::write(&list, (0..3001).map(line).collect::<String>()).unwrap();
+        let input = fs::File::open(list).unwrap();
+        let mut git = git_command(folder);
+        let output = git.args(arguments).stdin(input).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    let add_files = |text: &str| {
+        let blob = ["rev-parse", &format!(":{text}.txt")];
+        let id = git_command(folder).args(blob).output().unwrap().stdout;
+        let id = String::from_utf8(id).unwrap();
+        let line = |number| format!("100644 {}\t{text}/{text}{number}\n", id.trim());
+        give_git(&["update-index", "--index-info"], &line);
+    };
+    add_files("0");
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    git(folder, &[&name[..], &["commit", "-qm", "x"]].concat());
+    // The old ones are not on disk, so they count as removed. Of the new ones, git must not look there.
+    add_files("1");
+    let skip = ["update-index", "--skip-worktree", "--stdin"];
+    give_git(&skip, &|number| format!("1/1{number}\n"));
+    // Without a finding, there is nothing to compare.
+    write(folder, "a.py", "getattr(1, 'a')\n");
+    let outcome = check(folder);
+    assert_eq!(outcome.code, 1, "{}{}", outcome.out, outcome.err);
+    let note = "git did not look for all renames";
+    assert!(outcome.err.contains(note), "{}", outcome.err);
+}
+
+#[test]
 fn a_changed_submodule_is_a_warning() {
     let folder = project(&[
         ("guardlint.toml", BAN),
@@ -895,6 +931,35 @@ fn a_file_that_git_was_told_not_to_look_at_is_compared() {
         assert_new(folder.path(), &[]);
         write(folder.path(), "a.py", "getattr(1, 'a')\ngetattr(1, 'b')\n");
         assert_new(folder.path(), &["a.py:2"]);
+    }
+}
+
+/// As when a git hook runs guardlint, perhaps one of another repository.
+#[test]
+fn what_git_sets_for_its_hooks_does_not_count() {
+    let bad = "getattr(1, 'a')\n";
+    // Only git's index says that the hidden one is part of the project.
+    let folder = repository(&[("guardlint.toml", BAN), ("old.py", bad), (".new.py", "")]);
+    let other = repository(&[("b.py", "")]);
+    write(folder.path(), ".new.py", bad);
+    let other_git = other.path().join(".git");
+    for (name, value) in [
+        ("GIT_DIR", other_git.clone()),
+        ("GIT_WORK_TREE", other.path().to_path_buf()),
+        ("GIT_INDEX_FILE", other_git.join("index")),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+            .args(["check", "--since", "main"])
+            .current_dir(folder.path())
+            .env(name, value)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            out.contains(".new.py:1:1: local/dynamic"),
+            "{name}: {output:?}"
+        );
+        assert!(!out.contains("old.py"), "{name}: {out}");
     }
 }
 
