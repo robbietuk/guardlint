@@ -229,8 +229,8 @@ class Rule:  # guardlint: ignore[structure/max-instance-attributes] one per deco
     good: Sequence[str] = ()
     file: str = ""
     """The file that makes the rule when it is loaded."""
-    module: str = ""
-    """The name that this file was loaded under."""
+    names: dict[str, object] = field(default_factory=dict, compare=False, repr=False)
+    """What this file defines. Each time that Python loads a file, it makes a new one of these."""
 
 
 registered: list[Rule] = []
@@ -251,8 +251,10 @@ class _Decorator:
         if not doc:
             raise ValueError(f"the rule {name} needs a docstring that says what it bans")
         frame = sys._getframe()
-        # A function may make the rule, so look for the file that called it while loading.
-        while frame.f_code.co_name != "<module>" and frame.f_back is not None:
+        # A function or a text for `exec` may make the rule. Look for the file that is being loaded.
+        while frame.f_back is not None and not (
+            frame.f_code.co_name == "<module>" and "__file__" in frame.f_globals
+        ):
             frame = frame.f_back
         registered.append(
             Rule(
@@ -266,8 +268,8 @@ class _Decorator:
                 unknown=self.unknown,
                 bad=snippets(self.bad),
                 good=snippets(self.good),
-                file=frame.f_code.co_filename,
-                module=str(frame.f_globals.get("__name__")),
+                file=str(frame.f_globals.get("__file__")),
+                names=frame.f_globals,
             )
         )
 

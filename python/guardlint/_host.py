@@ -91,8 +91,8 @@ packages: dict[str, str] = {}
 replaced: list[types.ModuleType] = []
 """Modules that made room for others with the same name. What they registered is still there."""
 
-makers: dict[tuple[str, str], str] = {}
-"""The name of the module that first made each rule, by the file and the name of the rule."""
+makers: dict[tuple[str, str], Rule] = {}
+"""The first rule from each file with each name."""
 
 opened: list[File] = []
 """The files that rules are checking now."""
@@ -131,11 +131,12 @@ def load(path: str, top: str) -> dict[str, object]:
 
 
 def is_copy(rule: Rule) -> bool:
-    """Whether the rule is there because Python loaded its file again under another name.
+    """Whether the rule is there because Python loaded its file again.
 
     guardlint, `import b` and `from . import b` each have a name of their own for the same file.
     """
-    return makers.setdefault((os.path.realpath(rule.file), rule.name), rule.module) != rule.module
+    first = makers.setdefault((os.path.realpath(rule.file), rule.name), rule)
+    return first.names is not rule.names
 
 
 def imported_from(file: Path) -> types.ModuleType | None:

@@ -61,7 +61,8 @@ with `_` or a dot, virtual environments, and links to folders. So start the name
   `from ._helpers import WORD`, or `from .._helpers import WORD` from a folder inside. Without the dot, Python takes a `_helpers` of the project's
   environment first, and inside a function it can find the one of another folder with rules.
   A file with rules can be imported in the same ways, and its rules still run once. One imported without the dot may be unable to use
-  the dot itself, so prefer the dot everywhere.
+  the dot itself, and what another file changes in it, as in `rules.LIMIT = 5`, may not reach the copy whose rules run. Both work if every
+  file imports it with the dot.
 
 A rule must decide about each file, or each use, on its own. guardlint does not promise which files a rule sees or
 how often: pre-commit names only some, and `check --since` runs the rules on old code too, in the same

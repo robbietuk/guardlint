@@ -602,6 +602,39 @@ fn a_helper_can_be_imported_with_and_without_the_dot() {
 }
 
 #[test]
+fn a_file_of_rules_that_python_loads_again_under_the_same_name_counts_once() {
+    // Loading `z.py` starts with the search for `names` in its own folder, after `names` of `lint`.
+    let importing = |name: &str| format!("import names\n{}", first_line(name));
+    let rules = [
+        ("lint/names.py", first_line("top")),
+        ("lint/web/names.py", first_line("web")),
+        ("lint/web/a.py", importing("a")),
+        ("lint/web/z.py", importing("z")),
+    ];
+    let rules = rules.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let mut found = reported_by("['lint']", &rules);
+    found.sort();
+    assert_eq!(found, ["a: found", "top: found", "web: found", "z: found"]);
+}
+
+#[test]
+fn two_rules_with_one_name_are_an_error_also_when_exec_makes_them() {
+    let rule = first_line("same");
+    for names in ["", ", {}"] {
+        let text = format!("exec({rule:?}{names})\n");
+        let folder = project(&[
+            ("guardlint.toml", "[python-plugins]\npaths = ['lint']\n"),
+            ("lint/a.py", &text),
+            ("lint/b.py", &text),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        let expected = "two rules are called `python/same`";
+        assert!(outcome.err.contains(expected), "{}", outcome.err);
+    }
+}
+
+#[test]
 fn two_rules_with_one_name_are_an_error_also_when_a_helper_makes_them() {
     let make = "from guardlint import file_rule\ndef make(text):\n    def same(file):\n        \
                 'Says it.'\n        yield 1, text\n    file_rule(help='')(same)\n";
