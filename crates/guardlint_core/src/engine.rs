@@ -332,14 +332,18 @@ impl Engine {
             .filter(|&&id| names.in_classes[id])
             .filter_map(|&id| {
                 let name = &names.all[id];
-                let example = match name.strip_suffix(".__eq__") {
-                    // Most classes have no `__ne__`, and then Python asks `__eq__`.
-                    Some(class) => {
-                        let other = format!("{class}.__ne__");
-                        (!names.all.contains(&other)).then_some("x != 1")?
-                    }
-                    None => operators::unseen(last_part(name))?,
-                };
+                if let Some(class) = name.strip_suffix(".__eq__") {
+                    let other = format!("{class}.__ne__");
+                    // Without a `__ne__` of its own, a class has that of `object`, which asks `__eq__`.
+                    return (!names.all.contains(&other)).then(|| {
+                        format!(
+                            "a ban on `{name}` finds `x == 1`, but not `x != 1`, which counts as `__ne__`. Ban \
+                             `{other}` too if `{class}` or a parent defines it. If not, that name means \
+                             `object.__ne__`, which almost every class shares"
+                        )
+                    });
+                }
+                let example = operators::unseen(last_part(name))?;
                 Some(format!(
                     "guardlint only finds `{name}` where its name is written, and not where Python calls it \
                      by itself, as for `{example}`"
