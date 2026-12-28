@@ -57,7 +57,9 @@ use crate::ast::{
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
-use crate::imports::{Source, Sources, binding, words, words_in_imports};
+use crate::imports::{
+    Source, Sources, binding, is_identifier, names_assigned_names, words, words_in_imports,
+};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange, TextSize, standard_library};
 
@@ -506,6 +508,7 @@ impl Project {
             homes,
             sources: RefCell::default(),
             imported: RefCell::default(),
+            assigned: RefCell::default(),
             builtins: RefCell::default(),
             re_exported: RefCell::default(),
             passed_on: RefCell::default(),
@@ -637,6 +640,8 @@ pub(crate) struct Resolver<'db> {
     sources: RefCell<HashMap<ProgramFile<'db>, Rc<Sources>>>,
     /// The words in those imports. `None` when they do not say enough.
     imported: RefCell<HashMap<ProgramFile<'db>, Option<HashSet<String>>>>,
+    /// The names in those files that were assigned another name.
+    assigned: RefCell<HashMap<ProgramFile<'db>, HashSet<String>>>,
     /// What each builtin is, once it was asked for.
     builtins: RefCell<HashMap<Name, Rc<[ResolvedDefinition<'db>]>>>,
     /// The answers of [`Self::re_exported`] so far, by the file with the imports.
@@ -888,6 +893,7 @@ impl<'db> Resolver<'db> {
         if let Some(held) = name.inferred_type(&file.model) {
             if held == Type::Never {
                 self.add_assigned(file, &mut found);
+                self.add_assigned_names(&mut found);
             }
             add_definitions_of_value(&file.model, held, &mut found);
         }
@@ -1051,7 +1057,7 @@ impl<'db> Resolver<'db> {
             return false;
         };
         let file = self.db.program_file(file);
-        if homes.contains(&file) {
+        if homes.contains(&file) || self.may_assign_a_name(file, name) {
             return true;
         }
         if !self.may_import(file, name) || !seen.insert((file, name.clone())) {
@@ -1076,6 +1082,19 @@ impl<'db> Resolver<'db> {
         words
             .as_ref()
             .is_none_or(|words| !name.is_ascii() || words.contains(name.as_str()))
+    }
+
+    /// Whether a line in the file may give `name` what another name holds, as in
+    /// `open = builtins.open`. This only reads the text, like [`Self::may_import`].
+    fn may_assign_a_name(&self, file: ProgramFile<'db>, name: &Name) -> bool {
+        let mut known = self.assigned.borrow_mut();
+        let names = known.entry(file).or_insert_with(|| {
+            let source = source_text(self.db, file.file(self.db));
+            names_assigned_names(source.as_str())
+                .map(str::to_string)
+                .collect()
+        });
+        names.contains(name.as_str())
     }
 
     fn sources(&self, file: ProgramFile<'db>) -> Rc<Sources> {
@@ -1328,6 +1347,13 @@ impl<'db> Resolver<'db> {
         let mut found = definitions_for_attribute(model, attribute);
         if let Some(receiver) = receiver {
             self.add_overlooked(file, attribute, receiver, &mut found);
+            // In the type stubs, `io.open` is a name that was assigned `builtins.open`.
+            if attribute.ctx.is_load()
+                && may_be_module(self.db, receiver)
+                && let Some(held) = attribute.inferred_type(model)
+            {
+                add_definitions_of_value(model, held, &mut found);
+            }
         }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
@@ -1585,13 +1611,31 @@ impl<'db> Resolver<'db> {
         if !self.may_lead_to_target(&file.model, &source, &name, &mut HashSet::new()) {
             return Vec::new();
         }
-        let found = definitions_for_imported_symbol(
+        let mut found = definitions_for_imported_symbol(
             &file.model,
             import,
             symbol,
             ImportAliasResolution::ResolveAliases,
         );
+        self.add_assigned_names(&mut found);
         self.matching(&found, targets)
+    }
+
+    /// Adds the functions and classes that the names in `found` hold, for those that were assigned
+    /// another name, as in `open = builtins.open`.
+    fn add_assigned_names(&self, found: &mut Vec<ResolvedDefinition<'db>>) {
+        let mut more = Vec::new();
+        for definition in found.iter().filter_map(ResolvedDefinition::definition) {
+            let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
+            let model = SemanticModel::new(self.db, definition.program_file(self.db));
+            if let Some(value @ (Expr::Name(_) | Expr::Attribute(_))) =
+                assigned_value(self.db, definition, &module)
+                && let Some(held) = value.inferred_type(&model)
+            {
+                add_definitions_of_value(&model, held, &mut more);
+            }
+        }
+        found.extend(more);
     }
 
     /// Whether a target is a class, also one with a second name or made by a call.
@@ -3050,6 +3094,17 @@ fn may_be_unknown<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     }
 }
 
+/// Whether a value is a module, or may be.
+fn may_be_module<'db>(db: &'db dyn SemanticDb, held: Type<'db>) -> bool {
+    match held {
+        Type::Union(union) => union
+            .elements(db)
+            .iter()
+            .any(|&element| may_be_module(db, element)),
+        _ => matches!(held, Type::ModuleLiteral(_)),
+    }
+}
+
 /// Whether a value is the module called `name`, or may be.
 fn holds_module<'db>(model: &SemanticModel<'db>, held: Type<'db>, name: &str) -> bool {
     let db = model.db();
@@ -3088,14 +3143,6 @@ fn add_definitions_of_value<'db>(
         ),
         _ => {}
     }
-}
-
-fn is_identifier(text: &str) -> bool {
-    let mut letters = text.chars();
-    letters
-        .next()
-        .is_some_and(|first| first == '_' || first.is_alphabetic())
-        && letters.all(|letter| letter == '_' || letter.is_alphanumeric())
 }
 
 fn utf8(path: &Path) -> Result<SystemPathBuf> {

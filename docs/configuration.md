@@ -256,7 +256,8 @@ good = ["{}.get('key')"]
 ```
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
-other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
+other things with the same name are not. `io.open` is the same function as `builtins.open`, so a ban on `builtins.open` covers
+both. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 

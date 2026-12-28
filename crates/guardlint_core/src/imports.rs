@@ -187,6 +187,30 @@ pub(crate) fn words_in_imports(source: &str) -> Option<HashSet<&str>> {
     Some(found)
 }
 
+/// Every name that a line of a file assigns another name to, as in `open = builtins.open`, found
+/// without parsing it. A value in brackets or on several lines is not seen.
+pub(crate) fn names_assigned_names(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let line = line.split('#').next().unwrap_or(line);
+            let (names, value) = line.rsplit_once('=')?;
+            let value = value.trim();
+            let is_name =
+                value.split('.').all(is_identifier) && !matches!(value, "True" | "False" | "None");
+            is_name.then(|| words(names))
+        })
+        .flatten()
+}
+
+pub(crate) fn is_identifier(text: &str) -> bool {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .is_some_and(|first| first == '_' || first.is_alphabetic())
+        && letters.all(|letter| letter == '_' || letter.is_alphanumeric())
+}
+
 pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|letter: char| letter != '_' && !letter.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -250,6 +274,15 @@ mod tests {
         }
         let found = words_in_imports("from a import b\ntarget = 1\n").unwrap();
         assert_eq!(found, HashSet::from(["b"]));
+    }
+
+    #[test]
+    fn the_text_of_an_assignment_shows_which_names_get_another_name() {
+        let source = "a = b\nif c:\n    d = e = f.g  # = 1\r\nh: i = j\n";
+        let found: Vec<_> = names_assigned_names(source).collect();
+        assert_eq!(found, ["a", "d", "e", "h", "i"]);
+        let source = "a = 1\nb = True\nc = d()\ne = 'f'\ng = 1.5\nh =\ni\n# j = k\n";
+        assert_eq!(names_assigned_names(source).count(), 0);
     }
 
     #[test]

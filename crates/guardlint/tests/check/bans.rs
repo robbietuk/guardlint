@@ -67,6 +67,99 @@ fn a_ban_follows_imports_through_several_files() {
 }
 
 #[test]
+fn a_ban_holds_for_a_name_that_was_assigned_the_same_function() {
+    // The type stubs say `open = builtins.open` in `io`, and `error = OSError` in `socket`.
+    let source = r#"import _io
+import io
+import io as files
+from io import open
+from io import open as look
+open("x")  # bad
+look("x")  # bad
+io.open("x")  # bad
+_io.open("x")  # bad
+files.open("x")  # bad
+read = io.open  # bad
+io.open_code("x")
+io.StringIO().read()
+class Shop:
+    def open(self): ...
+Shop().open()
+"#;
+    check_marks_among("builtins.open", &[], source);
+    let source = "from socket import error, timeout
+from os import error as other
+                  def f(x: other): ...  # bad
+raise timeout
+raise error  # bad
+";
+    check_marks_among("builtins.OSError", &[], source);
+}
+
+#[test]
+fn a_ban_holds_for_a_name_that_a_module_of_the_project_assigned() {
+    let compat = r"import codecs, builtins
+if codecs:
+    open = first = builtins.open  # the plain one
+fetch = open
+Other = codecs.open
+";
+    let source = r#"import compat
+import passed
+from compat import fetch, first, Other
+from passed import get
+compat.open("x")  # bad
+passed.open("x")  # bad
+fetch("x")  # bad
+first("x")  # bad
+get("x")  # bad
+Other("x")
+def f():
+    from passed import open
+    open("x")  # bad
+"#;
+    let passed = "from compat import *
+from compat import fetch as get
+";
+    let library = [("compat.py", compat), ("passed.py", passed)];
+    check_marks_among("builtins.open", &library, source);
+    let source = "from passed import *
+first('x')  # bad
+Other('x')
+";
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_name_in_a_module_that_was_assigned_something_else_is_not_the_banned_one() {
+    let compat = r"import codecs
+def make(): ...
+open = codecs.open
+fetch = make
+";
+    let source = r#"import io
+import compat
+from compat import fetch, open as other
+compat.open("x")
+other("x")
+fetch("x")
+io.open = compat.open
+"#;
+    check_marks_among("builtins.open", &[("compat.py", compat)], source);
+}
+
+#[test]
+fn a_function_that_was_assigned_may_come_from_either_module() {
+    let source = r#"try:
+    import codecs as files
+except ImportError:
+    import io as files
+files.open("x")  # bad
+"#;
+    check_marks_among("builtins.open", &[], source);
+}
+
+#[test]
 fn a_ban_ends_where_two_files_import_from_each_other() {
     let found = findings(&[
         ("guardlint.toml", BAN),
