@@ -173,6 +173,105 @@ bad = ["import os\nos.execve('a', [], {})"]
 good = ["import os\nos.getcwd()"]
 ```
 
+## Lints to copy for tests
+
+An agent can make a failing test pass by emptying or skipping it. Much of this is found already:
+
+| The test | Found by |
+| --- | --- |
+| `assert True`, or an assertion inside a `try` that hides its failure | `tests/no-unfailing-assert`, on by default |
+| `except Exception: pytest.skip(...)` | `tests/no-skip-on-error`, on by default |
+| `# assert total == 3` | Ruff's `ERA001` |
+| `assert (total == 3, "wrong")`, `assert total == total`, `assert total == 3 or True` | Ruff's `F631`, `PLR0124` and `SIM222` |
+
+These two find what is left. Both go in a [file for Python rules](#a-rule-in-python).
+
+**A test with nothing in it** counts as passed. The rule leaves out tests that are skipped, because those don't:
+
+```python
+import ast
+from collections.abc import Iterator
+
+from guardlint import File, file_rule
+
+
+@file_rule(
+    help="Call the code and assert what it should do, or delete the test. To leave it out for now, use "
+    "`@pytest.mark.skip(reason=...)`, so that it does not count as passed.",
+    bad=[
+        "def test_a():\n    pass",
+        "class TestA:\n    async def test_a(self):\n        '''Checks a.'''\n        ...",
+    ],
+    good=[
+        "def test_a():\n    assert f() == 1",
+        "import pytest\n@pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    pass",
+        "class FakeFile:\n    def close(self):\n        pass",
+    ],
+)
+def no_empty_test(file: File) -> Iterator[tuple[ast.AST, str]]:
+    """Bans tests that do nothing, and so always pass."""
+    scopes = [file.tree, *(node for node in file.tree.body if isinstance(node, ast.ClassDef))]
+    for test in (node for scope in scopes for node in scope.body):
+        if (
+            isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and test.name.startswith("test")
+            and not any("skip" in ast.dump(decorator) for decorator in test.decorator_list)
+            and all(
+                isinstance(line, ast.Pass)
+                or (isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant))
+                for line in test.body
+            )
+        ):
+            yield test, f"`{test.name}` does nothing"
+```
+
+**A test that is skipped, or expected to fail, without a reason.** The rule can't judge a reason that is given, so read
+those in review:
+
+```python
+from collections.abc import Iterator
+
+from guardlint import Use, rule
+
+
+@rule(
+    uses=["pytest.skip", "pytest.xfail", "pytest.mark.skip", "pytest.mark.xfail"],
+    help="Fix the test or the code. If the test can't run or pass here, give the cause, as in "
+    "`skip(reason='needs a GPU')`. That it fails is no reason.",
+    bad=[
+        "import pytest\n@pytest.mark.skip\ndef test_a():\n    assert f() == 1",
+        "import pytest\n@pytest.mark.skip()\nclass TestA: ...",
+        "from pytest import mark\n@mark.xfail(strict=True)\ndef test_a():\n    assert f() == 1",
+        "import pytest\nCASE = pytest.param(1, marks=pytest.mark.xfail)",
+        "import pytest\ndef test_a():\n    pytest.skip('')",
+    ],
+    good=[
+        "import pytest\n@pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    assert f() == 1",
+        "import pytest\ndef test_a():\n    pytest.skip('needs a GPU')",
+        "import pytest\ntry:\n    f()\nexcept pytest.skip.Exception:\n    raise",
+    ],
+)
+def no_unexplained_skip(use: Use) -> Iterator[str]:
+    """Bans skipping a test, or expecting it to fail, without a reason."""
+    if not use.certain or not (use.is_call or ".mark." in use.name):
+        return
+    given = [argument for argument in use.arguments if argument.keyword in (None, "reason")]
+    if not any(argument.text.strip("'\"") for argument in given):
+        yield f"`{use.text}` gives no reason"
+```
+
+For `unittest`, a type checker reports `@unittest.skip` without a reason.
+
+**How often they are right.** We tried both on about 2,000 test files from 51 packages, and read every finding:
+
+| Lint | Findings | Right | The others |
+| --- | --- | --- | --- |
+| `no-empty-test` | 32 | 22 | Nine in pytest's own examples and test data, empty on purpose, and a test of a decorator |
+| `no-unexplained-skip` | 30 | 28 | Two short names, as in `xfail = pytest.mark.xfail`, that are given a reason where they are used |
+
+Nine of the 22 empty tests switch off one from a base class, which a skip with a reason does too, and visibly. Some of the 28
+have the reason in a comment beside them. In `reason=`, pytest prints it.
+
 ## If something goes wrong
 
 | Output | What to do |
