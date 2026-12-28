@@ -24,6 +24,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
   This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
 
+### New
+
+- **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
+  where it was built. So guardlint can be installed without pip, also by tools such as mise.
+
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

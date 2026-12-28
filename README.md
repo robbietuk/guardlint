@@ -232,6 +232,10 @@ There are packages for Linux, Alpine and macOS on x86-64 and ARM, and for Window
 Elsewhere, pip builds guardlint from source. That takes several minutes, a C compiler
 and Rust 1.98 or newer.
 
+Without pip, download the program from the [newest release](https://github.com/robbietuk/guardlint/releases/latest), or run
+`mise use github:robbietuk/guardlint`. On other kinds of Linux, take a file with `musl` in its name. The programs are not signed for macOS, which
+refuses one that a browser downloaded until you run `xattr -d com.apple.quarantine guardlint`. Rules in Python still need a Python.
+
 Then, in your own project:
 
 ```sh
