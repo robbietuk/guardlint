@@ -1135,6 +1135,23 @@ tests/no-skip-on-error
             raise unittest.SkipTest('no') from e
 5:5 to 5:26 any error skips the test, also one in the code that it tests
 
+    import pytest
+    def test_f():
+        try:
+            f()
+        except Exception:
+            raise pytest.skip.Exception('no')
+5:5 to 5:21 any error skips the test, also one in the code that it tests
+
+    import pytest
+    def test_f():
+        x = f()
+        try:
+            assert x == 1
+        except AssertionError:
+            pytest.skip('no')
+6:5 to 6:26 this also catches the assertion above it, so the test is skipped when that fails
+
 tests/no-existence-test
 =======================
 
@@ -1196,6 +1213,11 @@ tests/no-test-detection
     if sys.modules.get('pytest'):
         x = 1
 2:4 to 2:29 this makes the code do something else in a test
+
+    import sys
+    if 'pytest' in sys.modules.keys():
+        x = 1
+2:4 to 2:34 this makes the code do something else in a test
 
 typing/no-any
 =============
