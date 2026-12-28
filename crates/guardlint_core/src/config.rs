@@ -167,6 +167,13 @@ impl Config {
         };
         refuse_two_places(file)?;
         let config = Self::from_file(file)?;
+        let beside = file.with_file_name("pyproject.toml");
+        if beside.is_file() && read_toml(&beside).is_err() {
+            notes.push(format!(
+                "{} can't be read, so any `requires-python` or settings in it are not used.",
+                beside.display()
+            ));
+        }
         if !here.starts_with(&config.root) {
             notes.push(uses_settings_in(file));
         }
@@ -356,7 +363,7 @@ pub fn uses_settings_in(file: &Path) -> String {
 /// Refuses settings beside others in the same folder, since only one of them would be used.
 fn refuse_two_places(used: &Path) -> Result<()> {
     let pyproject = used.with_file_name("pyproject.toml");
-    // A broken `pyproject.toml` is another tool's problem while these settings are used.
+    // One that can't be read is no error while these settings are used, only a note.
     if used.ends_with("guardlint.toml")
         && pyproject.is_file()
         && matches!(pyproject_table(&pyproject), Ok(Some(_)))
