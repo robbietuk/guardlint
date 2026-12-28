@@ -107,9 +107,18 @@ impl Report {
             &paths,
             "Exceptions for such a rule may be listed as new when they are old.",
         )?;
-        let (before, now) = (silenced(&old.exceptions), silenced(&all));
+        let silenced_before = sum(old.exceptions.iter().flat_map(silenced));
+        let silenced_now = sum(all.iter().flat_map(silenced));
+        let about_before = sum(old.exceptions.iter().flat_map(commented));
+        let about_now = sum(all.iter().flat_map(commented));
         let (new, older): (Vec<_>, Vec<_>) = all.iter().partition(|exception| {
-            each_silenced(exception).any(|(place, _)| now.get(&place) > before.get(&place))
+            // One that starts to silence something is new, although the comment was there.
+            silenced(exception)
+                .any(|(place, _)| silenced_now.get(&place) > silenced_before.get(&place))
+                || commented(exception).any(|(place, _)| {
+                    !exception.silences.contains_key(place.1)
+                        && about_now.get(&place) > about_before.get(&place)
+                })
         });
         let count = older.len();
         self.exceptions = new.into_iter().cloned().collect();
@@ -137,18 +146,30 @@ fn before(
         .with_context(|| format!("while checking the code at `{}`", commit.name))
 }
 
+type ByPlace<'a> = ((&'a str, &'a str, String), usize);
+
 /// Each file, rule and place, and how many findings the exception silences there.
-fn each_silenced(exception: &Exception) -> impl Iterator<Item = ((&str, &str, String), usize)> {
-    let path = exception.path.as_str();
-    let silences = exception.silences.iter();
-    silences.map(move |((rule, place), count)| ((path, rule.as_str(), key(place)), *count))
+fn silenced(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
+    exception.silences.iter().flat_map(|(rule, places)| {
+        places.iter().map(|(place, &count)| {
+            let place = (exception.path.as_str(), rule.as_str(), key(place));
+            (place, count)
+        })
+    })
 }
 
-/// How many findings are silenced. One that two exceptions cover counts for both, so that neither can be
-/// added unseen.
-fn silenced(exceptions: &[Exception]) -> Counts<'_> {
+/// Each file and rule, and the code that the exception is about, whether or not it silences anything.
+fn commented(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
+    exception.rules.iter().map(|rule| {
+        let place = (exception.path.as_str(), rule.as_str(), key(&exception.code));
+        (place, 1)
+    })
+}
+
+/// A finding that two exceptions silence counts for both, so that neither can be added unseen.
+fn sum<'a>(places: impl Iterator<Item = ByPlace<'a>>) -> Counts<'a> {
     let mut counts = Counts::new();
-    for (place, count) in exceptions.iter().flat_map(each_silenced) {
+    for (place, count) in places {
         *counts.entry(place).or_default() += count;
     }
     counts

@@ -341,6 +341,43 @@ fn an_exception_that_silences_more_than_before_is_new() {
 }
 
 #[test]
+fn an_exception_that_starts_to_silence_something_is_new() {
+    let code = |first: &str, second: &str| {
+        format!("foo(\n    1,{first}\n    getattr(1, 'a'),{second}\n)\n")
+    };
+    let comment = format!("  {IGNORE} stubs are old");
+    let unused = code(&comment, "");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &unused)]);
+    let folder = folder.path();
+    assert_new_exceptions(folder, &[]);
+    write(folder, "a.py", &code("", &comment));
+    assert_eq!(run(folder, &["check"]).code, 0);
+    assert_new_exceptions(folder, &["a.py:3"]);
+    // One that silences nothing any more was there too.
+    commit(folder);
+    write(folder, "a.py", &unused);
+    assert_new_exceptions(folder, &[]);
+    // A second one that silences nothing is new, and says nothing about the one that does.
+    write(folder, "a.py", &code(&comment, &comment));
+    assert_new_exceptions(folder, &["a.py:2"]);
+}
+
+#[test]
+fn an_exception_in_a_file_that_leaves_allow_in_is_new() {
+    let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"ok\"]\n");
+    let excepted = format!("getattr(1, 'a')  {IGNORE} needed\nx = 1\n");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("ok/a.py", &excepted),
+        ("ok/b.py", ""),
+    ]);
+    git(folder.path(), &["mv", "ok/a.py", "ok/c.py"]);
+    assert_new_exceptions(folder.path(), &[]);
+    git(folder.path(), &["mv", "ok/c.py", "a.py"]);
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
 fn another_reason_for_a_comment_is_not_a_new_exception() {
     let config = "select = ['comments/no-unfinished', 'typing/no-unexplained-ignore']\n";
     let long = "x".repeat(220);

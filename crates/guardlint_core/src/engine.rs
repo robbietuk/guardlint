@@ -107,10 +107,12 @@ pub struct Exception {
     pub line: usize,
     pub rules: Vec<String>,
     pub reason: String,
-    /// How many findings it silences, by rule and [`Finding::place`]. Its own text is not part of that place. For
-    /// a rule that it silences nothing of, as when that rule does not run, this has the code it is about, once.
+    /// How many findings it silences, by rule and [`Finding::place`]. Its own text is not part of that place.
     #[serde(skip)]
-    pub(crate) silences: BTreeMap<(String, String), usize>,
+    pub(crate) silences: BTreeMap<String, BTreeMap<String, usize>>,
+    /// The place of the code it is about, for the rules that it silences nothing of.
+    #[serde(skip)]
+    pub(crate) code: String,
 }
 
 impl Report {
@@ -1142,24 +1144,18 @@ impl Checker {
                 && !ignore.reason.is_empty()
                 && !ignore.rules.iter().all(refused)
             {
-                let mut silences = BTreeMap::new();
-                for rule in &ignore.rules {
-                    let places = used.get(rule.as_str()).cloned().unwrap_or_else(|| {
-                        let places = result.places.as_mut();
-                        places
-                            .map(|places| (places.describe_silenced(&ignore.code()), 1))
-                            .into_iter()
-                            .collect()
-                    });
-                    let places = places.into_iter();
-                    silences.extend(places.map(|(place, count)| ((rule.clone(), place), count)));
-                }
+                let places = result.places.as_mut();
+                let code = places.map(|places| places.describe_silenced(&ignore.code()));
+                let silences = used.iter();
                 exceptions.push(Exception {
                     path: result.path.clone(),
                     line: ignore.line,
                     rules: ignore.rules.clone(),
                     reason: ignore.reason.clone(),
-                    silences,
+                    silences: silences
+                        .map(|(rule, places)| ((*rule).to_string(), places.clone()))
+                        .collect(),
+                    code: code.unwrap_or_default(),
                 });
             }
             let code = match &mut result.places {
