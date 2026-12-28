@@ -956,3 +956,18 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 73. A rule that compares files reads all of them, and reports where it is asked to
+
+**Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
+one half did not change, and would call an exception for it unused.
+
+- **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
+- **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
+  out of the comparison too, use `exclude`, or leave them out of `include`.
+- **When a file can't be read, none of its exceptions are called unused,** because the other half may be in there.
+- **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
+- **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
+
+**What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
+**To change:** easy while no built-in rule does it.

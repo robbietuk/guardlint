@@ -62,6 +62,10 @@ impl RuleEntry {
         self.rule.info()
     }
 
+    pub(crate) fn compares_files(&self) -> bool {
+        self.rule.compares_files()
+    }
+
     fn applies_to(&self, path: &str) -> bool {
         let is_inside = self.only_in.as_ref().is_none_or(|only| only.matches(path));
         is_inside && !self.allow_in.matches(path)
@@ -79,11 +83,24 @@ impl RuleEntry {
     }
 }
 
-/// One file to check.
+/// One file to read.
 pub(crate) struct Job {
     pub path: PathBuf,
-    /// Run just these rules, whatever `allow-in` says. `None` is every rule that may run there.
+    /// Report on just these rules, whatever `allow-in` says. `None` is every rule that may run there.
     pub only: Option<Vec<usize>>,
+    pub purpose: Purpose,
+}
+
+/// Why a file is read. This matters for the rules that [compare files](Rule::compares_files).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// It is checked. The rules that compare files read it also where they may not report.
+    #[default]
+    Check,
+    /// Only the rules that compare files read it, and nothing is reported on it.
+    Compare,
+    /// It is an example of a rule. No other rule reads it.
+    Example,
 }
 
 /// What a run found.
@@ -164,6 +181,8 @@ struct Checker {
     root: PathBuf,
     /// The rules that run.
     rules: Arc<[RuleEntry]>,
+    /// Those of them that compare files.
+    comparing: Vec<usize>,
     names: Names,
 }
 
@@ -215,10 +234,11 @@ struct Names {
 }
 
 impl Names {
-    /// Every name that `rules` ask for. What kind each one is comes later.
-    fn wanted(rules: &[RuleEntry]) -> Self {
+    /// Every name that `rules` ask for, or that one of them does. What kind each one is comes later.
+    fn wanted(rules: &[RuleEntry], only: Option<usize>) -> Self {
         let mut names = Self::default();
-        for (rule, entry) in rules.iter().enumerate() {
+        let rules = rules.iter().enumerate();
+        for (rule, entry) in rules.filter(|(rule, _)| only.is_none_or(|only| only == *rule)) {
             for (index, target) in entry.rule.targets().iter().enumerate() {
                 let id = names.add(&target.name);
                 names.wanted_by[id].push((rule, index));
@@ -304,7 +324,7 @@ impl Engine {
             .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
         unselected.extend(too_new);
 
-        let mut names = Names::wanted(&rules);
+        let mut names = Names::wanted(&rules, None);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
         let project = Project::open(&config, python, &borrowed, None)?;
         names.group_by_kind(&project.kinds);
@@ -405,11 +425,7 @@ impl Engine {
             .chain(plugin_notes)
             .collect();
         Ok(Self {
-            checker: Checker {
-                root: config.root.clone(),
-                rules: rules.into(),
-                names,
-            },
+            checker: Checker::new(config.root.clone(), rules.into(), names),
             exclude: PathMatcher::new(&config.exclude).context("in `exclude`")?,
             config,
             project,
@@ -499,11 +515,7 @@ impl Engine {
                  the configuration, and at `guardlint rules`."
             );
         }
-        let default = if self.config.include.is_empty() {
-            vec![PathBuf::from(".")]
-        } else {
-            self.config.include.clone()
-        };
+        let default = self.include();
         let is_whole = paths.is_empty();
         let root = &self.config.root;
         let shows_all = is_whole
@@ -512,10 +524,14 @@ impl Engine {
                 .any(|path| files::absolute(root, path) == *root);
         let paths = if is_whole { &default } else { paths };
         let found = files::find(root, paths, &self.config.include, &self.exclude)?;
-        let jobs: Vec<Job> = found
+        let mut jobs: Vec<Job> = found
             .files
             .into_iter()
-            .map(|path| Job { path, only: None })
+            .map(|path| Job {
+                path,
+                only: None,
+                purpose: Purpose::Check,
+            })
             .collect();
         // A run that looked at nothing must not pass. Files are different: pre-commit names
         // the ones that changed, and all of them may be excluded.
@@ -529,14 +545,42 @@ impl Engine {
                  configuration, and at .gitignore."
             );
         }
+        if !is_whole && !jobs.is_empty() && !self.checker.comparing.is_empty() {
+            // A file can be named through a link as well.
+            let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            let known: HashSet<PathBuf> = jobs.iter().map(|job| real(&job.path)).collect();
+            let mut others = self.files_of_project()?;
+            others.retain(|path| !known.contains(&real(path)));
+            jobs.extend(others.into_iter().map(Job::to_compare));
+        }
         let mut report = self.run(&jobs)?;
         report.is_whole = is_whole;
-        report.notes = found.notes;
+        report.notes.extend(found.notes);
         // Only a run on the whole project can tell that a pattern matches nothing in it.
         if shows_all {
             report.notes.extend(self.unused_patterns(&report.paths)?);
         }
         Ok(report)
+    }
+
+    /// Where a run on the whole project looks.
+    fn include(&self) -> Vec<PathBuf> {
+        if self.config.include.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            self.config.include.clone()
+        }
+    }
+
+    fn files_of_project(&self) -> Result<Vec<PathBuf>> {
+        let config = &self.config;
+        let found = files::find(
+            &config.root,
+            &self.include(),
+            &config.include,
+            &self.exclude,
+        )?;
+        Ok(found.files)
     }
 
     /// Whether the configuration excludes a file, given relative to the project root.
@@ -610,7 +654,8 @@ impl Engine {
         goes_on: bool,
     ) -> Result<Report> {
         let mut results = Self::read_all(project, checker, jobs)?;
-        let failed = checker.finish(&mut results, goes_on)?;
+        let notes = checker.finish(&mut results, goes_on)?;
+        results.retain(|result| result.purpose != Purpose::Compare);
         let known: BTreeSet<&str> = checker
             .rules
             .iter()
@@ -647,7 +692,7 @@ impl Engine {
             paths,
             is_whole: false,
             exceptions,
-            notes: failed,
+            notes,
             findings,
         })
     }
@@ -742,7 +787,7 @@ impl Engine {
                 new_paths.entry(old).or_default().push(*shown);
             }
         }
-        let jobs: Vec<Job> = new_paths
+        let mut jobs: Vec<Job> = new_paths
             .iter()
             .map(|(path, now)| Job {
                 path: path.clone(),
@@ -751,22 +796,19 @@ impl Engine {
                     .as_ref()
                     .filter(|_| !now.contains(&&*files::display_path(root, path)))
                     .map(|then| self.rules_that_ran(then, &before.within(&then.root, path))),
+                purpose: Purpose::Check,
             })
             .collect();
         let mut notes = std::mem::take(&mut before.notes);
         if jobs.is_empty() {
             return Ok((Vec::new(), notes));
         }
-        let mut names = Names::wanted(&self.checker.rules);
-        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let (_, python) = find_environment(&self.config)?;
-        let project = Project::open(&self.config, python, &borrowed, Some(Arc::new(before)))?;
-        names.group_by_kind(&project.kinds);
-        let checker = Checker {
-            root: root.clone(),
-            rules: self.checker.rules.clone(),
-            names,
-        };
+        if !self.checker.comparing.is_empty() {
+            let now = self.files_of_project()?;
+            let others = before.others(new_paths.keys(), now, &self.config, &self.exclude);
+            jobs.extend(others.into_iter().map(Job::to_compare));
+        }
+        let (project, checker) = self.open_other(&self.config, None, Some(Arc::new(before)))?;
         let report = self.run_on(&project, &checker, &jobs, true)?;
         let mut findings = Vec::new();
         for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
@@ -785,9 +827,75 @@ impl Engine {
         }));
         Ok((findings, notes))
     }
+
+    /// The same rules, or one of them, on other code. `config` says where that is.
+    fn open_other(
+        &self,
+        config: &Config,
+        only: Option<usize>,
+        before: Option<Arc<Before>>,
+    ) -> Result<(Project, Checker)> {
+        let mut names = Names::wanted(&self.checker.rules, only);
+        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
+        let (_, python) = find_environment(&self.config)?;
+        let project = Project::open(config, python, &borrowed, before)?;
+        names.group_by_kind(&project.kinds);
+        let rules = self.checker.rules.clone();
+        Ok((project, Checker::new(config.root.clone(), rules, names)))
+    }
+
+    /// Runs one rule on a project that has only these files, in `root`. Its imports can't lead to the real
+    /// project, which may have a package with the same name.
+    pub(crate) fn run_alone(
+        &self,
+        rule: usize,
+        root: &Path,
+        paths: Vec<PathBuf>,
+    ) -> Result<Report> {
+        let config = Config {
+            root: root.to_path_buf(),
+            src: Vec::new(),
+            ..self.config.clone()
+        };
+        let (project, checker) = self.open_other(&config, Some(rule), None)?;
+        let jobs: Vec<Job> = paths
+            .into_iter()
+            .map(|path| Job::example(path, rule))
+            .collect();
+        self.run_on(&project, &checker, &jobs, false)
+    }
+}
+
+impl Job {
+    pub(crate) fn example(path: PathBuf, rule: usize) -> Self {
+        Self {
+            path,
+            only: Some(vec![rule]),
+            purpose: Purpose::Example,
+        }
+    }
+
+    fn to_compare(path: PathBuf) -> Self {
+        Self {
+            path,
+            only: Some(Vec::new()),
+            purpose: Purpose::Compare,
+        }
+    }
 }
 
 impl Checker {
+    fn new(root: PathBuf, rules: Arc<[RuleEntry]>, names: Names) -> Self {
+        let comparing = rules.iter().enumerate();
+        let comparing = comparing.filter(|(_, entry)| entry.compares_files());
+        Self {
+            root,
+            comparing: comparing.map(|(rule, _)| rule).collect(),
+            rules,
+            names,
+        }
+    }
+
     fn read_one(&self, resolver: &Resolver, job: &Job) -> FileResult {
         let path = files::display_path(&self.root, &job.path);
         let mut result = FileResult {
@@ -798,8 +906,14 @@ impl Checker {
                 })
                 .collect(),
             path,
+            purpose: job.purpose,
             ..FileResult::default()
         };
+        if job.purpose != Purpose::Example {
+            let comparing = self.comparing.iter().copied();
+            let dropped = comparing.filter(|rule| !result.active.contains(rule));
+            result.dropped = dropped.collect();
+        }
         // A bug in the engine or in a rule must not hide what other files would have shown.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             self.read_open_file(resolver, job, &mut result)
@@ -876,13 +990,14 @@ impl Checker {
         let mut reporters: Vec<Reporter> = Vec::new();
         reporters.resize_with(self.rules.len(), Reporter::default);
         let mut active = vec![false; self.rules.len()];
-        for &rule in &result.active {
+        let readers: Vec<usize> = [&result.active[..], &result.dropped].concat();
+        for &rule in &readers {
             active[rule] = true;
         }
-        let stmt_rules = self.active_where(&result.active, |rule| rule.wants_stmts());
-        let expr_rules = self.active_where(&result.active, |rule| rule.wants_exprs());
+        let stmt_rules = self.active_where(&readers, |rule| rule.wants_stmts());
+        let expr_rules = self.active_where(&readers, |rule| rule.wants_exprs());
         let wants_types = !self
-            .active_where(&result.active, |rule| rule.wants_types())
+            .active_where(&readers, |rule| rule.wants_types())
             .is_empty();
         let mut walk = Walk {
             checker: self,
@@ -910,17 +1025,22 @@ impl Checker {
         walk.read_imports();
         walk.visit_body(&file.module().body);
 
-        for &rule in &result.active {
+        for &rule in &readers {
             self.rules[rule].rule.on_file(&file, &mut reporters[rule]);
         }
         let mut found = Vec::new();
         for (rule, reporter) in reporters.into_iter().enumerate() {
-            for reported in reporter.findings {
-                found.push((rule, file.span(reported.range), reported));
+            if !result.dropped.contains(&rule) {
+                for reported in reporter.findings {
+                    found.push((rule, file.span(reported.range), reported));
+                }
             }
             for (range, payload) in reporter.deferred {
                 result.deferred.push((rule, file.span(range), payload));
             }
+        }
+        if job.purpose == Purpose::Compare {
+            return Ok(());
         }
         result.ignores = ignores::find(source, file.tokens(), |range| file.span(range));
         if !result.ignores.is_empty() {
@@ -969,9 +1089,16 @@ impl Checker {
             .collect()
     }
 
-    /// Gives each rule the chance to decide on what it set aside.
+    /// Gives each rule the chance to decide on what it set aside. Returns what the user should know.
     fn finish(&self, results: &mut [FileResult], goes_on: bool) -> Result<Vec<String>> {
-        let mut failed = Vec::new();
+        let mut notes = Vec::new();
+        // The files that each rule that compares files knows nothing about.
+        let mut unread: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for &rule in &self.comparing {
+            let files = results.iter().enumerate();
+            let files = files.filter(|(_, result)| result.problems.iter().any(could_not_check));
+            unread.insert(rule, files.map(|(file, _)| file).collect());
+        }
         let mut waiting: BTreeMap<usize, (Vec<usize>, Vec<Deferred>)> = BTreeMap::new();
         for (index, result) in results.iter_mut().enumerate() {
             for (rule, span, payload) in std::mem::take(&mut result.deferred) {
@@ -992,7 +1119,7 @@ impl Checker {
                 .with_context(|| format!("the rule `{}` failed", entry.id));
             let found = match found {
                 Err(error) if goes_on => {
-                    failed.push(format!("{error:#}"));
+                    notes.push(format!("{error:#}"));
                     // Otherwise, every exception for it would look unused.
                     for result in results.iter_mut() {
                         result.active.retain(|&active| active != rule);
@@ -1008,6 +1135,12 @@ impl Checker {
                 let span = decision.span.unwrap_or(item.span);
                 let result = &mut results[files[decision.item]];
                 if decision.not_checked {
+                    if let Some(unread) = unread.get_mut(&rule) {
+                        unread.insert(files[decision.item]);
+                    }
+                    if result.dropped.contains(&rule) {
+                        continue;
+                    }
                     // Its exceptions may be needed, and nothing can tell.
                     result.active.retain(|&active| active != rule);
                     let message = format!(
@@ -1023,6 +1156,9 @@ impl Checker {
                     );
                     continue;
                 }
+                if result.dropped.contains(&rule) {
+                    continue;
+                }
                 // A Python rule that names line 1 may mean that line or the whole file, so the
                 // line is recorded in both cases.
                 let places = result.places.as_mut();
@@ -1036,7 +1172,28 @@ impl Checker {
                 });
             }
         }
-        Ok(failed)
+        for (rule, files) in unread.into_iter().filter(|(_, files)| !files.is_empty()) {
+            // The other half of what an exception is about may be in there.
+            for result in results.iter_mut() {
+                result.active.retain(|&active| active != rule);
+            }
+            let is_reported = |result: &FileResult| {
+                result.purpose != Purpose::Compare && result.problems.iter().any(could_not_check)
+            };
+            let files = files.into_iter().map(|file| &results[file]);
+            let files: Vec<String> = files
+                .filter(|result| !is_reported(result))
+                .map(|result| format!("`{}`", result.path))
+                .collect();
+            if !files.is_empty() {
+                notes.push(format!(
+                    "`{}` compares files and could not read {}, so it may have missed something",
+                    self.rules[rule].id,
+                    files.join(", ")
+                ));
+            }
+        }
+        Ok(notes)
     }
 
     /// Applies inline exceptions and turns what is left into findings.
@@ -1201,7 +1358,10 @@ struct Found {
 #[derive(Default)]
 struct FileResult {
     path: String,
+    purpose: Purpose,
     active: Vec<usize>,
+    /// The rules that compare files and may not report on this one, but read it for the others.
+    dropped: Vec<usize>,
     found: Vec<Found>,
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,

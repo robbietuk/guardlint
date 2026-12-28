@@ -70,6 +70,10 @@ impl Plugin for Python {
         "python"
     }
 
+    fn sections(&self) -> &'static [&'static str] {
+        &["python-plugins"]
+    }
+
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let Some(section) = config.section::<Section>("python-plugins")? else {
             return Ok(Vec::new());

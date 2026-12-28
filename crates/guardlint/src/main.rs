@@ -123,9 +123,9 @@ impl Shared {
 
     fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
         let mut config = if let Some(path) = &self.config {
-            Config::from_file(&here.join(path))?
+            Config::from_file(&here.join(path), &guardlint_plugins::sections())?
         } else {
-            let found = Config::discover_for(here, paths)?;
+            let found = Config::discover_for(here, paths, &guardlint_plugins::sections())?;
             for note in found.notes {
                 eprintln!("note: {note}");
             }

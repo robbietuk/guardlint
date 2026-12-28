@@ -21,6 +21,10 @@ impl Plugin for Local {
         "local"
     }
 
+    fn sections(&self) -> &'static [&'static str] {
+        &["ban", "pattern", "text"]
+    }
+
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let mut rules: Vec<Box<dyn Rule>> = Vec::new();
         for ban in config.section::<Vec<Ban>>("ban")?.unwrap_or_default() {
