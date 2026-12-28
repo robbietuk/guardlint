@@ -36,6 +36,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   a template. It was only read as a pattern, so it did not match the folder.
 - **A `pyproject.toml` that is a broken link gives a note.** Its settings were dropped without a word, and the run used those of a
   folder further up, or the defaults. It still does, and the exit code is the same.
+- **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
+  could come first, and the paths of the agent's own then looked like a part of that one.
 - **`exceptions/no-error-hiding-helper` blames only calls that run the helper itself.** It took an imported function, a parameter or
   a method of another class for the helper when the names were the same. It also finds calls that it missed for that reason.
 - **The help of `modern/no-manual-file-digest` no longer leads to another hash.** For a hash with settings, such as

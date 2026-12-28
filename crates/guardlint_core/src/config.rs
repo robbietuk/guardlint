@@ -395,7 +395,7 @@ fn unreadable_pyprojects(searched: &HashMap<PathBuf, Option<PathBuf>>) -> Vec<St
         .iter()
         .map(|path| {
             format!(
-                "{} is a broken link or not a file, so any settings in it are not used.",
+                "{} is a broken link or can't be read as a file, so any settings in it are not used.",
                 path.display()
             )
         })

@@ -456,7 +456,7 @@ fn a_pyproject_that_is_a_broken_link_is_passed_over_with_a_note() {
         std::os::unix::fs::symlink("missing", folder.join("pyproject.toml")).unwrap();
     };
     let says = |outcome: &super::Outcome, folder: &str| {
-        let note = format!("{folder}/pyproject.toml is a broken link or not a file");
+        let note = format!("{folder}/pyproject.toml is a broken link or can't be read as a file");
         assert_eq!(outcome.err.matches(&note).count(), 1, "{}", outcome.err);
         assert_eq!(outcome.err.lines().count(), 1, "{}", outcome.err);
     };
