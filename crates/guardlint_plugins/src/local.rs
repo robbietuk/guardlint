@@ -131,18 +131,22 @@ impl Rule for BanRule {
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
-        if found.resolution != Resolution::Unknown {
+        if found.resolution.is_certain() {
             report.report(found.range, format!("`{}` is banned", found.target.name));
             return;
         }
         // One finding for all that it may be.
         if found.candidates.first() == Some(&found.target) {
+            let doubt = if found.resolution == Resolution::SomeTypes {
+                "not every type that it may be has it"
+            } else {
+                "the object, or a class it inherits from, has no known type"
+            };
             let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
             report.report_possible(
                 found.range,
                 format!(
-                    "this may be `{}`, which is banned: the object, or a class it inherits from, \
-                     has no known type",
+                    "this may be `{}`, which is banned: {doubt}",
                     names.join("` or `")
                 ),
             );

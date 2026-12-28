@@ -1432,29 +1432,50 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
-    /// Sends an attribute of an object with no known type, which may be any of the targets `ids`.
-    fn send_unknown(&mut self, ids: &[usize], range: TextRange, call: Option<&'a ExprCall>) {
+    /// Sends an attribute that may be any of the targets `ids`. `in_types` has those in each of the
+    /// types that the object may have, and is empty if it has no known type.
+    fn send_possible(
+        &mut self,
+        ids: &[usize],
+        in_types: &[Vec<usize>],
+        range: TextRange,
+        call: Option<&'a ExprCall>,
+    ) {
+        let wanted_by = &self.checker.names.wanted_by;
+        // A rule that bans it in every one of the types is right in any case.
+        let is_certain = |rule: usize| {
+            let wants = |&id: &usize| wanted_by[id].iter().any(|&(other, _)| other == rule);
+            !in_types.is_empty() && in_types.iter().all(|ids| ids.iter().any(wants))
+        };
         let mut wanted: BTreeMap<usize, Vec<&Target>> = BTreeMap::new();
         for &id in ids {
-            for &(rule, index) in &self.checker.names.wanted_by[id] {
+            for &(rule, index) in &wanted_by[id] {
                 let target: &Target = &self.checker.rules[rule].rule.targets()[index];
                 let is_sent = self.active[rule]
-                    && match target.unknown {
-                        UnknownObject::Ignore => false,
-                        UnknownObject::Likely => self.is_likely(id, call),
-                        UnknownObject::Report => true,
-                    };
+                    && (is_certain(rule)
+                        || match target.unknown {
+                            UnknownObject::Ignore => false,
+                            UnknownObject::Likely => self.is_likely(id, call),
+                            UnknownObject::Report => true,
+                        });
                 if is_sent {
                     wanted.entry(rule).or_default().push(target);
                 }
             }
         }
         for (rule, candidates) in wanted {
+            let resolution = if is_certain(rule) {
+                Resolution::Definition
+            } else if in_types.is_empty() {
+                Resolution::Unknown
+            } else {
+                Resolution::SomeTypes
+            };
             for target in &candidates {
                 let found = Use {
                     target,
                     range,
-                    resolution: Resolution::Unknown,
+                    resolution,
                     call,
                     candidates: &candidates,
                     is_type: self.in_type,
@@ -1880,6 +1901,12 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !found.targets.is_empty() {
             return;
         }
+        let in_types: BTreeSet<usize> = found.in_types.iter().flatten().copied().collect();
+        if !in_types.is_empty() {
+            let ids: Vec<usize> = in_types.into_iter().collect();
+            self.send_possible(&ids, &found.in_types, expr.range(), call);
+            return;
+        }
         let unreachable = self.open.is_unreachable(&attribute.value);
         if !unreachable && !found.may_be_inherited && !self.open.is_unknown(&attribute.value) {
             return;
@@ -1899,7 +1926,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        self.send_unknown(&unknown, expr.range(), call);
+        self.send_possible(&unknown, &[], expr.range(), call);
     }
 
     /// Looks for banned modules that are reached through their package, as in `os.path.join`.

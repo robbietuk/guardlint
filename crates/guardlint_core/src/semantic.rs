@@ -41,7 +41,7 @@ use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
 use ty_python_semantic::types::{
-    IntersectionType, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind, UnionType,
+    IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind, UnionType,
 };
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
@@ -641,6 +641,9 @@ pub(crate) struct AttributeUse {
     pub targets: Vec<usize>,
     /// Nothing known defines it, but a base class with no known type may.
     pub may_be_inherited: bool,
+    /// For a class that a type variable stands for, as with `type[T]`, the targets in each of the
+    /// types that it may be. Checks such as `issubclass` may have ruled out some of those.
+    pub in_types: Vec<Vec<usize>>,
 }
 
 /// What the code in a file binds a name to.
@@ -1249,9 +1252,34 @@ impl<'db> Resolver<'db> {
             return self.super_attribute_is(file, attribute, pivot, targets);
         }
         let mut found = definitions_for_attribute(model, attribute);
-        if let Some(receiver) = receiver {
-            self.add_from_variables(file, attribute, receiver, &mut found);
+        let in_types = receiver.map_or_default(|receiver| {
+            self.add_from_variables(file, attribute, receiver, &mut found)
+        });
+        let mut used = self.found_is(file, attribute, receiver, &found, targets);
+        if used.targets.is_empty() {
+            let matching = in_types.iter().map(|found| {
+                let matched = self.matching(found, targets);
+                self.without_twins(matched, || twins_of_attribute(model, attribute))
+            });
+            used.in_types = matching.collect();
+            // What ty found is not a target. It may be there instead, as after `issubclass`.
+            if !used.in_types.is_empty() && !found.is_empty() {
+                used.in_types.push(Vec::new());
+            }
         }
+        used
+    }
+
+    /// Which targets are among what defines an attribute.
+    fn found_is(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        receiver: Option<Type<'db>>,
+        found: &[ResolvedDefinition<'db>],
+        targets: &[usize],
+    ) -> AttributeUse {
+        let model = &file.model;
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
             let may_be_inherited = !matches!(receiver, Some(Type::ModuleLiteral(_)))
@@ -1263,40 +1291,43 @@ impl<'db> Resolver<'db> {
                     self.search(&self.ancestors(class), attribute, targets, true)
                 }
                 _ => AttributeUse {
-                    targets: Vec::new(),
                     may_be_inherited,
+                    ..AttributeUse::default()
                 },
             };
         }
-        let targets_here = self.matching(&found, targets);
+        let targets_here = self.matching(found, targets);
         if targets_here.is_empty() {
-            return self.assigned_over(file, attribute, class, &found, targets);
+            return self.assigned_over(file, attribute, class, found, targets);
         }
         // The assignment that creates the attribute is what the target's name refers to.
-        if attribute.ctx.is_store() && file.creates(&found, attribute) {
+        if attribute.ctx.is_store() && file.creates(found, attribute) {
             return AttributeUse::default();
         }
         AttributeUse {
             targets: self.without_twins(targets_here, || twins_of_attribute(model, attribute)),
-            may_be_inherited: false,
+            ..AttributeUse::default()
         }
     }
 
     /// Adds what ty leaves out: the definitions of an attribute in the classes that a type variable
-    /// stands for. As for a union, each class counts.
+    /// stands for. As for a union, each class counts. If the value may be such a class itself, adds
+    /// nothing and gives what each type has.
     fn add_from_variables(
         &self,
         file: &OpenFile<'db>,
         attribute: &ExprAttribute,
         receiver: Type<'db>,
         found: &mut Vec<ResolvedDefinition<'db>>,
-    ) {
+    ) -> Vec<Vec<ResolvedDefinition<'db>>> {
         let name = attribute.attr.as_str();
         // Every class inherits from `object`, and none has to say so.
         let object = self.builtin(&Name::new_static("object"));
         let object = object.iter().find_map(ResolvedDefinition::definition);
+        let parts = file.in_variables(receiver);
+        let may_be_class = parts.iter().any(|part| part.is_class);
         let mut added = Vec::new();
-        for Part { held, is_class } in file.in_variables(receiver) {
+        for Part { held, is_class } in parts {
             let mut classes = Vec::new();
             // A `T` can stand for `type[Thing]` too.
             let class = class_of(&file.model, held);
@@ -1305,6 +1336,7 @@ impl<'db> Resolver<'db> {
                 None => file.add_classes(&attribute.value, held, &mut classes),
             }
             let on_instance = !is_class && class.is_none();
+            let mut here = Vec::new();
             for class in classes {
                 let own = self
                     .ancestors(class)
@@ -1316,18 +1348,23 @@ impl<'db> Resolver<'db> {
                     .chain(object)
                     .map(|class| own_definitions(self.db, class, name, on_instance))
                     .find(|own| !own.is_empty());
-                added.extend(own.into_iter().flatten());
+                here.extend(own.into_iter().flatten());
             }
+            added.push(here);
         }
         // ty takes a variable with several types for an `object`, which has fewer methods and other ones.
-        if !added.is_empty()
+        if added.iter().any(|here| !here.is_empty())
             && !matches!(receiver, Type::Union(_))
             && let Some(object) = object
         {
             let wrong = own_definitions(self.db, object, name, true);
             found.retain(|definition| !wrong.contains(definition));
         }
-        found.extend(added);
+        if may_be_class {
+            return added;
+        }
+        found.extend(added.into_iter().flatten());
+        Vec::new()
     }
 
     /// Looks past `self.name = value` in a subclass, to the classes it inherits `name` from.
@@ -1405,7 +1442,7 @@ impl<'db> Resolver<'db> {
         {
             return AttributeUse {
                 targets: self.matching(&[ResolvedDefinition::Definition(definition)], targets),
-                may_be_inherited: false,
+                ..AttributeUse::default()
             };
         }
         found
@@ -1431,7 +1468,7 @@ impl<'db> Resolver<'db> {
             if !targets.is_empty() {
                 return AttributeUse {
                     targets,
-                    may_be_inherited: false,
+                    ..AttributeUse::default()
                 };
             }
             let hides = found
@@ -1443,8 +1480,8 @@ impl<'db> Resolver<'db> {
             }
         }
         AttributeUse {
-            targets: Vec::new(),
             may_be_inherited,
+            ..AttributeUse::default()
         }
     }
 
@@ -1769,14 +1806,25 @@ impl<'db> OpenFile<'db> {
                 let (variables, others): (Vec<_>, Vec<_>) = both
                     .iter_positive(db)
                     .partition(|&part| variable_definition(&self.model, part).is_some());
+                let is_class = |held: Type| {
+                    let environment = self.model.program_environment();
+                    matches!(
+                        held,
+                        Type::SubclassOf(_) | Type::ClassLiteral(_) | Type::GenericAlias(_)
+                    ) || held == KnownClass::Type.to_instance(db, &environment)
+                };
+                // `T | type[T]` is `T & type[Thing]` after `issubclass`.
+                let may_be_class = others.iter().any(|&other| is_class(other));
                 variables
                     .into_iter()
                     .flat_map(|variable| {
                         let mut parts = self.in_variables(variable);
-                        if matches!(variable, Type::SubclassOf(_)) {
-                            self.narrow_classes(both, &others, &mut parts);
-                        } else {
-                            self.narrow_objects(both, &others, &mut parts);
+                        // ty can't tell what checks such as `issubclass` leave of a class.
+                        if !matches!(variable, Type::SubclassOf(_)) {
+                            self.narrow(both, &others, &mut parts);
+                        }
+                        for part in &mut parts {
+                            part.is_class |= may_be_class && !is_class(part.held);
                         }
                         parts
                     })
@@ -1813,7 +1861,7 @@ impl<'db> OpenFile<'db> {
 
     /// Leaves out the types that `isinstance` and the like rule out. `parts` is what a variable in
     /// `narrowed` stands for, and `others` what else the value is.
-    fn narrow_objects(
+    fn narrow(
         &self,
         narrowed: IntersectionType<'db>,
         others: &[Type<'db>],
@@ -1849,66 +1897,6 @@ impl<'db> OpenFile<'db> {
         }
         // A subclass may have a method of its own in place of this one.
         parts.retain(|&part| !others.iter().any(|&other| covers(&[part], other)));
-    }
-
-    /// Like [`Self::narrow_objects`], for a variable in `type[T]` and checks such as `issubclass`.
-    /// ty can't compare these, because `parts` holds the objects of the classes.
-    fn narrow_classes(
-        &self,
-        narrowed: IntersectionType<'db>,
-        others: &[Type<'db>],
-        parts: &mut Vec<Part<'db>>,
-    ) {
-        let db = self.model.db();
-        let environment = self.model.program_environment();
-        let class_in = |part: &Part<'db>| {
-            let found = part.held.definition(db, &environment)?.definition()?;
-            found.kind(db).as_class().map(|_| found)
-        };
-        // Only the text of the type says what it is not, as in `type[T@make] & ~type[Local]`. It
-        // comes with the class behind each name.
-        let shown = Type::Intersection(narrowed)
-            .display(db, &environment)
-            .to_string_parts();
-        let mut classes = shown.targets.iter().zip(&shown.details);
-        let excluded: Vec<Definition> = shown
-            .label
-            .match_indices("~type[")
-            .filter_map(|(at, before)| {
-                // The first one in the brackets, as in `~type[Top[Pile[Unknown]]]`.
-                let inside = at + before.len();
-                classes.find_map(|(range, detail)| match detail {
-                    TypeDetail::Type(class @ Type::ClassLiteral(_))
-                        if range.start().to_usize() >= inside =>
-                    {
-                        class_of(&self.model, *class)
-                    }
-                    _ => None,
-                })
-            })
-            .collect();
-        parts.retain(|part| {
-            class_in(part)
-                .is_none_or(|class| !excluded.iter().any(|&other| inherits(db, class, other)))
-        });
-        for &other in others {
-            let Some(wanted) = class_of(&self.model, other) else {
-                continue;
-            };
-            // `kind is Remote` leaves one class. After `issubclass`, a class may inherit from two,
-            // which adds nothing when the variable can be the other one itself.
-            let is_enough = !matches!(other, Type::SubclassOf(_))
-                || parts
-                    .iter()
-                    .any(|part| class_in(part).is_some_and(|class| inherits(db, wanted, class)));
-            parts.retain(|part| {
-                let Some(class) = class_in(part) else {
-                    return true;
-                };
-                // Of a class and its parent, the parent's method may be replaced.
-                inherits(db, class, wanted) || (!is_enough && !inherits(db, wanted, class))
-            });
-        }
     }
 
     /// The class whose method holds this code.
@@ -2721,26 +2709,8 @@ fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definiti
 #[derive(Clone, Copy)]
 struct Part<'db> {
     held: Type<'db>,
-    /// Whether the value is a class of that type, as with `type[T]`, and not an object of it.
+    /// Whether the value may be a class of that type, as with `type[T]`, and not an object of it.
     is_class: bool,
-}
-
-/// Whether a class is `other` or inherits from it.
-fn inherits<'db>(db: &'db dyn SemanticDb, class: Definition<'db>, other: Definition<'db>) -> bool {
-    let mut seen = HashSet::new();
-    let mut left = vec![class];
-    while let Some(class) = left.pop() {
-        if class == other {
-            return true;
-        }
-        if seen.insert(class) {
-            left.extend(bases_of(db, class).iter().filter_map(|base| match base {
-                Ancestor::Known(base) => Some(*base),
-                Ancestor::Unknown => None,
-            }));
-        }
-    }
-    false
 }
 
 /// Where a type variable is declared, also when `held` is `type[T]`. `None` for all other types,

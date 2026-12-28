@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use guardlint_core::{
-    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Resolution, Rule,
-    RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
+    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Reporter, Rule, RuleInfo,
+    Span, Target, TextRange, TextSize, UnknownObject, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -707,7 +707,7 @@ impl Rule for PythonRule {
             "end_column": span.end_column,
             "name": found.target.name,
             "text": file.text(found.range),
-            "certain": found.resolution != Resolution::Unknown,
+            "certain": found.resolution.is_certain(),
             "is_call": found.call.is_some(),
             "arguments": arguments,
         });

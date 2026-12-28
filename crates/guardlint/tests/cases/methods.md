@@ -565,7 +565,7 @@ def seven(db: Db | None, given: Db | sqlite3.Cursor) -> None:
     if db is not None:
         db.commit()  #! local/no-commit
     given.commit()  #! local/no-commit
-def eight(kind: type[Db], db: Db) -> None: kind.commit(db)  #! local/no-commit
+def eight(kind: type[Db], db: Db) -> None: kind.commit(db)  #! local/no-commit possible
 def nine[T: (str, bytes)](text: T) -> None: print(text % 1)  #! local/no-percent
 def ten[T: type[sqlite3.Connection] | type[Cloud]](kind: T) -> None: print(kind.commit)  #! local/no-commit
 
@@ -611,9 +611,10 @@ def fine(db: Fine, loop: Loop, given: Given, *args: P.args, **kwargs: P.kwargs) 
     args.commit()
 ```
 
-## A class that a type variable stands for, before and after a check
+## A class that a type variable stands for is only possible
 
-Factories take a class, such as `type[T]`, and pick another way for one of them.
+Factories take a class, such as `type[T]`, and pick another way for one of them. Nothing says for sure which classes
+a check leaves, so a use is only possible unless every type has the banned method.
 
 ```toml
 select = []
@@ -624,17 +625,39 @@ names = ["a.Local.create"]
 message = "Use `open_local`."
 
 [[ban]]
-id = "no-fill"
-names = ["a.Pile.fill"]
-message = "Use `extend`."
+id = "no-create-if-sure"
+names = ["a.Local.create"]
+unknown = "ignore"
+message = "Use `open_local`."
+
+[[ban]]
+id = "no-close"
+names = ["a.Local.close", "a.Remote.close"]
+unknown = "ignore"
+message = "Use `with`."
+
+[[ban]]
+id = "no-save"
+names = ["a.Local.save"]
+message = "Use `store`."
 ```
 
 ```python
 class Local:
     @classmethod
     def create(cls) -> None: ...
+    @classmethod
+    def close(cls) -> None: ...
+    def save(self) -> None: ...
 
 class Remote:
+    @classmethod
+    def create(cls) -> None: ...
+    @classmethod
+    def close(cls) -> None: ...
+    def save(self) -> None: ...
+
+class Third:
     @classmethod
     def create(cls) -> None: ...
 
@@ -644,69 +667,63 @@ class Own(Local):
     @classmethod
     def create(cls) -> None: ...
 
-class Pile[X]:
-    @classmethod
-    def fill(cls) -> None: ...
-
 def asked[T: (Local, Remote)](kind: type[T]) -> None:
-    kind.create()  #! local/no-create
+    kind.create()  #! local/no-create possible "`a.Local.create`, which is banned: not every type that it may be has it"
+    kind.close()  #! local/no-close #! local/no-close
     if issubclass(kind, Remote):
-        kind.create()
-    else:
-        kind.create()  #! local/no-create
-    if not issubclass(kind, Local):
-        kind.create()
-    if kind is Remote:
-        kind.create()
+        kind.create()  #! local/no-create possible
+    if issubclass(kind, Local):
+        kind.create()  #! local/no-create #! local/no-create-if-sure
     if kind is Local:
-        kind.create()  #! local/no-create
-    if kind:
-        kind.create()  #! local/no-create
+        kind.create()  #! local/no-create #! local/no-create-if-sure
 
-def left[T: Local | Remote](kind: type[T]) -> None:
-    if issubclass(kind, Local):
-        kind.create()  #! local/no-create
-        return
-    kind.create()
+def one[T: Local, U: (Local, Near)](kind: type[T], other: type[U], given: T | type[T]) -> None:
+    kind.create()  #! local/no-create #! local/no-create-if-sure
+    other.create()  #! local/no-create #! local/no-create-if-sure
+    given.create()  #! local/no-create #! local/no-create-if-sure
 
-def children[T: (Near, Own, Remote)](kind: type[T], maybe: type[T] | None) -> None:
-    kind.create()  #! local/no-create
-    if maybe is not None:
-        maybe.create()  #! local/no-create
-    if issubclass(kind, Local):
-        kind.create()  #! local/no-create
+def replaced[T: (Local, Near)](kind: type[T]) -> None:
     if issubclass(kind, Own):
-        kind.create()
-    if not issubclass(kind, (Near, Own)):
-        kind.create()
+        kind.create()  #! local/no-create possible
 
-def generic[T: (Pile[int], Remote)](kind: type[T]) -> None:
-    if not issubclass(kind, Pile):
-        kind.fill()
-    else:
-        kind.fill()  #! local/no-fill
+def left[T: (Local, Remote, Third)](given: T) -> None:
+    if isinstance(given, Local):
+        type(given).create()  #! local/no-create #! local/no-create-if-sure
+        return
+    given.create()
+    type(given).create()  #! local/no-create possible
+    given.__class__.create()  #! local/no-create possible
+    kind = type(given)
+    kind.create()  #! local/no-create possible
 
-def objects[T: (Local, Remote)](given: T) -> None:
-    type(given).create()  #! local/no-create
+def maybe[T: Local | Remote | None](given: T) -> None:
+    if given is None or isinstance(given, Local):
+        return
+    type(given).create()  #! local/no-create possible
+
+def either[T: (Local, Remote)](given: T | type[T]) -> None:
     if isinstance(given, Remote):
-        type(given).create()
-        given.__class__.create()
-    else:
-        type(given).create()  #! local/no-create
+        given.save()  #! local/no-save possible
+    if isinstance(given, type) and issubclass(given, Remote):
+        given.create()  #! local/no-create possible
+    if isinstance(given, type):
+        given.create()  #! local/no-create possible
+    given.close()  #! local/no-close #! local/no-close
+
+def others[T: (Remote, Third)](kind: type[T]) -> None:
+    kind.create()
 
 def named[T: type[Local] | type[Remote]](kind: T) -> None:
     if issubclass(kind, Remote):
         kind.create()
     else:
-        kind.create()  #! local/no-create
+        kind.create()  #! local/no-create #! local/no-create-if-sure
 
 class Shop[T: (Local, Remote)]:
     kind: type[T]
 
     def open(self) -> None:
-        self.kind.create()  #! local/no-create
-        if issubclass(self.kind, Remote):
-            self.kind.create()
+        self.kind.create()  #! local/no-create possible
 ```
 
 ## A result behind a decorator depends on the types of the decorator
