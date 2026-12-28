@@ -129,6 +129,69 @@ fn files_in_a_declared_encoding_are_read_as_python_reads_them() {
     assert!(lines[5].contains("ascii"), "{lines:?}");
 }
 
+/// Python runs `getattr` in each of these. Read as UTF-8, it is in a comment or a string.
+#[test]
+fn an_encoding_hides_no_code() {
+    let folder = project(&[("guardlint.toml", BAN)]);
+    let write = |name: &str, bytes: &[u8]| fs::write(folder.path().join(name), bytes).unwrap();
+    write("a.py", b"# coding: utf-7\n# hi +AAo-getattr(1, 'a')\n");
+    write(
+        "b.py",
+        b"# coding: unicode_escape\n# hi \\ngetattr(1, 'a')\n",
+    );
+    write(
+        "c.py",
+        b"# coding: shift_jis_2004\nx = '\\'; getattr(1, \"a\") #'\n",
+    );
+    write(
+        "d.py",
+        b"# coding: mac_arabic\nx = '\xc3\xa7; getattr(1, \"a\") #'\n",
+    );
+    // These two insert a character, here between the backslash and the quote.
+    write(
+        "g.py",
+        b"# coding: idna\nx='.xn--\\';print(getattr(1,\"real\"))#'-buc.real\n",
+    );
+    write(
+        "h.py",
+        b"# coding: punycode\nx = '\\'; print(getattr(1,\"real\")) #'\n# -hsd",
+    );
+    // These can be read.
+    write(
+        "e.py",
+        b"# coding: big5_tw\nx = '\xe0\xa1\xa1\\'; getattr(1, \"a\") #'\n",
+    );
+    write(
+        "f.py",
+        b"# coding: iso2022_jp_2\nx = '\x1b$B!'%\"\x1b(B'; getattr(1, 'a') #\"\n",
+    );
+    let outcome = run(folder.path(), &["check"]);
+    let lines: Vec<&str> = outcome.out.lines().take(8).collect();
+    let unread = [lines[0], lines[1], lines[2], lines[3], lines[6], lines[7]];
+    for (line, (file, encoding)) in unread.iter().zip([
+        ("a.py", "utf-7"),
+        ("b.py", "unicode_escape"),
+        ("c.py", "shift_jis_2004"),
+        ("d.py", "mac_arabic"),
+        ("g.py", "idna"),
+        ("h.py", "punycode"),
+    ]) {
+        assert!(
+            line.starts_with(&format!("{file}:1:1: guardlint/syntax-error"))
+                && line.contains(encoding),
+            "{lines:?}"
+        );
+    }
+    assert!(
+        lines[4].starts_with("e.py:2:11: local/dynamic"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[5].starts_with("f.py:2:11: local/dynamic"),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
     let deep = 100_000;

@@ -616,6 +616,34 @@ fn a_hook_uses_the_settings_that_the_user_chose() {
 }
 
 #[test]
+fn chosen_settings_that_include_what_does_not_exist_are_a_problem() {
+    let settings = |up: &str, exclude: &str| {
+        format!("include = [\"{up}src\", \"{up}scr\"]\nexclude = [\"{exclude}\"]\n{BAN}")
+    };
+    // The settings that would be found have no such mistake.
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("ci.toml", &settings("", "left/out")),
+        ("tools/ci.toml", &settings("../", "**/left/out")),
+        ("src/a.py", ""),
+        ("tests/b.py", ""),
+        ("left/out/c.py", ""),
+    ]);
+    let main = folder.path();
+    let bad = "getattr(1, 'a')\n";
+    for config in ["ci.toml", "tools/ci.toml"] {
+        for (name, expected) in [("src/a.py", 2), ("tests/b.py", 1), ("left/out/c.py", 0)] {
+            for (code, err) in both_ways_with(config, main, &main.join(name), bad) {
+                assert_eq!(code, expected, "{config} {name}: {err}");
+                assert_eq!(err.contains("`include` names"), code == 1, "{err}");
+            }
+            // Clean again, for the next one.
+            fs::write(main.join(name), "").unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_hook_tells_the_person_when_the_chosen_settings_cannot_be_read() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
     let file = folder.path().join("a.py");
@@ -1098,6 +1126,76 @@ fn a_hook_says_nothing_about_files_that_are_not_included() {
     assert_eq!(hook(folder.path(), None, &edit(&file)), NOTHING);
     fs::write(&file, "getattr(1, 'b')\n").unwrap();
     assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);
+}
+
+#[test]
+fn a_hook_tells_the_person_when_include_leads_nowhere() {
+    let bad = "getattr(1, 'a')\n";
+    for (include, name) in [
+        ("src/**", "src/a.py"),
+        ("scr", "src/a.py"),
+        (".github/script", ".github/scripts/a.py"),
+    ] {
+        let settings = format!("include = [\"{include}\"]\n{BAN}");
+        let folder = repository(&[("guardlint.toml", &settings)]);
+        let file = folder.path().join(name);
+        for (code, err) in both_ways(folder.path(), folder.path(), &file, bad) {
+            assert_eq!(code, 1, "{include}: {err}");
+            assert!(err.contains("`include` names"), "{err}");
+        }
+        // The file was not checked yet, so it is once the settings are right.
+        let right = settings.replace(include, name.rsplit_once('/').unwrap().0);
+        fs::write(folder.path().join("guardlint.toml"), right).unwrap();
+        let (code, err) = hook(folder.path(), None, COMMAND);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains(&format!("{name}:1:1")), "{err}");
+    }
+}
+
+#[test]
+fn an_include_that_leads_nowhere_does_not_matter_for_what_is_left_out_anyway() {
+    let settings = format!("include = [\"src\", \"generated\"]\nexclude = [\"tests\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[
+        ("guardlint.toml", &settings),
+        (".gitignore", "scratch\nsandbox\n"),
+        ("src/a.py", ""),
+    ]);
+    let at = |name: &str| folder.path().join(name);
+    for name in ["tests/t.py", "scratch/x.py"] {
+        let answers = both_ways(folder.path(), folder.path(), &at(name), bad);
+        assert_eq!(answers, [NOTHING, NOTHING], "{name}");
+    }
+    // Here, git ignores the project itself, and a run on it checks the file.
+    fs::create_dir(at("sandbox")).unwrap();
+    fs::write(at("sandbox/guardlint.toml"), &settings).unwrap();
+    fs::write(at("sandbox/a.py"), bad).unwrap();
+    let (code, err) = hook(&at("sandbox"), None, &edit(&at("sandbox/a.py")));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("`include` names"), "{err}");
+}
+
+#[test]
+fn an_include_that_leads_nowhere_does_not_hide_what_is_in_the_others() {
+    let settings = format!("include = [\"src\", \"tset\"]\n{BAN}");
+    let bad = "getattr(1, 'a')\n";
+    let folder = repository(&[("guardlint.toml", &settings), ("src/a.py", "")]);
+    let at = |name: &str| folder.path().join(name);
+    // This file is checked whatever the other folder is called.
+    for (code, err) in both_ways(folder.path(), folder.path(), &at("src/a.py"), bad) {
+        assert_eq!(code, 2, "{err}");
+        assert!(!err.contains("`include` names"), "{err}");
+    }
+    fs::write(at("src/a.py"), "getattr(1, 'b')\n").unwrap();
+    fs::create_dir(at("test")).unwrap();
+    fs::write(at("test/b.py"), bad).unwrap();
+    let (code, err) = hook(folder.path(), None, COMMAND);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("src/a.py:1:1"), "{err}");
+    assert!(
+        err.contains("warning: ") && err.contains("`include` names"),
+        "{err}"
+    );
 }
 
 #[test]

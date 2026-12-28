@@ -399,6 +399,16 @@ impl Engines {
             match Self::settings(project, top, chosen.as_ref(), path) {
                 Ok(settings) if path.starts_with(&settings.project) => {
                     let (found, is_chosen) = (settings.found, settings.is_chosen);
+                    // A run on the project fails then. Here, the file would only seem to be clean. What
+                    // git ignores is seldom meant, unless it ignores the whole project.
+                    if let Err(error) = found.config.check_left_out(path)
+                        && !(matches!(standing(path), Standing::Ignored)
+                            && is_left_out(path, &settings.project, &found.config, top, &standing))
+                    {
+                        outcome.unchecked.push(path.clone());
+                        outcome.problem = Some(error);
+                        continue;
+                    }
                     if is_left_out(path, &settings.project, &found.config, top, &standing) {
                         outcome.unchecked.push(path.clone());
                         continue;

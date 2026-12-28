@@ -61,7 +61,14 @@ First see whether [configuration](docs/configuration.md) can express it. If not,
 module in `guardlint_plugins`. Every rule needs:
 
 - a summary of what it bans, and help that says what to do instead;
-- at least one bad snippet, and good ones for the look-alikes it must leave alone.
+- a bad snippet for each message it can give, and good ones for the look-alikes it must leave alone.
+
+What the rules say about their bad snippets is recorded in `crates/guardlint/tests/messages.txt`. After a change to a
+rule, a message or a snippet, write it again, and read in the diff whether each finding is right:
+
+```sh
+UPDATE_MESSAGES=1 cargo test --test check as_recorded
+```
 
 Report every match: whether it applies is decided afterwards. Record choices that someone
 might question in [docs/decisions.md](docs/decisions.md).

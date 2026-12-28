@@ -1,8 +1,13 @@
 //! The rules that ship with guardlint, and their options.
 
+use std::fs;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+use guardlint_core::{Config, Engine};
+use serde_json::Value;
 
 use super::{built_in, findings, project, run};
 
@@ -12,6 +17,104 @@ fn every_built_in_rule_passes_its_own_examples() {
     let outcome = run(folder.path(), &["test"]);
     assert_eq!(outcome.code, 0, "{}", outcome.out);
     assert!(!outcome.out.contains("warning"), "{}", outcome.out);
+}
+
+/// Compares what each built-in rule says about its own bad snippets with `tests/messages.txt`. After a
+/// change to a rule, a message or a snippet, write that file again and read what changed in it:
+///
+/// ```sh
+/// UPDATE_MESSAGES=1 cargo test --test check as_recorded
+/// ```
+#[test]
+fn what_the_built_in_rules_say_about_their_bad_snippets_is_as_recorded() {
+    let record = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/messages.txt");
+    let said = what_the_built_in_rules_say();
+    if std::env::var_os("UPDATE_MESSAGES").is_some() {
+        fs::write(&record, said).unwrap();
+        return;
+    }
+    // Git may have changed the line endings.
+    let recorded = fs::read_to_string(&record).unwrap().replace("\r\n", "\n");
+    let same = said.lines().zip(recorded.lines());
+    let same = same.take_while(|(now, before)| now == before).count();
+    let from_there = |text: &str| {
+        text.lines()
+            .skip(same)
+            .take(5)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(
+        said == recorded,
+        "the rules no longer say what is in tests/messages.txt, from line {}. If that is meant, run \
+         this test again with UPDATE_MESSAGES=1, and read what changed in the file.\n\
+         recorded:\n{}\nnow:\n{}",
+        same + 1,
+        from_there(&recorded),
+        from_there(&said),
+    );
+}
+
+/// Each bad snippet of each rule, and below it the findings: where one starts and ends, and the message.
+fn what_the_built_in_rules_say() -> String {
+    let folder = project(&[("guardlint.toml", "")]);
+    let config = Config::discover(folder.path()).unwrap();
+    let all = ["all".to_string()];
+    let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
+
+    // Each snippet is seen by its own rule only, as in `guardlint test`.
+    let mut settings = "select = [\"all\"]\n".to_string();
+    let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
+    for (index, rule) in engine.rules().iter().enumerate() {
+        settings += &format!(
+            "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
+            rule.id
+        );
+        for (number, snippet) in rule.info().bad.iter().enumerate() {
+            fs::write(folder.path().join(path(index, number)), snippet).unwrap();
+        }
+    }
+    fs::write(folder.path().join("guardlint.toml"), settings).unwrap();
+    let outcome = run(folder.path(), &["check", "--format", "json"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    let findings: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+
+    let mut said =
+        "What each built-in rule says about its own bad snippets. A test writes this file: see \
+                    CONTRIBUTING.md.\n\n"
+            .to_string();
+    for (index, rule) in engine.rules().iter().enumerate() {
+        said += &format!("{}\n{}\n\n", rule.id, "=".repeat(rule.id.len()));
+        for (number, snippet) in rule.info().bad.iter().enumerate() {
+            let lines: Vec<&str> = snippet.lines().collect();
+            for same in lines.chunk_by(|line, next| line == next) {
+                said += format!("    {}", same[0]).trim_end();
+                if same.len() > 1 {
+                    said += &format!("  ({} times)", same.len());
+                }
+                said.push('\n');
+            }
+            let path = path(index, number);
+            for found in findings.iter().filter(|it| it["path"] == path.as_str()) {
+                assert_eq!(found["rule"], rule.id.as_str(), "{found}");
+                let possible = if found["certain"] == true {
+                    ""
+                } else {
+                    " possible:"
+                };
+                said += &format!(
+                    "{}:{} to {}:{}{possible} {}\n",
+                    found["line"],
+                    found["column"],
+                    found["end_line"],
+                    found["end_column"],
+                    found["message"].as_str().unwrap()
+                );
+            }
+            said.push('\n');
+        }
+    }
+    said
 }
 
 #[test]
