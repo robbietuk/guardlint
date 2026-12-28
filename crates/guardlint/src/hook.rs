@@ -59,8 +59,13 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         .map(PathBuf::from)
         .filter(|folder| folder.is_dir());
     let engines = Engines {
-        own_roots: own_roots(started_in.as_deref()),
-        project: started_in.unwrap_or_else(|| here.to_path_buf()),
+        own_roots: own_roots(started_in.as_deref(), config.is_some()),
+        project: match started_in {
+            // As the system reads `..` in the path of the chosen settings, and as `check` sees it there.
+            Some(folder) if config.is_some() => without_links(folder),
+            Some(folder) => folder,
+            None => here.to_path_buf(),
+        },
         config,
         no_python_plugins,
     };
@@ -82,6 +87,21 @@ struct Engines {
     own_roots: Vec<PathBuf>,
 }
 
+/// The folder without links in its path, in a form that git can start in.
+fn without_links(folder: PathBuf) -> PathBuf {
+    let Ok(real) = folder.canonicalize() else {
+        return folder;
+    };
+    if !cfg!(windows) {
+        return real;
+    }
+    let plain = real.to_string_lossy();
+    match plain.strip_prefix(r"\\?\") {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => folder,
+    }
+}
+
 /// The settings that the user chose, for the files of one repository.
 struct Chosen {
     file: PathBuf,
@@ -89,6 +109,8 @@ struct Chosen {
     started_in: PathBuf,
     /// The project around `started_in`, going by the settings that would be found there.
     root: PathBuf,
+    /// Whether the settings that would be found there have a mistake, which does not matter now.
+    is_default_broken: bool,
     is_other_worktree: bool,
 }
 
@@ -97,6 +119,8 @@ struct Settings {
     found: Discovered,
     /// The folder that holds the project. The settings that the user chose can be anywhere.
     project: PathBuf,
+    /// Where they were read, if anywhere.
+    file: Option<PathBuf>,
     is_chosen: bool,
 }
 
@@ -106,8 +130,9 @@ type Group = (Config, BTreeSet<String>, Vec<PathBuf>);
 
 /// Empty when that is not known. The folder where the agent is now says nothing about it.
 ///
-/// There are two when the agent was started through a link into another project.
-fn own_roots(started_in: Option<&Path>) -> Vec<PathBuf> {
+/// There are two when the agent was started through a link into another project. When the user chose settings,
+/// those in the project need not be readable.
+fn own_roots(started_in: Option<&Path>, is_chosen: bool) -> Vec<PathBuf> {
     let Some(folder) = started_in.filter(|folder| folder.is_absolute()) else {
         return Vec::new();
     };
@@ -115,7 +140,14 @@ fn own_roots(started_in: Option<&Path>) -> Vec<PathBuf> {
     [Some(folder), real.as_deref()]
         .into_iter()
         .flatten()
-        .filter_map(|folder| Config::discover(folder).ok()?.root.canonicalize().ok())
+        .filter_map(|folder| {
+            let root = if is_chosen {
+                Config::project_around(folder)
+            } else {
+                Config::discover(folder).ok()?.root
+            };
+            root.canonicalize().ok()
+        })
         .collect()
 }
 
@@ -211,8 +243,8 @@ impl Engines {
     /// Why the rules in Python of the project in `root` are left out. They are code, and nobody has chosen
     /// to run that of another project by editing a file there.
     ///
-    /// `is_chosen` says that the settings in `root` are those that the user chose.
-    fn why_no_python(&self, root: &Path, is_chosen: bool) -> Option<String> {
+    /// `file` holds the settings, and `is_chosen` says that they are those that the user chose.
+    fn why_no_python(&self, root: &Path, file: Option<&Path>, is_chosen: bool) -> Option<String> {
         let why = because_of_option(self.no_python_plugins);
         if why.is_some() {
             return why;
@@ -227,11 +259,36 @@ impl Engines {
         let is_own = root.canonicalize().is_ok_and(|root| {
             self.is_own(&root, is_chosen) || self.is_in_own_worktree(&root, is_chosen)
         });
-        (!is_own).then(|| {
-            format!(
+        if !is_own {
+            return Some(format!(
                 "the hook runs them only for the project that the agent was started in, and not \
                  for the one in {}",
                 root.display()
+            ));
+        }
+        // Settings that are links count as belonging to the folder of the file that they lead to. Not those that
+        // the agent's own project has always had, since projects share a file that way.
+        let is_found_at_start = || {
+            root.canonicalize()
+                .is_ok_and(|root| self.own_roots.contains(&root))
+        };
+        if !is_chosen && is_found_at_start() {
+            return None;
+        }
+        let file = file?;
+        let real = file.canonicalize().ok();
+        let folder = real.as_deref().and_then(Path::parent);
+        let is_own = folder.is_some_and(|folder| {
+            root.canonicalize().is_ok_and(|root| root == folder)
+                || self.is_own(folder, true)
+                || self.is_in_own_worktree(folder, true)
+        });
+        (!is_own).then(|| {
+            format!(
+                "the hook runs them only for the project that the agent was started in, and {} \
+                 leads to a file outside it: {}",
+                file.display(),
+                real.as_deref().unwrap_or(file).display()
             )
         })
     }
@@ -239,18 +296,30 @@ impl Engines {
     /// Whether `root` holds the settings of the agent's own project. Those that the user chose can be in a folder
     /// inside it, but not in another repository there.
     fn is_own(&self, root: &Path, is_chosen: bool) -> bool {
-        let is_same_repository = || {
-            let around = |folder| Repository::around(folder, Trust::Untrusted);
-            match (around(&self.project), around(root)) {
-                (Ok(Some(own)), Ok(Some(other))) => own.is(&other),
-                (Ok(None), Ok(None)) => true,
+        if self.own_roots.iter().any(|own| own == root) {
+            return true;
+        }
+        let Ok(started_in) = self.project.canonicalize() else {
+            return false;
+        };
+        let has_no_repository_between = |own: &PathBuf| {
+            root.ancestors()
+                .take_while(|folder| folder != own)
+                .all(|folder| !folder.join(".git").exists() || started_in.starts_with(folder))
+        };
+        is_chosen
+            && self
+                .own_roots
+                .iter()
+                .any(|own| root.starts_with(own) && has_no_repository_between(own))
+            && match (
+                Repository::top_and_history(&self.project),
+                Repository::top_and_history(root),
+            ) {
+                (Ok(own), Ok(other)) => own == other,
+                (Err(_), Err(_)) => true,
                 _ => false,
             }
-        };
-        self.own_roots.iter().any(|own| own == root)
-            || (is_chosen
-                && self.own_roots.iter().any(|own| root.starts_with(own))
-                && is_same_repository())
     }
 
     /// Whether this is the agent's own project in another worktree of its repository.
@@ -301,8 +370,8 @@ impl Engines {
         }
         Ok(Some(Chosen {
             file,
-            root: Config::discover(&started_in)
-                .map_or_else(|_| started_in.clone(), |config| config.root),
+            root: Config::project_around(&started_in),
+            is_default_broken: Config::discover(&started_in).is_err(),
             started_in,
             is_other_worktree: other.is_some(),
         }))
@@ -318,8 +387,8 @@ impl Engines {
     ) -> Result<Settings> {
         let found = Self::settings_for(project, top, path);
         let chosen = chosen.filter(|chosen| {
-            let is_inside = path.starts_with(&chosen.started_in)
-                && top.is_none_or(|top| chosen.started_in.starts_with(top));
+            let is_same_repository = top.is_none_or(|top| chosen.started_in.starts_with(top));
+            let is_inside = is_same_repository && path.starts_with(&chosen.started_in);
             // Without the choice, these would use the same settings as the agent's own project, or none.
             let has_no_others = || {
                 found.as_ref().is_ok_and(|Discovered { config, .. }| {
@@ -327,12 +396,17 @@ impl Engines {
                         || (config.file.is_none() && path.starts_with(&chosen.root))
                 })
             };
-            is_inside || has_no_others()
+            let is_in_project = chosen.is_default_broken
+                && found.is_err()
+                && is_same_repository
+                && path.starts_with(&chosen.root);
+            is_inside || has_no_others() || is_in_project
         });
         let Some(chosen) = chosen else {
             let found = found?;
             return Ok(Settings {
                 project: found.config.root.clone(),
+                file: found.config.file.clone(),
                 found,
                 is_chosen: false,
             });
@@ -347,6 +421,7 @@ impl Engines {
         Ok(Settings {
             found: Discovered { config, notes },
             project: chosen.root.clone(),
+            file: Some(chosen.file.clone()),
             is_chosen: true,
         })
     }
@@ -416,7 +491,8 @@ impl Engines {
                     let place = (found.config.root.clone(), is_chosen);
                     let group = projects.entry(place).or_insert_with_key(|(root, _)| {
                         let mut config = found.config;
-                        config.no_python_plugins = self.why_no_python(root, is_chosen);
+                        config.no_python_plugins =
+                            self.why_no_python(root, settings.file.as_deref(), is_chosen);
                         (config, BTreeSet::new(), Vec::new())
                     });
                     group.1.extend(found.notes);
