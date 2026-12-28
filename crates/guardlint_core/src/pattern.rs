@@ -30,6 +30,8 @@ enum Kind {
     Node(NodeKind),
     /// The statements inside something, so that a loop's body and its `else` stay apart.
     Block,
+    /// The key in a dictionary, so that it is not taken for a value. Its value comes after it.
+    Key,
     /// `**x` in a dictionary, so that it is not taken for a key or a value.
     Unpacked,
 }
@@ -100,7 +102,7 @@ impl<'a> SourceOrderVisitor<'a> for Builder<'_> {
         let tree = self.stack.last_mut().expect("the root is never popped");
         match node {
             AnyNodeRef::Parameters(parameters) => mark_stars(tree, parameters),
-            AnyNodeRef::ExprDict(dict) => wrap_unpacked(tree, dict),
+            AnyNodeRef::ExprDict(dict) => mark_entries(tree, dict),
             _ => {}
         }
         self.close();
@@ -138,23 +140,23 @@ fn mark_stars(tree: &mut Tree, parameters: &Parameters) {
     }
 }
 
-fn wrap_unpacked(tree: &mut Tree, dict: &ExprDict) {
+fn mark_entries(tree: &mut Tree, dict: &ExprDict) {
     let mut at = 0;
     for item in &dict.items {
-        if item.key.is_some() {
-            at += 2;
-            continue;
-        }
+        let (kind, size) = match item.key {
+            Some(_) => (Kind::Key, 2),
+            None => (Kind::Unpacked, 1),
+        };
         let child = &mut tree.children[at];
-        let unpacked = Tree {
-            kind: Kind::Unpacked,
+        let wrapper = Tree {
+            kind,
             detail: String::new(),
             range: child.range,
             children: Vec::new(),
         };
-        let value = std::mem::replace(child, unpacked);
-        child.children.push(value);
-        at += 1;
+        let inside = std::mem::replace(child, wrapper);
+        child.children.push(inside);
+        at += size;
     }
 }
 
@@ -312,12 +314,20 @@ fn blank_names(tree: &Tree) -> Vec<&str> {
     }
 }
 
-/// A blank inside a string, or joined to other letters, would silently never match.
+/// A blank inside a string, or joined to other letters, would silently never match. With the
+/// letters after it, as in `$X_view` or `from $X.internal import y`, it would match everything.
 fn refuse_unusable_blanks(tree: &Tree) -> Result<()> {
-    if blank_of(tree).is_none() && (tree.detail.contains(ONE) || tree.detail.contains(MANY)) {
+    let usable = match blank_of(tree) {
+        Some(Blank::One(name) | Blank::Many(name)) => name
+            .bytes()
+            .all(|byte| matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_')),
+        None => !tree.detail.contains(ONE) && !tree.detail.contains(MANY),
+    };
+    if !usable {
         bail!(
-            "a blank must stand for a whole name, expression or statement. It can't be part of a \
-             name or of the text in a string: use a [[text]] rule for that"
+            "a blank must stand for a whole name, expression or statement, and its own name has only \
+             capital letters, digits and `_`, as in `$X`. It can't be part of a name, of the path of a \
+             module in an import, or of the text in a string: use a [[text]] rule for that"
         );
     }
     tree.children.iter().try_for_each(refuse_unusable_blanks)
@@ -342,7 +352,12 @@ fn blank_of(tree: &Tree) -> Option<Blank<'_>> {
             | NodeKind::ParameterWithDefault
             | NodeKind::PatternMatchAs
             | NodeKind::Alias,
-        ) if tree.children.len() == 1 => blank_of(&tree.children[0]),
+        )
+        | Kind::Key
+            if tree.children.len() == 1 =>
+        {
+            blank_of(&tree.children[0])
+        }
         // `@$$$X` is any number of decorators, but `@$X` is one, with its `@` around it. The same
         // goes for `**$$$X` in a dictionary, which is any number of entries.
         Kind::Node(NodeKind::Decorator) | Kind::Unpacked if tree.children.len() == 1 => {
@@ -465,7 +480,12 @@ impl<'t> Search<'t, '_> {
             .flatten()
         {
             self.steps += nodes.len();
-            let list: Vec<usize> = nodes.iter().map(|node| self.texts.number(node)).collect();
+            // A key counts as something else than the same text elsewhere, so that `{a: b}` is not
+            // `{**a, **b}`.
+            let list: Vec<usize> = nodes
+                .iter()
+                .map(|node| 2 * self.texts.number(node) + usize::from(node.kind == Kind::Key))
+                .collect();
             let next = self.lists.len();
             let number = *self.lists.entry(list).or_insert(next);
             if held.get(name).is_none_or(|&before| before == number) {
@@ -486,7 +506,7 @@ impl<'t> Search<'t, '_> {
             if !can_fill(pattern, node) {
                 return Vec::new();
             }
-            return self.hold(pattern, name, &[name_of_parameter(node)], held);
+            return self.hold(pattern, name, &[without_wrapper(node)], held);
         }
         if pattern.kind != node.kind {
             return Vec::new();
@@ -701,11 +721,6 @@ impl<'t> Search<'t, '_> {
         others_allowed: bool,
         held: &Held<'t>,
     ) -> Vec<Held<'t>> {
-        // `{$$$K: $V}` is any dictionary with something in it, also one that ends in `**x`.
-        let any_entries = patterns.iter().any(|pattern| {
-            pattern.kind == Kind::Node(NodeKind::ExprName)
-                && matches!(blank_of(pattern), Some(Blank::Many(_)))
-        });
         if !can_fit(patterns, nodes.len(), others_allowed) {
             return Vec::new();
         }
@@ -718,6 +733,17 @@ impl<'t> Search<'t, '_> {
                 return Vec::new();
             };
             let must_finish = rest.is_empty() && !others_allowed;
+            // `{$$$K: $V}` is any dictionary with something in it, also one that ends in `**x`. So
+            // is `{$K: $$$V}`, also when it starts with `**x`.
+            let other_half = if pattern.kind == Kind::Key {
+                rest.first()
+            } else {
+                patterns[..index]
+                    .last()
+                    .filter(|half| half.kind == Kind::Key)
+            };
+            let takes_unpacked =
+                blank_of(pattern).is_some() && other_half.is_some_and(|half| is_many(half));
             let mut next = BTreeSet::new();
             for (at, held) in &ways {
                 let last_start = if others_allowed { limit } else { *at };
@@ -734,6 +760,14 @@ impl<'t> Search<'t, '_> {
                             if must_finish && end < nodes.len() {
                                 continue;
                             }
+                            // Only `$$$K` in `{$$$K: x}` may stop between a key and its value.
+                            if pattern.kind != Kind::Key
+                                && nodes[..end]
+                                    .last()
+                                    .is_some_and(|node| node.kind == Kind::Key)
+                            {
+                                continue;
+                            }
                             let mut is_new = false;
                             for held in self.hold(pattern, name, &nodes[start..end], held) {
                                 is_new |= next.insert((end, held));
@@ -748,8 +782,7 @@ impl<'t> Search<'t, '_> {
                         }
                     } else if start < limit {
                         let mut node = nodes[start];
-                        if any_entries && node.kind == Kind::Unpacked && blank_of(pattern).is_some()
-                        {
+                        if takes_unpacked && node.kind == Kind::Unpacked {
                             node = &node.children[0];
                         }
                         for held in self.same(pattern, node, held) {
@@ -821,7 +854,7 @@ fn part_of(tree: &Tree) -> Part {
         Kind::Node(NodeKind::Parameters) => Part::Parameters,
         // The only expression in a function or class itself. For a lambda, this is the body.
         Kind::Node(_) => Part::Result,
-        Kind::Block | Kind::Unpacked => Part::Body,
+        Kind::Block | Kind::Key | Kind::Unpacked => Part::Body,
     }
 }
 
@@ -837,18 +870,19 @@ fn shows_alike(pattern: &Tree, node: &Tree) -> bool {
 }
 
 /// `$P` for a parameter holds its name, so that `$P` in the body is a use of it, whatever its
-/// type and default are.
-fn name_of_parameter(node: &Tree) -> &Tree {
+/// type and default are. In the same way, `$K` for a key holds the expression.
+fn without_wrapper(node: &Tree) -> &Tree {
     match node.kind {
-        Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) => {
-            node.children.first().map_or(node, name_of_parameter)
+        Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) | Kind::Key => {
+            node.children.first().map_or(node, without_wrapper)
         }
         _ => node,
     }
 }
 
 /// What is inside the nodes that `$$$X` stands for, when the pattern has something around it: `x`
-/// for `**x`, the name for `*args`, and the parameters for the brackets of a `type`.
+/// for `**x`, the name for `*args`, the parameters for the brackets of a `type`, and the expression
+/// for a single key.
 fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Option<Vec<&'t Tree>> {
     let inside = match pattern.kind {
         Kind::Node(NodeKind::TypeParams) => nodes.iter().flat_map(|node| &node.children).collect(),
@@ -859,9 +893,8 @@ fn contents<'t>(pattern: &Tree, nodes: &[&'t Tree]) -> Option<Vec<&'t Tree>> {
                 _ => node,
             })
             .collect(),
-        Kind::Node(NodeKind::Parameter) => {
-            nodes.iter().map(|node| name_of_parameter(node)).collect()
-        }
+        Kind::Node(NodeKind::Parameter) => nodes.iter().map(|node| without_wrapper(node)).collect(),
+        Kind::Key if nodes.len() == 1 => vec![without_wrapper(nodes[0])],
         _ => return None,
     };
     Some(inside)
@@ -873,11 +906,12 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
     let takes_many = matches!(blank_of(pattern), Some(Blank::Many(_)));
     let kind = match node.kind {
         Kind::Node(kind) => kind,
-        Kind::Unpacked => {
+        Kind::Key if pattern.kind == Kind::Key => return true,
+        Kind::Key | Kind::Unpacked => {
             return takes_many
                 && matches!(
                     pattern.kind,
-                    Kind::Unpacked | Kind::Node(NodeKind::ExprName)
+                    Kind::Key | Kind::Unpacked | Kind::Node(NodeKind::ExprName)
                 );
         }
         Kind::Block => return false,
@@ -887,7 +921,7 @@ fn can_fill(pattern: &Tree, node: &Tree) -> bool {
     match pattern.kind {
         Kind::Node(NodeKind::StmtExpr) => is_statement(kind),
         Kind::Node(NodeKind::ExprName) => is_expression(kind) || kind == NodeKind::Keyword,
-        Kind::Unpacked => is_expression(kind),
+        Kind::Key | Kind::Unpacked => is_expression(kind),
         Kind::Node(NodeKind::Parameter | NodeKind::ParameterWithDefault) => {
             matches!(kind, NodeKind::Parameter | NodeKind::ParameterWithDefault)
                 && (takes_many || pattern.detail.is_empty() || pattern.detail == node.detail)

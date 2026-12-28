@@ -20,6 +20,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
   agent's own repository, rules in Python run too, also when it is outside the project's folder.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
+- **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
+  path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
+  This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
 
 ### Fixed
 
@@ -81,6 +84,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   folder further up, or the defaults. It still does, and the exit code is the same.
 - **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
   could come first, and the paths of the agent's own then looked like a part of that one.
+- **The warning for a ban on `__eq__` alone is true now.** It said that `==` is not found, although it is. What it misses is `!=`, and the
+  warning says when to ban `__ne__` too.
+- **A pattern with `$$$` in a dictionary no longer takes a value for a key.** `{**$$$_, "debug": $X, **$$$_}` matched
+  `{"mode": "debug", 1: 2}`. A blank that is used twice also tells `{a: b}` from `{**a, **b}` now, and `$K: $V` no longer
+  stands for two entries with `**`: for any dictionary that isn't empty, write `{$$$_: $_}`.
 
 ## 0.4.0 (2026-12-27)
 
