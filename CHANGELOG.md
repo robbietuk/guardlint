@@ -24,6 +24,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
+    reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:

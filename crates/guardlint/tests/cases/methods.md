@@ -468,6 +468,62 @@ class AuditedDb(Audited, sqlite3.Connection):
         self.commit()  #! local/no-commit
 ```
 
+## A mixin that calls what another class brings
+
+Nothing in `Audited` says where `commit` comes from, so it is only possible. A class with `@final` has no subclass
+that could bring it.
+
+```python
+import sqlite3
+from typing import final
+
+class Audited:
+    def note(self) -> None:
+        self.commit()  #! local/no-commit possible
+        super().commit()  #! local/no-commit possible
+        type(self).commit(self)  #! local/no-commit possible
+        if self:
+            self.commit()  #! local/no-commit possible
+        done = [self.commit() for _ in range(2)]  #! local/no-commit possible
+
+    @classmethod
+    def make(cls) -> None:
+        cls.commit  #! local/no-commit possible
+
+    def other(self, one: "Audited") -> None:
+        one.commit()
+        Audited().commit()
+        self.commits()
+
+class AuditedDb(Audited, sqlite3.Connection): ...
+
+class Log:
+    def commit(self) -> None: ...
+
+class Named(Log):
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+
+class Made:
+    def __init__(self) -> None:
+        self.commit = print
+
+    def note(self) -> None:
+        self.commit()
+
+class Partly(Log):
+    def rollback(self) -> None:
+        super().rollback()
+        self.commit = print
+
+@final
+class Alone:
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+```
+
 ## Type parameters with an upper bound, new types and aliases
 
 All of these are ways to give one class another name in a type hint.

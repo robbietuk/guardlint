@@ -1495,10 +1495,11 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
-    /// Sends an attribute of an object with no known type, which may be any of the targets `ids`.
+    /// Sends an attribute of an object that may be of another class. It may be any of the targets `ids`.
     fn send_unknown(
         &mut self,
         ids: &[usize],
+        resolution: Resolution,
         object: &Expr,
         range: TextRange,
         call: Option<&'a ExprCall>,
@@ -1528,7 +1529,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 let found = Use {
                     target,
                     range,
-                    resolution: Resolution::Unknown,
+                    resolution,
                     call,
                     candidates: &candidates,
                     is_type: self.in_type,
@@ -1961,6 +1962,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         let unreachable = self.open.is_unreachable(&attribute.value);
         if !unreachable
             && !found.may_be_inherited
+            && !found.may_be_mixed_in
             && !self.open.is_unknown(&attribute.value)
             && !self.open.is_known_by_hasattr(&attribute.value)
         {
@@ -1982,7 +1984,12 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        self.send_unknown(&unknown, &attribute.value, expr.range(), call);
+        let resolution = if found.may_be_mixed_in && !found.may_be_inherited {
+            Resolution::MixedIn
+        } else {
+            Resolution::Unknown
+        };
+        self.send_unknown(&unknown, resolution, &attribute.value, expr.range(), call);
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be

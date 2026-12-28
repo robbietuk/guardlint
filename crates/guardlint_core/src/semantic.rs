@@ -720,6 +720,9 @@ pub(crate) struct AttributeUse {
     pub targets: Vec<usize>,
     /// Nothing known defines it, but a base class with no known type may.
     pub may_be_inherited: bool,
+    /// Code reads it from `self`, `cls` or `super()`, but the class doesn't have it. In a mixin, a
+    /// class that inherits from it and from another one brings it.
+    pub may_be_mixed_in: bool,
 }
 
 /// What the code in a file binds a name to.
@@ -1342,6 +1345,9 @@ impl<'db> Resolver<'db> {
                 _ => AttributeUse {
                     targets: Vec::new(),
                     may_be_inherited,
+                    may_be_mixed_in: receiver
+                        .and_then(|held| file.class_of_any_self(&attribute.value, held))
+                        .is_some_and(|class| file.may_be_mixed_in(attribute, class)),
                 },
             };
         }
@@ -1355,7 +1361,7 @@ impl<'db> Resolver<'db> {
         }
         AttributeUse {
             targets: self.without_twins(targets_here, || twins_of_attribute(model, attribute)),
-            may_be_inherited: false,
+            ..AttributeUse::default()
         }
     }
 
@@ -1447,7 +1453,20 @@ impl<'db> Resolver<'db> {
         if let Some(pivot) = class_of(model, pivot) {
             // `super(Parent, self)` goes by the classes of `self`.
             let object = file.class_around(&attribute.value).unwrap_or(pivot);
-            found = self.search(&self.after(pivot, object), attribute, targets, false);
+            let classes = self.after(pivot, object);
+            found = self.search(&classes, attribute, targets, false);
+            // ty knows no type for what is missing. A base that is written as `Any` gives `Any`.
+            found.may_be_mixed_in = attribute.ctx.is_load()
+                && attribute
+                    .inferred_type(model)
+                    .is_some_and(|held| held.is_unknown())
+                && !is_final(self.db, object)
+                && !classes.iter().any(|class| match *class {
+                    Ancestor::Known(class) => {
+                        !own_definitions(self.db, class, attribute.attr.as_str(), false).is_empty()
+                    }
+                    Ancestor::Unknown => false,
+                });
         }
         // `object`, and classes made by a call, are not among those.
         if found.targets.is_empty()
@@ -1459,7 +1478,7 @@ impl<'db> Resolver<'db> {
         {
             return AttributeUse {
                 targets: self.matching(&[ResolvedDefinition::Definition(definition)], targets),
-                may_be_inherited: false,
+                ..AttributeUse::default()
             };
         }
         found
@@ -1485,7 +1504,7 @@ impl<'db> Resolver<'db> {
             if !targets.is_empty() {
                 return AttributeUse {
                     targets,
-                    may_be_inherited: false,
+                    ..AttributeUse::default()
                 };
             }
             let hides = found
@@ -1497,8 +1516,8 @@ impl<'db> Resolver<'db> {
             }
         }
         AttributeUse {
-            targets: Vec::new(),
             may_be_inherited,
+            ..AttributeUse::default()
         }
     }
 
@@ -1915,6 +1934,37 @@ impl<'db> OpenFile<'db> {
             }
             _ => {}
         }
+    }
+
+    /// The class that `held` stands for if it is the type of a `self` or `cls`.
+    fn class_of_any_self(&self, inside: &Expr, held: Type<'db>) -> Option<Definition<'db>> {
+        let db = self.model.db();
+        let variable = match held {
+            Type::TypeVar(variable) => variable,
+            Type::SubclassOf(class) => class.into_type_var()?,
+            // `if self:` adds "and is true" to the type.
+            Type::Intersection(both) => {
+                return both
+                    .iter_positive(db)
+                    .find_map(|part| self.class_of_any_self(inside, part));
+            }
+            _ => return None,
+        };
+        matches!(
+            variable.typevar(db).kind(db),
+            TypeVarKind::TypingSelf { .. }
+        )
+        .then(|| self.class_of_self(inside, held))
+        .flatten()
+    }
+
+    /// Whether what `attribute` reads from an object of `class` is missing there, so that only a
+    /// class that inherits from `class` can bring it.
+    fn may_be_mixed_in(&self, attribute: &ExprAttribute, class: Definition<'db>) -> bool {
+        // An assignment creates what is missing.
+        !attribute.ctx.is_store()
+            && static_member_type_for_attribute(&self.model, attribute).is_none()
+            && !is_final(self.model.db(), class)
     }
 
     /// The class whose method holds this code.
