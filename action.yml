@@ -1,0 +1,38 @@
+name: guardlint
+description: Check Python code against your project's own rules, and show the findings in the pull request
+# How to use it is in docs/configuration.md. The work is done by .github/run_action.sh.
+
+inputs:
+  since:
+    description: >-
+      Report only what is new since this commit. `auto` takes the commit that the pull request, push or
+      merge queue started from. Without this, the whole project is checked.
+    default: ""
+  environment:
+    description: >-
+      The folder of the project's Python environment, when that is not `.venv`, active, or the Python that comes
+      first in PATH.
+    default: ""
+  working-directory:
+    description: Where to run guardlint. The other paths are relative to it.
+    default: "."
+  args:
+    description: >-
+      More arguments for `guardlint check`, separated by spaces or new lines. Quotes have no special meaning.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      # Values go through the environment, because one that is pasted into a script could run commands.
+      env:
+        SINCE: ${{ inputs.since }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        ARGS: ${{ inputs.args }}
+        PUSHED_FROM: ${{ github.event.before }}
+        PUSH_WAS_FORCED: ${{ github.event.forced }}
+        QUEUED_ON: ${{ github.event.merge_group.base_sha }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: bash "$GITHUB_ACTION_PATH/.github/run_action.sh"

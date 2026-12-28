@@ -29,6 +29,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
   warning says so until you run `guardlint baseline`.
 
+### New
+
+- **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
+  pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
+  [How to use it](docs/configuration.md#github-actions).
+
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

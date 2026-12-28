@@ -844,3 +844,19 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
+
+## 70. The GitHub Action installs the version in the `Cargo.toml` beside it
+
+**Why:** a release's tag has to be the version in its `Cargo.toml`, or the release stops. So the file always says which
+version belongs to the action, also at a commit id, which is the safest way to name an action. Releasing needs no extra step.
+**Instead of** reading the tag that the workflow names, which says nothing at a branch or a commit id, or a setting for the version,
+which could disagree with the tag.
+
+- **Everything is checked unless `since` is given,** because a change in one file can affect another.
+- **`since: auto` fails for events that it does not know.** `pull_request_target` is one: it checks out the main branch, so
+  nothing would be new, and the check would always pass.
+- **It uses no other actions and gets no token,** so there is nothing else to trust or keep up to date. It installs with the
+  runner's Python, in a folder of its own.
+
+**What this misses:** at a branch, the action is newer than the guardlint that it installs.
+**To change:** easy, except the names of the settings.
