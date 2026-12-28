@@ -857,8 +857,8 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 **Instead of:**
 
 - accepting the comment above a `type: ignore`. guardlint can't tell whether it is about the ignore.
-- accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same question, but
-  the rules would then miss matches that nothing lists.
+- accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same
+  question, but the rules would then miss matches that nothing lists.
 
 ## 68. Releases on GitHub carry the programs from the wheels
 
