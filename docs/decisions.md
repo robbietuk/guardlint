@@ -414,12 +414,13 @@ the helpers are shared. Unit tests stay in the file they test until they get in 
 reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
 **To change:** easy.
 
-## 39. Each wheel is built and run on the kind of machine it is for
+## 39. Each wheel is run on the kind of machine it is for
 
 **Why:** `pip install` failed where there was no wheel, because there was no source package until
 decision 56. There are now wheels for Linux and Alpine on x86-64 and ARM, macOS on Intel and ARM, and
 Windows on x86-64. GitHub has a machine of each kind for public repositories, so every wheel is
-built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
+tested on the processor it is for, and all but the one for Intel Macs are built there too (decision 71).
+The Alpine wheels are built and tested in containers.
 The trial release does not install those from TestPyPI.
 **On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
 took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it now (decision 49).
@@ -913,8 +914,8 @@ code in a comment about a variable of that name, as in `# todo: list[str] = []` 
 
 ## 68. Releases on GitHub carry the programs from the wheels
 
-**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
-tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
+**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system,
+tested on it, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
 runs it on every package that it builds.
 
 - **It comes after everything else,** so a failure there leaves PyPI and the release's notes as they are. Running the job again replaces the files with the same ones.
@@ -956,3 +957,15 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
+
+**Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
+with a release's settings and no cache, an ARM Mac built the same wheel in 7 minutes and an Intel one tested it in half a minute.
+Both ways, the wheel is for macOS 10.12 and newer.
+
+- **The test is a job of its own,** which gets the wheel that was built and does what the other jobs do with theirs. Nothing is published unless it passes.
+- **It waits for all wheels,** although it needs only one, because one list of systems is easier to follow. That costs up to a minute or two.
+
+**What is slowest now:** Windows, and sometimes the ARM Macs.
+**To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
