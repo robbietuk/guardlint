@@ -477,6 +477,18 @@ fn hidden_files_that_git_tracks_are_part_of_the_project() {
 }
 
 #[test]
+fn hidden_files_that_git_cannot_list_are_a_note() {
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    git(folder.path(), &["init", "-q"]);
+    fs::write(folder.path().join(".git/index"), "damaged").unwrap();
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    assert!(outcome.out.contains("a.py:1:1"), "{}", outcome.out);
+    let note = "because git could not list them";
+    assert!(outcome.err.contains(note), "{}", outcome.err);
+}
+
+#[test]
 fn old_violations_in_hidden_files_can_be_recorded() {
     let folder = project(&[
         ("guardlint.toml", BAN),

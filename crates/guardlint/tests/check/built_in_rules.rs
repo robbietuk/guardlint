@@ -271,19 +271,61 @@ Windows, and for legacy windowsill code."""
 }
 
 #[test]
+fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
+    let rule = "comments/no-unfinished";
+    let source = "x = 1  # TODO: ask\ny = 2  # a HACK\nz = 3  # in a temporary directory\nt = 4  # Temporary fix\n";
+    for (allow, left) in [
+        (
+            "\"temporary directory\", \"placeholder\", \"not implemented\"",
+            3,
+        ),
+        ("\"todo\"", 2),
+        ("\"hack\", \"todo\", \"temporary\"", 0),
+    ] {
+        let found = messages(rule, &format!("allow = [{allow}]"), source);
+        assert_eq!(found.len(), left, "{allow}: {found:?}");
+    }
+    let error = refused(rule, "allow = [\"temporry directory\"]");
+    assert!(
+        error.contains("has no wording that this rule reports"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_allowed_word_does_not_hide_the_phrase_around_it() {
+    let notes = "comments/no-change-notes";
+    let source = "y = 2  # the old path was removed\n";
+    let found = messages(notes, "allow = [\"changed\", \"removed\"]", source);
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    let unfinished = "comments/no-unfinished";
+    for (allow, comment, left) in [
+        ("\"not implemented\"", "# Not implemented yet", 1),
+        ("\"temporary\"", "# fine for the time being", 1),
+        ("\"temporary\"", "# temporary fix", 0),
+        ("\"temporary\"", "# temporary workaround", 1),
+        ("\"temporary\", \"workaround\"", "# temporary workaround", 0),
+    ] {
+        let found = messages(unfinished, &format!("allow = [{allow}]"), comment);
+        assert_eq!(found.len(), left, "{allow}: {comment}");
+    }
+}
+
+#[test]
 fn an_allowed_phrase_can_start_or_end_with_punctuation() {
     let rule = "comments/no-unfinished";
     for (allow, comment) in [
         ("TODO(", "# TODO(bob): x"),
         ("TODO:", "# TODO:x"),
         ("TODO #", "# TODO #12"),
-        ("-hack", "# non-hack"),
+        ("-HACK", "# non-HACK"),
         ("sys.XXX", "# the sys.XXX streams"),
     ] {
         let settings = format!("allow = [\"{allow}\"]");
         assert_eq!(messages(rule, "", comment).len(), 1, "{comment}");
         assert!(messages(rule, &settings, comment).is_empty(), "{allow}");
-        assert_eq!(messages(rule, &settings, "# a hack, XXX, TODO").len(), 3);
+        assert_eq!(messages(rule, &settings, "# a HACK, XXX, TODO").len(), 3);
     }
 }
 
@@ -295,7 +337,7 @@ allow = ["KeyError", "OSError", "Exception"]
 [rules."comments/no-compat"]
 allow = ["legacy", "backwards compatibility"]
 [rules."comments/no-unfinished"]
-allow = ["TODO", "placeholder"]
+allow = ["TODO", "for now"]
 [rules."comments/no-change-notes"]
 allow = ["no longer", "changed"]
 [rules."structure/max-file-lines"]
@@ -496,7 +538,7 @@ fn many_unclosed_brackets_in_a_comment_are_read_quickly() {
 
 #[test]
 fn every_phrase_in_every_docstring_is_found() {
-    let source = r#"def f(): """Placeholder."""
+    let source = r#"def f(): """Empty for now."""
 class A: "TODO"
 def g():
     """TODO: one.
@@ -556,13 +598,12 @@ fn rules_that_seldom_lead_to_a_change_are_off_until_asked_for() {
     def __init__(self):
         self.a = self.b = self.c = self.d = 1
         self.e = self.f = self.g = self.h = 1
-vars(row)  # TODO: read the columns
+vars(row)
 def show(row: object): ...
 ";
     let rules = [
         "1 structure/max-instance-attributes",
         "5 attributes/no-dict-access",
-        "5 comments/no-unfinished",
         "6 typing/no-object",
     ];
     let with = |config: &str| findings(&[("guardlint.toml", config), ("a.py", source)]);
@@ -573,6 +614,28 @@ def show(row: object): ...
     }
     let settings = "[rules.\"structure/max-instance-attributes\"]\nmax = 1\n";
     assert_eq!(with(settings), Vec::<String>::new());
+}
+
+#[test]
+fn unfinished_work_is_found_without_asking_for_it() {
+    let source = "x = 1  # TODO: ask the shop\ny = 2  # fine for now\nz = 3  # a placeholder\n";
+    assert_eq!(
+        findings(&[("guardlint.toml", ""), ("a.py", source)]),
+        ["1 comments/no-unfinished", "2 comments/no-unfinished"]
+    );
+}
+
+#[test]
+fn a_bare_to_do_is_found_at_every_kind_of_line_end() {
+    let rule = "comments/no-unfinished";
+    for source in [
+        "x = 1#todo",
+        "x = 1  # todo \ny = 2\n",
+        "#todo\r\nx = 1\r\n",
+        "# ToDo\rx = 1\r",
+    ] {
+        assert_eq!(messages(rule, "", source).len(), 1, "{source:?}");
+    }
 }
 
 #[test]
