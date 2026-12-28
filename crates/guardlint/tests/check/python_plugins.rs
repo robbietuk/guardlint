@@ -620,7 +620,7 @@ fn a_file_of_rules_that_python_loads_again_under_the_same_name_counts_once() {
 #[test]
 fn two_rules_with_one_name_are_an_error_also_when_exec_makes_them() {
     let rule = first_line("same");
-    for names in ["", ", {}"] {
+    for names in ["", ", {}", ", dict(globals())"] {
         let text = format!("exec({rule:?}{names})\n");
         let folder = project(&[
             ("guardlint.toml", "[python-plugins]\npaths = ['lint']\n"),
@@ -644,6 +644,30 @@ fn two_rules_with_one_name_are_an_error_also_when_a_helper_makes_them() {
         ("lint/a.py", "from _make import make\nmake('one')\n"),
         ("lint/b.py", "from ._make import make\nmake('two')\n"),
     ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    let expected = "two rules are called `python/same`";
+    assert!(outcome.err.contains(expected), "{}", outcome.err);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_links_to_one_file_of_rules_are_two_files() {
+    // Each has the helper of its own folder, so leaving one out would lose a rule.
+    let rule = first_line("same").replace("'found'", "W");
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "[python-plugins]\npaths = ['one', 'two']\n",
+        ),
+        ("shared/r.py", &format!("from ._c import W\n{rule}")),
+        ("one/_c.py", "W = 'one'\n"),
+        ("two/_c.py", "W = 'two'\n"),
+    ]);
+    for name in ["one", "two"] {
+        let link = folder.path().join(name).join("r.py");
+        std::os::unix::fs::symlink(folder.path().join("shared/r.py"), link).unwrap();
+    }
     let outcome = run(folder.path(), &["check"]);
     assert_eq!(outcome.code, 2, "{}", outcome.out);
     let expected = "two rules are called `python/same`";

@@ -227,13 +227,15 @@ class Rule:  # guardlint: ignore[structure/max-instance-attributes] one per deco
     unknown: bool = True
     bad: Sequence[str] = ()
     good: Sequence[str] = ()
-    file: str = ""
-    """The file that makes the rule when it is loaded."""
-    names: dict[str, object] = field(default_factory=dict, compare=False, repr=False)
-    """What this file defines. Each time that Python loads a file, it makes a new one of these."""
 
 
 registered: list[Rule] = []
+
+makers: dict[int, tuple[str, dict[str, object]]] = {}
+"""For the `id` of each rule, the file that made it while it was loaded, and what that file defines.
+
+Each time that Python loads a file, it makes a new dictionary for that.
+"""
 
 
 @dataclass(frozen=True)
@@ -253,7 +255,8 @@ class _Decorator:
         frame = sys._getframe()
         # A function or a text for `exec` may make the rule. Look for the file that is being loaded.
         while frame.f_back is not None and not (
-            frame.f_code.co_name == "<module>" and "__file__" in frame.f_globals
+            frame.f_code.co_name == "<module>"
+            and frame.f_code.co_filename == frame.f_globals.get("__file__")
         ):
             frame = frame.f_back
         registered.append(
@@ -268,10 +271,9 @@ class _Decorator:
                 unknown=self.unknown,
                 bad=snippets(self.bad),
                 good=snippets(self.good),
-                file=str(frame.f_globals.get("__file__")),
-                names=frame.f_globals,
             )
         )
+        makers[id(registered[-1])] = (frame.f_code.co_filename, frame.f_globals)
 
 
 class UseDecorator(_Decorator):
