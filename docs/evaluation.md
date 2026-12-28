@@ -205,6 +205,27 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
   functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
 
+## What a change takes away
+
+On December 28, 2026, Claude compared commits of public projects with the commit before each, and read every finding.
+
+**A wider version was tried first and dropped.** On 450 commits of pip, aiohttp and Scrapy, 15 of 39 findings were right: the change did take something away, and nothing took its place.
+
+| It reported | Right |
+| --- | --- |
+| A function that lost its `except` handlers or its `raise` | 4 of 9 |
+| A test that lost assertions, was skipped or was removed while the code stayed | 11 of 30 |
+
+Most of the others were refactoring: the check had moved, or the old behaviour was dropped on purpose. One of the right ones was a check in
+pip's copy of distlib that a file name can't lead outside a package.
+
+**`changes/no-weaker-test` reports only a test that lost its last assertion or is skipped now.** A script with the same logic found 9 of these in
+3,549 commits of Celery, Poetry, Black and httpx. 7 were right: 6 tests that were skipped or marked `xfail`, and one that no longer looked
+at the result. The other 2 had asserted only a warning that is gone. guardlint itself reported the same 9 on
+those commits, and nothing else on the newest 60 of Celery and httpx.
+
+These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
+
 ## Known gaps
 
 - A run on the whole project skips Python files with another extension, such as an executable `run.job` that starts with
@@ -218,6 +239,8 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
+- `changes/no-weaker-test` misses a test that is removed or renamed, assertions that go one by one, and an assertion that was replaced by a weaker one.
+  It takes any call with a word such as `check` in its name for an assertion.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.

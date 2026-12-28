@@ -47,7 +47,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -362,29 +362,25 @@ message = "Remove the banner. Split the module if it needs sections."
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
 
-**The plugin `changes` looks at what a change takes away.** It only works in
+**The plugin `changes` looks at what a change takes away.** It works only in
 [`check --since`](#checking-only-what-a-change-adds), because the code as it is now doesn't show what is missing:
 
 | Off by default | It reports |
 | --- | --- |
-| `changes/no-removed-handling` | A function that lost all its `except`, or every `raise` that depended on an `if`, and still uses what these were about |
-| `changes/no-weaker-test` | A test that lost assertions, is skipped now, or is gone while the code that it called is still there |
+| `changes/no-weaker-test` | A test whose last assertion the change removed, or that it skips or marks `xfail` |
 
 ```toml
 extend-select = ["changes"]
 ```
 
-- **A plain `guardlint check` runs none of them,** and a note says so. If no other rule is selected, that is an error. `guardlint hook`
-  runs none of them either.
-- **They go by the names of functions,** with the class around them, in the same file or one that git sees as renamed. Nothing is said about a
-  function that is new or has another name, or about a file that is gone.
-- **What moved is left out:** handling that is now in a function that this one calls, or around a call of it, and tests in whose file
-  or for whose code the change adds or extends another test.
-- **Expect questions, not only mistakes.** Many changes take such code away on purpose: see [how often](evaluation.md#what-a-change-takes-away).
-- **Exceptions** go on the line of the `def` that is left. For a test that is gone, that is the line of its class, or the
-  top of the file if it had none. After the change is merged, nothing is left to report. So these exceptions are never reported as
-  unused, and can be deleted then. While one stays, it also covers the next change of that kind there.
-- **Name all the files, or none.** With only some, guardlint can't see that something moved to another.
+- **A plain `guardlint check` can't run it,** and a note says so. If no other rule is selected, that is an error. `guardlint hook`
+  doesn't run it either, without a note.
+- **It compares tests by name,** with the class around them, in the same file or one that git sees as renamed. It says nothing about a
+  test that is new, is gone or has another name.
+- **It leaves out** a test with fewer assertions than before, one that now calls a helper that asserts something, and `skipif` or `xfail` with a
+  condition. A helper counts if it is in a file with tests or for them, such as `tests/helpers.py`, or has a word such as `check` or `assert` in its name.
+- **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.
+  Delete them then: while one stays, it also covers the next change of that kind to the test.
 
 ## Exceptions
 
@@ -405,7 +401,8 @@ A comment on its own line covers the statement below it, however many lines that
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
 Between the lines of a statement, it covers the next line. Exceptions go by line, so other code on
 a covered line is covered too. An exception with no rule or no reason is an error, and so is one
-that no longer matches anything, while its rule runs. A reason has at least four letters, also after another tool's
+that no longer matches anything, while its rule runs. Only those for
+[`changes`](#rules-that-are-off-by-default) may stay. A reason has at least four letters, also after another tool's
 comment such as `# noqa: E501`. `guardlint exceptions`
 lists them all with their reasons, for review.
 
@@ -536,7 +533,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 - Settings in a file that git ignores are taken to be unchanged.
-- The rules in [`changes`](#rules-that-are-off-by-default) report what the change took away, which no other rule can see.
+- [`changes/no-weaker-test`](#rules-that-are-off-by-default) works only here. It reports what the change took away.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.

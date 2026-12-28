@@ -956,3 +956,21 @@ which could disagree with the tag.
 **What this misses:** at a branch, the action is mostly newer than the guardlint that it installs. Between the change of the
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
+
+## 74. A rule can compare two versions, only in `check --since`
+
+**Why:** a rule that sees only today's code can't tell that a test lost its assertions. `check --since` can already read the older version, without
+checking it out. Each file sets aside what a rule needs to know about it, in both versions, and the rule compares the two when all files are read.
+
+- **A plain check says that it can't run such a rule,** and fails if there is no other. To pass without a word would look as if nothing had been
+  taken away. Comparing with the last commit by itself would give another answer after each commit.
+- **Function by function, by name.** Going by file, as AgentLint does, misses a test that loses its assertions beside others that keep theirs.
+- **An exception goes on the line of the `def` that is left, and is never unused.** The next check has nothing to compare it with, so it would
+  otherwise fail as soon as the change is merged. The price is that an old one stays until someone deletes it.
+- **Only a test's last assertion, and tests that are skipped now.** Removed error handling, fewer assertions and removed tests were tried too, and most
+  findings were wrong: see [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time.
+- **Off by default,** in a plugin of its own, so that `select = ["tests"]` stays as it is.
+- **Not for rules in Python yet,** and not in the hook, which sees one edit at a time: a test may be without assertions halfway through.
+
+**What this misses:** a removed or renamed test, and an assertion that was replaced by a weaker one.
+**To change:** easy, except the name of the rule.

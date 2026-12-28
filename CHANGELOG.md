@@ -78,6 +78,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **`changes/no-weaker-test`, off by default, reports a test whose last assertion a change removed, or that it skips.** It compares the code with an
+  older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
+
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

@@ -282,7 +282,7 @@ fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct Parts<'a> {
     pub(crate) stmts: Vec<&'a Stmt>,
-    pub(crate) exprs: Vec<&'a Expr>,
+    exprs: Vec<&'a Expr>,
 }
 
 impl<'a> Parts<'a> {
@@ -348,7 +348,7 @@ pub(crate) fn is_call_to(call: &ExprCall, name: &str) -> bool {
 }
 
 /// `self.assertEqual(...)`, and `mock.assert_called_once()`.
-pub(crate) fn is_assertion(call: &ExprCall) -> bool {
+fn is_assertion(call: &ExprCall) -> bool {
     last_name(&call.func).is_some_and(|name| name.starts_with("assert"))
 }
 

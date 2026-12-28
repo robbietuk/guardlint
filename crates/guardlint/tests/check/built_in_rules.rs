@@ -68,10 +68,13 @@ fn what_the_built_in_rules_say() -> String {
     let mut changes = Vec::new();
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
-        settings += &format!(
-            "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
-            rule.id
-        );
+        // Those that compare do not run there.
+        if !rule.compares() {
+            settings += &format!(
+                "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
+                rule.id
+            );
+        }
         for (number, snippet) in rule.info().bad.iter().enumerate() {
             if rule.compares() {
                 changes.extend(findings_of_change(&rule.id, snippet, &path(index, number)));

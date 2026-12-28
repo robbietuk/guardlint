@@ -388,16 +388,15 @@ fn say_what_needs_since(engine: &Engine) -> Result<()> {
     if rules.is_empty() {
         return Ok(());
     }
-    let need = "compare the code with an older version, so they only work with `--since`, as in \
-                `guardlint check --since origin/main`";
+    let is_all = rules.len() == engine.rules().len();
+    let rules = rules.join(", ");
+    let why = "These rules compare the code with an older version, so only `--since` runs them, as in \
+               `guardlint check --since origin/main`";
     // A run that can't find anything must not pass.
-    if rules.len() == engine.rules().len() {
-        bail!("nothing was checked: the rules that are running {need}.");
+    if is_all {
+        bail!("nothing was checked. {why}: {rules}");
     }
-    eprintln!(
-        "note: these rules did not run, because they {need}: {}",
-        rules.join(", ")
-    );
+    eprintln!("note: {why}: {rules}");
     Ok(())
 }
 

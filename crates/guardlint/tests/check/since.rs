@@ -269,29 +269,28 @@ fn an_exception_that_was_unused_before_is_not_new() {
     assert_new(folder.path(), &["a.py:1"]);
 }
 
-const CHANGES: &str = "select = [\"changes\"]\n";
-const HANDLED: &str = "def load(path):\n    try:\n        return read(path)\n    except OSError:\n        log(path)\n        raise\n";
-const BARE: &str = "def load(path):\n    return read(path)\n";
+const CHANGES: &str = "extend-select = [\"changes\"]\n";
 const TESTED: &str = "from a import load\n\ndef test_load():\n    assert load(1) == 2\n";
+const UNTESTED: &str = "from a import load\n\ndef test_load():\n    load(1)\n";
 
 #[test]
 fn a_rule_can_compare_two_versions() {
-    let settings = format!("{CHANGES}extend-select = [\"attributes/no-dynamic-access\"]\n");
-    let folder = repository(&[
-        ("guardlint.toml", &settings),
-        ("a.py", HANDLED),
-        ("tests/test_a.py", TESTED),
-    ]);
+    let folder = repository(&[("guardlint.toml", CHANGES), ("tests/test_a.py", TESTED)]);
     assert_new(folder.path(), &[]);
-    write(folder.path(), "a.py", BARE);
-    write(folder.path(), "tests/test_a.py", "from a import load\n");
-    assert_new(folder.path(), &["a.py:1", "tests/test_a.py:1"]);
+    write(folder.path(), "tests/test_a.py", UNTESTED);
+    assert_new(folder.path(), &["tests/test_a.py:3"]);
+    // Nothing is known about a test that is new.
+    write(folder.path(), "tests/test_b.py", UNTESTED);
+    assert_new(folder.path(), &["tests/test_a.py:3"]);
 
     // Without another version there is nothing to compare, and guardlint says so.
     let plain = run(folder.path(), &["check"]);
     assert_eq!(plain.code, 0, "{}{}", plain.out, plain.err);
-    let says = "changes/no-removed-handling, changes/no-weaker-test";
-    assert!(plain.err.contains(says), "{}", plain.err);
+    assert!(
+        plain.err.contains("changes/no-weaker-test"),
+        "{}",
+        plain.err
+    );
     assert!(plain.err.contains("--since"), "{}", plain.err);
     let nothing_else = run(folder.path(), &["check", "--select", "changes"]);
     assert_eq!(nothing_else.code, 2, "{}", nothing_else.out);
@@ -299,52 +298,54 @@ fn a_rule_can_compare_two_versions() {
 }
 
 #[test]
-fn handling_that_a_renamed_file_lost_was_removed() {
-    let rest = "\n\ndef double(number):\n    return number * 2\n".repeat(9);
-    let before = format!("{HANDLED}{rest}");
-    let folder = repository(&[("guardlint.toml", CHANGES), ("a.py", &before)]);
-    git(folder.path(), &["mv", "a.py", "b.py"]);
+fn a_rule_can_compare_a_renamed_file() {
+    let rest = "\n\ndef test_double():\n    assert double(2) == 4\n".repeat(9);
+    let before = format!("{TESTED}{rest}");
+    let folder = repository(&[("guardlint.toml", CHANGES), ("test_a.py", &before)]);
+    git(folder.path(), &["mv", "test_a.py", "test_b.py"]);
     assert_new(folder.path(), &[]);
-    write(folder.path(), "b.py", &format!("{BARE}{rest}"));
-    assert_new(folder.path(), &["b.py:1"]);
-    // Nothing is known about a function that is new.
-    write(folder.path(), "c.py", BARE);
-    assert_new(folder.path(), &["b.py:1"]);
+    write(folder.path(), "test_b.py", &format!("{UNTESTED}{rest}"));
+    assert_new(folder.path(), &["test_b.py:3"]);
 }
 
 #[test]
-fn handling_that_moved_to_another_file_was_not_removed() {
-    let folder = repository(&[("guardlint.toml", CHANGES), ("a.py", HANDLED)]);
-    write(
-        folder.path(),
-        "files.py",
-        &HANDLED.replace("load", "read_safely"),
-    );
-    let moved = "from files import read_safely\n\ndef load(path):\n    read(path)\n    return read_safely(path)\n";
-    write(folder.path(), "a.py", moved);
-    assert_new(folder.path(), &[]);
-}
-
-#[test]
-fn an_exception_for_something_removed_stays_quiet_later() {
+fn an_assertion_can_move_to_a_helper_in_a_file_that_did_not_change() {
+    let helper = "def same(x):\n    assert x == 2\n";
     let folder = repository(&[
         ("guardlint.toml", CHANGES),
-        ("a.py", HANDLED),
+        ("tests/helpers.py", helper),
+        ("tests/test_a.py", TESTED),
+    ]);
+    let moved =
+        "from a import load\nfrom helpers import same\n\ndef test_load():\n    same(load(1))\n";
+    write(folder.path(), "tests/test_a.py", moved);
+    assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn an_assertion_in_the_code_that_is_tested_does_not_count() {
+    let code = "def load(x):\n    assert x > 0\n    return x * 2\n";
+    let folder = repository(&[
+        ("guardlint.toml", CHANGES),
+        ("a.py", code),
         ("test_a.py", TESTED),
     ]);
-    let excepted = BARE.replace(
-        "(path):",
-        "(path):  # guardlint: ignore[changes/no-removed-handling] the caller shows it",
+    write(folder.path(), "test_a.py", UNTESTED);
+    assert_new(folder.path(), &["test_a.py:3"]);
+}
+
+#[test]
+fn an_exception_for_what_a_change_did_stays_quiet_later() {
+    let folder = repository(&[("guardlint.toml", CHANGES), ("test_a.py", TESTED)]);
+    let excepted = UNTESTED.replace(
+        "test_load():",
+        "test_load():  # guardlint: ignore[changes/no-weaker-test] it only has to finish",
     );
-    write(folder.path(), "a.py", &excepted);
-    let top = "# guardlint: ignore[changes/no-weaker-test] the nightly run checks this\nimport a\n";
-    write(folder.path(), "test_a.py", top);
+    write(folder.path(), "test_a.py", &excepted);
     assert_new(folder.path(), &[]);
-    // Once it is merged, nothing is left that the exceptions are about.
+    // Once it is merged, nothing is left that the exception is about.
     commit(folder.path());
     assert_new(folder.path(), &[]);
-    let all = format!("{CHANGES}extend-select = [\"attributes\"]\n");
-    write(folder.path(), "guardlint.toml", &all);
     let plain = run(folder.path(), &["check"]);
     assert_eq!(plain.code, 0, "{}{}", plain.out, plain.err);
 }
