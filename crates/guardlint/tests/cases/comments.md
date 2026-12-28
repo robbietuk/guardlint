@@ -50,6 +50,10 @@ def show(todo):
 
 def hide():
     """Todo: hide it."""  #! comments/no-unfinished "“Todo”"
+
+
+def close():
+    r"""Todo: close it."""  #! comments/no-unfinished "“Todo”"
 ```
 
 ## A program about to-do lists
@@ -61,6 +65,7 @@ Names that only hold the word, and text that the program uses, are not comments 
 # Todo list, with every todo: done or not
 # todo-list and todo.txt are names of files
 # todo items are sorted by date
+# See https://example.org/#todo
 # todo el texto means "all the text" in Spanish
 class TodoList:
     title = "TODO"

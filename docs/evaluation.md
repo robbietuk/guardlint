@@ -188,7 +188,7 @@ finished, or only meant to last until something better comes. A few packages are
 "placeholder implementation" were found too seldom to judge. With the old wording there were 7,797 findings, now there are about 4,300.
 
 Not in capitals, `# todo` counts with a colon, `(`, a dash or nothing behind it. In a docstring, `Todo:` at the start of a line and
-`.. todo::` count.
+`.. todo::` count too.
 
 Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another
 comment on the line. In the packages from PyPI, they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.

@@ -293,6 +293,26 @@ fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
 }
 
 #[test]
+fn an_allowed_word_does_not_hide_the_phrase_around_it() {
+    let notes = "comments/no-change-notes";
+    let source = "y = 2  # the old path was removed\n";
+    let found = messages(notes, "allow = [\"changed\", \"removed\"]", source);
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    let unfinished = "comments/no-unfinished";
+    for (allow, comment, left) in [
+        ("\"not implemented\"", "# Not implemented yet", 1),
+        ("\"temporary\"", "# fine for the time being", 1),
+        ("\"temporary\"", "# temporary fix", 0),
+        ("\"temporary\"", "# temporary workaround", 1),
+        ("\"temporary\", \"workaround\"", "# temporary workaround", 0),
+    ] {
+        let found = messages(unfinished, &format!("allow = [{allow}]"), comment);
+        assert_eq!(found.len(), left, "{allow}: {comment}");
+    }
+}
+
+#[test]
 fn an_allowed_phrase_can_start_or_end_with_punctuation() {
     let rule = "comments/no-unfinished";
     for (allow, comment) in [

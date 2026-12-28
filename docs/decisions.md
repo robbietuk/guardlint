@@ -864,8 +864,10 @@ settings that worked must not stop a run.
 **What this misses:** "# Placeholder." above an empty function. A `[[text]]` rule can ban the word where it is not normal. Also "hack" and "xxx" in
 lower case, `todo:` in a docstring, which is mostly a parameter, and "todo" with only a word behind it, as in "# todo fix this". That is also how
 "# todo items are sorted" starts, and "todo" means "all" in Spanish and Portuguese. Ruff's `FIX` finds the ones that start a comment.
-**What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`, "# Todo" as a title, and "# Todo: el texto".
+**What it reports wrongly:** `XXX` that stands for letters or digits, as in `chatcmpl-XXX`, "# Todo" as a title, "# Todo: el texto",
+code in a comment about a variable of that name, as in `# todo: list[str] = []` and `# todo(item)`, and "for now-deprecated".
 **To change:** easy. It is one pattern.
+
 ## 67. A reason in another comment does not count as an exception
 
 **Why:** the owner decided it on 28 December 2026. Code sometimes says already why it is right, in a comment above or after a
@@ -890,6 +892,7 @@ runs it on every package that it builds.
 
 **What this misses:** the programs are not signed for macOS, which takes a paid Apple developer account.
 **To change:** easy, but other projects may rely on the names.
+
 ## 69. `Any` and `object` are banned by two rules, both off by default
 
 **Why:** the owner approved a ban on both on 28 December 2026. `Any` switches checking off, and `object` accepts everything, so both let code avoid
