@@ -708,7 +708,7 @@ fn the_layers_in_the_guide_work() {
     let outcome = run(folder.path(), &["check"]);
     assert!(outcome.out.contains("2 problems in"), "{}", outcome.out);
     for expected in [
-        "view/window.py:3:1: local/view",
+        "view/window.py:3:8: local/view",
         "model/page.py:1:1: local/toolkit-only-in-view",
     ] {
         assert!(outcome.out.contains(expected), "{}", outcome.out);
