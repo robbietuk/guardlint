@@ -145,7 +145,7 @@ impl ForAgent<'_> {
     fn print(&self, out: &mut impl Write, findings: &[&Finding], limit: usize) -> Result<()> {
         // Paths are relative to each project, so this has to be next to them.
         for note in self.notes {
-            writeln!(out, "note: {note}")?;
+            writeln!(out, "note: {}", visible_lines(note))?;
         }
         let (mut shown, left_out) = first(findings.iter().copied(), limit, limit);
         shown.sort_by_key(|finding| (&finding.path, finding.span.line, finding.span.column));
@@ -373,7 +373,7 @@ pub(crate) fn visible(text: &str) -> String {
 pub(crate) fn fail(format: Format, problem: &str) {
     match format {
         Format::Github => eprintln!("::error title=guardlint::{}", escape(problem)),
-        Format::Text | Format::Json => eprintln!("error: {problem}"),
+        Format::Text | Format::Json => eprintln!("error: {}", visible_lines(problem)),
     }
 }
 
@@ -383,15 +383,18 @@ pub(crate) fn warn(format: Format, notes: &[String]) {
     for note in notes {
         match format {
             Format::Github => eprintln!("::warning title=guardlint::{}", escape(note)),
-            Format::Text | Format::Json => eprintln!("warning: {note}"),
+            Format::Text | Format::Json => eprintln!("warning: {}", visible_lines(note)),
         }
     }
 }
 
+/// [`visible`] for text of several lines, such as an error with its causes.
+pub(crate) fn visible_lines(text: &str) -> String {
+    text.split('\n').map(visible).collect::<Vec<_>>().join("\n")
+}
+
 fn escape(text: &str) -> String {
-    text.replace('%', "%25")
-        .replace('\r', "%0D")
-        .replace('\n', "%0A")
+    visible_lines(text).replace('%', "%25").replace('\n', "%0A")
 }
 
 /// See <https://docs.github.com/actions/reference/workflow-commands-for-github-actions>.
@@ -450,6 +453,11 @@ mod tests {
             visible("a\u{1b}[2K\nb\tc é \u{202e}"),
             "a\\u{1b}[2K\\nb\tc é \\u{202e}"
         );
+    }
+
+    #[test]
+    fn github_gets_no_control_characters_either() {
+        assert_eq!(escape("a\u{1b}[2K\r\nb"), "a\\u{1b}[2K\\r%0Ab");
     }
 
     #[test]

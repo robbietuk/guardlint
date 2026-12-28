@@ -127,7 +127,7 @@ impl Shared {
         } else {
             let found = Config::discover_for(here, paths)?;
             for note in found.notes {
-                eprintln!("note: {note}");
+                eprintln!("note: {}", output::visible_lines(&note));
             }
             found.config
         };
@@ -309,8 +309,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut missing = 0;
             for path in report.unreadable() {
                 eprintln!(
-                    "warning: {path} could not be checked, so some of its exceptions may be missing. See \
-                     `guardlint check`."
+                    "warning: {} could not be checked, so some of its exceptions may be missing. See \
+                     `guardlint check`.",
+                    output::visible(path)
                 );
                 missing += 1;
             }
