@@ -779,6 +779,104 @@ def shown[T: (Callable[..., Any], Local)](given: T) -> None:
     given.__repr__()  #! local/repr
 ```
 
+## A type variable bound to a class, or to a class whose parent is not installed
+
+A registry takes the classes themselves. An operator on a class uses its metaclass, and `type(kind)` is one, so neither
+uses a method of the class. When nobody knows the parent of a class, it may have any method.
+
+```toml
+select = []
+
+[[ban]]
+id = "equal"
+names = ["a.Model.__eq__"]
+message = "Compare the keys."
+
+[[ban]]
+id = "save"
+names = ["a.Model.save", "a.Model.__call__"]
+message = "Use `store`."
+
+[[ban]]
+id = "commit"
+names = ["a.Other.commit"]
+unknown = "report"
+message = "Use `with db:`."
+
+[[ban]]
+id = "commit-of-fake"
+names = ["a.Fake.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "object"
+names = ["builtins.object.__eq__"]
+message = "Compare a field."
+
+[[ban]]
+id = "meta"
+names = ["a.Meta.__eq__"]
+message = "Use `is`."
+```
+
+```python
+from typing import TypeVar
+
+from cloudlib import Connection
+
+class Model:
+    def __eq__(self, other: object) -> bool: ...
+    def __call__(self) -> None: ...
+    def save(self) -> None: ...
+
+class User(Model): ...
+
+class Meta(type):
+    def __eq__(cls, other: object) -> bool: ...
+
+class Made(metaclass=Meta): ...
+
+class Other:
+    def commit(self) -> None: ...
+
+class Mine(Connection): ...
+
+class Fake:
+    def commit(self) -> None: ...
+
+class Plain: ...
+
+M = TypeVar("M", bound=type[Model])
+
+def register(cls: M) -> M:
+    if cls == User:
+        cls.save(User())  #! local/save
+    type(cls).__call__(cls)
+    print(type(cls).save)
+    return cls
+
+def one[T: type[str]](cls: T) -> None: print(cls == str)
+def two[T: (type[Model], type[User])](cls: T) -> None: print(cls == User)  #! local/object
+def three[T: Model](cls: T | type[T]) -> None:
+    if isinstance(cls, type):
+        print(cls == User)  #! local/object
+def four(first: type[Model] | type[Plain], given: Model | type[Model]) -> None:
+    print(first == User)  #! local/object
+    print(given == 1)  #! local/equal
+def five[T: Made](given: T | type[T]) -> None: print(type(given) == Made)  #! local/meta #! local/object
+
+def mixed[T: (Mine, Fake)](db: T) -> None:
+    db.commit()  #! local/commit possible #! local/commit-of-fake possible
+    if isinstance(db, Fake):
+        db.commit()  #! local/commit-of-fake
+def bound[T: Mine | Fake](db: T) -> None: db.commit()  #! local/commit possible #! local/commit-of-fake possible
+def maybe[T: (Mine, Fake)](db: T | None) -> None:
+    if db:
+        db.commit()  #! local/commit possible #! local/commit-of-fake possible
+def only[T: Mine](db: T) -> None: db.commit()  #! local/commit possible #! local/commit-of-fake possible
+def beside[T: (Mine, Model)](given: T) -> None: print(given == 1)  #! local/object #! local/equal possible #! local/meta possible
+```
+
 ## A result behind a decorator depends on the types of the decorator
 
 `functools.cache` and a decorator with a `ParamSpec` keep the type. One without type hints hides it.

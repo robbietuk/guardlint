@@ -1586,7 +1586,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             }
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
-            self.look_up_attribute(at, &question, candidates, None);
+            self.look_up_attribute(at, &question, candidates, None, true);
         }
     }
 
@@ -1638,7 +1638,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             // Assigning to `os.environ`, or deleting it, is a use too.
             Expr::Attribute(attribute) => {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
-                    self.look_up_attribute(expr, attribute, candidates, call);
+                    self.look_up_attribute(expr, attribute, candidates, call, false);
                 }
                 if let Some(candidates) = names.submodules.get(attribute.attr.as_str()) {
                     self.look_up_module(expr, attribute, candidates);
@@ -1971,12 +1971,15 @@ impl<'a, 'db> Walk<'a, 'db> {
         attribute: &ExprAttribute,
         candidates: &[usize],
         call: Option<&'a ExprCall>,
+        by_operator: bool,
     ) {
-        let found = self.resolver.attribute_is(self.open, attribute, candidates);
+        let found = self
+            .resolver
+            .attribute_is(self.open, attribute, candidates, by_operator);
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        if !found.targets.is_empty() {
+        if !found.targets.is_empty() && found.in_types.is_empty() {
             return;
         }
         let unreachable = self.open.is_unreachable(&attribute.value);
@@ -1985,10 +1988,15 @@ impl<'a, 'db> Walk<'a, 'db> {
             || self.open.is_unknown(&attribute.value)
             || self.open.is_known_by_hasattr(&attribute.value);
         let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
+        let wanted_by = &self.checker.names.wanted_by;
+        let is_sent = |id: usize| {
+            let mut sent = found.targets.iter().flat_map(|&sent| &wanted_by[sent]);
+            sent.any(|(rule, _)| wanted_by[id].iter().any(|(other, _)| other == rule))
+        };
         let candidates: Vec<usize> = candidates
             .iter()
             .copied()
-            .filter(|&id| is_unknown || is_in_types(id))
+            .filter(|&id| (is_unknown || is_in_types(id)) && !is_sent(id))
             .collect();
         if candidates.is_empty() {
             return;
