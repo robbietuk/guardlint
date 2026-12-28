@@ -176,10 +176,10 @@ pub(crate) fn find(
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 continue;
             }
-            if is_python(entry.path()) {
-                found.files.push(entry.into_path());
-            } else if goes_by_first_line(entry.path()) && first_bytes(entry.path()).is_err() {
-                unknown.push(entry.into_path());
+            match holds_python(entry.path()) {
+                Ok(true) => found.files.push(entry.into_path()),
+                Ok(false) => {}
+                Err(_) => unknown.push(entry.into_path()),
             }
         }
         if in_repository(&path) {
@@ -187,9 +187,18 @@ pub(crate) fn find(
                 Ok(tracked) => {
                     for file in tracked {
                         let list = match file.symlink_metadata() {
-                            Ok(kind) if kind.is_file() && is_python(&file) => &mut found.files,
+                            Ok(kind) if kind.is_file() => match holds_python(&file) {
+                                Ok(true) => &mut found.files,
+                                Ok(false) => continue,
+                                Err(_) => &mut unknown,
+                            },
                             // What can't be read in a name was replaced, so no file is found by it.
-                            Err(_) if file.to_string_lossy().contains('\u{fffd}') => &mut unknown,
+                            Err(_)
+                                if file.to_string_lossy().contains('\u{fffd}')
+                                    && (has_python_name(&file) || goes_by_first_line(&file)) =>
+                            {
+                                &mut unknown
+                            }
                             _ => continue,
                         };
                         if !exclude.matches(&display_path(root, &file)) {
@@ -238,12 +247,21 @@ pub(crate) fn find(
     Ok(found)
 }
 
-/// Whether a file holds Python, by its name or its first line. `.wsgi` and `.tac` are files of web servers
-/// and of Twisted.
+/// Whether a file holds Python, by its name or its first line.
 pub fn is_python(path: &Path) -> bool {
+    holds_python(path).unwrap_or(false)
+}
+
+/// The same, or an error when the first line matters and can't be read.
+fn holds_python(path: &Path) -> std::io::Result<bool> {
     if goes_by_first_line(path) {
-        return first_bytes(path).is_ok_and(|start| runs_python(&start));
+        return first_bytes(path).map(|start| runs_python(&start));
     }
+    Ok(has_python_name(path))
+}
+
+/// `.wsgi` and `.tac` are files of web servers and of Twisted.
+fn has_python_name(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
         ["py", "pyi", "pyw", "wsgi", "tac"]
             .iter()
@@ -373,9 +391,8 @@ pub(crate) fn folders_of_packages<'a>(
         .collect()
 }
 
-/// Everything in the project, with each ignored folder itself. What is in one is not listed: a Python file
-/// stands for it, since patterns such as `build/*.py` may be about that.
-pub(crate) fn with_skipped(root: &Path) -> Vec<String> {
+/// Everything in the project, without what is in ignored folders, and those folders.
+pub(crate) fn with_skipped(root: &Path) -> (Vec<String>, Vec<String>) {
     let walked: BTreeSet<PathBuf> = walk(root)
         .hidden(false)
         .filter_entry(|entry| entry.file_name() != ".git")
@@ -387,15 +404,15 @@ pub(crate) fn with_skipped(root: &Path) -> Vec<String> {
     let entries = walked
         .iter()
         .filter_map(|folder| std::fs::read_dir(folder).ok());
-    let mut found = Vec::new();
+    let (mut found, mut skipped) = (Vec::new(), Vec::new());
     for entry in entries.flatten().flatten() {
         let path = display_path(root, &entry.path());
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !walked.contains(&entry.path()) {
-            found.push(format!("{path}/_.py"));
+            skipped.push(path.clone());
         }
         found.push(path);
     }
-    found
+    (found, skipped)
 }
 
 pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {

@@ -396,7 +396,7 @@ allow-in = ["off/**"]
     // `include` leaves files out, but pre-commit can still name them.
     let config = r#"
 include = ["src"]
-exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log", ".github/scripts/*.py", "build/*.py"]
+exclude = ["tests/gen_*.py", "**/node_modules", "**/.venv", "web/.venv/**", "*/*.log", ".github/scripts/*.py", "build/gen_*.py", "build/sub/**", "**/build/*.py"]
 [rules."attributes/no-dynamic-access"]
 allow-in = ["tests/*_loader.py"]
 "#;
@@ -413,6 +413,14 @@ allow-in = ["tests/*_loader.py"]
         ("web/a.log", ""),
     ]);
     assert_eq!(run(folder.path(), &["check"]).err, "");
+    // A folder that only starts the same is another one.
+    fs::write(
+        folder.path().join("guardlint.toml"),
+        "exclude = ['builds/*.py']\n",
+    )
+    .unwrap();
+    let err = run(folder.path(), &["check"]).err;
+    assert!(err.contains("`builds/*.py`"), "{err}");
 }
 
 #[test]

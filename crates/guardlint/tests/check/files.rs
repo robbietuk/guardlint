@@ -381,6 +381,10 @@ fn a_file_that_may_be_python_is_not_passed_over_in_silence() {
     let folder = project(&[("guardlint.toml", BAN), ("a.py", ""), ("run", "x")]);
     let name = std::ffi::OsStr::from_bytes(b"caf\xe9.py");
     fs::write(folder.path().join(name), "getattr(1, 'a')\n").unwrap();
+    // Neither of these can be Python.
+    for name in [&b"caf\xe9.png"[..], b".hid\xe9.txt"] {
+        fs::write(folder.path().join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
+    }
     git(folder.path(), &["init", "-q"]);
     git(folder.path(), &["add", "."]);
     fs::write(folder.path().join(".gitignore"), "caf*\n").unwrap();
@@ -388,6 +392,7 @@ fn a_file_that_may_be_python_is_not_passed_over_in_silence() {
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
     let err = run(folder.path(), &["check"]).err;
     assert!(err.contains("`caf\u{fffd}.py` or its name"), "{err}");
+    assert!(!err.contains(".png") && !err.contains(".txt"), "{err}");
     // An administrator can read everything.
     if fs::read(&secret).is_err() {
         assert!(err.contains("`run` or its name"), "{err}");

@@ -11,9 +11,9 @@ static CHECKER: LazyLock<Regex> = LazyLock::new(|| {
         r"(?x)\#\s*(?<what>
             (?:type|pyright|basedpyright|pyrefly|ty|mypy|pyre|zuban):\s*ignore(?:-errors(?:\s*=\s*(?i:true|yes|on|1)\b)?)?(?:\s*\[[^\[\]]*\])?
             | pyre-(?:ignore-all-errors|ignore|fixme)(?:\s*\[[^\[\]]*\])?
-            | (?:based)?pyright:\s*(?:(?:strict|report\w+\s*=\s*\w+)\s*,\s*)*
+            | (?:based)?pyright:\s*(?:(?:strict|\w+\s*=\s*\w+)\s*,\s*)*
               (?:(?:basic|standard)\b|report\w+\s*=\s*(?:false|none))
-              (?:\s*,\s*(?:(?:strict|basic|standard)\b|report\w+\s*=\s*\w+))*
+              (?:\s*,\s*(?:(?:strict|basic|standard)\b|\w+\s*=\s*\w+))*
             | nosec\b(?:[:,\s]*(?:B\d+|[a-z]+(?:_[a-z]+)+)\b)*
             | ruff:\s*(?:disable|ignore|file-ignore)\s*\[[^\[\]]*\]
             | (?i:(?:ruff:\s*|flake8:\s*)?noqa)(?:(?:\s*:\s*|\s+)(?:ALL\b|[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*))?

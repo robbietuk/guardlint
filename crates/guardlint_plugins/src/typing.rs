@@ -299,7 +299,8 @@ impl Rule for UnexplainedIgnore {
             let comment = file.text(token.range());
             let is_next_line = end.is_some_and(|end| {
                 let between = file.text(TextRange::new(end, token.start()));
-                between.trim().is_empty() && between.matches('\n').count() == 1
+                let lines = between.replace("\r\n", "\n");
+                between.trim().is_empty() && lines.matches(['\n', '\r']).count() == 1
             });
             end = Some(token.end());
             is_explained &= is_next_line;

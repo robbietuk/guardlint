@@ -475,10 +475,14 @@ b = 1  # pylint: disable=no-member; enable=no-name-in-module
 c = 1  # pylint: disable=no-member; made at run time
 # pyright: basic, or it finds too much
 # pyright: strict, reportMissingImports=error
+d = 1
+# pyright: basic, strictListInference=true
 ";
     let rule = "typing/no-unexplained-ignore";
-    let expected = [1, 2, 3].map(|line| format!("{line} {rule}"));
+    let expected = [1, 2, 3, 8].map(|line| format!("{line} {rule}"));
     assert_eq!(built_in(rule, source), expected);
+    let old_mac = "# The code is older than its types.\r# pyright: basic\r";
+    assert!(built_in(rule, old_mac).is_empty());
 }
 
 #[test]

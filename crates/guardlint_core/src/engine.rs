@@ -575,12 +575,21 @@ impl Engine {
         for rule in self.checker.rules.iter() {
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
+        let mut skipped = Vec::new();
         if lists
             .iter()
             .any(|(_, list)| list.unused(root).next().is_some())
         {
             // A pattern can be about something that was not looked at, for several reasons.
-            for path in files::with_skipped(root) {
+            let (paths, folders) = files::with_skipped(root);
+            skipped = folders;
+            for folder in &skipped {
+                for (_, list) in &lists {
+                    // For patterns such as `**/build/*.py`.
+                    list.matches(&format!("{folder}/_.py"));
+                }
+            }
+            for path in paths {
                 for (_, list) in &lists {
                     list.matches(&path);
                     // What is in it was not listed, and `folder/**` is about that.
@@ -588,8 +597,15 @@ impl Engine {
                 }
             }
         }
+        // Nobody looked into a folder that git ignores, so nothing is known about a pattern for that.
+        let is_known = |pattern: &&str| {
+            !skipped.iter().any(|folder| {
+                let inside = pattern.strip_prefix(folder.as_str());
+                inside.is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
         notes.extend(lists.iter().flat_map(|(name, list)| {
-            list.unused(root).map(move |pattern| {
+            list.unused(root).filter(is_known).map(move |pattern| {
                 format!(
                     "{name} has `{pattern}`, which matches nothing in the project. Check the \
                      spelling."
@@ -1380,6 +1396,11 @@ impl<'a, 'db> Walk<'a, 'db> {
         let Some(module) = text_of("name", 0) else {
             return;
         };
+        // `__import__("xml", {}, {}, [], 1)` is about a module beside this file.
+        let level = call.arguments.find_argument_value("level", 4);
+        if level.is_some_and(|level| self.file.text(level) != "0") {
+            return;
+        }
         let Some(function) = Dotted::read(&call.func) else {
             return;
         };

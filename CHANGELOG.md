@@ -56,7 +56,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A `pyproject.toml` that can't be read beside a `guardlint.toml` gives a note,** because its `requires-python` is not used. An empty `match`
   in a `[[pattern]]` gives a warning, because it never finds anything.
 - **A ban on a misspelt name in the project's own package no longer advises adding a folder to `src` that it already has.**
-- **`exclude = ["build/*.py"]` is no longer said to match nothing** when git ignores `build`.
+- **A pattern such as `build/gen_*.py` is no longer said to match nothing** when git ignores `build`, because nobody looked in there.
 - **`structure/max-file-lines` counts lines that end with only a carriage return.**
 - **Two folders of rules in Python can each have a folder of helpers with the same name and without an `__init__.py`.** The second got the
   first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.

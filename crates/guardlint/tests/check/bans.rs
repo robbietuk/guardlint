@@ -1154,6 +1154,8 @@ __import__("xml", fromlist=["dom", "etree"])  # bad
 __import__("xml", None, None, ("etree",))  # bad
 __import__("xml", fromlist=["dom"])
 __import__("xml", fromlist=names)
+__import__("xml", {}, {}, ["etree"], 1)
+__import__("xml", {}, {}, ["etree"], 0)  # bad
 "#;
     assert_eq!(banned_lines("xml.etree", source), marked_lines(source));
 }
