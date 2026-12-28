@@ -169,6 +169,13 @@ fn rules_in<'t>(exception: &Captures<'t>) -> impl Iterator<Item = &'t str> {
         .filter(|rule| !rule.is_empty())
 }
 
+/// The text without the exception that it ends with, if any.
+pub(crate) fn without_any_exception(text: &str) -> &str {
+    COMMENT
+        .find(text)
+        .map_or(text, |exception| &text[..exception.start()])
+}
+
 /// The comment without an exception for one of the `active` rules, and without its reason.
 pub(crate) fn without_exception<'t>(comment: &'t str, active: &[&str]) -> &'t str {
     COMMENT

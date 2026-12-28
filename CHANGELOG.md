@@ -35,12 +35,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 
-### New
-
-- **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
-  as notices in the pull request. There is `--format json` too.
-  [How to review them](docs/configuration.md#reviewing-new-exceptions).
-
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
@@ -118,6 +112,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   An exception (`guardlint: ignore`) on a line that is no longer reported now counts as unused: delete it.
 - **Each release on GitHub has the program to download**, for Linux, macOS and Windows, with checksums and a signed record of
   where it was built. So guardlint can be installed without pip, also by tools such as mise.
+- **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
+  as notices in the pull request. There is `--format json` too.
+  [How to review them](docs/configuration.md#reviewing-new-exceptions).
 - **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
   pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
   [How to use it](docs/configuration.md#github-actions).

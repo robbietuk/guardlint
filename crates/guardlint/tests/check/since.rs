@@ -324,6 +324,55 @@ fn an_exception_for_a_finding_that_was_there_is_new() {
 }
 
 #[test]
+fn an_exception_that_silences_more_than_before_is_new() {
+    let code = |above: &str, inner: &str| {
+        format!("{above}foo(\n    getattr(1, 'a'),{inner}\n    getattr(1, 'b'),\n)\n")
+    };
+    let inner = code("", &format!("  {IGNORE} inner one"));
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &inner)]);
+    let above = code(&format!("{IGNORE} whole call\n"), "");
+    write(folder.path(), "a.py", &above);
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+    assert_new_exceptions(folder.path(), &["a.py:2"]);
+    // The other way round, it silences less.
+    commit(folder.path());
+    write(folder.path(), "a.py", &inner);
+    assert_new_exceptions(folder.path(), &[]);
+}
+
+#[test]
+fn another_reason_for_a_comment_is_not_a_new_exception() {
+    let config = "select = ['comments/no-unfinished', 'typing/no-unexplained-ignore']\n";
+    let long = "x".repeat(220);
+    let ignore = |rule: &str, reason: &str| format!("# guardlint: ignore[{rule}] {reason}");
+    let typing = |reason: &str| ignore("typing/no-unexplained-ignore", reason);
+    let todo = |reason: &str| ignore("comments/no-unfinished", reason);
+    let old = format!(
+        "x: int = 'a'  # type: ignore  {}\n# TODO: fix  {}\n# TODO: {long}  {}\n",
+        typing("stubs are wrong"),
+        todo("tracked in #1"),
+        todo("tracked in #2")
+    );
+    let folder = repository(&[("guardlint.toml", config), ("a.py", &old)]);
+    let folder = folder.path();
+    assert_eq!(run(folder, &["check"]).code, 0);
+    let reworded = old.replace("wrong", "old").replace("tracked", "see");
+    write(folder, "a.py", &reworded);
+    assert_new_exceptions(folder, &[]);
+    let above = format!(
+        "{}\nx: int = 'a'  # type: ignore\n{}\n# TODO: fix\n# TODO: {long}  {}\n",
+        typing("stubs are wrong"),
+        todo("tracked in #1"),
+        todo("tracked in #2")
+    );
+    write(folder, "a.py", &above);
+    assert_eq!(run(folder, &["check"]).code, 0);
+    assert_new_exceptions(folder, &[]);
+    write(folder, "a.py", &old.replace("TODO: fix", "TODO: more"));
+    assert_new_exceptions(folder, &["a.py:2"]);
+}
+
+#[test]
 fn an_exception_for_one_more_rule_is_new() {
     let config = BAN.replace("select = []", "select = ['typing/no-unexplained-ignore']");
     let code = |rules: &str| {

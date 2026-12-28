@@ -107,10 +107,10 @@ pub struct Exception {
     pub line: usize,
     pub rules: Vec<String>,
     pub reason: String,
-    /// Each rule, with [`Finding::place`] of what the exception silences. For a rule that it silences nothing
-    /// of, as when that rule does not run, that is the code it is about.
+    /// How many findings it silences, by rule and [`Finding::place`]. Its own text is not part of that place. For
+    /// a rule that it silences nothing of, as when that rule does not run, this has the code it is about, once.
     #[serde(skip)]
-    pub(crate) silences: BTreeSet<(String, String)>,
+    pub(crate) silences: BTreeMap<(String, String), usize>,
 }
 
 impl Report {
@@ -925,7 +925,7 @@ impl Checker {
             let mut places = Places::of(&file);
             for (rule, span, reported) in found {
                 let place = if span.is_whole_file() {
-                    "the whole file".to_string()
+                    WHOLE_FILE.to_string()
                 } else {
                     places.describe(&span)
                 };
@@ -1040,8 +1040,8 @@ impl Checker {
         removed: &Removed,
         config: &Config,
     ) -> (Vec<Finding>, Vec<Exception>) {
-        // By rule, the places of what each exception silences.
-        let mut used: Vec<BTreeMap<&str, BTreeSet<String>>> =
+        // By rule, the places of what each exception silences, and how many findings are there.
+        let mut used: Vec<BTreeMap<&str, BTreeMap<String, usize>>> =
             vec![BTreeMap::new(); result.ignores.len()];
         let mut exceptions = Vec::new();
         let mut findings = result.problems;
@@ -1052,7 +1052,13 @@ impl Checker {
             for (index, ignore) in result.ignores.iter().enumerate() {
                 if entry.can_except && ignore.covers(&entry.id, &found.span, &lines) {
                     let places = used[index].entry(entry.id.as_str()).or_default();
-                    places.insert(found.place.clone());
+                    let place = match &mut result.places {
+                        Some(all) if found.place != WHOLE_FILE => {
+                            all.describe_silenced(&found.span)
+                        }
+                        _ => found.place.clone(),
+                    };
+                    *places.entry(place).or_default() += 1;
                     ignored = true;
                 }
             }
@@ -1084,16 +1090,17 @@ impl Checker {
                 && !ignore.reason.is_empty()
                 && !ignore.rules.iter().all(refused)
             {
-                let mut silences = BTreeSet::new();
+                let mut silences = BTreeMap::new();
                 for rule in &ignore.rules {
                     let places = used.get(rule.as_str()).cloned().unwrap_or_else(|| {
                         let places = result.places.as_mut();
                         places
-                            .map(|places| places.describe(&ignore.code()))
+                            .map(|places| (places.describe_silenced(&ignore.code()), 1))
                             .into_iter()
                             .collect()
                     });
-                    silences.extend(places.into_iter().map(|place| (rule.clone(), place)));
+                    let places = places.into_iter();
+                    silences.extend(places.map(|(place, count)| ((rule.clone(), place), count)));
                 }
                 exceptions.push(Exception {
                     path: result.path.clone(),
@@ -1178,6 +1185,9 @@ impl Checker {
         (findings, exceptions)
     }
 }
+
+/// The place of a finding about the file and none of its lines.
+const WHOLE_FILE: &str = "the whole file";
 
 /// A broken rule, before exceptions are applied.
 struct Found {

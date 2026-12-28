@@ -425,7 +425,7 @@ and the code that they silence. So:
 - An exception that only moved within its function is not new, and neither is one with only another reason.
 - When the code it silences is edited, or moves to another function or file, it is listed again. A renamed file is
   recognised if git sees the rename.
-- When one statement gets one more exception for the same rule, all of those are listed.
+- When exceptions silence more findings of a rule in one statement than before, all of those for that rule there are listed.
 - What the settings switch off is not compared, and not listed with `--since` or in JSON. Have a person review
   changes to the settings.
 
