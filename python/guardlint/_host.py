@@ -27,7 +27,7 @@ from collections.abc import Generator, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TextIO, TypedDict
 
-from guardlint import Argument, File, Rule, UnreadableError, Use, Where, registered
+from guardlint import Argument, File, Rule, UnreadableError, Use, Where, makers, registered
 
 
 class Span(TypedDict):
@@ -91,6 +91,9 @@ packages: dict[str, str] = {}
 replaced: list[types.ModuleType] = []
 """Modules that made room for others with the same name. What they registered is still there."""
 
+first_makers: dict[tuple[str, str], dict[str, object]] = {}
+"""What a file defined when it first made a rule, by the file and the name of the rule."""
+
 opened: list[File] = []
 """The files that rules are checking now."""
 
@@ -122,8 +125,20 @@ def load(path: str, top: str) -> dict[str, object]:
                 "good": list(rule.good),
             }
             for rule in registered[before:]
+            if not is_copy(rule)
         ],
     }
+
+
+def is_copy(rule: Rule) -> bool:
+    """Whether the rule is there because Python loaded its file again.
+
+    guardlint, `import b` and `from . import b` each have a name of their own for the same file.
+    """
+    if id(rule) not in makers:
+        return False  # The file put it in the list by itself.
+    file, defined = makers[id(rule)]
+    return first_makers.setdefault((file, rule.name), defined) is not defined
 
 
 def imported_from(file: Path) -> types.ModuleType | None:

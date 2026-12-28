@@ -23,6 +23,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A pattern with letters right after a blank is an error now**, as in `$NAME_view()`, and so is a dot after one in the
   path of an import, as in `from $X.internal import $Y`. The blank stood for any name, so code that was fine was reported.
   This also refuses blanks with small letters in their name, such as `$Func`: write `$FUNC`. `$X.internal()` still works.
+- **`typing/no-cast` and `attributes/no-defined-outside-init` are removed.** Both were off by default, because Ruff's `TID251` and
+  Pyrefly's `implicitly-defined-attribute` find these too. Settings and `--select` that name one of them are an error now, and so is
+  an exception in a comment. The message says what to use instead, and
+  [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
+  warning says so until you run `guardlint baseline`.
 
 ### Fixed
 
@@ -85,11 +90,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A pattern with `$$$` in a dictionary no longer takes a value for a key.** `{**$$$_, "debug": $X, **$$$_}` matched
   `{"mode": "debug", 1: 2}`. A blank that is used twice also tells `{a: b}` from `{**a, **b}` now, and `$K: $V` no longer
   stands for two entries with `**`: for any dictionary that isn't empty, write `{$$$_: $_}`.
-- **`typing/no-cast` and `attributes/no-defined-outside-init` are removed.** Both were off by default, because Ruff's `TID251` and
-  Pyrefly's `implicitly-defined-attribute` find these too. Settings and `--select` that name one of them are an error now, and so is
-  an exception in a comment. The message says what to use instead, and
-  [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
-  warning says so until you run `guardlint baseline`.
+- **A file with rules in Python can import another one by its plain name,** as in `import other_rules`. Before, that often stopped the
+  run with "two rules are called ...", although there was only one.
 
 ## 0.4.0 (2026-12-27)
 
