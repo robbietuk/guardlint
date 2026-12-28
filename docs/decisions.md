@@ -838,3 +838,17 @@ agent about files that a run on the project skips, such as throwaway scripts in 
 
 **What this misses:** a new script in `.github`, until `git add`. pre-commit checks it then.
 **To change:** easy.
+
+## 67. A reason in another comment does not count as an exception
+
+**Why:** the owner decided it on 28 December 2026. Code sometimes says already why it is right, in a comment above or after a
+`noqa`, and guardlint still asks for the reason in its own form. But only an exception names the rule, is listed by
+`guardlint exceptions`, and is reported when it is no longer needed. The guide shows
+[how to write the reason once](configuration.md#when-a-comment-already-gives-the-reason).
+**Instead of:**
+
+- accepting the comment above a `type: ignore`. guardlint can't tell whether it is about the ignore.
+- accepting the reason after `noqa: BLE001` or `S110` for `no-swallowed-errors` and `no-silent-fallback`. It answers the same question, but
+  the rules would then miss matches that nothing lists.
+
+**To change:** easy.

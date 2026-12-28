@@ -344,6 +344,30 @@ Some findings have no code on their line:
   after the first, the end of the last one works too.
 - **A whole file.** Put it anywhere before the first code.
 
+### When a comment already gives the reason
+
+guardlint does not accept another comment in place of its own, because it can't tell what that comment is about. An
+exception names its rule, `guardlint exceptions` lists it, and it is reported once it is no longer needed.
+Another comment does none of this for guardlint's rules. The reason still has to be written only once:
+
+- **Only `typing/no-unexplained-ignore` reports the line.** No exception is needed. Move the reason from the line above
+  to the end of the `type: ignore` or `noqa`:
+
+  ```python
+  Handle = Any  # type: ignore[explicit-any]  # the compiled module has no types
+  ```
+
+- **Another rule reports it too.** Name both rules in one exception, above the line or at the end of it. Its reason
+  then also counts for the `noqa` or `type: ignore`:
+
+  ```python
+  try:
+      return plugins.find(name)
+  # guardlint: ignore[exceptions/no-silent-fallback, typing/no-unexplained-ignore] plugins raise anything
+  except Exception:  # noqa: BLE001
+      return "grey"
+  ```
+
 ### Rules that take no exceptions
 
 An agent can fix a finding or write an exception, and guardlint can't tell a reason from an excuse. For a rule
