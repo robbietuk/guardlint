@@ -230,6 +230,45 @@ fn a_hook_runs_python_rules_only_for_its_own_project_after_a_command() {
     assert!(err.contains(LEFT_OUT), "{err}");
 }
 
+#[test]
+fn a_hook_tells_about_its_own_project_first_whatever_its_notes() {
+    let code = "getattr(x, 'a')\n";
+    let files = [
+        ("guardlint.toml", BAN),
+        ("around.py", ""),
+        ("one/guardlint.toml", BAN),
+        ("one/other.py", ""),
+        ("two/guardlint.toml", BAN),
+        ("two/pkg/own.py", ""),
+    ];
+    let check = |folder: &TempDir, note: &str| {
+        for file in ["around.py", "one/other.py", "two/pkg/own.py"] {
+            fs::write(folder.path().join(file), code).unwrap();
+        }
+        let two = folder.path().join("two");
+        let (status, err) = hook(&two, Some(&two), COMMAND);
+        assert_eq!(status, 2, "{err}");
+        assert!(err.contains(note), "{err}");
+        let place = |file: &str| err.find(&format!("{file}:1:1")).expect(file);
+        assert!(place("own.py") < place("around.py"), "{err}");
+        assert!(place("own.py") < place("other.py"), "{err}");
+        // What is between them says which project the other one is.
+        let between = &err[place("own.py")..place("other.py")];
+        assert!(between.contains("using the settings in"), "{err}");
+    };
+    // Settings that are nearer to the file, but not used.
+    let folder = repository(&files);
+    fs::write(folder.path().join("two/pkg/guardlint.toml"), BAN).unwrap();
+    check(&folder, "are not used, because");
+    #[cfg(unix)]
+    {
+        let folder = repository(&files);
+        let link = folder.path().join("two/pkg/pyproject.toml");
+        std::os::unix::fs::symlink("missing", link).unwrap();
+        check(&folder, "is a broken link");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_the_settings_does_not_make_a_project_its_own() {
