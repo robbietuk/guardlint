@@ -368,6 +368,23 @@ fn a_record_with_nothing_left_in_a_file_says_so() {
 }
 
 #[test]
+fn a_record_of_a_removed_rule_says_what_to_use_instead() {
+    let record = r#"{"violations": {"a.py": {"typing/no-cast": {"x = cast(int, y)": 1}}}}"#;
+    let folder = project(&[
+        ("guardlint.toml", ""),
+        ("a.py", "x = 1\n"),
+        ("guardlint-baseline.json", record),
+    ]);
+    let outcome = run(folder.path(), &["check", "--exact-baseline"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    for part in ["`typing/no-cast`", "was removed", "Ruff's `TID251`"] {
+        assert!(outcome.err.contains(part), "{}", outcome.err);
+    }
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(run(folder.path(), &["check"]).err, "");
+}
+
+#[test]
 fn a_bad_exception_is_not_recorded() {
     let source = "getattr(1, 'a')  # guardlint: ignore[local/dynamic]\n";
     let (folder, _) = recorded(BAN, source);

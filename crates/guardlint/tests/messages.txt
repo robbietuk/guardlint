@@ -101,45 +101,6 @@ attributes/no-dict-access
     user.__getattr__('name')
 1:1 to 1:17 `__getattr__` reaches attributes by name
 
-attributes/no-defined-outside-init
-==================================
-
-    class A:
-        def load(self):
-            self.data = 1
-3:9 to 3:18 `data` is created in `load`, not in `__init__`
-
-    class A:
-        def __init__(self):
-            self.a = 1
-        def load(self):
-            self.a = self.b = 2
-5:18 to 5:24 `b` is created in `load`, not in `__init__`
-
-    class A:
-        def load(self):
-            self.a, (self.b, *self.c) = 1, (2, 3)
-3:9 to 3:15 `a` is created in `load`, not in `__init__`
-3:18 to 3:24 `b` is created in `load`, not in `__init__`
-3:27 to 3:33 `c` is created in `load`, not in `__init__`
-
-    class A:
-        def load(self):
-            with open('x') as self.file: ...
-3:27 to 3:36 `file` is created in `load`, not in `__init__`
-
-    class A:
-        def load(this):
-            if this:
-                this.data: int = 1
-4:13 to 4:22 `data` is created in `load`, not in `__init__`
-
-    class Base: ...
-    class A(Base):
-        def load(self):
-            self.data = 1
-4:9 to 4:18 `data` is created in `load`, not in `__init__`
-
 exceptions/no-swallowed-errors
 ==============================
 
@@ -1217,17 +1178,6 @@ typing/no-any
     from typing_extensions import Any
     x: Any = 1
 2:4 to 2:7 `Any` switches off type checking for everything it touches
-
-typing/no-cast
-==============
-
-    from typing import cast
-    x = cast(int, y)
-2:5 to 2:9 `cast` tells the type checker something that nothing verifies
-
-    import typing
-    x = typing.cast('int', y)
-2:5 to 2:16 `cast` tells the type checker something that nothing verifies
 
 typing/no-unexplained-ignore
 ============================

@@ -14,6 +14,12 @@ pub trait Plugin {
 
     /// Builds the rules. Options for each rule are read from `config`.
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>>;
+
+    /// The names of rules that it had in an earlier version, each with a sentence that says what to
+    /// use instead. Projects may still name them.
+    fn removed(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
 }
 
 /// What a rule is, for people and for `guardlint test`.

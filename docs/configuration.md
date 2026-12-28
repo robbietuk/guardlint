@@ -41,7 +41,7 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-four built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
@@ -60,17 +60,25 @@ are not checked.
 extend-select = ["guesses/no-get-chain"]
 ```
 
-**Four repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
+**Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
 
 | Off by default | Use instead |
 | --- | --- |
 | `typing/no-any` | Pyrefly's `explicit-any` |
-| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
-| `typing/no-cast` | Ruff's `TID251` |
 | `exceptions/no-swallowed-errors` | Ruff's `S110` and `S112`, and `TID251` for `contextlib.suppress` |
 
-Those checks are off in Pyrefly and Ruff too, until you ask for them:
+Two more such rules were removed from guardlint, and settings that still name them are an error:
+
+| Removed | Use instead |
+| --- | --- |
+| `attributes/no-defined-outside-init` | Pyrefly's `implicitly-defined-attribute` |
+| `typing/no-cast` | Ruff's `TID251` |
+
+Pyrefly is stricter than the removed rule: it also reports attributes that are created in `setUp`, `setup_method` or a method that
+`__init__` calls.
+
+All these checks are off in Pyrefly and Ruff too, until you ask for them:
 
 ```toml
 [tool.pyrefly.errors]
@@ -85,6 +93,7 @@ check-typed-exception = true    # otherwise only a broad `except`, such as `exce
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Narrow the type with isinstance or an assert."
+"typing_extensions.cast".msg = "Narrow the type with isinstance or an assert."
 "contextlib.suppress".msg = "Handle the error, or let it propagate."
 ```
 

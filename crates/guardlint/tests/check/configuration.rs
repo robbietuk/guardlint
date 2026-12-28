@@ -76,6 +76,52 @@ fn mistakes_in_the_configuration_are_errors() {
 }
 
 #[test]
+fn a_removed_rule_says_what_to_use_instead() {
+    let cast = "typing/no-cast";
+    let ruff = "Ruff's `TID251`";
+    let init = "attributes/no-defined-outside-init";
+    let pyrefly = "`implicitly-defined-attribute = true`";
+    let project = |config: &str| project(&[("guardlint.toml", config), ("a.py", "x = 1\n")]);
+    for (config, rule, place, instead) in [
+        (format!("select = ['{cast}']"), cast, "`select`", ruff),
+        (
+            format!("extend-select = ['{init}']"),
+            init,
+            "`extend-select`",
+            pyrefly,
+        ),
+        (format!("ignore = ['{cast}']"), cast, "`ignore`", ruff),
+        (
+            format!("[rules.\"{init}\"]\nallow-in = ['a.py']"),
+            init,
+            "`[rules]`",
+            pyrefly,
+        ),
+    ] {
+        let outcome = run(project(&config).path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{config}: {}", outcome.out);
+        for part in [place, rule, "was removed", instead] {
+            assert!(outcome.err.contains(part), "{config}: {}", outcome.err);
+        }
+    }
+    let outcome = run(project("").path(), &["check", "--select", cast]);
+    assert_eq!(outcome.code, 2);
+    assert!(
+        outcome.err.contains("`--select` names `typing/no-cast`"),
+        "{}",
+        outcome.err
+    );
+
+    let source = format!("x = 1  # guardlint: ignore[{cast}] the stub is wrong\n");
+    let folder = super::project(&[("guardlint.toml", ""), ("a.py", &source)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(outcome.code, 1);
+    for part in ["guardlint/bad-ignore", cast, "was removed", ruff] {
+        assert!(outcome.out.contains(part), "{}", outcome.out);
+    }
+}
+
+#[test]
 fn examples_are_tests() {
     let config = |bad: &str, good: &str| format!("{BAN}bad = [{bad}]\ngood = [{good}]\n");
     let folder = project(&[("guardlint.toml", &config("'getattr(1, \"a\")'", "'x.a'"))]);

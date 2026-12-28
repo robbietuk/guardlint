@@ -178,20 +178,18 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Ten more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Eight more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
 | `exceptions/no-swallowed-errors` | Catching an error and doing nothing. Ruff [finds nearly all of these](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default) with one setting |
 | `attributes/no-dict-access` | Every other use of `vars()`, `__dict__`, and `__setattr__` and its relatives |
-| `attributes/no-defined-outside-init` | Creating an attribute outside `__init__` |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
 | `typing/no-any` | `typing.Any` |
-| `typing/no-cast` | `typing.cast` |
 
 The plugin `modern` has 16 more, for projects that want the newest way to write something. They are off by
 default too. `extend-select = ["modern"]` turns them all on, and each runs only when the

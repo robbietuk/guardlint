@@ -18,7 +18,7 @@ impl Plugin for Typing {
 
     fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         Ok(vec![
-            Box::new(BannedName {
+            Box::new(AnyType {
                 info: off_by_default(describe(
                     "no-any",
                     "Bans typing.Any.",
@@ -38,24 +38,7 @@ impl Plugin for Typing {
                         "any([1])",
                     ],
                 )),
-                message: "`Any` switches off type checking for everything it touches",
                 targets: vec![Target::new("typing.Any")],
-            }),
-            Box::new(BannedName {
-                info: off_by_default(describe(
-                    "no-cast",
-                    "Bans typing.cast.",
-                    "Narrow the type with isinstance or an assert, which are checked when the \
-                     code runs, or fix the type where the value comes from. Don't switch to Any \
-                     or a `# type: ignore`, which nothing verifies either.",
-                    &[
-                        "from typing import cast\nx = cast(int, y)",
-                        "import typing\nx = typing.cast('int', y)",
-                    ],
-                    &["def cast(a, b): ...\ncast(1, 2)", "int(y)"],
-                )),
-                message: "`cast` tells the type checker something that nothing verifies",
-                targets: vec![Target::new("typing.cast")],
             }),
             Box::new(UnexplainedIgnore {
                 info: describe(
@@ -129,15 +112,22 @@ impl Plugin for Typing {
             }),
         ])
     }
+
+    fn removed(&self) -> &'static [(&'static str, &'static str)] {
+        &[(
+            "no-cast",
+            "Ruff's `TID251` finds casts: select it, and list `typing.cast` and `typing_extensions.cast` in \
+             `lint.flake8-tidy-imports.banned-api`.",
+        )]
+    }
 }
 
-struct BannedName {
+struct AnyType {
     info: RuleInfo,
-    message: &'static str,
     targets: Vec<Target>,
 }
 
-impl Rule for BannedName {
+impl Rule for AnyType {
     fn info(&self) -> &RuleInfo {
         &self.info
     }
@@ -147,7 +137,10 @@ impl Rule for BannedName {
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
-        report.report(found.range, self.message);
+        report.report(
+            found.range,
+            "`Any` switches off type checking for everything it touches",
+        );
     }
 }
 
