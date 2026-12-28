@@ -782,7 +782,8 @@ impl Checker {
                     "If Jupyter can't open the notebook either, repair it. If it is in an old format, save it \
                      again in Jupyter. Otherwise ask a person to list it in `exclude`."
                 } else {
-                    "Save the file as UTF-8 and make it readable, or ask a person to list it in `exclude`."
+                    "Save the file as UTF-8 without declaring another encoding, and make it readable, or ask a person to \
+                     list it in `exclude`."
                 },
             ),
             Err(_) => result.problem(

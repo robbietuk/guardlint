@@ -53,6 +53,19 @@ fn the_guide_says_how_to_match_the_end_of_a_windows_line_inside_a_regex() {
     }
 }
 
+#[test]
+fn a_shape_that_takes_too_long_to_compare_is_possible() {
+    let config = "select = []\n[[pattern]]\nid = 'p'\n\
+                  match = 'f($$$A, $$$B, $$$C) + f($$$A, $$$B, $$$C)'\nmessage = 'm'\n";
+    let many = "1, ".repeat(3000);
+    let source = format!("f({many}) + f({many} 2)\n");
+    let folder = project(&[("guardlint.toml", config), ("a.py", &source)]);
+    let outcome = run(folder.path(), &["check"]);
+    let shown: String = source.chars().take(60).collect();
+    let expected = format!("a.py:1:1: local/p: `{shown} …` may have a banned shape");
+    assert!(outcome.out.starts_with(&expected), "{}", outcome.out);
+}
+
 /// The lines where a pattern matches.
 fn lines_like(pattern: &str, source: &str) -> Vec<String> {
     let config = format!(

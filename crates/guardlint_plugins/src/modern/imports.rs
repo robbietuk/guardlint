@@ -28,6 +28,7 @@ pub(super) fn rules(python: Option<PythonVersion>) -> Vec<Box<dyn Rule>> {
                 &[
                     "from __future__ import annotations",
                     "from __future__ import annotations, generator_stop",
+                    "from __future__ import annotations\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app import User",
                 ],
                 &[
                     "from __future__ import generator_stop",
@@ -149,7 +150,7 @@ struct Backports {
 
 impl Backports {
     fn new(python: Option<PythonVersion>) -> Self {
-        Self {
+        let mut rule = Self {
             info: newer(
                 PythonVersion::PY38,
                 "no-backports",
@@ -159,11 +160,9 @@ impl Backports {
                  opened with \"rb\", and a `zoneinfo.ZoneInfo` goes straight into `tzinfo=`, without \
                  pytz's `localize`.",
                 &[
-                    "import pytz",
                     "import tomli as tomllib",
                     "from importlib_metadata import version",
                     "from backports.zoneinfo import ZoneInfo",
-                    "from backports import zoneinfo",
                     "def f() -> None:\n    import pkg_resources",
                 ],
                 &[
@@ -177,7 +176,15 @@ impl Backports {
                 ],
             ),
             python,
-        }
+        };
+        // One for each package, so that the tests show what is said about it.
+        rule.info.bad.extend(BACKPORTS.iter().map(|(package, ..)| {
+            package.rsplit_once('.').map_or_else(
+                || format!("import {package}"),
+                |(module, name)| format!("from {module} import {name}"),
+            )
+        }));
+        rule
     }
 
     fn check(&self, imported: &str, at: impl Ranged, report: &mut Reporter) -> bool {
