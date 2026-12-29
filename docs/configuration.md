@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Thirty built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Thirty-one built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Twelve have findings that often are fine as they are.** Turn them on where they suit your code:
+**Thirteen have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -63,6 +63,7 @@ are not checked.
 | `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
 | `structure/no-import-cycles` | Code whose files should depend on each other in one direction only. It [reads the whole project](#import-cycles) each time |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
+| `structure/no-empty-function` | Code that an agent has just written, where a docstring without a body is a stub. In finished code, many are examples and data for tests |
 | `structure/no-copied-function` | Code that agents add to. Leave out database migrations and tests, which repeat themselves on purpose |
 | `structure/no-copied-fields` | Code that has one class for each thing, not one for each layer |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |

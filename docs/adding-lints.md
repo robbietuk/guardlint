@@ -351,7 +351,7 @@ An agent can make a failing test pass by emptying or skipping it. Much of this i
 | The test | Found by |
 | --- | --- |
 | `assert True`, or an assertion inside a `try` that hides its failure | `tests/no-unfailing-assert`, on by default |
-| A test function with only a docstring, or a docstring and `pass` | `structure/no-empty-function`, on by default |
+| A test function with only a docstring, or a docstring and `pass` | `structure/no-empty-function`, off by default |
 | `except Exception: pytest.skip(...)` | `tests/no-skip-on-error`, on by default |
 | `# assert total == 3` | Ruff's `ERA001` |
 | `assert (total == 3, "wrong")`, `assert total == total`, `assert total == 3 or True` | Ruff's `F631`, `PLR0124` and `SIM222` |

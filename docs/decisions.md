@@ -1193,7 +1193,9 @@ enough for the linters. Only the docstring says that the caller needs the error.
 - **`no-hidden-global` looks only at variables that stay `None`.** The issue proposes any assignment that the function never reads. Ruff's `F841` has most of those, and the rest found nothing of use. The one
   real bug was in a function that does read its variable. What shows the mistake is that another function reads a value that can only be `None`.
 - **No rule for an `__eq__` that returns `True` without comparing.** 30 of these were found, and all are right. For any text, as an agent wrote it, there were none, so that is a pattern to copy.
-- **Both are on by default,** although they find little: all 22 findings in 9,711 files should change.
+- **`no-empty-function` is off by default.** It was on at first, because all 21 findings in packages mostly without tests were right. In 15 packages with tests, 2 of 7 were, after grammars and
+  doctests were left out. The others were data for tests. A docstring can say in many ways that a function does nothing on purpose, and a longer list of words would never be complete.
+- **`no-hidden-global` is on by default,** although it finds little: one finding, a real bug, in about 28,000 files.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
 **To change:** easy.

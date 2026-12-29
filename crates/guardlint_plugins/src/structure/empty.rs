@@ -9,7 +9,7 @@ use guardlint_core::ast::{Expr, Stmt, StmtFunctionDef};
 use guardlint_core::{FileContext, Reporter, Rule, RuleInfo};
 use regex::Regex;
 
-use crate::describe;
+use crate::{describe, off_by_default};
 
 pub(super) struct EmptyFunction {
     info: RuleInfo,
@@ -18,7 +18,7 @@ pub(super) struct EmptyFunction {
 impl EmptyFunction {
     pub(super) fn new() -> Self {
         Self {
-            info: describe(
+            info: off_by_default(describe(
                 "no-empty-function",
                 "Bans a function with a docstring and nothing else.",
                 "Write what the docstring promises, or delete the function and the calls to it. If it \
@@ -42,9 +42,12 @@ impl EmptyFunction {
                     "class A:\n    def f(self):\n        \"\"\"Pay it back.\"\"\"",
                     "def f():\n    def g(x):\n        \"\"\"Pay it back.\"\"\"\n    return 1",
                     "def pytest_configure(config):\n    \"\"\"Set it up.\"\"\"",
+                    "def p_empty(p):\n    \"\"\"empty :\"\"\"",
+                    "def test_f():\n    \"\"\"\n    >>> f(1)\n    2\n    \"\"\"",
+                    "def teardown_module():\n    \"\"\"Clean up.\"\"\"",
                     "def downgrade() -> None:\n    \"\"\"Downgrade schema.\"\"\"\n    pass",
                 ],
-            ),
+            )),
         }
     }
 }
@@ -105,11 +108,25 @@ fn promises_only(function: &StmtFunctionDef) -> bool {
         && rest.iter().all(is_nothing)
         && !NOTHING.is_match(&function.name)
         && !NOTHING.is_match(docstring.value.to_str())
+        // A doctest does run. `In [1]:` starts one in IPython.
+        && ![">>>", "In ["].iter().any(|prompt| docstring.value.to_str().contains(prompt))
 }
 
-/// Whether pytest or Alembic looks for a function of this name, which may well have nothing to do.
+/// Whether pytest, Alembic or PLY looks for a function of this name, which may well have nothing to do. For PLY, the
+/// docstring is a rule of a grammar.
 fn is_called_by_a_tool(name: &str) -> bool {
-    name.starts_with("pytest_") || matches!(name, "upgrade" | "downgrade")
+    ["pytest_", "p_", "t_"]
+        .iter()
+        .any(|start| name.starts_with(start))
+        || matches!(
+            name,
+            "upgrade"
+                | "downgrade"
+                | "setup_module"
+                | "teardown_module"
+                | "setup_function"
+                | "teardown_function"
+        )
 }
 
 /// The names that are used for something else than a call, as a callback is.

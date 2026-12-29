@@ -6,8 +6,8 @@ use guardlint_core::ast::visitor::{
     Visitor, walk_except_handler, walk_expr, walk_parameter, walk_pattern, walk_stmt,
 };
 use guardlint_core::ast::{
-    Alias, ExceptHandler, Expr, ExprName, Identifier, Parameter, Pattern, Stmt, StmtClassDef,
-    StmtFunctionDef,
+    Alias, AnyParameterRef, ExceptHandler, Expr, ExprName, Identifier, Parameter, Pattern, Stmt,
+    StmtClassDef, StmtFunctionDef,
 };
 use guardlint_core::{FileContext, Reporter, Rule, RuleInfo};
 
@@ -45,6 +45,8 @@ impl HiddenGlobal {
                     "a = None\ndef f(x):\n    a = x\n    def g():\n        return a\n    return g",
                     "a = None\ndef f(a):\n    a = a + 1\n    return a\ndef g(a):\n    return a",
                     "a = None\ndef f(x):\n    a = x\n    return a\ndef g(x):\n    return [a for a in x]",
+                    "from b import *\na = None\ndef f(x):\n    a = x\n    return a\ndef g():\n    return a",
+                    "a = None\ndef f(x):\n    a = x\n    return a\ndef g(x=a):\n    return x",
                     // No assignment.
                     "a = None\ndef f(x):\n    for a in x:\n        print(a)\ndef g():\n    return a",
                     "_a = None\ndef f(x):\n    _a = x\n    globals()['_a'] = _a\ndef g():\n    return _a",
@@ -70,6 +72,10 @@ impl Rule for HiddenGlobal {
         }
         let mut scopes = Scopes::default();
         scopes.visit_body(body);
+        // Nobody knows what a star import sets.
+        if scopes.set_by_module.contains_key("*") {
+            return;
+        }
         empty.retain(|name, count| {
             // Any other line that sets it gives it a value.
             scopes.set_by_module.get(name) == Some(count) && !scopes.declared.contains(name)
@@ -186,6 +192,14 @@ impl<'a> Scopes<'a> {
         for decorator in &function.decorator_list {
             self.visit_decorator(decorator);
         }
+        // A default is read once, where the function is defined.
+        for default in function
+            .parameters
+            .iter()
+            .filter_map(AnyParameterRef::default)
+        {
+            self.visit_expr(default);
+        }
         let new = self.functions.len();
         self.functions.push(Function {
             name: function.name.as_str(),
@@ -194,7 +208,9 @@ impl<'a> Scopes<'a> {
         });
         let outer = (self.scope, self.innermost);
         (self.scope, self.innermost) = (Scope::Function(new), Some(new));
-        self.visit_parameters(&function.parameters);
+        for parameter in &*function.parameters {
+            self.set(parameter.name());
+        }
         self.visit_body(&function.body);
         (self.scope, self.innermost) = outer;
     }

@@ -384,12 +384,21 @@ basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, Django 5.2, fastmcp 2.10
 report the rules' examples for what they are.
 
 **A function with only a docstring.** `no-empty-function` made one finding in the packages, a function in mcp-agent that should set up telemetry and does nothing.
-In the library and the installed packages it made 20, all tests in NumPy's f2py that say what they check and check nothing. Claude read all 21, and all should
-change. Ruff only says that the `pass` below such a docstring is not needed, and takes it out. Without the limits of the rule there are many more: 455 methods in the 15 packages, most of
-them there for others to override. Nine other functions in all these files do nothing on purpose. The rule leaves them out, because they are passed on as callbacks
+In the library and the installed packages it made 20, all tests in one file of NumPy's f2py that say what they check and check nothing. Claude read all 21, and all should
+change. But these are mostly wheels, without tests.
+
+**With tests, most of its findings are wrong, so it is off by default.** A review ran its first version on 21 source packages with tests, about 11,500 files: 288 findings, nearly all
+fine as they are. 209 were rules of a grammar, which PLY reads from the docstring, and 29 were doctests in IPython. Most of the others were data for tests, 40 of them in Sphinx.
+Grammars and doctests are left out now, and so are the names that pytest calls, such as `setup_module`. Then it ran on 15 other source packages with tests, 6,981 files, and made 7 findings. Two should change, both
+in statsmodels: a measure and a check that nobody wrote. Three are data for tests in Pyramid with a blank docstring, and two in Trio are only there for a type checker. These packages are
+Astropy 8.0.3, Biopython 1.89, Buildbot 4.3.0, crewai 1.15.56, DVC 3.68.0, joblib 1.6.0, langchain-core 1.9.8, Optuna 5.1.0, Paramiko 5.1.0, Pyramid 2.1, Snakemake 9.27.2, SQLGlot 30.41.0,
+statsmodels 0.15.0, Trio 0.35.0 and zope.interface 8.7. `no-hidden-global`, below, found nothing in them, nor in those of the review.
+
+**What its limits leave out.** Ruff only says that the `pass` below such a docstring is not needed, and takes it out. In the first 15 packages, there are also 455 methods with only a docstring, most of
+them there for others to override. Nine other functions there and in the library do nothing on purpose. The rule leaves them out, because they are passed on as callbacks
 or say so, such as `email.encoders.encode_noop`.
 
-**A local variable that hides the module's.** Three definitions were counted on the same files, with a script that reads one file at a time:
+**A local variable that hides the module's.** Three definitions were counted on the first 15 packages and the library, with a script that reads one file at a time:
 
 | A function assigns a name that the module assigns too, without `global`, and | Packages | Library and installed packages | Useful |
 | --- | --- | --- | --- |
@@ -419,10 +428,12 @@ pytest 9.2.0, redis 8.2.1, SQLAlchemy 2.1.10, SymPy 1.14.0 and Twisted 26.10.0.
 
 - `no-hidden-global` misses a module's variable that starts with anything but `None`, as in `retries = 3` and then `retries = value` in a function: Ruff's `F841` finds
   that one, unless the name starts with `_` or the function reads it. It misses a variable that only other files read, one that a loop, a `with` or `:=` sets, and every
-  file with `globals()` in it. It can't see that another file sets the variable, as in `shop.client = connect()`.
+  file with `globals()` in it. It skips files with `from shop import *`.
+  It can't see that another file sets the variable, as in `shop.timeout = 5`, and then reports a local `timeout` that has nothing to do with it.
 - `no-empty-function` looks only at functions at the top of a file. It misses methods, functions with a decorator, inside another one, or in an `if` or `try`, one that the
   file also uses without calling it, as in `HANDLERS = {"refund": refund}`, and bodies such as `return None`. It reports a function that a framework calls by its
-  name and that may do nothing, except for the names of pytest's hooks, and `upgrade` and `downgrade`, which Alembic calls. Its words for "nothing happens" are English.
+  name and that may do nothing, except for names that pytest, Alembic
+  and PLY look for. So it misses any function whose name starts with `p_` or `t_`. It knows only a few English words for "nothing happens", so it reports "Unused: kept for old callers", and data for tests.
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
   one. It takes `load(path)` and `save(path)` for the same with another name, because it can't tell which names belong to the project. It misses short
   functions that differ only in their texts, and copies of one name in one file.
