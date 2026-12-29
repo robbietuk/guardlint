@@ -2008,65 +2008,6 @@ shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
 shop/people.py:2:7 to 2:15 this has the same fields as `Recipient` in this file
 shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
 
-structure/no-module-state
-=========================
-
-    _cache: dict[int, User] = {}
-    def remember(user: User) -> None:
-        _cache[user.id] = user
-1:1 to 1:7 `_cache` is shared by all code, and `remember` changes it
-
-    SEEN = set()
-    class A:
-        def f(self, x):
-            if x in SEEN:
-                return
-            SEEN.add(x)
-1:1 to 1:5 `SEEN` is shared by all code, and `f` changes it
-
-    from collections import defaultdict
-    _handlers = defaultdict(list)
-    def on(name, f):
-        _handlers[name].append(f)
-2:1 to 2:10 `_handlers` is shared by all code, and `on` changes it
-
-    import collections as c
-    _queue = c.deque()
-    def f():
-        return _queue.popleft()
-2:1 to 2:7 `_queue` is shared by all code, and `f` changes it
-
-    COUNTS = {'a': 0}
-    async def f(x):
-        COUNTS[x] += 1
-1:1 to 1:7 `COUNTS` is shared by all code, and `f` changes it
-
-    try:
-        JOBS = [1]
-    except OSError:
-        pass
-    def f():
-        def g():
-            del JOBS[0]
-        return g
-2:5 to 2:9 `JOBS` is shared by all code, and `g` changes it
-
-    JOBS = []
-    add = lambda x: JOBS.append(x)
-1:1 to 1:5 `JOBS` is shared by all code, and a lambda changes it
-
-    from weakref import WeakKeyDictionary
-    LOCKS = WeakKeyDictionary()
-    def f(x):
-        return LOCKS.setdefault(x, 1)
-2:1 to 2:6 `LOCKS` is shared by all code, and `f` changes it
-
-    from collections.abc import MutableMapping
-    NAMES: MutableMapping[str, str] = {}
-    def f(x):
-        NAMES.update(x)
-2:1 to 2:6 `NAMES` is shared by all code, and `f` changes it
-
 modern/no-old-generics
 ======================
 

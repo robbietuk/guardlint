@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-nine built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-eight built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eleven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Ten have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -63,7 +63,6 @@ are not checked.
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `structure/no-copied-function` | Code that agents add to. Leave out database migrations and tests, which repeat themselves on purpose |
 | `structure/no-copied-fields` | Code that has one class for each thing, not one for each layer |
-| `structure/no-module-state` | Programs whose tests run in one process, not libraries with registries and caches |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
@@ -78,10 +77,13 @@ does not count the fields of pydantic models.
 
 - **A function is a copy when only the names of variables, functions and classes, and texts differ.** Attributes, methods, the names of
   arguments in a call, numbers and operators have to be the same, and so do the places where a name comes back. Bodies of less than about four
-  lines don't count, nor do docstrings and comments.
-- **Fields are the same when their names and types are written the same,** in any order. There have to be at least three. Only
+  lines don't count, nor do docstrings and comments. A function that is short without its texts, such as a table of them, is a copy only
+  when the texts are the same too.
+- **Fields are the same when their names and types are written the same,** in any order. For a `NamedTuple` the order has to be the same too. There have to be at
+  least three. A `TypedDict` with `total=False` differs from one without. Only
   classes of one kind are compared: data classes and attrs classes with each other, and so `NamedTuple`, `TypedDict` and pydantic models that inherit
   from `BaseModel` directly. So a pydantic model for an API can have the fields of the data class behind it.
+- **Two of one name in one file are not copies of each other,** as in the two branches of `if sys.platform == "win32"`.
 
 ```toml
 extend-select = ["structure/no-copied-function"]
@@ -89,9 +91,6 @@ extend-select = ["structure/no-copied-function"]
 [rules."structure/no-copied-function"]
 allow-in = ["migrations", "tests"]
 ```
-
-`no-module-state` reports the line that creates the list, dictionary or set, once, and names the first function that changes it. What happens
-while the module is imported is fine. Ruff's `PLW0603` finds the other way to do this, with `global`.
 
 `typing/no-object` leaves out sentinels such as `object()`, base classes, and the `other` of `__eq__` and `__ne__`, which has to be `object`. Ruff and
 Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules, or Pyrefly's `explicit-any` for `Any`:

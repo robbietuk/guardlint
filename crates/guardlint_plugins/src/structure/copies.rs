@@ -1,18 +1,18 @@
 //! Code that is in the project twice.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use anyhow::Result;
 use guardlint_core::ast::comparable::ComparableStmt;
-use guardlint_core::ast::helpers::is_docstring_stmt;
-use guardlint_core::ast::visitor::source_order::{SourceOrderVisitor, TraversalSignal};
+use guardlint_core::ast::helpers::{any_over_expr, is_docstring_stmt};
+use guardlint_core::ast::visitor::source_order::{self, SourceOrderVisitor, TraversalSignal};
 use guardlint_core::ast::visitor::transformer::{self, Transformer};
 use guardlint_core::ast::visitor::{Visitor, walk_stmt};
 use guardlint_core::ast::{
-    Alias, AnyNodeRef, ExceptHandler, Expr, ExprContext, ExprTuple, Identifier,
+    Alias, AnyNodeRef, ExceptHandler, Expr, FString, FStringFlags, FStringValue, Identifier,
     InterpolatedStringElement, MappingPatternItem, Parameter, Pattern, Stmt, StmtClassDef,
     StmtFunctionDef, StringLiteral, StringLiteralFlags, StringLiteralValue, name::Name,
 };
@@ -45,16 +45,26 @@ fn copies(deferred: &[Deferred]) -> Result<Vec<(usize, String)>> {
         .iter()
         .map(|item| serde_json::from_value(item.payload.clone()))
         .collect::<Result<_, _>>()?;
+    // Two of one name in one file are versions of one thing, as in the branches of `if sys.platform == "win32"`.
+    let who = |index: usize| {
+        (
+            deferred[index].path.as_str(),
+            candidates[index].name.as_str(),
+        )
+    };
+    let mut seen = HashSet::new();
     let mut same: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        same.entry(&candidate.key).or_default().push(index);
+        if seen.insert((&candidate.key, who(index))) {
+            same.entry(&candidate.key).or_default().push(index);
+        }
     }
     let mut found = Vec::new();
     // How far the last copy goes. What is inside it is copied with it.
     let mut covered = ("", 0);
     for (index, (item, candidate)) in deferred.iter().zip(&candidates).enumerate() {
         let all = &same[candidate.key.as_str()];
-        let Some(&other) = all.iter().find(|&&other| other != index) else {
+        let Some(&other) = all.iter().find(|&&other| who(other) != who(index)) else {
             continue;
         };
         if covered.0 == item.path && item.span.line <= covered.1 {
@@ -156,6 +166,12 @@ impl CopiedFunction {
                 text.trim().replace('\n', "\n    ")
             )
         };
+        let table = |text: &str| {
+            format!(
+                "def f():\n    return [{}]\n",
+                format!("'{text}', ").repeat(40)
+            )
+        };
         let two = |first: &str, second: &str| {
             format!("# file: shop/invoice.py\n{first}# file: shop/quote.py\n{second}")
         };
@@ -188,6 +204,14 @@ impl CopiedFunction {
                     &two(
                         total,
                         &renamed.replace("return round(with_tax", "return round(amount"),
+                    ),
+                    &two(load, &load_other.replace("{path} is", "{path!r} is")),
+                    // The texts are all there is to it, and they differ.
+                    &two(&table("a"), &table("b")),
+                    // Two versions of one function.
+                    &format!(
+                        "if new:\n    {0}else:\n    {0}",
+                        total.replace('\n', "\n    ").trim_end_matches(' ')
                     ),
                     // Too short to say much.
                     "def width(box):\n    return box.right - box.left\ndef room(row):\n    return row.right - row.left\n",
@@ -230,42 +254,95 @@ impl Rule for CopiedFunction {
     }
 }
 
-/// The same for two bodies that differ only in the names of variables and in texts. `None` for a short one.
+/// The same for two bodies that differ only in the names of variables and in texts. `None` for a short one. One
+/// that is short without its texts, such as a table, needs the same texts too.
 fn body_key(body: &[Stmt]) -> Option<String> {
-    let mut body = body.to_vec();
-    if body.first().is_some_and(is_docstring_stmt) {
-        body.remove(0);
-    }
-    Renamer::default().visit_body(&mut body);
-    let mut size = Size(0);
-    size.visit_body(&body);
-    if size.0 < MIN_NODES {
+    if Size::of(body, true) < MIN_NODES {
         return None;
     }
+    let size = Size::of(body, false);
+    let renamer = Renamer {
+        keeps_texts: size < MIN_NODES,
+        ..Renamer::default()
+    };
+    let mut body = body.to_vec();
+    body.retain(|stmt| !is_docstring_stmt(stmt));
+    renamer.visit_body(&mut body);
     let mut hasher = DefaultHasher::new();
     let statements: Vec<ComparableStmt> = body.iter().map(Into::into).collect();
     statements.hash(&mut hasher);
-    Some(format!("{} {:x}", size.0, hasher.finish()))
+    Some(format!("{size} {:x}", hasher.finish()))
 }
 
-/// Counts the nodes of a syntax tree.
-struct Size(usize);
+/// Counts the nodes of a syntax tree, without docstrings.
+struct Size {
+    counts_texts: bool,
+    nodes: usize,
+}
+
+impl Size {
+    fn of(body: &[Stmt], counts_texts: bool) -> usize {
+        let mut size = Self {
+            counts_texts,
+            nodes: 0,
+        };
+        size.visit_body(body);
+        size.nodes
+    }
+}
 
 impl<'a> SourceOrderVisitor<'a> for Size {
-    fn enter_node(&mut self, _: AnyNodeRef<'a>) -> TraversalSignal {
-        self.0 += 1;
+    fn enter_node(&mut self, node: AnyNodeRef<'a>) -> TraversalSignal {
+        // How a text is written, and in how many parts, makes no difference.
+        let counts = match node {
+            AnyNodeRef::StringLiteral(_) => self.counts_texts,
+            AnyNodeRef::FString(_)
+            | AnyNodeRef::InterpolatedElement(_)
+            | AnyNodeRef::InterpolatedStringLiteralElement(_)
+            | AnyNodeRef::InterpolatedStringFormatSpec(_) => false,
+            _ => true,
+        };
+        self.nodes += usize::from(counts);
         TraversalSignal::Traverse
     }
+
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if !is_docstring_stmt(stmt) {
+            source_order::walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if self.counts_texts || !is_text(expr) {
+            source_order::walk_expr(self, expr);
+        }
+    }
+}
+
+/// Whether this is a text, or a table with texts and nothing that has to be worked out.
+fn is_text(expr: &Expr) -> bool {
+    let is_computed = |part: &Expr| {
+        !(part.is_literal_expr()
+            || part.is_dict_expr()
+            || part.is_list_expr()
+            || part.is_set_expr()
+            || part.is_tuple_expr()
+            || part.is_unary_op_expr())
+    };
+    !any_over_expr(expr, is_computed) && any_over_expr(expr, Expr::is_string_literal_expr)
 }
 
 /// Gives every variable a number, in the order in which they come up, and empties every text. Attributes and
 /// the names of arguments in a call keep their names, because they belong to something outside the function.
 #[derive(Default)]
-struct Renamer(RefCell<HashMap<Name, Name>>);
+struct Renamer {
+    names: RefCell<HashMap<Name, Name>>,
+    keeps_texts: bool,
+}
 
 impl Renamer {
     fn rename(&self, name: &mut Name) {
-        let mut known = self.0.borrow_mut();
+        let mut known = self.names.borrow_mut();
         let next = known.len();
         *name = known
             .entry(name.clone())
@@ -283,8 +360,14 @@ impl Renamer {
 impl Transformer for Renamer {
     fn visit_stmt(&self, stmt: &mut Stmt) {
         match stmt {
-            Stmt::FunctionDef(function) => self.rename(&mut function.name.id),
-            Stmt::ClassDef(class) => self.rename(&mut class.name.id),
+            Stmt::FunctionDef(function) => {
+                self.rename(&mut function.name.id);
+                function.body.retain(|stmt| !is_docstring_stmt(stmt));
+            }
+            Stmt::ClassDef(class) => {
+                self.rename(&mut class.name.id);
+                class.body.retain(|stmt| !is_docstring_stmt(stmt));
+            }
             Stmt::Global(global) => self.rename_all(&mut global.names),
             Stmt::Nonlocal(nonlocal) => self.rename_all(&mut nonlocal.names),
             _ => {}
@@ -295,7 +378,7 @@ impl Transformer for Renamer {
     fn visit_expr(&self, expr: &mut Expr) {
         match expr {
             Expr::Name(name) => self.rename(&mut name.id),
-            Expr::StringLiteral(text) => {
+            Expr::StringLiteral(text) if !self.keeps_texts => {
                 let empty = StringLiteral {
                     value: Box::default(),
                     range: text.range,
@@ -304,20 +387,21 @@ impl Transformer for Renamer {
                 };
                 text.value = StringLiteralValue::single(empty);
             }
-            // Only what is put into the text counts.
-            Expr::FString(text) => {
-                let values = text.value.elements().filter_map(|part| match part {
-                    InterpolatedStringElement::Interpolation(part) => {
-                        Some((*part.expression).clone())
+            // Only what is put into the text counts, and how it is formatted.
+            Expr::FString(text) if !self.keeps_texts => {
+                let values = text.value.elements().filter(|part| part.is_interpolation());
+                let mut values: Vec<InterpolatedStringElement> = values.cloned().collect();
+                for value in &mut values {
+                    if let InterpolatedStringElement::Interpolation(value) = value {
+                        // `{name=}` has the name in its text.
+                        value.debug_text = None;
                     }
-                    InterpolatedStringElement::Literal(_) => None,
-                });
-                *expr = Expr::Tuple(ExprTuple {
-                    elts: values.collect(),
+                }
+                text.value = FStringValue::single(FString {
                     range: text.range,
                     node_index: text.node_index.clone(),
-                    ctx: ExprContext::Load,
-                    parenthesized: true,
+                    elements: values.into(),
+                    flags: FStringFlags::empty(),
                 });
             }
             _ => {}
@@ -420,6 +504,25 @@ impl CopiedFields {
                     &two("    x: int\n    y: int\n", "    x: int\n    y: int\n"),
                     // Neither makes attributes of the names in the class.
                     &typed("Base"),
+                    // The keys of the second one are optional.
+                    &format!(
+                        "from typing import TypedDict\n{}",
+                        typed("TypedDict")
+                            .replace("Recipient(TypedDict)", "Recipient(TypedDict, total=False)")
+                    ),
+                    // Calls and unpacking go by the order.
+                    &format!(
+                        "from typing import NamedTuple\n{}{}",
+                        class("Customer(NamedTuple)", fields),
+                        class("Recipient(NamedTuple)", moved)
+                    )
+                    .replace("@dataclass(frozen=True)\n", ""),
+                    &format!(
+                        "{import}if new:\n    {0}else:\n    {0}",
+                        class("Customer", fields)
+                            .replace('\n', "\n    ")
+                            .trim_end_matches(' ')
+                    ),
                     // Data from outside, and the class that it becomes.
                     &format!(
                         "{import}from pydantic import BaseModel\n{}{}",
@@ -478,9 +581,19 @@ fn fields_key(file: &FileContext, class: &StmtClassDef) -> Option<String> {
             Some(format!("{name}:{}", text.trim_matches(['"', '\''])))
         })
         .collect();
-    fields.sort();
+    // The order is a part of what a tuple is.
+    if kind != "NamedTuple" {
+        fields.sort();
+    }
     fields.dedup();
-    (fields.len() >= MIN_FIELDS).then(|| format!("{kind} {}", fields.join("; ")))
+    // In a `TypedDict`, `total=False` makes every key optional.
+    let keywords = class
+        .keywords()
+        .iter()
+        .filter(|_| kind == "TypedDict")
+        .map(|keyword| file.text(keyword).replace(char::is_whitespace, ""));
+    let keywords = keywords.collect::<Vec<_>>().join(",");
+    (fields.len() >= MIN_FIELDS).then(|| format!("{kind} {keywords} {}", fields.join("; ")))
 }
 
 /// What turns the names in the body of a class into fields. Two classes of different kinds have the same fields

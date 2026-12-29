@@ -181,7 +181,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Thirteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Twelve more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -194,7 +194,6 @@ Thirteen more are [off by default](https://github.com/robbietuk/guardlint/blob/m
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
 | `structure/no-copied-function` | A function with the same body as another one, also when its names and texts were changed |
 | `structure/no-copied-fields` | A data class with the same fields as another one |
-| `structure/no-module-state` | Changing a module's list, dictionary or set from inside a function |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-object` | `object` as a type, as in `x: object`, `dict[str, object]` and `cast(object, x)` |

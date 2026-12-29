@@ -1057,14 +1057,16 @@ and state in a module as the first to try. The first two were counted again, and
 rules. Copied code was thought to be hard, but rules can compare files now, and it had the most useful findings of all that were tried.
 
 - **Names of variables, functions and classes may differ, attributes and methods may not.** With attributes free too, `items.sort()` and `items.reverse()` are the
-  same, and there are about a third more groups. Texts may differ, because a copy nearly always has its own error messages.
+  same, and there are about a third more groups. Texts may differ, because a copy nearly always has its own error messages. But they don't count
+  for the size, and when little is left without them, they have to be the same: two tables of texts are no copy because both are tables.
 - **Whole functions only.** Comparing any few lines finds more, and what to do about it is less clear.
 - **The size is fixed, and in nodes of the syntax tree,** at 30. Lines depend on the formatter. A setting can come when someone needs one.
 - **Fields are compared within one kind of class.** A pydantic model beside a data class with the same fields is usually the check on what comes in. The issue
   itself names that as a false alarm.
-- **State is reported where it is created,** not at every change. The question is whether to have it at all, and one exception with a reason
-  answers that for a registry.
-- **All three are off by default:** a project may well have copies or registries on purpose, and comparing files makes a check of one file as slow as one of the whole project.
+- **State in a module was built and taken out again.** Only 14 of its 31 findings were useful: the others were registries, and tables that belong to
+  the whole program. It also reported functions that run only while the module is imported, and changes to an object that a dictionary holds. To
+  leave those out takes the type of every changed object, which was slow, and following the calls.
+- **Both are off by default:** a project may well have copies on purpose, and comparing files makes a check of one file as slow as one of the whole project.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list. Whether agents copy less after reading the messages has not been measured.
 **To change:** easy.

@@ -1,7 +1,6 @@
 //! How files, classes and functions are put together.
 
 mod copies;
-mod state;
 
 use std::collections::BTreeSet;
 
@@ -38,7 +37,6 @@ impl Plugin for Structure {
             Box::new(DiscardedArgument::new()),
             Box::new(copies::CopiedFunction::new()),
             Box::new(copies::CopiedFields::new()),
-            Box::new(state::ModuleState::new()),
         ])
     }
 }

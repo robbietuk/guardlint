@@ -480,6 +480,94 @@ async def waits(items, key, size=10):
     return found[:size], len(found) + 1
 ```
 
+## Tables, texts and versions
+
+A table of texts is a copy only when its texts are the same too. Two functions of one name in one file are versions of one, but a third
+elsewhere is a copy of them.
+
+```toml
+select = ["structure/no-copied-function"]
+```
+
+```python
+def colors():  #! structure/no-copied-function "`paints` in this file"
+    names = ["red", "orange", "yellow", "green", "blue", "indigo", "violet", "black", "white", "grey", "brown", "pink", "cyan", "olive", "teal", "navy", "lime", "plum", "sand", "rust", "gold", "jade", "ruby", "mint", "rose", "wine"]
+    return names
+
+
+def paints():  #! structure/no-copied-function "`colors` in this file"
+    found = ["red", "orange", "yellow", "green", "blue", "indigo", "violet", "black", "white", "grey", "brown", "pink", "cyan", "olive", "teal", "navy", "lime", "plum", "sand", "rust", "gold", "jade", "ruby", "mint", "rose", "wine"]
+    return found
+
+
+def numbers():
+    names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "dozen", "score", "gross", "pair", "trio", "solo", "half", "third", "fifth", "sixth", "tenth", "zero", "none", "many"]
+    return names
+
+
+def price_schema():
+    return {
+        "type": "object",
+        "required": ["price", "currency"],
+        "properties": {"price": {"type": "number", "minimum": 0}, "currency": {"type": "string"}, "vat": {"type": "number"}},
+    }
+
+
+def user_schema():
+    return {
+        "type": "object",
+        "required": ["age", "name"],
+        "properties": {"age": {"type": "integer", "minimum": 0}, "name": {"type": "string"}, "height": {"type": "number"}},
+    }
+
+
+if sys.platform == "win32":
+
+    def size(path):  #! structure/no-copied-function "`length` in b.py"
+        found = os.stat(path)
+        total = found.st_size + found.st_blocks * 512
+        log.info(f"{path} has {total:,} bytes")
+        return total, found.st_mtime
+
+else:
+
+    def size(path):  #! structure/no-copied-function "`length` in b.py"
+        found = os.stat(path)
+        total = found.st_size + found.st_blocks * 512
+        log.info(f"{path} has {total:,} bytes")
+        return total, found.st_mtime
+
+
+def other_format(path):
+    found = os.stat(path)
+    total = found.st_size + found.st_blocks * 512
+    log.info(f"{path} has {total:.2f} bytes")
+    return total, found.st_mtime
+
+
+def outer(items, limit):  #! structure/no-copied-function "`around` in b.py"
+    def inner(item):
+        """Says whether one item will do."""
+        return item.size < limit and item.price > 10 and item.weight + item.size > 3
+
+    return [inner(item) for item in items]
+```
+
+```python b.py
+def length(path):  #! structure/no-copied-function "`size` in a.py"
+    stat = os.stat(path)
+    size = stat.st_size + stat.st_blocks * 512
+    log.info("the file " f"{path}: " f"{size:,}")
+    return size, stat.st_mtime
+
+
+def around(items, limit):  #! structure/no-copied-function "`outer` in a.py"
+    def fits(item):
+        return item.size < limit and item.price > 10 and item.weight + item.size > 3
+
+    return [fits(item) for item in items]
+```
+
 ## The same record under two names
 
 ```toml
@@ -522,49 +610,4 @@ class Section:  #! structure/no-copied-fields "`IndexedSection` in a.py"
     lines: list[str] = attrs.field(factory=list)
     heading: str = ""
     level: int = 0
-```
-
-## State that lives as long as the program
-
-It is reported once, where the name gets its value, so one exception with a reason covers a registry.
-
-```toml
-select = ["structure/no-module-state"]
-```
-
-```python
-import weakref
-from collections import Counter
-
-_hits = Counter()  #! structure/no-module-state "`_hits` is shared by all code, and `count` changes it"
-_users, _ = {}, 0
-_plugins: "dict[str, type]" = {}  # guardlint: ignore[structure/no-module-state] filled by decorators on import
-if __debug__:
-    _open = weakref.WeakSet()  #! structure/no-module-state "a lambda changes it"
-LIMITS = {"a": 1}
-rows = []
-NAMES = ("a", "b")
-
-
-def count(name):
-    _hits[name] += 1
-    _hits.update(name)
-    rows = [LIMITS.get(name)]
-    rows.append(NAMES)
-    return rows
-
-
-def register(cls):
-    _plugins[cls.__name__] = cls
-    return cls
-
-
-keep = lambda item: _open.add(item)
-
-
-class Table:
-    LIMITS["b"] = 2
-
-    def add(self, rows):
-        rows.append(self)
 ```
