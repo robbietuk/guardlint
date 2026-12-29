@@ -1888,6 +1888,7 @@ shop/invoice.py:3:7 to 3:16 this has the same fields as `Customer` in shop/custo
 shop/people.py:2:7 to 2:15 this has the same fields as `Recipient` in this file
 shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
 
+    # file: shop/people.py
     from typing_extensions import TypedDict
     class Customer(TypedDict):
         """One of them."""
@@ -1901,8 +1902,8 @@ shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
         email: str
         country: str = 'NL'
 
-2:7 to 2:15 this has the same fields as `Recipient` in this file
-8:7 to 8:16 this has the same fields as `Customer` in this file
+shop/people.py:2:7 to 2:15 this has the same fields as `Recipient` in this file
+shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
 
     # file: shop/people.py
     from pydantic import BaseModel

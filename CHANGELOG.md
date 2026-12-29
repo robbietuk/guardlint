@@ -72,6 +72,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
+- **`select = ["structure"]` and `"all"` now include three new rules,** so expect their findings, or put them in `ignore`. Two of them read
+  the whole project, also when only some files are checked, so pre-commit and `guardlint hook` take longer with those. All three are off by default:
+  - **`structure/no-copied-function` bans functions that repeat the body of another one,** in any file, also with other names and texts.
+  - **`structure/no-copied-fields` bans data classes with the same fields as another one,** and the same for `NamedTuple`, `TypedDict` and pydantic models.
+  - **`structure/no-module-state` bans changing a module's list, dictionary or set from inside a function.** Ruff only finds this with `global`.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To

@@ -1002,7 +1002,7 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** easy while no built-in rule does it.
+**To change:** harder now that rules in `structure` depend on it.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
@@ -1033,4 +1033,23 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 **What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
+**To change:** easy.
+
+## 85. Copies are found by the shape of a body, and what is left of the first ideas is not built
+
+**Why:** [issue 13](https://github.com/robbietuk/guardlint/issues/13) lists 24 ideas, and names a flag that switches between two functions, a function that only calls another one,
+and state in a module as the first to try. The first two were counted again, and most of what they found is fine as it is, so they are not
+rules. Copied code was thought to be hard, but rules can compare files now, and it had the most useful findings of all that were tried.
+
+- **Names of variables, functions and classes may differ, attributes and methods may not.** With attributes free too, `items.sort()` and `items.reverse()` are the
+  same, and there are about a third more groups. Texts may differ, because a copy nearly always has its own error messages.
+- **Whole functions only.** Comparing any few lines finds more, and what to do about it is less clear.
+- **The size is fixed, and in nodes of the syntax tree,** at 30. Lines depend on the formatter. A setting can come when someone needs one.
+- **Fields are compared within one kind of class.** A pydantic model beside a data class with the same fields is usually the check on what comes in. The issue
+  itself names that as a false alarm.
+- **State is reported where it is created,** not at every change. The question is whether to have it at all, and one exception with a reason
+  answers that for a registry.
+- **All three are off by default:** a project may well have copies or registries on purpose, and comparing files makes a check of one file as slow as one of the whole project.
+
+**What this misses:** [Known gaps](evaluation.md#known-gaps) has the list. Whether agents copy less after reading the messages has not been measured.
 **To change:** easy.
