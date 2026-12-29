@@ -322,6 +322,15 @@ exceptions/no-error-hiding-helper
     quiet(a, 1)
 6:1 to 6:12 `quiet` hides errors in here that nobody expected, even a typing mistake
 
+    def quiet(fn):
+        try:
+            fn()
+        except Exception:
+            if DEBUG:
+                assert False
+    quiet(a)
+7:1 to 7:9 `quiet` hides errors in here that nobody expected, even a typing mistake
+
     async def quiet(fn):
         result = None
         try:

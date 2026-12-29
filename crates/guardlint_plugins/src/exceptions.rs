@@ -357,19 +357,29 @@ fn surely_fails(file: &FileContext, body: &[Stmt]) -> bool {
                 let Some(error) = raise.exc.as_deref() else {
                     return true;
                 };
-                let names = file.full_names(map_callable(error));
-                return !names.iter().any(|name| name == "builtins.SystemExit")
-                    || error.as_call_expr().is_some_and(exits_with_error);
+                let class = map_callable(error);
+                let names = file.full_names(class);
+                let known = names.iter().filter_map(|name| name.rsplit('.').next());
+                return known.chain(last_name(class)).all(|name| match name {
+                    // Loops and generators take these for a normal end.
+                    "StopIteration" | "StopAsyncIteration" | "GeneratorExit" => false,
+                    // typer and click have an `Exit`, which means success unless it gets a number.
+                    "SystemExit" | "Exit" => error.as_call_expr().is_some_and(exits_with_error),
+                    _ => true,
+                });
             }
             _ if always_raises(stmt) => return true,
             Stmt::Expr(stmt) => stmt.value.as_call_expr(),
             Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) => None,
             _ => return false,
         };
-        if let Some(call) = call
-            && matches!(last_name(&call.func), Some("exit" | "_exit" | "quit"))
-        {
-            return file.full_names(&call.func) == ["sys.exit"] && exits_with_error(call);
+        if let Some(call) = call {
+            let names = file.full_names(&call.func);
+            let mut known = names.iter().filter_map(|name| name.rsplit('.').next());
+            let is_exit = |name: &str| matches!(name, "exit" | "_exit" | "quit");
+            if known.any(is_exit) || last_name(&call.func).is_some_and(is_exit) {
+                return names == ["sys.exit"] && exits_with_error(call);
+            }
         }
         // Whoever runs a generator may stop there.
         if any_over_stmt(stmt, |expr| {
@@ -381,12 +391,17 @@ fn surely_fails(file: &FileContext, body: &[Stmt]) -> bool {
     false
 }
 
-/// Whether `sys.exit(...)` or `SystemExit(...)` surely says that something went wrong: with a text, or a
-/// number that is not 0. Systems keep only the last byte of the number.
+/// Whether `sys.exit(...)`, `SystemExit(...)` or `Exit(code=...)` surely says that something went wrong: with
+/// a text, or a number that is not 0. Systems keep only the last byte of the number.
 fn exits_with_error(call: &ExprCall) -> bool {
-    match (&*call.arguments.args, &*call.arguments.keywords) {
-        ([Expr::StringLiteral(_) | Expr::FString(_)], []) => true,
-        ([Expr::NumberLiteral(number)], []) => match &number.value {
+    let code = match (&*call.arguments.args, &*call.arguments.keywords) {
+        ([code], []) => code,
+        ([], [keyword]) if keyword.arg.as_deref() == Some("code") => &keyword.value,
+        _ => return false,
+    };
+    match code {
+        Expr::StringLiteral(_) | Expr::FString(_) => true,
+        Expr::NumberLiteral(number) => match &number.value {
             Number::Int(code) => code.as_u8().is_some_and(|code| code != 0),
             _ => false,
         },
@@ -655,6 +670,7 @@ impl HidingHelper {
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception:\n        return None\nx = _try(lambda: a.b())",
                     "def _try(fn, default=None):\n    try:\n        return fn()\n    except:\n        return default\nx = _try(a.b)",
                     "def quiet(fn, *args):\n    try:\n        fn(*args)\n    except BaseException:\n        pass\nquiet(a, 1)",
+                    "def quiet(fn):\n    try:\n        fn()\n    except Exception:\n        if DEBUG:\n            assert False\nquiet(a)",
                     "async def quiet(fn):\n    result = None\n    try:\n        result = await fn()\n    except (ValueError, Exception):\n        result = 0\n    return result\nasync def f():\n    await quiet(a)",
                     "class A:\n    def _try(self, fn):\n        try:\n            return fn()\n        except Exception:\n            return None\n    def f(self):\n        return self._try(a.b)",
                     "from contextlib import suppress\ndef quiet(fn):\n    with suppress(Exception):\n        fn()\nquiet(a)",
@@ -667,7 +683,7 @@ impl HidingHelper {
                     "def _try(fn):\n    try:\n        return fn()\n    except KeyError:\n        return None\nx = _try(a)",
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception as error:\n        log(error)\n        return None\nx = _try(a)",
                     "def retry(fn):\n    try:\n        return fn()\n    except Exception:\n        return fn()\nx = retry(a)",
-                    "def run(fn):\n    try:\n        return fn()\n    except Exception:\n        assert False, 'never'\nrun(a)",
+                    "def run(fn):\n    try:\n        return fn()\n    except Exception:\n        x = None\n        assert False, 'never'\nrun(a)",
                     "def load(path):\n    try:\n        return read(path)\n    except Exception:\n        return None\nx = load(a)",
                     // Only its definition is here, and that is for the other rules.
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception:\n        return None",
@@ -962,7 +978,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
     reader.visit_body(&handler.body);
     catches_all
         && !raises(&handler.body)
-        && !only_raises(&handler.body)
+        && !reader.raises
         && !reader.found
         && calls.0.iter().all(|call| makes_empty(call))
 }
