@@ -308,6 +308,14 @@ exceptions/no-silent-fallback
             raise
 3:1 to 3:15 `OSError` may be replaced by a fallback, and nothing records it
 
+    try:
+        a()
+    except OSError:
+        failed += 1
+        if strict:
+            raise
+3:1 to 3:15 `OSError` may be replaced by a fallback, and nothing records it
+
 exceptions/no-error-hiding-helper
 =================================
 
