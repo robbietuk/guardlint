@@ -368,7 +368,7 @@ if sys.version_info < (3, 0):
     @dataclass
     class Node(t.Generic[t.TypeVar("T")]): ...
 
-    Nodes = Node["Json"]  #! local/no-item
+    Nodes = Node["Json"]  #! local/no-item possible
     Rows = List["Json"]
     Pairs = Dict[str, "Json"]
     Json = Union[Nodes, Rows, Pairs, None]
