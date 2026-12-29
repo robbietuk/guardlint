@@ -436,6 +436,36 @@ file or folder. To let only a person change that, have them approve changes to t
 [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
 Otherwise an agent can edit those too.
 
+### Reviewing new exceptions
+
+`guardlint exceptions --since origin/main` lists only the exceptions that are new since the current branch left
+`origin/main`. In GitHub Actions, this shows each one as a notice on its line in the pull request:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0  # without this, the older commit is missing, and guardlint stops with exit code 2
+- run: guardlint exceptions --since "origin/$GITHUB_BASE_REF" --format github
+```
+
+The exit code is 0 however many there are, since an exception is allowed. Put this before the step that runs `guardlint check`,
+or it is skipped when that one fails. GitHub shows only the first few notices of a step in the pull request, and the log has them all.
+`--format json` gives a list with the `path`, `line`, `rules` and `reason` of each.
+
+Exceptions are compared like [the findings of `check --since`](#checking-only-what-a-change-adds): by rule, file, function
+and the code that they silence. So:
+
+- An exception that only moved within its function is not new, and neither is one with only another reason.
+- When the code it silences is edited, or moves to another function or file, it is listed again. A renamed file is
+  recognised if git sees the rename.
+- An exception that silenced nothing and now silences a finding is listed, also when its comment is the same. One for a
+  rule that does not run is compared by the code it is about.
+- An exception for a finding that was only possible, because a type was not known, is listed once the finding is certain.
+- When exceptions silence more findings of a rule in one statement than before, all of those for that rule there are listed.
+- An exception that takes the place of another one with the same rule, function and code is not listed.
+- What the settings switch off is not compared, and not listed with `--since` or in JSON. Have a person review
+  changes to the settings.
+
 ## Starting on code that already has violations
 
 `guardlint baseline --allow-more` writes today's violations to `guardlint-baseline.json`.
@@ -557,8 +587,13 @@ The [README](../README.md#add-it-to-pre-commit) has the steps. If you write the 
 `verbose: true` in it: pre-commit hides the output of a hook that passes, and with it the warnings.
 
 The hook from [guardlint-pre-commit](https://github.com/robbietuk/guardlint-pre-commit) runs in an environment that
-pre-commit makes for it. From there it finds your packages in the project's `.venv`, but not in
-another environment, even an active one. If yours is elsewhere, do one of these:
+pre-commit makes for it. From there it finds your packages in the project's `.venv`. Without `.venv` or `python` in the settings, it
+looks in pre-commit's environment first, and then in the conda or pixi environment that is active when you commit. Conda's `base` is
+left out, because it is often active by chance.
+
+So two people with different active environments can get different findings for the same code, and so can a commit from an
+editor where none is active. If guardlint misses a package, its warning names the folders where it looked. To give everyone the
+same findings, or if your environment is another kind, do one of these:
 
 - **Name the packages that your rules are about**, so that pre-commit installs them for the hook:
 
@@ -596,7 +631,8 @@ another environment, even an active one. If yours is elsewhere, do one of these:
   ```
 
 Rules written in Python run with the Python of the same environment, so this also decides which packages
-they can import.
+they can import. In the hook from guardlint-pre-commit without `.venv` or `python`, that is pre-commit's environment, also when conda is active: name what
+such rules import in `additional_dependencies`.
 
 pre-commit checks only the changed files. Run `guardlint check` on the whole project in CI,
 because a change in one file can change what a name means in another. pre-commit also doesn't recognise a script
@@ -637,14 +673,16 @@ The first adds this, or only what an older form of the hook lacks, and says what
 ```
 
 Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml` and guardlint
-among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. If the hook is there already, it stays as it is, so use
+among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. It refuses when uv would not install guardlint there. If the hook is there already, it stays as it is, so use
 `--remove` first. By hand, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
 
 A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
 program is on the `PATH` of your terminal, which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
-It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. It can't see
+It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. Except on Windows,
+it also looks at `.claude/settings.local.json` at the root of the repository, or of the main checkout if this is a linked worktree, as Claude Code
+does since 2.1.211. A hook with an `if` that lets only some calls through, such as `Bash(git *)`, doesn't count as set up. `--check` can't see
 hooks from plugins, from your organisation or in scripts of your own, and the time is known only in a git repository. Running `guardlint hook` by hand counts too.
 
 In a notebook, guardlint counts lines through all Python cells, as if they were one file: line 3 can be the first line of the second
@@ -712,7 +750,7 @@ For all changes:
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
-| `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off |
+| `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off. `--since origin/main` lists only [the new ones](#reviewing-new-exceptions). `--format json` or `github` changes the output |
 
 guardlint runs the rules in Python that the settings name, and so code of the project. `check`, `rules`, `test`,
 `exceptions` and `hook` take `--no-python-plugins`, which leaves those rules out and says so. Without it, they are

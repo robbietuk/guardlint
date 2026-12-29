@@ -16,6 +16,7 @@ use serde_json::value::RawValue;
 
 use crate::because_of_option;
 use crate::output::{count, visible};
+use crate::uv;
 
 /// When the hook has to run, and after which tools.
 const EVENTS: [(&str, &[&str]); 2] = [
@@ -30,6 +31,9 @@ const PLAIN: &str = r#"{ "type": "command", "command": "guardlint hook" }"#;
 /// Without a shell, so that it is the same on Windows. Claude Code fills in the folder.
 const WITH_UV: &str = r#"{ "type": "command", "command": "uv", "args": ["run", "--project", "${CLAUDE_PROJECT_DIR}", "guardlint", "hook"] }"#;
 
+const HOW_TO_DEPEND: &str =
+    "Add it with `uv add --dev guardlint`, or run `uv lock` if it comes with another package";
+
 /// Which change to make to the settings.
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
@@ -37,10 +41,22 @@ pub(crate) enum Change {
     Remove,
 }
 
+/// What a hook starts.
+#[derive(Clone, PartialEq, Eq)]
+struct Started {
+    /// The program and its arguments, without quotes.
+    words: Vec<String>,
+    /// Whether no shell reads them, which is so when the settings have them apart.
+    is_direct: bool,
+}
+
 /// `guardlint hook` as it stands in the settings.
 struct Found<'a> {
     event: &'static str,
+    /// Those after which it always runs.
     tools: Vec<&'static str>,
+    /// The `if` that keeps it from some calls.
+    limit: Option<String>,
     /// The list of the event, and where in it the group is that holds the hook.
     groups: Vec<&'a str>,
     group: usize,
@@ -48,7 +64,7 @@ struct Found<'a> {
     hooks: Vec<&'a str>,
     hook: usize,
     is_alone: bool,
-    words: Vec<String>,
+    started: Started,
 }
 
 /// Changes the settings of the project in `here`, or only prints how they would be.
@@ -59,12 +75,21 @@ pub(crate) fn change(
     is_dry_run: bool,
 ) -> Result<()> {
     let path = here.join(".claude").join("settings.json");
-    if matches!(change, Change::Add { with_uv: true }) && !here.join("pyproject.toml").is_file() {
-        bail!(
-            "`--uv` needs a `pyproject.toml` in {}, or uv would go by the folder where the agent is at \
-             that moment",
-            here.display()
-        );
+    if matches!(change, Change::Add { with_uv: true }) {
+        if !here.join("pyproject.toml").is_file() {
+            bail!(
+                "`--uv` needs a `pyproject.toml` in {}, or uv would go by the folder where the agent is at \
+                 that moment",
+                here.display()
+            );
+        }
+        if !uv::installs_guardlint(here)? {
+            bail!(
+                "`--uv` runs the guardlint of the project, but `uv run` does not install it for {}. \
+                 {HOW_TO_DEPEND}",
+                here.join("pyproject.toml").display()
+            );
+        }
     }
     let old = read(&path)?;
     let text = old.as_deref().unwrap_or("{}\n");
@@ -100,7 +125,7 @@ pub(crate) fn change(
 pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
     let mut is_fine = true;
     let mut missing = EVENTS.map(|(event, tools)| (event, tools.to_vec()));
-    let mut commands: Vec<Vec<String>> = Vec::new();
+    let mut commands: Vec<Started> = Vec::new();
     let mut is_off = None;
     // The first that says whether hooks are off decides.
     for path in settings_files(here) {
@@ -112,7 +137,7 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
             let is_off = member(body, "disableAllHooks")?.map(|value| value == "true");
             let found: Vec<_> = found(body)?
                 .into_iter()
-                .map(|found| (found.event, found.tools, found.words))
+                .map(|found| (found.line(), found.event, found.tools, found.started))
                 .collect();
             Ok(Some((is_off, found)))
         };
@@ -121,28 +146,18 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
             Ok(None) => continue,
             Err(error) => {
                 is_fine = false;
-                writeln!(
-                    out,
-                    "problem: {}: {}",
-                    path.display(),
-                    visible(&format!("{error:#}"))
-                )?;
+                writeln!(out, "problem: {}: {}", path.display(), reason(&error))?;
                 continue;
             }
         };
         is_off = is_off.or(off_here.map(|is_off| (is_off, path.clone())));
-        for (event, tools, words) in found {
-            writeln!(
-                out,
-                "hook: {} in {}",
-                describe(event, &tools, &words),
-                path.display()
-            )?;
+        for (line, event, tools, started) in found {
+            writeln!(out, "hook: {line} in {}", path.display())?;
             for (other, missing) in &mut missing {
                 missing.retain(|tool| *other != event || !tools.contains(tool));
             }
-            if !commands.contains(&words) {
-                commands.push(words);
+            if !commands.contains(&started) {
+                commands.push(started);
             }
         }
     }
@@ -162,17 +177,9 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
             path.display()
         )?;
     }
-    for words in &commands {
-        if let Some(program) = words.first().filter(|word| is_known(word)) {
-            let shown = visible(program);
-            if let Some(path) = on_path(here, program) {
-                writeln!(out, "program: {}", path.display())?;
-            } else {
-                is_fine = false;
-                writeln!(out, "problem: `{shown}` was not found on the PATH")?;
-            }
-        }
-        is_fine &= show_settings(out, here, chosen(words))?;
+    for started in &commands {
+        is_fine &= show_program(out, here, started)?;
+        is_fine &= show_settings(out, here, started)?;
     }
     match Repository::last_hook(here) {
         Ok(Some(time)) => writeln!(out, "last run: {}", ago(time))?,
@@ -186,15 +193,75 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
     Ok(is_fine)
 }
 
+/// Says whether the program of a hook is there, and returns whether nothing is known to be wrong with it.
+fn show_program(out: &mut impl Write, here: &Path, started: &Started) -> Result<bool> {
+    let Some(program) = started.words.first().filter(|word| is_known(word)) else {
+        return Ok(true);
+    };
+    let program = started.filled_in(program, here);
+    let shown = visible(&program);
+    if started.is_open(&program) {
+        writeln!(
+            out,
+            "program: `{shown}` was not looked for, since only the shell of the hook knows where that is"
+        )?;
+        return Ok(true);
+    }
+    let Some(path) = on_path(here, &program, started.is_direct) else {
+        let place = if program.contains(['/', '\\']) {
+            ""
+        } else {
+            " on the PATH"
+        };
+        writeln!(out, "problem: `{shown}` was not found{place}")?;
+        return Ok(false);
+    };
+    writeln!(out, "program: {}", path.display())?;
+    let Some(project) = started.uv_project(here) else {
+        return Ok(true);
+    };
+    // uv also takes one that was installed by hand, or that is on the PATH.
+    let is_there = uv::is_in_environment(&project) || on_path(here, "guardlint", true).is_some();
+    let problem = match uv::installs_guardlint(&project) {
+        Ok(is_installed) if is_installed || is_there => return Ok(true),
+        Ok(_) => format!(
+            "`uv run` finds no guardlint for {}. {HOW_TO_DEPEND}",
+            project.display()
+        ),
+        Err(error) => reason(&error),
+    };
+    writeln!(out, "problem: {problem}")?;
+    Ok(false)
+}
+
 /// Says which settings the hook would use, and returns whether they can be used.
-fn show_settings(out: &mut impl Write, here: &Path, chosen: Option<&str>) -> Result<bool> {
-    let config = match chosen {
+fn show_settings(out: &mut impl Write, here: &Path, started: &Started) -> Result<bool> {
+    let config = match chosen(&started.words).map(|file| started.filled_in(file, here)) {
+        Some(file) if started.is_open(&file) => {
+            writeln!(
+                out,
+                "settings: `{}` was not looked at, since only the shell of the hook knows where that is",
+                visible(&file)
+            )?;
+            return Ok(true);
+        }
         Some(file) => Config::from_file(&here.join(file)),
         None => Config::discover(here),
     };
     let checked = config.and_then(|mut config| {
         let file = config.file.clone();
-        // Looking must not run the project's code.
+        // Looking must not run the project's code, so this is all that is known of its rules.
+        let plugins = config.sections.get("python-plugins");
+        let paths = plugins.and_then(|section| section.get("paths")?.as_array());
+        for path in paths.into_iter().flatten().filter_map(toml::Value::as_str) {
+            let path = config.root.join(path);
+            if !path.exists() {
+                bail!(
+                    "`python-plugins` names {}, which does not exist",
+                    path.display()
+                );
+            }
+        }
         config.no_python_plugins = because_of_option(true);
         Engine::new(config, &guardlint_plugins::all(), &[])?;
         Ok(file)
@@ -203,7 +270,7 @@ fn show_settings(out: &mut impl Write, here: &Path, chosen: Option<&str>) -> Res
         Ok(Some(file)) => writeln!(out, "settings: {}", file.display())?,
         Ok(None) => writeln!(out, "settings: none, so the default rules run")?,
         Err(error) => {
-            writeln!(out, "problem: {}", visible(&format!("{error:#}")))?;
+            writeln!(out, "problem: {}", reason(&error))?;
             return Ok(false);
         }
     }
@@ -216,14 +283,42 @@ fn settings_files(here: &Path) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| Some(std::env::home_dir()?.join(".claude")));
     let project = here.join(".claude");
-    let mut files = vec![
-        project.join("settings.local.json"),
-        project.join("settings.json"),
-    ];
+    let mut files = Vec::new();
+    if let Some(root) = local_root(here) {
+        files.push(root.join(".claude").join("settings.local.json"));
+    }
+    // Next to one at the root, this one still counts.
+    files.push(project.join("settings.local.json"));
+    files.push(project.join("settings.json"));
     files.extend(own.map(|folder| folder.join("settings.json")));
     // In the home folder, two of them are the same.
     files.dedup();
     files
+}
+
+/// The other folder where Claude Code keeps the local settings: the root of the repository, or of its main checkout
+/// in a linked worktree. On Windows and for a repository in the home folder, it does not go there.
+fn local_root(here: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    // git also refuses a repository that belongs to someone else, as Claude Code does here.
+    let (top, history) = Repository::top_and_history(here).ok()?;
+    // The history of a submodule is elsewhere.
+    let root = match history.parent() {
+        Some(main) if history.ends_with(".git") => main.to_path_buf(),
+        _ => top,
+    };
+    let is_root = |folder: &Path| folder.canonicalize().is_ok_and(|folder| folder == root);
+    let is_home = std::env::home_dir().is_some_and(|home| is_root(&home));
+    (!is_home && !is_root(here)).then_some(root)
+}
+
+/// Why something failed, with what a terminal would act on spelled out. Further lines are set in.
+fn reason(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let lines: Vec<String> = text.trim_end().lines().map(visible).collect();
+    lines.join("\n  ")
 }
 
 /// `None` when there is no such file.
@@ -243,7 +338,7 @@ fn added(text: &str, hook: &str) -> Result<(String, Vec<String>)> {
         Some(found) => copy(text, found.hooks[found.hook])?,
         None => hook.to_string(),
     };
-    let words = words(&serde_json::from_str(&hook)?);
+    let started = started(&serde_json::from_str(&hook)?);
     let mut new = text.to_string();
     let mut done = Vec::new();
     for (event, tools) in EVENTS {
@@ -272,7 +367,10 @@ fn added(text: &str, hook: &str) -> Result<(String, Vec<String>)> {
             hook.replace('\n', &format!("\n{unit}"))
         );
         new = insert(&new, groups, &group);
-        done.push(format!("added {}", describe(event, &missing, &words)));
+        done.push(format!(
+            "added {}",
+            describe(event, &missing.join(", "), &started)
+        ));
     }
     Ok((new, done))
 }
@@ -286,8 +384,7 @@ fn removed(text: &str) -> Result<(String, Vec<String>)> {
         let Some(found) = all.first() else {
             break;
         };
-        let line = describe(found.event, &found.tools, &found.words);
-        done.push(format!("removed {line}"));
+        done.push(format!("removed {}", found.line()));
         let next = if found.is_alone {
             cut(&new, &found.groups, found.group)
         } else {
@@ -316,25 +413,33 @@ fn found(text: &str) -> Result<Vec<Found<'_>>> {
             let hooks = elements(hooks)?;
             let commands = hooks
                 .iter()
-                .map(|hook| Ok(words(&serde_json::from_str(hook)?)))
+                .map(|hook| Ok(started(&serde_json::from_str(hook)?)))
                 .collect::<Result<Vec<_>>>()?;
-            for (hook, words) in commands.iter().enumerate() {
-                if place(words).is_none() {
+            for (hook, started) in commands.iter().enumerate() {
+                if place(&started.words).is_none() {
                     continue;
                 }
                 let matcher = member(raw, "matcher")?
                     .map(serde_json::from_str::<String>)
                     .transpose()
                     .context("a `matcher` is not a text")?;
+                let mut tools = matched(matcher.as_deref().unwrap_or_default(), tools)?;
+                let limit = member(hooks[hook], "if")?
+                    .map(|limit| serde_json::from_str(limit).unwrap_or_else(|_| limit.to_string()));
+                if let Some(limit) = &limit {
+                    // As in `Bash`, which is for all of its calls, and not `Bash(git *)`.
+                    tools.retain(|tool| limit.strip_suffix("(*)").unwrap_or(limit) == *tool);
+                }
                 all.push(Found {
                     event,
-                    tools: matched(matcher.as_deref().unwrap_or_default(), tools)?,
+                    limit: limit.filter(|_| tools.is_empty()),
+                    tools,
                     groups: groups.clone(),
                     group,
                     hooks: hooks.clone(),
                     hook,
                     is_alone: hooks.len() == 1,
-                    words: words.clone(),
+                    started: started.clone(),
                 });
             }
         }
@@ -367,18 +472,74 @@ fn matched(matcher: &str, tools: &[&'static str]) -> Result<Vec<&'static str>> {
     Ok(tools.iter().copied().filter(is_matched).collect())
 }
 
-/// The program and its arguments, without quotes.
-fn words(hook: &Value) -> Vec<String> {
-    let Some(command) = hook.get("command").and_then(Value::as_str) else {
-        return Vec::new();
+impl Found<'_> {
+    /// What it runs and when, for a person.
+    fn line(&self) -> String {
+        let tools = match &self.limit {
+            Some(limit) => format!("only some calls, by its `if`: `{}`", visible(limit)),
+            None if self.tools.is_empty() => "no tool that changes files".to_string(),
+            None => self.tools.join(", "),
+        };
+        describe(self.event, &tools, &self.started)
+    }
+}
+
+impl Started {
+    /// `text` with the folder that the agent was started in, as Claude Code or the shell fills it in.
+    fn filled_in(&self, text: &str, here: &Path) -> String {
+        let here = here.to_string_lossy();
+        let text = text.replace("${CLAUDE_PROJECT_DIR}", &here);
+        if self.is_direct {
+            return text;
+        }
+        text.replace("$env:CLAUDE_PROJECT_DIR", &here)
+            .replace("$CLAUDE_PROJECT_DIR", &here)
+    }
+
+    /// Whether a shell would still replace a part of `text`.
+    fn is_open(&self, text: &str) -> bool {
+        !self.is_direct && (text.contains('$') || text.starts_with('~'))
+    }
+
+    /// The folder whose guardlint `uv run` would start. `None` when this is another command, or has options that
+    /// change what is installed.
+    fn uv_project(&self, here: &Path) -> Option<PathBuf> {
+        let options = self.words.get(..place(&self.words)?)?;
+        let folder = match options {
+            [uv, run] if name(uv) == "uv" && run == "run" => return Some(here.to_path_buf()),
+            [uv, run, option, folder]
+                if name(uv) == "uv" && run == "run" && option == "--project" =>
+            {
+                folder
+            }
+            _ => return None,
+        };
+        let folder = self.filled_in(folder, here);
+        (!self.is_open(&folder)).then(|| here.join(folder))
+    }
+}
+
+fn started(hook: &Value) -> Started {
+    let command = hook.get("command").and_then(Value::as_str);
+    let command = command.unwrap_or_default();
+    let Some(arguments) = hook.get("args").and_then(Value::as_array) else {
+        return Started {
+            words: words(command),
+            is_direct: false,
+        };
     };
-    if let Some(arguments) = hook.get("args").and_then(Value::as_array) {
-        let arguments = arguments.iter().filter_map(Value::as_str);
-        return std::iter::once(command)
+    let arguments = arguments.iter().filter_map(Value::as_str);
+    Started {
+        words: std::iter::once(command)
             .chain(arguments)
             .map(str::to_string)
-            .collect();
+            .collect(),
+        is_direct: true,
     }
+}
+
+/// The parts of a command for a shell, without quotes.
+fn words(command: &str) -> Vec<String> {
     let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
     for letter in command.chars() {
         match quote {
@@ -401,16 +562,18 @@ fn place(words: &[String]) -> Option<usize> {
     })
 }
 
-/// The name of a program without its folder, as in `C:\tools\guardlint.exe` or `guardlint@latest`.
-fn name(program: &str) -> &str {
+/// The name of a program without its folder and in lower case, as in `C:\tools\Guardlint.EXE` or `guardlint@latest`.
+fn name(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let name = name.split('@').next().unwrap_or(name);
-    name.strip_suffix(".exe").unwrap_or(name)
+    let name = name.split('@').next().unwrap_or(name).to_ascii_lowercase();
+    name.strip_suffix(".exe")
+        .map(str::to_string)
+        .unwrap_or(name)
 }
 
-/// Whether this is a program that can be looked for, and not a part of a script or a path with a variable.
+/// Whether this is a program that can be looked for, and not a part of a script.
 fn is_known(program: &str) -> bool {
-    matches!(name(program), "guardlint" | "uv" | "uvx") && !program.contains(['$', '~'])
+    matches!(name(program).as_str(), "guardlint" | "uv" | "uvx")
 }
 
 /// The settings that a command names with `--config`.
@@ -425,17 +588,17 @@ fn chosen(words: &[String]) -> Option<&str> {
     })
 }
 
-/// Where a program is, going by the PATH of this command.
-fn on_path(here: &Path, program: &str) -> Option<PathBuf> {
+/// Where a program is, going by the PATH of this command. Without a shell, Windows starts no scripts.
+fn on_path(here: &Path, program: &str, is_direct: bool) -> Option<PathBuf> {
     let folders = if program.contains(['/', '\\']) {
         vec![here.to_path_buf()]
     } else {
         std::env::split_paths(&std::env::var_os("PATH")?).collect()
     };
-    let endings: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
+    let endings: &[&str] = match (cfg!(windows), is_direct) {
+        (true, true) => &["", ".exe"],
+        (true, false) => &["", ".exe", ".cmd", ".bat"],
+        (false, _) => &[""],
     };
     folders
         .iter()
@@ -447,16 +610,9 @@ fn on_path(here: &Path, program: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn describe(event: &str, tools: &[&str], words: &[String]) -> String {
-    format!(
-        "`{}` at {event} for {}",
-        visible(&words.join(" ")),
-        if tools.is_empty() {
-            "no tool that changes files".to_string()
-        } else {
-            tools.join(", ")
-        }
-    )
+fn describe(event: &str, tools: &str, started: &Started) -> String {
+    let command = visible(&started.words.join(" "));
+    format!("`{command}` at {event} for {tools}")
 }
 
 fn ago(time: SystemTime) -> String {

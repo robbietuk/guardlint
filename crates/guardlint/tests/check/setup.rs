@@ -6,7 +6,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use super::hook::{edit, hook};
+use super::hook::{commit, edit, hook};
 use super::{BAN, Outcome, git, project};
 
 const SETTINGS: &str = ".claude/settings.json";
@@ -208,6 +208,40 @@ fn setup_adds_only_what_an_older_hook_lacks() {
 }
 
 #[test]
+fn setup_does_not_count_a_hook_for_only_some_calls() {
+    let limited = |rule: &str| {
+        let hook =
+            format!(r#"{{ "type": "command", "if": "{rule}", "command": "guardlint hook" }}"#);
+        NEW.replace(
+            r#"{ "type": "command", "command": "guardlint hook" }"#,
+            &hook,
+        )
+    };
+    let before = limited("Bash(git *)");
+    let folder = project(&[(SETTINGS, &before)]);
+    let check = setup(folder.path(), &["--check"]);
+    assert_eq!(check.code, 1);
+    for line in [
+        "hook: `guardlint hook` at PostToolUse for only some calls, by its `if`: `Bash(git *)` in ",
+        "problem: no hook at PostToolUse for Edit, Write, NotebookEdit, Bash, PowerShell.",
+        "problem: no hook at PostToolUseFailure for Bash, PowerShell.",
+    ] {
+        assert!(check.out.contains(line), "{}", check.out);
+    }
+    let new = after(&before);
+    assert_eq!(new.matches("\"if\"").count(), 2, "{new}");
+    // All calls of one tool.
+    for rule in ["Bash", "Bash(*)"] {
+        let folder = project(&[(SETTINGS, &limited(rule))]);
+        let check = setup(folder.path(), &["--check"]).out;
+        assert!(
+            check.contains("no hook at PostToolUse for Edit, Write, NotebookEdit, PowerShell."),
+            "{check}"
+        );
+    }
+}
+
+#[test]
 fn setup_knows_the_hook_in_other_forms() {
     let commands = [
         r#""command": "uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook""#,
@@ -240,6 +274,15 @@ fn setup_knows_the_hook_in_other_forms() {
             assert_eq!(settings(&folder), text);
         }
     }
+    for name in ["Guardlint.EXE", r"C:\\tools\\GUARDLINT.exe"] {
+        let text = NEW.replace("guardlint", name);
+        let folder = project(&[(SETTINGS, &text)]);
+        assert!(
+            setup(folder.path(), &[])
+                .out
+                .starts_with("nothing to change")
+        );
+    }
     // Not the hook.
     let other = after(
         r#"{"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "guardlint check"}]}]}}"#,
@@ -259,7 +302,40 @@ fn setup_with_uv_needs_a_project_for_it() {
     );
     assert!(!folder.path().join(".claude").exists());
 
+    // uv would find nothing to run.
+    for without in [
+        "",
+        "[project]\nname = 'x'\ndependencies = ['guardlint-extra', 'ruff']\n",
+        "[project.optional-dependencies]\nlint = ['guardlint']\n",
+        "[dependency-groups]\nlint = ['guardlint']\n",
+        "[dependency-groups]\ndev = ['guardlint']\n[tool.uv]\ndefault-groups = []\n",
+    ] {
+        fs::write(folder.path().join("pyproject.toml"), without).unwrap();
+        let outcome = setup(folder.path(), &["--uv"]);
+        assert_eq!(outcome.code, 2, "{without}");
+        assert!(
+            outcome.err.contains("`uv add --dev guardlint`"),
+            "{}",
+            outcome.err
+        );
+        assert!(!folder.path().join(".claude").exists());
+    }
+    let group =
+        "[dependency-groups]\ndev = [{ include-group = 'Lint_All' }]\nlint-all = ['guardlint']\n";
+    for with in [
+        "[project]\ndependencies = ['Guardlint[x] >=0.4; python_version > \"3\"']\n",
+        "[tool.uv]\ndev-dependencies = ['guardlint>=0.4']\n",
+        "[dependency-groups]\nlint = ['guardlint']\n[tool.uv]\ndefault-groups = 'all'\n",
+        group,
+    ] {
+        fs::write(folder.path().join("pyproject.toml"), with).unwrap();
+        let outcome = setup(folder.path(), &["--uv", "--dry-run"]);
+        assert_eq!(outcome.code, 0, "{with}: {}", outcome.err);
+    }
+    // It can also come with another package.
     fs::write(folder.path().join("pyproject.toml"), "").unwrap();
+    let lock = "[[package]]\nname = 'guardlint'\n";
+    fs::write(folder.path().join("uv.lock"), lock).unwrap();
     assert_eq!(setup(folder.path(), &["--uv"]).code, 0);
     let new = settings(&folder);
     let command = r#""command": "uv", "args": ["run", "--project", "${CLAUDE_PROJECT_DIR}", "guardlint", "hook"]"#;
@@ -269,6 +345,48 @@ fn setup_with_uv_needs_a_project_for_it() {
             .out
             .starts_with("nothing to change")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn check_says_when_uv_would_find_no_guardlint() {
+    use std::os::unix::fs::symlink;
+
+    let folder = project(&[
+        ("pyproject.toml", "[project]\nname = 'x'\n"),
+        (
+            ".claude/settings.json",
+            &NEW.replace(
+                "guardlint hook",
+                "uv run --project \\\"$CLAUDE_PROJECT_DIR\\\" guardlint hook",
+            ),
+        ),
+        ("bin/uv", ""),
+    ]);
+    let check = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+            .args(["setup", "claude", "--check"])
+            .current_dir(folder.path())
+            .env("CLAUDE_CONFIG_DIR", folder.path().join("own"))
+            .env("PATH", folder.path().join("bin"))
+            .output()
+            .unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), out)
+    };
+    let (code, out) = check();
+    assert!(
+        code == 1 && out.contains("problem: `uv run` finds no guardlint for "),
+        "{out}"
+    );
+    // uv goes on to the PATH when the project has none.
+    let program = folder.path().join("bin/guardlint");
+    symlink(env!("CARGO_BIN_EXE_guardlint"), &program).unwrap();
+    assert_eq!(check().0, 0);
+    fs::remove_file(program).unwrap();
+    let with = "[dependency-groups]\ndev = ['guardlint']\n";
+    fs::write(folder.path().join("pyproject.toml"), with).unwrap();
+    assert_eq!(check().0, 0);
 }
 
 #[test]
@@ -380,5 +498,115 @@ fn check_names_what_keeps_the_hook_from_running() {
     has("nothing");
     fs::write(folder.path().join("guardlint.toml"), BAN).unwrap();
     fs::write(&own, NEW.replace("guardlint hook", "tools/guardlint hook")).unwrap();
-    has("problem: `tools/guardlint` was not found on the PATH");
+    has("problem: `tools/guardlint` was not found\n");
+    fs::write(&own, NEW.replace("guardlint hook", "uvx guardlint hook")).unwrap();
+    let without = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .args(["setup", "claude", "--check"])
+        .current_dir(folder.path())
+        .env("CLAUDE_CONFIG_DIR", own.parent().unwrap())
+        .env("PATH", folder.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(without.stdout).unwrap();
+    assert!(
+        out.contains("problem: `uvx` was not found on the PATH\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn check_shows_problems_in_the_settings_line_by_line() {
+    let folder = project(&[("guardlint.toml", "select = ["), (SETTINGS, NEW)]);
+    let outcome = setup(folder.path(), &["--check"]);
+    assert_eq!(outcome.code, 1);
+    assert!(!outcome.out.contains("\\n"), "{}", outcome.out);
+    assert!(outcome.out.contains("\n  "), "{}", outcome.out);
+
+    let rules = "[python-plugins]\npaths = ['rules/own.py']\n";
+    fs::write(folder.path().join("guardlint.toml"), rules).unwrap();
+    let outcome = setup(folder.path(), &["--check"]);
+    assert_eq!(outcome.code, 1);
+    assert!(outcome.out.contains("own.py, which does not exist"));
+    fs::create_dir(folder.path().join("rules")).unwrap();
+    fs::write(folder.path().join("rules/own.py"), "").unwrap();
+    assert_eq!(setup(folder.path(), &["--check"]).code, 0);
+}
+
+#[test]
+fn check_fills_in_the_folder_of_the_project() {
+    let folder = project(&[("tools/guardlint", ""), ("tools/own.toml", BAN)]);
+    fs::create_dir(folder.path().join(".claude")).unwrap();
+    let check = |hook: &str| {
+        let text = NEW.replace(r#""command": "guardlint hook""#, hook);
+        fs::write(folder.path().join(SETTINGS), text).unwrap();
+        setup(folder.path(), &["--check"])
+    };
+    for hook in [
+        r#""command": "\"$CLAUDE_PROJECT_DIR\"/tools/guardlint hook --config $CLAUDE_PROJECT_DIR/tools/own.toml""#,
+        r#""command": "${CLAUDE_PROJECT_DIR}/tools/guardlint", "args": ["hook", "--config", "${CLAUDE_PROJECT_DIR}/tools/own.toml"]"#,
+    ] {
+        let Outcome { code, out, .. } = check(hook);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("\nprogram: ") && out.contains("own.toml\n"),
+            "{out}"
+        );
+        let Outcome { code, out, .. } = check(&hook.replace("/tools/g", "/other/g"));
+        assert!(
+            code == 1 && out.contains("other/guardlint` was not found\n"),
+            "{out}"
+        );
+    }
+    let Outcome { code, out, .. } = check(r#""command": "$TOOLS/guardlint hook""#);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("program: `$TOOLS/guardlint` was not looked for"),
+        "{out}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn check_reads_the_local_settings_at_the_root_of_the_repository() {
+    let folder = project(&[
+        ("main/sub/.claude/settings.json", NEW),
+        ("main/.gitignore", ".claude/settings.local.json\n"),
+    ]);
+    let main = folder.path().join("main");
+    git(&main, &["init", "-q"]);
+    commit(&main);
+    git(&main, &["worktree", "add", "-q", "../other"]);
+    let off = r#"{"disableAllHooks": true}"#;
+    let on = r#"{"disableAllHooks": false}"#;
+    let write = |place: &str, text| {
+        fs::create_dir_all(main.join(place).join(".claude")).unwrap();
+        fs::write(main.join(place).join(".claude/settings.local.json"), text).unwrap();
+    };
+    for start in ["main/sub", "other/sub"] {
+        let start = folder.path().join(start);
+        fs::remove_file(main.join(".claude/settings.local.json")).ok();
+        let outcome = setup(&start, &["--check"]);
+        assert_eq!(outcome.code, 0, "{}", outcome.out);
+        write("", off);
+        let outcome = setup(&start, &["--check"]);
+        assert_eq!(outcome.code, 1, "{}", outcome.out);
+        assert!(
+            outcome
+                .out
+                .contains("main/.claude/settings.local.json switches")
+        );
+    }
+    // One in the starting folder still counts, but after the one at the root.
+    write("sub", on);
+    assert_eq!(setup(&main.join("sub"), &["--check"]).code, 1);
+    write("", on);
+    write("sub", off);
+    assert_eq!(setup(&main.join("sub"), &["--check"]).code, 0);
+    write("", "{}");
+    assert_eq!(setup(&main.join("sub"), &["--check"]).code, 1);
+    // A hook that is set up there counts too.
+    write("sub", "{}");
+    write("", NEW);
+    fs::remove_file(main.join("sub/.claude/settings.json")).unwrap();
+    assert_eq!(setup(&main.join("sub"), &["--check"]).code, 0);
 }
