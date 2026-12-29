@@ -313,6 +313,10 @@ built-in bad examples that a project allows, so its settings can't make them fai
 no known type, `os.environ = {}`, `os.path.join` after `import os`, and names from a star import.
 - What a base class with no known type may define is reported as possible. A base that is written
   as `Any` does not count, since every `Mock()` in a test has one.
+- What `self`, `cls` or `super()` lacks is reported as possible too, since a mixin gets it from the class it is
+  joined with. With `commit`, `get`, `close`, `execute` and `start` banned, that added 6 possible findings to 2,250 in
+  Django, SQLAlchemy, pandas, Celery and five more packages. All 6 were in a mixin, a wrapper or a base class. Looking for a class that joins
+  both would miss those that other projects make. A class with `@final` and an enum with members are left out.
 - Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
   in the class that has the attribute are not, because they create it. After assigning over a base
   class with no known type, reading `self.name` is not reported again.
@@ -983,6 +987,7 @@ write both. Also "Originally returned None", since without a comma or "this" the
 these where they are not normal.
 **What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
 **To change:** easy. It is one pattern.
+
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
 **Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in

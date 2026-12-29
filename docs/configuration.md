@@ -272,7 +272,8 @@ from where it surely replaces the import. Some details:
 
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
-  about. `unknown` decides what happens then:
+  about. So is `self.commit()`, also with `cls` and `super()`, in a class that has no `commit`: in a mixin, a class that
+  inherits from it and from another one may bring the banned method. `unknown` decides what happens then:
   - `"likely"`, the default, leaves out what can hardly be the target. A ban on `json.dumps`, a
     function in a module, does not report `thing.dumps()`. A module that `import plots` brings in is not a
     `socket.socket`, so a ban on `socket.socket.close` does not report `plots.close()`. And `await thing.execute()` is not
@@ -752,7 +753,7 @@ With `--no-python-plugins`, git also starts no programs that the repository's ow
 treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
 Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
 
-In JSON, `certain` is false for a finding that may be something else, because a type is not known.
+In JSON, `certain` is false for a finding that may be something else, because a type is not known, or because a class that inherits from this one may bring it.
 
 Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.
