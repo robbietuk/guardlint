@@ -1,5 +1,6 @@
 //! How files, classes and functions are put together.
 
+mod copies;
 mod cycles;
 
 use std::collections::BTreeSet;
@@ -35,6 +36,8 @@ impl Plugin for Structure {
             Box::new(MaxFileLines::new(lines, count.unwrap_or_default())),
             Box::new(MaxInstanceAttributes::new(attributes)),
             Box::new(DiscardedArgument::new()),
+            Box::new(copies::CopiedFunction::new()),
+            Box::new(copies::CopiedFields::new()),
             Box::new(cycles::ImportCycles::new()),
         ])
     }
