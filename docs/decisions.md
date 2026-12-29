@@ -1005,7 +1005,6 @@ one half did not change, and would call an exception for it unused.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** `structure/no-import-cycles` depends on it.
-**To change:** easy while no built-in rule does it.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
@@ -1049,9 +1048,10 @@ soon depend on each other. `structure/no-import-cycles` is the first built-in ru
 - **One finding for each import, not for each cycle.** The number of cycles can grow without limit, and a finding needs a place where someone can
   fix it, except it or record it. Each names only its shortest cycle.
 - **`from shop import cart` leads to the submodule alone.** Python does look at `shop/__init__.py` too, but that has started already, and it
-  is how modules of a package are meant to import each other. If the package doesn't define the name and there is no such file, it is
-  probably compiled or generated, and leads nowhere.
-- **The `__init__.py` of another package counts** when something inside that package is imported, because Python runs it first.
+  is how modules of a package are meant to import each other. If their own package doesn't define the name and there is no such file, it
+  is probably compiled or generated, and leads nowhere.
+- **The `__init__.py` of another package counts** when something inside that package is imported, because Python runs it first. That is so
+  even if what is asked for is not found.
 - **Off by default.** Many cycles work, and it makes a check of one file as slow as one of the whole project.
 - **It is in `structure`,** because a new plugin could have the name of one that a project wrote itself.
 

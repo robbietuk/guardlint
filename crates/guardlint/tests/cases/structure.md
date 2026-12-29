@@ -567,3 +567,41 @@ import app  #! structure/no-import-cycles
 
 ```python tools/text.py
 ```
+
+## A package that runs although what it is asked for is not found
+
+What is asked for may be compiled, or made while the program runs. Python runs the `__init__.py` files on the
+way there first. Those around the file itself have started already.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python app.py
+from tools import _fast  #! structure/no-import-cycles "app.py -> tools/__init__.py -> app.py"
+from tools import made, _fast  #! structure/no-import-cycles
+from tools._fast import go  #! structure/no-import-cycles "app.py -> tools/__init__.py -> app.py"
+from tools.sub import _fast  #! structure/no-import-cycles "app.py -> tools/sub/__init__.py -> tools/text.py -> app.py"
+from tools.sub._fast import go  #! structure/no-import-cycles
+from missing import go
+from missing.sub import go
+```
+
+```python tools/__init__.py
+from app import X  #! structure/no-import-cycles
+globals().update(made=1)
+```
+
+```python tools/sub/__init__.py
+import tools.text  #! structure/no-import-cycles
+```
+
+```python tools/text.py
+import app  #! structure/no-import-cycles
+from . import _fast
+from ._fast import go
+from tools._fast import go
+from .sub import _fast  #! structure/no-import-cycles "tools/text.py -> tools/sub/__init__.py -> tools/text.py"
+from .sub._fast import go  #! structure/no-import-cycles
+from ... import above
+```

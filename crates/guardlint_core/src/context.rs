@@ -172,7 +172,8 @@ impl<'a> FileContext<'a> {
     /// and then the `__init__.py` of the packages around that one, unless this file is in them too.
     ///
     /// `from shop import cart` leads to `shop/cart.py` if that is there, and to `shop/__init__.py` for
-    /// what that defines. A stub never runs, so none is in the list.
+    /// what that defines. If neither is found, the `__init__.py` files are all there is. A stub never runs, so
+    /// none is in the list.
     pub fn imported_files(&self, import: &Stmt) -> Vec<(TextRange, Vec<String>)> {
         let shown = |found: semantic::ImportedFiles| {
             let files = found.files.iter();

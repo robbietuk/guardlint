@@ -2980,11 +2980,13 @@ impl FileTypeSource for OpenFile<'_> {
                 }
             }
             Stmt::ImportFrom(import) => {
-                let module = import.module.as_deref();
-                let Some(module) = self.model.resolve_module(module, import.level) else {
+                let db = self.model.db();
+                let from = self.model.program_file().as_importing_file(db);
+                // Python runs the packages around a module that is not there, too.
+                let Ok(module) = ModuleName::from_import_statement(db, from, import) else {
                     return Vec::new();
                 };
-                let module = module.name(self.model.db()).as_str();
+                let module = module.as_str();
                 let code = self.code_of(module);
                 let mut needs_module = false;
                 for alias in &import.names {
@@ -3007,8 +3009,9 @@ impl FileTypeSource for OpenFile<'_> {
                 if let Some(code) = code.filter(|_| needs_module) {
                     found.insert(0, (import.range(), vec![code]));
                 }
-                if let Some((_, files)) = found.first_mut() {
-                    files.extend(around);
+                match found.first_mut() {
+                    Some((_, files)) => files.extend(around),
+                    None => found.push((import.range(), around)),
                 }
             }
             _ => {}

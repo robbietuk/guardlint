@@ -317,6 +317,8 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 
 - `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
   that are checked under the name of a symbolic link.
+  It reports a cycle that is not there when a folder without `__init__.py` has a file with the name of a library that is not installed:
+  with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,
