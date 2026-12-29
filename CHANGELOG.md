@@ -30,6 +30,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
+  - Code for another version of Python, such as below `if sys.version_info < (3, 11):`. `unknown = "ignore"` left it out, and without that
+    it was only reported as possible.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
   - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
   - `@area.setter` and the like on the function `area`, which is part of defining a banned property.
