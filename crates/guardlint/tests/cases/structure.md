@@ -605,3 +605,247 @@ from .sub import _fast  #! structure/no-import-cycles "tools/text.py -> tools/su
 from .sub._fast import go  #! structure/no-import-cycles
 from ... import above
 ```
+
+## A helper that was copied to a second file and renamed
+
+The texts may differ. The copy inside a class is found too, and a function inside a copy is not reported again.
+
+```toml
+select = ["structure/no-copied-function"]
+```
+
+```python
+def read_names(path):  #! structure/no-copied-function "the same body as `Users.load` in shop/users.py and one other"
+    with open(path) as file:
+        rows = [line.strip() for line in file]
+    rows.sort()
+    if not rows:
+        raise ValueError(f"{path} has no names")
+    return rows
+
+
+def count(path):
+    with open(path) as file:
+        rows = [line.strip() for line in file]
+    rows.sort()
+    if rows:
+        raise ValueError(f"{path} has no names")
+    return rows
+
+
+def timed(run):  #! structure/no-copied-function "`logged` in this file"
+    def wrapper(*args, **options):
+        start = clock.now()
+        result = run(*args, **options)
+        log.info(f"{run.__name__} took {clock.now() - start}")
+        return result
+
+    return wrapper
+
+
+def logged(call):  #! structure/no-copied-function "`timed` in this file"
+    def inner(*args, **options):
+        before = clock.now()
+        value = call(*args, **options)
+        log.info(f"called {call.__name__}: {clock.now() - before}")
+        return value
+
+    return inner
+```
+
+```python shop/users.py
+class Users:
+    def load(self, where):  #! structure/no-copied-function "`read_names` in a.py and one other"
+        """Reads the users."""
+        with open(where) as source:
+            users = [user.strip() for user in source]
+        users.sort()
+        if not users:
+            raise ValueError("no " "users" f" in {where}")
+        return users
+
+    def load_old(self, where):  #! structure/no-copied-function
+        with open(where) as source:
+            old = [user.strip() for user in source]
+        old.sort()
+        if not old:
+            raise ValueError(f"{where}")
+        return old
+```
+
+## Alike, but not a copy
+
+What is called on an object, the operators and the numbers have to be the same. So have the places where a name comes back.
+
+```toml
+select = ["structure/no-copied-function"]
+```
+
+```python
+def first(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[:size], len(found) + 1
+
+
+def other_method(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.reverse()
+    return found[:size], len(found) + 1
+
+
+def other_number(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 20]
+    found.sort()
+    return found[:size], len(found) + 1
+
+
+def other_end(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[size:], len(found) + 1
+
+
+def other_name(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[:size], len(items) + 1
+
+
+async def waits(items, key, size=10):
+    found = [item async for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[:size], len(found) + 1
+```
+
+## Tables, texts and versions
+
+A table of texts is a copy only when its texts are the same too. Two functions of one name in one file are versions of one, but a third
+elsewhere is a copy of them.
+
+```toml
+select = ["structure/no-copied-function"]
+```
+
+```python
+def colors():  #! structure/no-copied-function "`paints` in this file"
+    names = ["red", "orange", "yellow", "green", "blue", "indigo", "violet", "black", "white", "grey", "brown", "pink", "cyan", "olive", "teal", "navy", "lime", "plum", "sand", "rust", "gold", "jade", "ruby", "mint", "rose", "wine"]
+    return names
+
+
+def paints():  #! structure/no-copied-function "`colors` in this file"
+    found = ["red", "orange", "yellow", "green", "blue", "indigo", "violet", "black", "white", "grey", "brown", "pink", "cyan", "olive", "teal", "navy", "lime", "plum", "sand", "rust", "gold", "jade", "ruby", "mint", "rose", "wine"]
+    return found
+
+
+def numbers():
+    names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "dozen", "score", "gross", "pair", "trio", "solo", "half", "third", "fifth", "sixth", "tenth", "zero", "none", "many"]
+    return names
+
+
+def price_schema():
+    return {
+        "type": "object",
+        "required": ["price", "currency"],
+        "properties": {"price": {"type": "number", "minimum": 0}, "currency": {"type": "string"}, "vat": {"type": "number"}},
+    }
+
+
+def user_schema():
+    return {
+        "type": "object",
+        "required": ["age", "name"],
+        "properties": {"age": {"type": "integer", "minimum": 0}, "name": {"type": "string"}, "height": {"type": "number"}},
+    }
+
+
+if sys.platform == "win32":
+
+    def size(path):  #! structure/no-copied-function "`length` in b.py"
+        found = os.stat(path)
+        total = found.st_size + found.st_blocks * 512
+        log.info(f"{path} has {total:,} bytes")
+        return total, found.st_mtime
+
+else:
+
+    def size(path):  #! structure/no-copied-function "`length` in b.py"
+        found = os.stat(path)
+        total = found.st_size + found.st_blocks * 512
+        log.info(f"{path} has {total:,} bytes")
+        return total, found.st_mtime
+
+
+def other_format(path):
+    found = os.stat(path)
+    total = found.st_size + found.st_blocks * 512
+    log.info(f"{path} has {total:.2f} bytes")
+    return total, found.st_mtime
+
+
+def outer(items, limit):  #! structure/no-copied-function "`around` in b.py"
+    def inner(item):
+        """Says whether one item will do."""
+        return item.size < limit and item.price > 10 and item.weight + item.size > 3
+
+    return [inner(item) for item in items]
+```
+
+```python b.py
+def length(path):  #! structure/no-copied-function "`size` in a.py"
+    stat = os.stat(path)
+    size = stat.st_size + stat.st_blocks * 512
+    log.info("the file " f"{path}: " f"{size:,}")
+    return size, stat.st_mtime
+
+
+def around(items, limit):  #! structure/no-copied-function "`outer` in a.py"
+    def fits(item):
+        return item.size < limit and item.price > 10 and item.weight + item.size > 3
+
+    return [fits(item) for item in items]
+```
+
+## The same record under two names
+
+```toml
+select = ["structure/no-copied-fields"]
+```
+
+```python
+import attrs
+from dataclasses import dataclass
+from typing import ClassVar, TypedDict
+
+
+@dataclass
+class IndexedSection:  #! structure/no-copied-fields "the same fields as `Section` in store.py"
+    heading: str
+    level: int
+    lines: "list[ str ]"
+    kind: ClassVar[str] = "section"
+
+
+@dataclass
+class Plain:
+    x: int
+    y: int
+    z = 3
+
+
+class Shape(TypedDict):
+    heading: str
+    level: int
+    lines: list[str]
+```
+
+```python store.py
+import attrs
+
+
+@attrs.frozen
+class Section:  #! structure/no-copied-fields "`IndexedSection` in a.py"
+    lines: list[str] = attrs.field(factory=list)
+    heading: str = ""
+    level: int = 0
+```
