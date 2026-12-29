@@ -1412,16 +1412,18 @@ impl<'db> Resolver<'db> {
             return;
         }
         let mut classes = Vec::new();
-        if let Some(class) = class_of(&file.model, receiver) {
+        let knows_all = if let Some(class) = class_of(&file.model, receiver) {
             classes.push(class);
+            true
         } else {
-            file.add_classes(&attribute.value, receiver, &mut classes);
-        }
+            let seen = &mut HashSet::new();
+            file.add_all_classes(&attribute.value, receiver, seen, &mut classes)
+        };
         let made: Vec<_> = classes
             .iter()
             .filter_map(|&class| self.generated(class, name))
             .collect();
-        if !made.is_empty() && made.len() == classes.len() {
+        if knows_all && !made.is_empty() && made.len() == classes.len() {
             found.clear();
         }
         found.extend(made);
@@ -1981,6 +1983,47 @@ impl<'db> OpenFile<'db> {
                 classes.extend(class);
             }
         }
+    }
+
+    /// Like [`Self::add_classes`], and also looks at what type variables stand for. Gives whether it found a
+    /// class for every part of the type.
+    fn add_all_classes(
+        &self,
+        expr: &Expr,
+        held: Type<'db>,
+        seen: &mut HashSet<Type<'db>>,
+        classes: &mut Vec<Definition<'db>>,
+    ) -> bool {
+        let db = self.model.db();
+        // A type variable may name itself in its bound, which is an error in Python.
+        if !seen.insert(held) {
+            return true;
+        }
+        let parts = match held {
+            Type::Union(union) => union.elements(db).to_vec(),
+            Type::TypeAlias(alias) => vec![alias.value_type(db)],
+            Type::Intersection(both) => {
+                // Each part is true of the same value, so one class is enough.
+                let mut is_known = false;
+                for part in both.iter_positive(db) {
+                    is_known |= self.add_all_classes(expr, part, seen, classes);
+                }
+                return is_known;
+            }
+            _ => {
+                let Some(variable) = variable_definition(&self.model, held) else {
+                    let before = classes.len();
+                    self.add_classes(expr, held, classes);
+                    return classes.len() > before;
+                };
+                bound_or_constraints(db, variable)
+            }
+        };
+        let mut knows_all = !parts.is_empty();
+        for part in parts {
+            knows_all &= self.add_all_classes(expr, part, seen, classes);
+        }
+        knows_all
     }
 
     /// Adds the classes in which ty does not look for an attribute of `held`, each with whether
@@ -2841,6 +2884,61 @@ fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definiti
         }
         _ => None,
     }
+}
+
+/// Where a type variable is declared, also when `held` is `type[T]`. `None` for all other types,
+/// which here includes `Self` and a `ParamSpec`.
+fn variable_definition<'db>(
+    model: &SemanticModel<'db>,
+    held: Type<'db>,
+) -> Option<Definition<'db>> {
+    let db = model.db();
+    if let Type::TypeVar(variable) = held
+        && !matches!(
+            variable.typevar(db).kind(db),
+            TypeVarKind::LegacyTypeVar | TypeVarKind::Pep695TypeVar
+        )
+    {
+        return None;
+    }
+    if !matches!(held, Type::TypeVar(_) | Type::SubclassOf(_)) {
+        return None;
+    }
+    let TypeDefinition::TypeVar(definition) = held.definition(db, &model.program_environment())?
+    else {
+        return None;
+    };
+    let kind = definition.kind(db);
+    matches!(
+        kind,
+        DefinitionKind::TypeVar(_) | DefinitionKind::Assignment(_)
+    )
+    .then_some(definition)
+}
+
+/// The bound of a type variable or each of its constraints, as they are written.
+fn bound_or_constraints<'db>(db: &'db dyn SemanticDb, variable: Definition<'db>) -> Vec<Type<'db>> {
+    let module = parsed_module(db, variable.python_file(db)).load(db);
+    let written: Vec<&Expr> = if let DefinitionKind::TypeVar(variable) = variable.kind(db) {
+        match variable.node(&module).bound.as_deref() {
+            Some(Expr::Tuple(constraints)) => constraints.iter().collect(),
+            bound => bound.into_iter().collect(),
+        }
+    } else {
+        let value = assigned_value(db, variable, &module);
+        let Some(call) = value.and_then(Expr::as_call_expr) else {
+            return Vec::new();
+        };
+        match call.arguments.find_keyword("bound") {
+            Some(bound) => vec![&bound.value],
+            None => call.arguments.args.iter().skip(1).collect(),
+        }
+    };
+    let model = SemanticModel::new(db, variable.program_file(db));
+    let types = written.into_iter();
+    types
+        .filter_map(|expr| expr.inferred_type(&model))
+        .collect()
 }
 
 /// Whether a class has the decorator `@final`.

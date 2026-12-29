@@ -1847,6 +1847,8 @@ class Own(Money):
     def __eq__(self, other): ...
 @dc(eq=False)
 class NoEq: ...
+class Hand:
+    def __eq__(self, other): ...
 def frozen[T](made: T) -> T: ...
 @frozen
 class Mine: ...
@@ -1882,6 +1884,32 @@ def f(m: Money, child: Child, again: Again, o: Other):
     m <= 1
 ";
     check_marks_among("app.Money.__lt__", &[("app.py", app)], source);
+    let source = "from typing import TypeVar
+from app import *
+T = TypeVar('T', bound=Money)
+C = TypeVar('C', Money, int)
+H = TypeVar('H', bound=Hand)
+O = TypeVar('O', bound=Other)
+def same(a: T, b: T): a == b  # bad
+def called[S: Money](a: S, b: S): a.__eq__(b)  # bad
+def made(a: type[T], b): a(1) == b  # bad
+def several(a: C): a == 1  # bad
+def quoted[S: 'Money | None'](a: S): a == 1  # bad
+def item[S: Money](a: dict[str, S]): a['x'] == 1  # bad
+def either(a: Money | H): a == 1  # bad
+def itself[S: S](a: S): a == 1
+def other(a: O): a == 1
+def hand(a: H): a == 1
+def anything[S](a: S): a == 1
+";
+    check_marks_among("app.Money.__eq__", &[("app.py", app)], source);
+    let source = "from typing import TypeVar
+from app import *
+H = TypeVar('H', bound=Hand)
+def either(a: Money | H): a == 1  # bad
+def money[S: Money](a: S): a == 1
+";
+    check_marks_among("app.Hand.__eq__", &[("app.py", app)], source);
     // The others have the method of `object`, which is what the name means.
     let source = "from app import *
 def f(m: Money, own: Own, p: Plain, c: Color, no: NoEq, mine: Mine):
