@@ -3,7 +3,7 @@
 use std::fs::{self, TryLockError};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -717,10 +717,15 @@ fn a_hook_finds_what_a_command_changed_where_its_input_says_the_agent_is() {
     let main = folder.path();
     let elsewhere = project(&[]);
     let trees = [main.join(".trees/one"), elsewhere.path().join("two")];
-    for (tree, branch) in trees.iter().zip(["one", "two"]) {
+    // Both are folders for temporary files, so one is beside the other.
+    let beside = Path::new("..").join(elsewhere.path().file_name().unwrap());
+    let from_main = [PathBuf::from("sub/../.trees/one"), beside.join("two")];
+    for ((tree, from_main), branch) in trees.iter().zip(from_main).zip(["one", "two"]) {
         let path = tree.to_str().unwrap();
         git(main, &["worktree", "add", "-q", path, "-b", branch]);
-        for (number, cwd) in [tree.clone(), tree.join("sub")].iter().enumerate() {
+        let up = main.join(&from_main);
+        let ways = [tree.clone(), tree.join("sub"), from_main, up];
+        for (number, cwd) in ways.iter().enumerate() {
             fs::write(tree.join("a.py"), format!("getattr({number}, 'a')\n")).unwrap();
             let (code, err) = hook(main, Some(main), &command_in(cwd));
             assert_eq!(code, 2, "{err}");

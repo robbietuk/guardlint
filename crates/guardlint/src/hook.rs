@@ -85,6 +85,11 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
     } else if tool_input.command.is_some() {
         let now = serde_json::from_slice(&input).map(|Now { cwd }| here.join(cwd));
         let now = now.ok().filter(|folder| folder.is_dir());
+        let now = match now {
+            // `starts_with` would take a folder beside the project for one inside it.
+            Some(folder) if goes_up(&folder) => Some(without_links(folder)),
+            now => now,
+        };
         engines.check_changed(here, now.as_deref())
     } else {
         Ok(true)
@@ -98,6 +103,10 @@ struct Engines {
     no_python_plugins: bool,
     /// Where the project that the agent was started in has its settings.
     own_roots: Vec<PathBuf>,
+}
+
+fn goes_up(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
 }
 
 /// The folder without links in its path, in a form that git can start in.
@@ -169,8 +178,7 @@ impl Engines {
             return Ok(true);
         }
         let mut project = self.project.clone();
-        let goes_up = edited.components().any(|part| part == Component::ParentDir);
-        if goes_up || !edited.starts_with(&project) {
+        if goes_up(&edited) || !edited.starts_with(&project) {
             // One of them may go through a link.
             edited = edited.canonicalize()?;
             project = project.canonicalize()?;
