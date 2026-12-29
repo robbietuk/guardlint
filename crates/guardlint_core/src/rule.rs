@@ -36,6 +36,9 @@ pub struct RuleInfo {
     /// The oldest Python that has what the rule asks for instead. In a project that supports an
     /// older one, the rule does not run.
     pub needs_python: Option<PythonVersion>,
+    /// The first Python that does by itself what the rule asks for. In a project that supports no
+    /// older one, the rule does not run.
+    pub until_python: Option<PythonVersion>,
     /// Snippets the rule must flag.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.
@@ -80,6 +83,16 @@ pub enum Resolution {
     ImportName,
     /// The object has no known type. See [`Target::unknown`].
     Unknown,
+    /// The object is `self`, `cls` or `super()` in a class that doesn't have this, but a class that
+    /// inherits from it may. This also follows [`Target::unknown`].
+    MixedIn,
+}
+
+impl Resolution {
+    /// Whether the use surely refers to the target, as far as the code says.
+    pub fn is_certain(self) -> bool {
+        matches!(self, Self::Definition | Self::ImportName)
+    }
 }
 
 /// One use of a [`Target`] in the code.
@@ -90,7 +103,7 @@ pub struct Use<'a> {
     pub resolution: Resolution,
     /// The call, when the target is being called rather than passed around.
     pub call: Option<&'a ExprCall>,
-    /// For [`Resolution::Unknown`], every target of the rule that this may be. Each of them is sent
+    /// For a [`Resolution`] that is not certain, every target of the rule that this may be. Each of them is sent
     /// as a use of its own.
     pub candidates: &'a [&'a Target],
     /// Whether it says what something is, as in `x: object`, `list[object]` and `cast(object, x)`. A

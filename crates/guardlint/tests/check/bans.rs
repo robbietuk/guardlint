@@ -993,7 +993,7 @@ class Child(Repo, sqlite3.Connection):
         super().commit()
 class Alone:
     def commit(self):
-        super().commit()
+        super().commit()  # possible
 ";
     assert_eq!(
         banned_lines("sqlite3.Connection.commit", source),
@@ -1031,6 +1031,24 @@ class Base:
 }
 
 #[test]
+fn the_message_for_a_mixin_says_why_it_is_possible() {
+    let bans = bans(&["sqlite3.Connection.commit"]);
+    let source = "class Mix:\n    def f(self): self.commit()\ndef g(x): x.commit()\n";
+    let project = project(&[("guardlint.toml", &bans), ("a.py", source)]);
+    let shown = run(project.path(), &["check"]).out;
+    assert!(
+        shown.contains(
+            "is banned: this class doesn't define it, but one that inherits from it may have it\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("is banned: the object, or a class it inherits from, has no known type\n"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_method_that_may_come_from_an_unknown_base_is_reported_as_possible() {
     let source = r"from mystery import Base
 class Mine(Base):
@@ -1048,7 +1066,7 @@ class Own(Base):
         self.commit()
 class Alone:
     def save(self):
-        self.commit()
+        self.commit()  # possible
 def f(a: Mine, b: Below, c: Own, d: Alone, e: Mine | None):
     a.commit()  # possible
     b.commit()  # possible
@@ -1354,7 +1372,7 @@ fn super_looks_in_the_same_order_as_python() {
         format!(
             "import lib\nclass E(lib.B, lib.C):\n    def f(self):\n        super().limit{mark}\n\
              class F(lib.B):\n    def f(self):\n        super().limit{other}\n\
-             class Mix:\n    def f(self):\n        super().limit\n\
+             class Mix:\n    def f(self):\n        super().limit  # possible\n\
              class G(Mix, lib.C):\n    def f(self):\n        super(Mix, self).limit{mark}\n"
         )
     };
@@ -1367,12 +1385,13 @@ fn super_looks_in_the_same_order_as_python() {
 
 #[test]
 fn assigning_over_an_unknown_base_is_reported_as_possible() {
-    let source = r"from typing import Any
+    let source = r"from typing import Any, final
 from unittest.mock import Mock
 from mystery import Base, Meta
 class A(Base):
     def __init__(self): self.row_factory = None  # possible
     def f(self): del self.row_factory  # possible
+@final
 class B(metaclass=Meta):
     def f(self): super().row_factory
 class C(Any):
@@ -1664,7 +1683,7 @@ fn a_class_that_never_runs_finds_its_bases_through_packages() {
 import pkg.sub as short
 import sys
 from pkg import sub
-from typing import Generic, List, NamedTuple, Protocol, TypeVar
+from typing import Generic, List, NamedTuple, Protocol, TypeVar, final
 T = TypeVar('T')
 if sys.version_info < (3, 0):
     class A(sub.Base):
@@ -1673,14 +1692,19 @@ if sys.version_info < (3, 0):
         def f(self): super().save()  # bad
     class C(short.Base):
         def f(self): super().save()  # bad
+    @final
     class D(sub.Plain):
         def f(self): super().save()
+    @final
     class E(Generic[T]):
         def f(self): super().save()
+    @final
     class F(Protocol[T]):
         def f(self): super().save()
+    @final
     class G(List[int]):
         def f(self): super().save()
+    @final
     class H(NamedTuple):
         def f(self): super().save()
     class I(sub.missing):
@@ -1701,19 +1725,23 @@ if sys.version_info < (3, 0):
 #[test]
 fn a_base_class_that_was_tested_keeps_its_type() {
     let library = "class User:\n    limit = 1\n    def save(self): ...\nclass Plain: ...\n";
-    let source = r"try:
+    let source = r"from typing import final
+try:
     from lib import Plain, User
 except ImportError:
     Plain = User = None
 if Plain:
+    @final
     class A(Plain):
         def f(self): super().save()
 if User:
     class B(User):
         def f(self): super().save()  # bad
 if hasattr(Plain, 'x'):
+    @final
     class C(Plain):
         def f(self): super().save()
+@final
 class D(Plain or object):
     def f(self): super().save()
 def f(unknown):

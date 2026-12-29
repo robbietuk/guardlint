@@ -69,6 +69,7 @@ fn info(
         help,
         default: true,
         needs_python: None,
+        until_python: None,
         bad,
         good,
     })
@@ -145,18 +146,22 @@ impl Rule for BanRule {
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
-        if found.resolution != Resolution::Unknown {
+        if found.resolution.is_certain() {
             report.report(found.range, format!("`{}` is banned", found.target.name));
             return;
         }
         // One finding for all that it may be.
         if found.candidates.first() == Some(&found.target) {
             let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
+            let why = if found.resolution == Resolution::MixedIn {
+                "this class doesn't define it, but one that inherits from it may have it"
+            } else {
+                "the object, or a class it inherits from, has no known type"
+            };
             report.report_possible(
                 found.range,
                 format!(
-                    "this may be `{}`, which is banned: the object, or a class it inherits from, \
-                     has no known type",
+                    "this may be `{}`, which is banned: {why}",
                     names.join("` or `")
                 ),
             );
