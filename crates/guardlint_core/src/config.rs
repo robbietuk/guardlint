@@ -47,6 +47,9 @@ pub struct Config {
     /// Everything else belongs to a plugin, such as `[[ban]]`.
     #[serde(skip)]
     pub sections: BTreeMap<String, toml::Value>,
+    /// The names that `sections` can have. See [`crate::Plugin::sections`].
+    #[serde(skip)]
+    pub(crate) plugin_sections: Vec<&'static str>,
 }
 
 /// The settings for some paths, and what the user should know about the choice.
@@ -119,12 +122,14 @@ impl Config {
     /// larger project has one too. The nearest is the project only when there are no settings. One
     /// that can't be read as TOML is an error only when it mentions guardlint, because it may
     /// belong to something else that this project happens to be in.
-    pub fn discover(start: &Path) -> Result<Self> {
+    ///
+    /// `sections` are the names of the sections that belong to plugins, here and below.
+    pub fn discover(start: &Path, sections: &[&'static str]) -> Result<Self> {
         if let Some(file) = settings_file(start, &mut HashMap::new())? {
             refuse_two_places(&file)?;
-            return Self::from_file(&file);
+            return Self::from_file(&file, sections);
         }
-        Self::from_table(toml::Table::new(), without_settings(start))
+        Self::from_table(toml::Table::new(), without_settings(start), sections)
     }
 
     /// The folder that [`Config::discover`] takes for the project, also when the settings there have a mistake.
@@ -139,7 +144,11 @@ impl Config {
     /// Finds the settings for checking `paths` from the folder `here`.
     ///
     /// Those of `here` hold for everything in their project. Paths elsewhere bring their own.
-    pub fn discover_for(here: &Path, paths: &[PathBuf]) -> Result<Discovered> {
+    pub fn discover_for(
+        here: &Path,
+        paths: &[PathBuf],
+        sections: &[&'static str],
+    ) -> Result<Discovered> {
         let mut known = HashMap::new();
         let local = settings_file(here, &mut known)?;
         // By their real path, since a link can lead to the same file. `None` is no settings.
@@ -196,11 +205,11 @@ impl Config {
             .map_or(local.clone(), |one| one.0);
         let mut notes = unreadable_pyprojects(&known);
         let Some(file) = &chosen else {
-            let config = Self::discover(here)?;
+            let config = Self::discover(here, sections)?;
             return Ok(Discovered { config, notes });
         };
         refuse_two_places(file)?;
-        let config = Self::from_file(file)?;
+        let config = Self::from_file(file, sections)?;
         let beside = file.with_file_name("pyproject.toml");
         if beside.is_file() && read_toml(&beside).is_err() {
             notes.push(format!(
@@ -263,12 +272,16 @@ impl Config {
         !self.runs(id, default) && (default || picked(&self.ignore, id))
     }
 
-    pub fn from_file(path: &Path) -> Result<Self> {
-        Self::from_document(path, read_toml(path)?)
+    pub fn from_file(path: &Path, sections: &[&'static str]) -> Result<Self> {
+        Self::from_document(path, read_toml(path)?, sections)
     }
 
     /// The settings that a file held when it was `table`.
-    pub(crate) fn from_document(path: &Path, table: toml::Table) -> Result<Self> {
+    pub(crate) fn from_document(
+        path: &Path,
+        table: toml::Table,
+        sections: &[&'static str],
+    ) -> Result<Self> {
         let folder = path.parent().unwrap_or(Path::new("."));
         let table = if path.ends_with("pyproject.toml") {
             own_table(path, table)?
@@ -276,8 +289,8 @@ impl Config {
         } else {
             table
         };
-        let mut config =
-            Self::from_table(table, folder).with_context(|| format!("in {}", path.display()))?;
+        let mut config = Self::from_table(table, folder, sections)
+            .with_context(|| format!("in {}", path.display()))?;
         config.file = Some(crate::files::absolute(
             &std::path::absolute(path)?,
             Path::new(""),
@@ -285,16 +298,19 @@ impl Config {
         Ok(config)
     }
 
-    pub fn from_table(mut table: toml::Table, root: &Path) -> Result<Self> {
-        // Arrays of tables and the `plugins` table are owned by plugins, which check them.
-        let mut sections = BTreeMap::new();
-        for name in ["ban", "pattern", "text", "python-plugins"] {
-            if let Some(value) = table.remove(name) {
-                sections.insert(name.to_string(), value);
-            }
-        }
+    pub fn from_table(
+        mut table: toml::Table,
+        root: &Path,
+        sections: &[&'static str],
+    ) -> Result<Self> {
+        // The plugins that own these check them.
+        let own = sections
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), table.remove(name)?)))
+            .collect();
         let mut config: Self = table.try_into()?;
-        config.sections = sections;
+        config.sections = own;
+        config.plugin_sections = sections.to_vec();
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
         config.limit_layers()?;
@@ -398,11 +414,30 @@ impl Config {
     }
 }
 
-/// The folder where imports of `path` start, going by the packages: the nearest one around it without an
-/// `__init__.py`.
-fn start_of_imports(path: &Path) -> Option<&Path> {
-    let mut around = path.ancestors().skip(1);
-    around.find(|folder| !folder.join("__init__.py").is_file())
+/// Where imports of a file or folder start, going by the folders around it.
+struct Start<'a> {
+    folder: &'a Path,
+    /// Its name from there, as in `app.view`.
+    name: String,
+    /// Whether a package around it or a folder called `src` says so. Otherwise, it is only the folder that it is in.
+    is_evident: bool,
+}
+
+/// `path` is what `module` names, which has no `.py`.
+fn start_of_imports<'a>(root: &Path, path: &'a Path, module: &Path) -> Option<Start<'a>> {
+    let parent = path.parent()?;
+    let mut around = parent.ancestors();
+    // In `src`, imports start there, although a folder on the way may lack its `__init__.py`.
+    let src = around.find(|folder| folder.ends_with("src") && !root.starts_with(folder));
+    src.into_iter().chain([parent]).find_map(|from| {
+        let mut around = from.ancestors();
+        let folder = around.find(|folder| !folder.join("__init__.py").is_file())?;
+        Some(Start {
+            folder,
+            name: module_name(module, folder)?,
+            is_evident: src == Some(from) || folder != parent,
+        })
+    })
 }
 
 /// The name of a module when imports start in `start`, as in `app.view`. `None` where it is not inside, or
@@ -631,6 +666,8 @@ pub struct PluginConfig<'a> {
     pub(crate) environment: &'a Environment,
     pub(crate) read: BTreeSet<(String, String)>,
     pub(crate) notes: Vec<String>,
+    /// Folders that a note asked to add to `src`.
+    pub(crate) missing_starts: BTreeSet<PathBuf>,
 }
 
 impl PluginConfig<'_> {
@@ -679,7 +716,7 @@ impl PluginConfig<'_> {
 
     /// How the code can import a file or folder of the project, such as `src/app/view`. An error when that is
     /// not certain.
-    pub fn importable(&self, path: &str) -> Result<Importable> {
+    pub fn importable(&mut self, path: &str) -> Result<Importable> {
         let config = self.config;
         let full = crate::files::absolute(&config.root, Path::new(path));
         if !full.exists() {
@@ -691,13 +728,23 @@ impl PluginConfig<'_> {
         } else {
             full.clone()
         };
-        let evident = start_of_imports(&full).filter(|start| module_name(&module, start).is_some());
+        let likely = start_of_imports(&config.root, &full, &module);
         let mut starts = config.source_roots(Path::is_dir)?;
         starts.retain(|start| full.starts_with(start));
         if starts.is_empty() {
-            let such_as = evident
-                .filter(|start| start.starts_with(&config.root))
-                .map(|start| format!(", such as \"{}\"", as_in_src(&config.root, start)));
+            let such_as = likely
+                .filter(|start| start.folder.starts_with(&config.root))
+                .map(|start| {
+                    let folder = as_in_src(&config.root, start.folder);
+                    let from_root = module_name(&module, &config.root)
+                        .filter(|name| !start.is_evident && *name != start.name)
+                        .map(|name| format!(", or \".\" if it is imported as `{name}`"));
+                    format!(
+                        ", such as \"{folder}\" if it is imported as `{}`{}",
+                        start.name,
+                        from_root.unwrap_or_default()
+                    )
+                });
             bail!(
                 "`{path}` is outside `src`. Add the folder where its imports start to `src`{}.",
                 such_as.unwrap_or_default()
@@ -717,8 +764,8 @@ impl PluginConfig<'_> {
             .collect();
         names.sort_by_key(|name| name.split('.').count());
         names.dedup();
-        if let Some(start) = evident.filter(|start| !starts.iter().any(|it| it == start)) {
-            self.check_start(path, &module, start, &names)?;
+        if let Some(start) = likely.filter(|start| !starts.iter().any(|it| it == start.folder)) {
+            self.check_start(path, &start, &names)?;
         }
         if names.is_empty() {
             bail!("`{path}` can't be imported, because its path is not a name in Python.");
@@ -745,35 +792,49 @@ impl PluginConfig<'_> {
         })
     }
 
-    /// Fails if only a guess says that imports of `path` start where `src` has them by default, and not in
-    /// `start`. A project that sets `src` has said it.
-    fn check_start(&self, path: &str, module: &Path, start: &Path, names: &[String]) -> Result<()> {
+    /// Fails if only a guess says that imports of `path` start where `src` has them by default, and not at
+    /// `start`. A project that sets `src` has said it, but may have forgotten this folder.
+    fn check_start(&mut self, path: &str, start: &Start, names: &[String]) -> Result<()> {
         let config = self.config;
-        let Some(name) = module_name(module, start) else {
-            return Ok(());
-        };
-        if !config.src.is_empty() && !names.is_empty() {
-            return Ok(());
-        }
-        let folder = as_in_src(&config.root, start);
-        if !config.src.is_empty() {
+        let Start { name, .. } = start;
+        let folder = as_in_src(&config.root, start.folder);
+        let Some(other) = names.first() else {
+            if config.src.is_empty() {
+                bail!(
+                    "it is not clear where imports of `{path}` start, so `src` has to say it. Set \
+                     `src = [\"{folder}\"]` if it is imported as `{name}`."
+                );
+            }
             bail!(
                 "`{path}` can't be imported from the folders in `src`, because its path is not a name in \
                  Python. Add \"{folder}\" to `src` if it is imported as `{name}`."
             );
+        };
+        if !config.src.is_empty() {
+            // With a name of the standard library, adding the folder would be an error.
+            let is_missing = start.is_evident && !crate::standard_library::has_stub(name);
+            // One folder is often the start of several layers.
+            if is_missing && self.missing_starts.insert(start.folder.to_path_buf()) {
+                self.note(format!(
+                    "imports of `{path}` seem to start in \"{folder}\", which `src` does not have, so \
+                     `import {name}` is not found. Add \"{folder}\" to `src`."
+                ));
+            }
+            return Ok(());
         }
         let default = list_in_src(&config.root, &config.source_roots(Path::is_dir)?);
-        let or = names.first().map(|other| {
-            format!(", or `src = [{default}]`, the default, if it is imported as `{other}`")
-        });
+        let or = if start.is_evident {
+            format!("`src = [\"{folder}\", {default}]` if it is also imported as `{other}`")
+        } else {
+            format!("`src = [{default}]`, the default, if it is imported as `{other}`")
+        };
         bail!(
             "it is not clear where imports of `{path}` start, so `src` has to say it. Set \
-             `src = [\"{folder}\"]` if it is imported as `{name}`{}.",
-            or.unwrap_or_default()
+             `src = [\"{folder}\"]` if it is imported as `{name}`, or {or}."
         );
     }
 
-    /// A top-level section, such as every `[[ban]]`.
+    /// A top-level section, such as every `[[ban]]`. [`crate::Plugin::sections`] has to name it.
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
         self.config
             .sections

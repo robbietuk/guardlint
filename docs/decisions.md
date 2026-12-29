@@ -759,7 +759,9 @@ scripts.
   agent. A new agent would then hear about everything that nobody committed yet, or start from what others were told and still miss its own first change.
   After that, each agent would hear about the unfinished work of all the others, and might "fix" it. Agents that were
   each started in a worktree of their own don't have the problem, because each worktree has its own record. A subagent in a worktree, or an agent that moved
-  into one, can still take what changed in the folder where the session started, because the hook looks there too.
+  into one, or is in a worktree session of the desktop app, can still take what changed in the folder that `CLAUDE_PROJECT_DIR` names, because the hook looks there too.
+- **It also looks in the folder that `cwd` in its input names.** In a worktree session of Claude's desktop app, the hook runs in the main
+  checkout and only `cwd` names the worktree. That folder is no more trusted than any other where the agent may be now. If it makes no sense, it is left out.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
   another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
   repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
@@ -988,6 +990,22 @@ these where they are not normal.
 **What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
 **To change:** easy. It is one pattern.
 
+## 73. A rule that compares files reads all of them, and reports where it is asked to
+
+**Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
+one half did not change, and would call an exception for it unused.
+
+- **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
+- **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
+  out of the comparison too, use `exclude`, or leave them out of `include`.
+- **When a file can't be read, none of its exceptions are called unused, and no recorded violation gone,** because
+  the other half may be in there.
+- **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
+- **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
+
+**What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
+**To change:** easy while no built-in rule does it.
+
 ## 75. Layers say which part of a project may import which
 
 **Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
@@ -1001,9 +1019,11 @@ some files are checked, as in pre-commit. `[[layer]]` names each folder once, an
 - **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
 - **Imports are compared with every name that a layer's folder has from the folders in `src`, and relative ones with the folder.** One name was not
   enough: it missed `import src.app.model` without a word.
-- **No guess about where imports start.** Where the packages and the default of `src` don't agree, guardlint stops and says what to set. A guess
-  missed imports without a warning in some projects, and reported those of other packages in others. The cost is one line of settings in a project
-  with such folders, also one without any `__init__.py` in `src/app`.
+- **No guess about where imports start.** Below a folder called `src`, they start there, also when a folder on the way has no `__init__.py`. Elsewhere,
+  where the packages and the default of `src` don't agree, guardlint stops and says what to set. A guess missed imports without a warning in
+  some projects, and reported those of other packages in others. The cost is one line of settings in a project with `app/model` and no `app/__init__.py`.
+- **A set `src` that seems to lack a folder is a warning,** not an error, because the packages are only a hint: in `packages/org/app/model`, `org` can be
+  a namespace package. Adding the folder ends the warning, and does no harm if nothing is imported that way.
 - **A layer with a name from the standard library is an error,** because `import http.client` in the view is not about the project's `http`.
 - **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
 - **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
@@ -1011,7 +1031,6 @@ some files are checked, as in pre-commit. `[[layer]]` names each folder once, an
 
 **What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
 **To change:** hard once projects use it, because it is a setting.
-
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
 **Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in

@@ -18,7 +18,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   before, such as tests in there. Start the name of what is not a rule with `_`.
 - **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
-  agent's own repository, rules in Python run too, also when it is outside the project's folder.
+  agent's own repository, rules in Python run too, also when it is outside the project's folder. After a shell command, it also looks in
+  the folder that `cwd` in its input names, since hooks run in the main checkout in a worktree session of Claude's desktop app.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **Bans on methods find more.** These were missed without a word:
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
@@ -251,6 +252,17 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guesses/no-default-encoding`, off by default, bans reading or writing text without an encoding,** as in `path.read_text()`, `open(name)`
   and `subprocess.run(command, text=True)`. That uses the encoding of the system, so it can fail on Windows only. The rule does not run in projects
   for Python 3.15 or newer, which uses UTF-8 everywhere.
+- **A ban on a method or an operator also finds it on a value typed by a type variable with several types,** such as `AnyStr`,
+  `TypeVar("Db", sqlite3.Connection, Cloud)` or `[T: sqlite3.Connection | None]`. It was missed, and not even reported as possible.
+  If only some of the types have the method, it is reported as possible. That goes for a ban on a method of `object` too, which was
+  certain before for a variable with constraints, also when some of the types replace it.
+- **A ban on an operator no longer finds it on a class that has it for its objects,** when the class is one of several. After
+  `kind = type(value)` with `value: int | str`, `kind == other` was reported for a ban on `str.__eq__`, but Python uses the method of `type`.
+- **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
+  Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
+- **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
+  a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
+  `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.
 
 ## 0.4.0 (2026-12-27)
 

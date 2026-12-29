@@ -286,6 +286,15 @@ exceptions/no-silent-fallback
             pass
 3:1 to 3:15 `OSError` may be replaced by a fallback, and nothing records it
 
+    failed = False
+    try:
+        a()
+    except OSError:
+        failed = True
+    if failed and strict:
+        raise RuntimeError
+4:1 to 4:15 `OSError` may be replaced by a fallback, and nothing records it
+
 exceptions/no-error-hiding-helper
 =================================
 
@@ -312,6 +321,15 @@ exceptions/no-error-hiding-helper
             pass
     quiet(a, 1)
 6:1 to 6:12 `quiet` hides errors in here that nobody expected, even a typing mistake
+
+    def quiet(fn):
+        try:
+            fn()
+        except Exception:
+            if DEBUG:
+                assert False
+    quiet(a)
+7:1 to 7:9 `quiet` hides errors in here that nobody expected, even a typing mistake
 
     async def quiet(fn):
         result = None

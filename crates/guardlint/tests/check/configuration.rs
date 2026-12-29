@@ -852,13 +852,27 @@ fn a_layer_with_no_certain_name_is_an_error_that_says_what_to_set() {
             "",
             "libs/core/src/core/model",
             &["libs/core/src/core/__init__.py"],
-            "Set `src = [\"libs/core/src\"]` if it is imported as `core.model`",
+            "Set `src = [\"libs/core/src\"]` if it is imported as `core.model`, or `src = [\"libs/core/src\", \
+             \".\"]` if it is also imported as `libs.core.src.core.model`",
         ),
         (
             "src = ['view']",
             "libs/core/src/core/model",
             &["libs/core/src/core/__init__.py"],
-            "is outside `src`. Add the folder where its imports start to `src`, such as \"libs/core/src\"",
+            "is outside `src`. Add the folder where its imports start to `src`, such as \"libs/core/src\" if it \
+             is imported as `core.model`.",
+        ),
+        (
+            "src = ['view']",
+            "app/model",
+            &[],
+            "such as \"app\" if it is imported as `model`, or \".\" if it is imported as `app.model`.",
+        ),
+        (
+            "",
+            "src/my-ui/model",
+            &[],
+            "Set `src = [\"src/my-ui\"]` if it is imported as `model`.",
         ),
         (
             "",
@@ -916,7 +930,8 @@ fn a_layer_with_no_certain_name_is_an_error_that_says_what_to_set() {
         fs::write(root.join("guardlint.toml"), &config).unwrap();
         let outcome = run(&root, &["check"]);
         assert_eq!(outcome.code, expected, "{}{}", outcome.out, outcome.err);
-        let advice = "Set `src = [\"..\"]` if it is imported as `shop.model`, or `src = [\".\"]`";
+        let advice =
+            "Set `src = [\"..\"]` if it is imported as `shop.model`, or `src = [\"..\", \".\"]`";
         assert_eq!(
             outcome.err.contains(advice),
             expected == 2,
@@ -925,7 +940,7 @@ fn a_layer_with_no_certain_name_is_an_error_that_says_what_to_set() {
         );
     }
 
-    // Following the advice for each layer in turn is enough.
+    // What the advice for each layer in turn leads to.
     let config = two_layers("src = ['libs', 'apps']", "['libs/model']", "['apps/view']");
     in_view(
         &[
@@ -937,6 +952,121 @@ fn a_layer_with_no_certain_name_is_an_error_that_says_what_to_set() {
         "apps/view/window.py",
         &[("import model", 1), ("from model import x", 1)],
     );
+}
+
+#[test]
+fn imports_of_a_layer_in_src_start_there_whatever_lacks_an_init() {
+    for (packages, model, view, name) in [
+        (&[][..], "src/app/model", "src/app/view", "app.model"),
+        (
+            &["src/app/__init__.py"],
+            "src/app/core/model",
+            "src/app/gui/view",
+            "app.core.model",
+        ),
+        (
+            &["src/org/app/__init__.py", "src/org/app/model/__init__.py"],
+            "src/org/app/model",
+            "src/org/app/view",
+            "org.app.model",
+        ),
+        (
+            &["src/__init__.py"],
+            "src/app/model",
+            "src/app/view",
+            "app.model",
+        ),
+    ] {
+        let config = two_layers("", &format!("['{model}']"), &format!("['{view}']"));
+        let (page, window) = (format!("{model}/page.py"), format!("{view}/window.py"));
+        let mut files = vec![("guardlint.toml", config.as_str()), (&page, "")];
+        files.push((&window, ""));
+        files.extend(packages.iter().map(|package| (*package, "")));
+        in_view(
+            &files,
+            &window,
+            &[
+                (&format!("import {name}.page"), 1),
+                (&format!("import src.{name}.page"), 1),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_src_lacks_for_a_layer_is_a_warning() {
+    let core = &[
+        "libs/core/src/core/__init__.py",
+        "libs/core/src/core/model/__init__.py",
+    ][..];
+    let app = &["src/app/__init__.py"][..];
+    for (src, model, view, packages, line, missing) in [
+        // What the first error about `app/view` offers.
+        (
+            "'.'",
+            "libs/core/src/core/model",
+            "app/view",
+            core,
+            "import core.model",
+            Some("libs/core/src"),
+        ),
+        (
+            "'.', 'libs/core/src'",
+            "libs/core/src/core/model",
+            "app/view",
+            core,
+            "import core.model",
+            None,
+        ),
+        // Both layers start there, which is said once.
+        (
+            "'.'",
+            "src/app/model",
+            "src/app/view",
+            app,
+            "import app.model.page",
+            Some("src"),
+        ),
+        (
+            "'src'",
+            "src/app/model",
+            "src/app/view",
+            app,
+            "import app.model.page",
+            None,
+        ),
+        // Adding `src` would make this an error, and `.` is what that error offers.
+        ("'.'", "src/http", "app/view", &[], "import src.http", None),
+        // Nothing says that `app` is where imports start.
+        (
+            "'.'",
+            "app/model",
+            "app/view",
+            &[],
+            "import app.model",
+            None,
+        ),
+    ] {
+        let first = format!("src = [{src}]");
+        let config = two_layers(&first, &format!("['{model}']"), &format!("['{view}']"));
+        let (page, window) = (format!("{model}/page.py"), format!("{view}/window.py"));
+        let mut files = vec![("guardlint.toml", config.as_str()), (&page, "")];
+        files.push((&window, line));
+        files.extend(packages.iter().map(|package| (*package, "")));
+        let outcome = run(project(&files).path(), &["check"]);
+        let expected = i32::from(missing.is_none());
+        assert_eq!(
+            outcome.code, expected,
+            "{first}: {}{}",
+            outcome.out, outcome.err
+        );
+        let warnings = outcome.err.matches("seem to start in").count();
+        assert_eq!(warnings, usize::from(missing.is_some()), "{}", outcome.err);
+        if let Some(folder) = missing {
+            let advice = format!("Add \"{folder}\" to `src`.");
+            assert!(outcome.err.contains(&advice), "{}", outcome.err);
+        }
+    }
 }
 
 #[test]

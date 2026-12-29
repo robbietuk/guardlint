@@ -66,7 +66,7 @@ impl Compared {
             engine,
             commit,
             &paths,
-            "What such a rule finds is reported as new.",
+            "What it missed there is reported as new.",
         )?;
         let notes = std::mem::take(&mut old.notes);
         let old = old.into_findings();
@@ -398,9 +398,10 @@ impl Baseline {
 
     /// Takes out recorded violations. When a place has more than were recorded, all of them are
     /// kept, since nothing says which one is new.
-    pub fn compare(&self, engine: &Engine, report: Report) -> Compared {
+    pub fn compare(&self, engine: &Engine, mut report: Report) -> Compared {
         let ran: BTreeSet<&str> = engine.rules().iter().map(|rule| rule.id.as_str()).collect();
-        let mut checked: BTreeSet<String> = report.readable().map(ToString::to_string).collect();
+        let checked: BTreeSet<String> = report.readable().map(ToString::to_string).collect();
+        let mut empty = BTreeSet::new();
         let seen: BTreeSet<&str> = report.paths.iter().map(String::as_str).collect();
         for path in self.violations.keys() {
             // A file that is gone or excluded has no violations left, whichever paths this run was
@@ -409,11 +410,17 @@ impl Baseline {
                 || engine.excludes(path)
                 || (report.is_whole && !seen.contains(path.as_str()))
             {
-                checked.insert(path.clone());
+                empty.insert(path.as_str());
             }
         }
-        let is_unreadable = report.unreadable().next().is_some();
-        let compared = self.take_out(report.into_findings(), &checked, &ran);
+        let is_unreadable = report.unreadable().next().is_some() || !report.missed.is_empty();
+        let missed = std::mem::take(&mut report.missed);
+        // A rule that compares files may need one that it could not read to find something in another.
+        let is_known = |path: &str, rule: &str| {
+            ran.contains(rule)
+                && (empty.contains(path) || (checked.contains(path) && !missed.contains_key(rule)))
+        };
+        let compared = self.take_out(report.into_findings(), is_known);
         let how_to_shrink = how_to_shrink(is_unreadable, Self::of(&compared.new).total() > 0);
         Compared {
             notes: self.removed_rules(engine, how_to_shrink),
@@ -437,13 +444,8 @@ impl Baseline {
             .collect()
     }
 
-    /// `checked` holds the files, and `ran` the rules, that `findings` says everything about.
-    fn take_out(
-        &self,
-        findings: Vec<Finding>,
-        checked: &BTreeSet<String>,
-        ran: &BTreeSet<&str>,
-    ) -> Compared {
+    /// `is_known` tells for which files and rules `findings` says everything.
+    fn take_out(&self, findings: Vec<Finding>, is_known: impl Fn(&str, &str) -> bool) -> Compared {
         let now = Self::of(&findings);
         let (now, before) = (now.counts(), self.counts());
         let mut result = Compared::default();
@@ -463,7 +465,7 @@ impl Baseline {
         }
         result.gone = before
             .iter()
-            .filter(|((path, rule, _), _)| checked.contains(*path) && ran.contains(rule))
+            .filter(|((path, rule, _), _)| is_known(path, rule))
             .map(|(place, count)| count.saturating_sub(now.get(place).copied().unwrap_or(0)))
             .sum();
         result
@@ -499,11 +501,9 @@ mod tests {
     fn hides_recorded_violations_until_there_are_more() {
         let baseline = Baseline::of(&findings(2));
         assert_eq!(baseline.total(), 2);
-        let checked = BTreeSet::from(["a.py".to_string()]);
-        let ran = BTreeSet::from(["x/y"]);
         for (count, new, recorded, gone) in [(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 0), (3, 3, 0, 0)]
         {
-            let compared = baseline.take_out(findings(count), &checked, &ran);
+            let compared = baseline.take_out(findings(count), |_, _| true);
             assert_eq!(
                 (compared.new.len(), compared.recorded, compared.gone),
                 (new, recorded, gone),
