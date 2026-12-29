@@ -96,6 +96,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **A ban can name its replacement, as in `use = "our_app.http.fetch"`.** The advice then shows how to import it and what it takes, read from
   the code. A name that does not exist is an error.
+- **A ban can be about names that a library removed, with `removed = true`,** such as `numpy.product`. Before, guardlint stopped
+  because the name does not exist. It still does without the setting.
 
 ### Fixed
 

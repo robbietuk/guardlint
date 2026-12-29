@@ -59,6 +59,8 @@ pub struct Target {
     pub name: String,
     /// What to do with an attribute of the same name on an object with no known type.
     pub unknown: UnknownObject,
+    /// Whether the settings say that a library removed it, so that it is no mistake when it isn't there.
+    pub is_removed: bool,
 }
 
 /// Which attributes of an object with no known type are sent to a rule.
@@ -77,6 +79,7 @@ impl Target {
         Self {
             name: name.into(),
             unknown: UnknownObject::Ignore,
+            is_removed: false,
         }
     }
 }

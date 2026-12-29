@@ -284,6 +284,8 @@ pub(crate) enum TargetKind {
 /// What a name in the settings or in a rule is for. If it has several purposes, the last of them counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NamedFor {
+    /// A rule looks for it, although a library removed it.
+    RemovedName,
     /// The advice of a rule shows it.
     Advice,
     /// A rule looks for it.
@@ -307,6 +309,8 @@ pub(crate) struct Project {
     /// Targets that their module may make with a `__getattr__` of its own. They are compared by import
     /// name.
     pub on_demand: Vec<String>,
+    /// Targets that are not there, as the settings say. They are compared by import name.
+    pub removed: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -415,6 +419,7 @@ impl Project {
             hidden: Vec::new(),
             only_folders: Vec::new(),
             on_demand: Vec::new(),
+            removed: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names, is_old)?;
@@ -433,7 +438,9 @@ impl Project {
         // Names without a module. Python finds builtins that way, but a target needs a module.
         let mut bare: Vec<(&str, usize)> = Vec::new();
         let mut kinds = Vec::with_capacity(names.len());
-        for (name, _) in names {
+        // What removed names are in, by the index of each name.
+        let mut owners = HashMap::new();
+        for (index, (name, purpose)) in names.iter().enumerate() {
             let parts: Vec<&str> = name.split('.').collect();
             if parts.iter().any(|part| !is_identifier(part)) {
                 bail!("`{name}` is not a dotted Python name");
@@ -467,9 +474,16 @@ impl Project {
             } else {
                 source += &format!("import {}\n{name}\n", parts[..module_parts].join("."));
                 statements += 2;
+                let statement = statements - 1;
+                let in_class = parts.len() > module_parts + 1;
+                if in_class && *purpose == NamedFor::RemovedName {
+                    source += &format!("{}\n", parts[..parts.len() - 1].join("."));
+                    owners.insert(index, statements);
+                    statements += 1;
+                }
                 TargetKind::Symbol {
-                    statement: statements - 1,
-                    in_class: parts.len() > module_parts + 1,
+                    statement,
+                    in_class,
                 }
             });
         }
@@ -493,18 +507,41 @@ impl Project {
         let mut hidden = Vec::new();
         let mut only_folders = Vec::new();
         let mut on_demand = Vec::new();
-        for (index, (&(name, purpose), (kind, definitions))) in names
+        let mut removed = Vec::new();
+        for (index, (&(name, purpose), (kind, found))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
             .enumerate()
         {
-            if matches!(kind, TargetKind::Symbol { .. }) && definitions.is_empty() {
+            // A module that Python itself removed. Any other one may just not be installed.
+            if *kind == TargetKind::ImportName
+                && purpose == NamedFor::RemovedName
+                && self.db.is_in_standard_library(name)
+            {
+                removed.push(index);
+            }
+            if matches!(kind, TargetKind::Symbol { .. }) && found.is_empty() {
                 if self.db.hides_standard_library(&model, name) {
                     hidden.push(index);
                     continue;
                 }
                 if is_old || self.db.is_only_a_folder(&model, name) {
                     only_folders.push(index);
+                    continue;
+                }
+                if purpose == NamedFor::RemovedName {
+                    if let Some(&owner) = owners.get(&index)
+                        && let Some(stmt) = module.syntax().body[owner].as_expr_stmt()
+                        && !definitions(&probe, &stmt.value).is_empty()
+                    {
+                        let class = name.rsplit_once('.').map_or(name, |(class, _)| class);
+                        bail!(
+                            "a ban with `removed = true` can't find `{name}`, because `{class}` is still there. Such \
+                             a ban goes by what is imported, not by the type of an object. A type checker \
+                             reports methods and attributes that are gone."
+                        );
+                    }
+                    removed.push(index);
                     continue;
                 }
                 if self.db.may_make_on_demand(&model, name) {
@@ -519,7 +556,8 @@ impl Project {
                 }
                 bail!(
                     "`{name}` does not exist, so a rule about it would never match. \
-                     Check the spelling, and use the full name, such as `builtins.getattr`."
+                     Check the spelling, and use the full name, such as `builtins.getattr`. If a library \
+                     removed it, a `[[ban]]` with `removed = true` finds code that still uses it."
                 );
             }
         }
@@ -535,6 +573,10 @@ impl Project {
             self.kinds[index] = TargetKind::ImportName;
             self.on_demand.push(names[index].0.to_string());
         }
+        for index in removed {
+            self.kinds[index] = TargetKind::ImportName;
+            self.removed.push(names[index].0.to_string());
+        }
         Ok(())
     }
 
@@ -548,6 +590,7 @@ impl Project {
             hidden: self.hidden.clone(),
             only_folders: self.only_folders.clone(),
             on_demand: self.on_demand.clone(),
+            removed: self.removed.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }

@@ -95,6 +95,9 @@ struct Ban {
     /// The full name of what to use instead.
     #[serde(rename = "use")]
     replacement: Option<String>,
+    /// Whether a library no longer has these names.
+    #[serde(default)]
+    removed: bool,
     /// What to do when the type of the object is not known.
     #[serde(default)]
     unknown: Unknown,
@@ -131,7 +134,11 @@ impl Ban {
             targets: self
                 .names
                 .into_iter()
-                .map(|name| Target { name, unknown })
+                .map(|name| Target {
+                    name,
+                    unknown,
+                    is_removed: self.removed,
+                })
                 .collect(),
             replacement: self.replacement,
             info: info(self.id, summary, self.message, self.bad, self.good)?,

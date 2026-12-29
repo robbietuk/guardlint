@@ -366,6 +366,23 @@ from where it surely replaces the import. Some details:
   the advice gives only the name. For a class, the line has what is needed to make an object, and for a module only the import. A method
   called on its class shows `self`, so it needs an object. A long list of parameters is cut down to their names, and a very long one to the first of them. When there are several ways to call
   it, only the first is shown, and a decorator without types can hide the parameters.
+- **`removed = true` is for names that a library no longer has.** Agents write those from memory, and without this setting, a
+  name that does not exist is an error:
+
+  ```toml
+  [[ban]]
+  id = "no-old-numpy"
+  names = ["numpy.product", "numpy.in1d"]
+  removed = true
+  message = "Call `np.prod` and `np.isin`. NumPy 2 no longer has the old names."
+  bad = ["import numpy as np\nnp.product([1, 2])"]
+  ```
+
+  A type checker finds most of these too. What a ban adds is the message.
+  - It goes by what is imported, not by types. So it can't find a method that is gone from a class that is still there, such as
+    `pandas.DataFrame.append`, and says so with an error.
+  - guardlint can't check the spelling, so add a `bad` example. `guardlint test` fails if the name in it is another one.
+  - If the installed version still has one of the names, or has it again, the ban finds it like any other, with a warning.
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. So is `self.commit()`, also with `cls` and `super()`, in a class that has no `commit`: in a mixin, a class that

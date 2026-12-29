@@ -1182,3 +1182,17 @@ enough for the linters. Only the docstring says that the caller needs the error.
 
 **What this misses:** a change that deletes the promise too, and the shapes in [Known gaps](evaluation.md#known-gaps).
 **To change:** easy.
+
+## 92. A ban on a name that a library removed says so, and goes by imports alone
+
+**Why:** agents write names from memory that a library has dropped, and guardlint stopped at them as if they were misspelt.
+
+- **A setting, `removed = true`,** because nothing else tells such a name from a misspelt one. If two bans have the name, both need it.
+- **A name that is there after all is a warning, not an error.** The same settings may run with an older version of the library, and an upgrade
+  can bring a name back. The ban works in both cases.
+- **A method that is gone from a class that is still there is an error.** Finding it takes the type of the object, and a type checker that has it
+  reports the method already. To accept the setting and find nothing would be worse.
+
+**What this misses:** a misspelt name with `removed = true`, unless the ban has a `bad` example, and the methods of a class that is gone too, except where the
+code names the class.
+**To change:** easy.

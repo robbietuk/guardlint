@@ -456,6 +456,7 @@ have the reason in a comment beside them. In `reason=`, pytest prints it.
 | `this bad example was not flagged` | The lint is too narrow, or the snippet does not show the code you mean. Include its imports, as in a real file |
 | `has no bad example` | Add a `bad` snippet. This is a warning, so `guardlint test` still exits with 0 |
 | `does not exist, so a rule about it would never match` | Correct the spelling, and write the full name, such as `os.system` |
+| `does not exist`, but a library had it once | Add `removed = true` to the ban. See [the details](configuration.md#bans-a-function-class-method-or-module) |
 | `which `use` names, does not exist` | The replacement was renamed or moved. Write its new name |
 | `there is a folder ..., but nothing in it is called ...` | The same, or correct the spelling |
 | `needs its module` | Write `builtins.getattr`, not `getattr` |

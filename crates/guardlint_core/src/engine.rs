@@ -275,7 +275,12 @@ impl Names {
         let rules = rules.iter().enumerate();
         for (rule, entry) in rules.filter(|(rule, _)| only.is_none_or(|only| only == *rule)) {
             for (index, target) in entry.rule.targets().iter().enumerate() {
-                let id = names.add(&target.name, NamedFor::Rule);
+                let purpose = if target.is_removed {
+                    NamedFor::RemovedName
+                } else {
+                    NamedFor::Rule
+                };
+                let id = names.add(&target.name, purpose);
                 names.wanted_by[id].push((rule, index));
             }
             for class in entry.rule.classes() {
@@ -313,7 +318,8 @@ impl Names {
                 // No rule wants to hear about its uses. It is only compared with types.
                 TargetKind::Symbol { .. } | TargetKind::Module if self.wanted_by[id].is_empty() => {
                 }
-                TargetKind::ImportName if self.purposes[id] == NamedFor::Advice => {}
+                TargetKind::ImportName
+                    if self.purposes[id] == NamedFor::Advice && self.wanted_by[id].is_empty() => {}
                 TargetKind::Symbol { .. } => {
                     self.has_operators |= last.starts_with("__") && last.ends_with("__");
                     self.symbols.entry(last).or_default().push(id);
@@ -396,7 +402,12 @@ impl Engine {
             .by_import
             .keys()
             .filter(|name| {
-                let explained = [&project.hidden, &project.only_folders, &project.on_demand];
+                let explained = [
+                    &project.hidden,
+                    &project.only_folders,
+                    &project.on_demand,
+                    &project.removed,
+                ];
                 !explained.iter().any(|names| names.contains(name))
             })
             .filter_map(|name| name.split('.').next())
@@ -411,6 +422,22 @@ impl Engine {
                 conda.display()
             );
         }
+        let still_there: Vec<String> = names
+            .all
+            .iter()
+            .enumerate()
+            .filter(|&(id, _)| {
+                names.purposes[id] == NamedFor::RemovedName
+                    && project.kinds[id] != TargetKind::ImportName
+            })
+            .map(|(_, name)| {
+                format!(
+                    "`{name}` is in a ban with `removed = true`, but the version that guardlint sees still has it. The \
+                     ban finds it like any other name. If it is there to stay, take out `removed`, so that a \
+                     misspelt name is an error again"
+                )
+            })
+            .collect();
         let mut without_replacement = Vec::new();
         if !replacements.is_empty() {
             let resolver = project.resolver()?;
@@ -502,6 +529,7 @@ impl Engine {
             .chain(only_folders)
             .chain(on_demand)
             .chain(hidden)
+            .chain(still_there)
             .chain(without_replacement)
             .chain(python_note)
             .chain(settled_note)

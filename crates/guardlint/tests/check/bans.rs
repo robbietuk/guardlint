@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
+use super::{BAN, Command, Outcome, bans, check_marks_among, findings, marked_lines, project, run};
 
 #[test]
 fn a_ban_follows_the_name_through_aliases_but_not_look_alikes() {
@@ -732,6 +732,84 @@ fn a_replacement_in_a_package_that_is_not_installed_gives_a_warning() {
         outcome.out
     );
     assert!(outcome.out.contains("1 problem in"), "{}", outcome.out);
+}
+
+/// Checks code that uses `numbers_lib`, which has no `product` any more, with a ban on `name`.
+fn check_removed(name: &str, more: &str, source: &str) -> Outcome {
+    let settings = format!(
+        "select = []\n[[ban]]\nid = 'old'\nnames = ['{name}']\nmessage = 'Call prod.'\n{more}\n"
+    );
+    let library = "def prod(items): ...\nclass Table:\n    def add(self): ...\n";
+    let folder = project(&[
+        ("guardlint.toml", &settings),
+        ("numbers_lib/__init__.py", library),
+        ("a.py", source),
+    ]);
+    run(folder.path(), &["check"])
+}
+
+#[test]
+fn a_ban_finds_a_name_that_a_library_removed() {
+    let source = "import numbers_lib as n\nfrom numbers_lib import product, product as p\n\
+                  n.product([1])\nproduct([1])\np([1])\nn.prod([1])\n[1].product\n\
+                  def f(n): n.product\n";
+    let outcome = check_removed("numbers_lib.product", "removed = true", source);
+    assert_eq!(outcome.err, "");
+    for line in ["a.py:3:1", "a.py:4:1", "a.py:5:1", "3 problems"] {
+        assert!(outcome.out.contains(line), "{line}: {}", outcome.out);
+    }
+
+    // Without the setting, it may as well be misspelt. That also goes for another ban on it.
+    let other =
+        "removed = true\n[[ban]]\nid = 'b'\nnames = ['numbers_lib.product']\nmessage = 'No.'";
+    for more in ["", "removed = false", other] {
+        let outcome = check_removed("numbers_lib.product", more, source);
+        assert_eq!(outcome.code, 2, "{}", outcome.out);
+        assert!(
+            outcome.err.contains("`numbers_lib.product` does not exist")
+                && outcome.err.contains("`removed = true`"),
+            "{}",
+            outcome.err
+        );
+    }
+}
+
+#[test]
+fn a_ban_finds_a_module_that_python_removed() {
+    let source = "import imp\nimp.load_source('a', 'b')\n";
+    let outcome = check_removed("imp.load_source", "removed = true", source);
+    assert_eq!(outcome.err, "");
+    assert!(outcome.out.contains("a.py:2:1"), "{}", outcome.out);
+}
+
+#[test]
+fn a_removed_name_that_is_there_again_is_found_with_a_warning() {
+    let source = "from numbers_lib import Table\ndef f(table: Table): table.add()\n";
+    let outcome = check_removed("numbers_lib.Table.add", "removed = true", source);
+    assert!(
+        outcome.err.contains("still has it") && outcome.err.matches("warning:").count() == 1,
+        "{}",
+        outcome.err
+    );
+    assert!(outcome.out.contains("a.py:2:22"), "{}", outcome.out);
+}
+
+#[test]
+fn a_removed_method_of_a_class_that_is_there_is_an_error() {
+    let outcome = check_removed("numbers_lib.Table.append", "removed = true", "");
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome.err.contains(
+            "can't find `numbers_lib.Table.append`, because `numbers_lib.Table` is still there"
+        ),
+        "{}",
+        outcome.err
+    );
+    // The class may be gone too, and then its name is what the code has.
+    let source = "import numbers_lib\nnumbers_lib.Old.append()\n";
+    let outcome = check_removed("numbers_lib.Old.append", "removed = true", source);
+    assert_eq!(outcome.err, "");
+    assert!(outcome.out.contains("a.py:2:1"), "{}", outcome.out);
 }
 
 #[test]
