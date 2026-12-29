@@ -313,6 +313,10 @@ built-in bad examples that a project allows, so its settings can't make them fai
 no known type, `os.environ = {}`, `os.path.join` after `import os`, and names from a star import.
 - What a base class with no known type may define is reported as possible. A base that is written
   as `Any` does not count, since every `Mock()` in a test has one.
+- What `self`, `cls` or `super()` lacks is reported as possible too, since a mixin gets it from the class it is
+  joined with. With `commit`, `get`, `close`, `execute` and `start` banned, that added 6 possible findings to 2,250 in
+  Django, SQLAlchemy, pandas, Celery and five more packages. All 6 were in a mixin, a wrapper or a base class. Looking for a class that joins
+  both would miss those that other projects make. A class with `@final` and an enum with members are left out.
 - Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
   in the class that has the attribute are not, because they create it. After assigning over a base
   class with no known type, reading `self.name` is not reported again.
@@ -363,10 +367,23 @@ body of a function or class would hide findings that nobody looked at.
 it runs out, so one such file stopped the whole run. Operators and brackets inside each other are
 now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 can't compile such
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
-not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
-a run.
-**What this still misses:** nesting inside a string annotation is not counted. Broken code can hide deep code after it, such as,
-in a notebook, a bracket that is never closed followed by a command with a quote, as in `!echo '''`.
+not count. Threads get 64 MB of stack, which is only used when needed. The check takes 6 to 8% of
+the processor time of a run. It is only this little because most files hold too few brackets,
+blocks and operators, which a quick look shows.
+After an error, the parser can go back and read code as text or text as code, mostly around an
+f-string that is never closed, and in a notebook it can find a command. Only the parser knows where,
+so a file with enough code after such a place is parsed once more, and what the parser read is
+counted. That is slow, so it is not done for f-strings that are plainly right. In their
+braces, those have no line breaks, other f-strings, quotes of their own kind or brackets that don't
+match, and no strings with braces or backslashes. The parser gets more stack when it needs it (its
+option `stacker`, as in Ruff).
+A long string that can be a type is counted as code too, if it is valid code. ty reads such a string
+even where its closing quote is missing.
+**What this still misses:** a long string that stands where a type goes and is not valid code. A few
+kinds of broken code nest more deeply for the parser than is counted. No common mistake does that
+thousands of times.
+**What this gets wrong:** a value in quotes can look like a type in a call, in a list or after
+`x: str =`. If it holds a formula that is over the limits, the file is not read.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible
@@ -755,7 +772,9 @@ scripts.
   agent. A new agent would then hear about everything that nobody committed yet, or start from what others were told and still miss its own first change.
   After that, each agent would hear about the unfinished work of all the others, and might "fix" it. Agents that were
   each started in a worktree of their own don't have the problem, because each worktree has its own record. A subagent in a worktree, or an agent that moved
-  into one, can still take what changed in the folder where the session started, because the hook looks there too.
+  into one, or is in a worktree session of the desktop app, can still take what changed in the folder that `CLAUDE_PROJECT_DIR` names, because the hook looks there too.
+- **It also looks in the folder that `cwd` in its input names.** In a worktree session of Claude's desktop app, the hook runs in the main
+  checkout and only `cwd` names the worktree. That folder is no more trusted than any other where the agent may be now. If it makes no sense, it is left out.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
   another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
   repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
@@ -988,6 +1007,74 @@ Both ways, the wheel is for macOS 10.12 and newer.
 **What is slowest now:** Windows, and sometimes the ARM Macs.
 **To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
 
+## 72. A wording counts as a note about an edit only if it nearly always is one
+
+**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
+and "this now returns" were added because at most about one in five in real code was about something else:
+[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
+**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
+write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
+these where they are not normal.
+**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
+**To change:** easy. It is one pattern.
+
+## 73. A rule that compares files reads all of them, and reports where it is asked to
+
+**Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
+one half did not change, and would call an exception for it unused.
+
+- **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
+- **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
+  out of the comparison too, use `exclude`, or leave them out of `include`.
+- **When a file can't be read, none of its exceptions are called unused, and no recorded violation gone,** because
+  the other half may be in there.
+- **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
+- **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
+
+**What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
+**To change:** `structure/no-import-cycles` depends on it.
+
+## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
+
+**Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs
+looks the same as code without findings.
+
+- **It changes the text of the file, not its parsed content,** so order, layout and unknown keys stay. A file that isn't valid JSON is
+  refused. No new library is needed.
+- **An older hook gets a second block for what it lacks,** with the same command and options. Widening its matcher would also widen that of
+  other hooks in the same block. The command says what it added.
+- **It uses the folder that it is run in,** because Claude Code reads the settings of the folder that it is started in. Guessing another one,
+  such as the top of the repository, would be wrong for those who start it elsewhere. Only the local settings are also looked for at the root of
+  the repository or its main checkout, where Claude Code keeps them.
+- **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system.
+- **`--check` starts only the guardlint of the `PATH`,** with `hook --help`, which shows whether it knows the hook and leaves no trace. Whether uv has a
+  guardlint for a project depends on markers, groups, workspaces, versions and what is installed. Reading its files gave wrong answers, and asking uv can install
+  packages and run code of the project. A program that the settings name by its path can come with a project that was just cloned. For both, it says "not checked"
+  and names the command to try.
+- **It knows only plain forms of the hook,** those that it writes and a few close to them. Of any other command that names guardlint, `--check`
+  says that it was not checked, and nothing changes or removes it. To tell whether `guardlint hook || true` works, or what else a command does,
+  it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
+- **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
+- **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
+  else is kept, and nothing is sent anywhere.
+
+**What this misses:** hooks from plugins, organisations and scripts of your own, a uv that finds no guardlint, the time outside git, and whether the agent's `PATH` is the same as
+that of the terminal.
+**To change:** easy. Other agents can follow, each with a name of its own after `setup`.
+
+## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
+
+**Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in
+eight packages, and nothing that guardlint missed. See [how well it works](evaluation.md#text-without-an-encoding).
+
+- **What counts is what Python warns about** under `-X warn_default_encoding`. That gives a line to draw, and a way to check the rule.
+- **`subprocess` counts too.** UTF-8 can be wrong there, because the other program decides, so the advice is to name the encoding that it uses.
+- **Off by default.** Much of it is only ever ASCII, or runs only on systems that use UTF-8.
+- **It stops at Python 3.15,** which uses UTF-8 by itself. A project that still supports an older Python needs the rule for that one.
+- **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
+
+**What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
+
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
 **Why:** pre-commit points `VIRTUAL_ENV` at the environment that it made for the hook, so a ban on a method of an installed package found
@@ -1004,4 +1091,25 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 **What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
+**To change:** easy.
+
+## 84. An import cycle is what runs in a circle when a file is imported
+
+**Why:** Ruff can't find cycles, because it looks at one file at a time. Agents import whatever they need where they are, so files
+soon depend on each other. `structure/no-import-cycles` is the first built-in rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to).
+
+- **Imports in functions and for types don't count.** Those are the two usual ways out of a cycle, and the program starts whatever the order.
+  Pylint counts the ones in functions, and so reported 106 cycles in five packages where nothing runs in a circle:
+  [the comparison](evaluation.md#import-cycles). The help still says not to move an import into a function for this, because it hides the problem.
+- **One finding for each import, not for each cycle.** The number of cycles can grow without limit, and a finding needs a place where someone can
+  fix it, except it or record it. Each names only its shortest cycle.
+- **`from shop import cart` leads to the submodule alone.** Python does look at `shop/__init__.py` too, but that has started already, and it
+  is how modules of a package are meant to import each other. If their own package doesn't define the name and there is no such file, it
+  is probably compiled or generated, and leads nowhere.
+- **The `__init__.py` of another package counts** when something inside that package is imported, because Python runs it first. That is so
+  even if what is asked for is not found.
+- **Off by default.** Many cycles work, and it makes a check of one file as slow as one of the whole project.
+- **It is in `structure`,** because a new plugin could have the name of one that a project wrote itself.
+
+**What this misses:** `importlib.import_module`, and files behind a symbolic link.
 **To change:** easy.

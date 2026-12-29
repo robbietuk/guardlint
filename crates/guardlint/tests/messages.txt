@@ -286,6 +286,15 @@ exceptions/no-silent-fallback
             pass
 3:1 to 3:15 `OSError` may be replaced by a fallback, and nothing records it
 
+    failed = False
+    try:
+        a()
+    except OSError:
+        failed = True
+    if failed and strict:
+        raise RuntimeError
+4:1 to 4:15 `OSError` may be replaced by a fallback, and nothing records it
+
 exceptions/no-error-hiding-helper
 =================================
 
@@ -312,6 +321,15 @@ exceptions/no-error-hiding-helper
             pass
     quiet(a, 1)
 6:1 to 6:12 `quiet` hides errors in here that nobody expected, even a typing mistake
+
+    def quiet(fn):
+        try:
+            fn()
+        except Exception:
+            if DEBUG:
+                assert False
+    quiet(a)
+7:1 to 7:9 `quiet` hides errors in here that nobody expected, even a typing mistake
 
     async def quiet(fn):
         result = None
@@ -372,6 +390,20 @@ exceptions/no-error-hiding-helper
         return value
     run(a)
 9:1 to 9:7 `run` hides errors in here that nobody expected, even a typing mistake
+
+    def run(fn, x):
+        try:
+            value = fn()
+        except Exception:
+            if x:
+                return None
+            else:
+                return 0
+        if not isinstance(value, str):
+            raise TypeError
+        return value
+    run(a, b)
+12:1 to 12:10 `run` hides errors in here that nobody expected, even a typing mistake
 
     def two(fn, other):
         try:
@@ -454,6 +486,15 @@ exceptions/no-error-as-result
         except OSError as error:
             return dict(ok=False, error=str(error))
 5:16 to 5:48 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            text = str(error)
+            text = text[:200]
+            return text
+7:16 to 7:20 `error` is returned as if it were a result
 
     import json
     def f():
@@ -750,6 +791,20 @@ guesses/no-cause-from-error-text
                 g()
 3:22 to 3:33 this decides by the words of an error, or of what a program wrote to stderr
 
+    def f(p):
+        match (p.returncode, p.stderr):
+            case (1, text) if 'x' in text:
+                g()
+3:27 to 3:38 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean((p.stderr or '').strip()).lower()
+2:12 to 2:58 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean(text=p.stderr).lower()
+2:12 to 2:47 this decides by the words of an error, or of what a program wrote to stderr
+
 guesses/no-number-for-unknown
 =============================
 
@@ -842,6 +897,78 @@ guesses/no-get-chain
 
     x = f().get('a', default={}).get('b')
 1:5 to 1:38 a missing dictionary, a missing key and a misspelt one all look the same here
+
+guesses/no-default-encoding
+===========================
+
+    open('a.txt')
+1:1 to 1:5 `open` gets no encoding, so it uses the one of the system it runs on
+
+    open('a.txt', 'w', encoding=None)
+1:1 to 1:5 `open` gets no encoding, so it uses the one of the system it runs on
+
+    from pathlib import Path
+    def load(folder: Path) -> str:
+        return (folder / 'a.txt').read_text()
+3:12 to 3:40 `read_text` gets no encoding, so it uses the one of the system it runs on
+
+    from pathlib import Path
+    Path('a.txt').write_text('x')
+2:1 to 2:25 `write_text` gets no encoding, so it uses the one of the system it runs on
+
+    from pathlib import Path
+    for path in Path().glob('*.txt'):
+        path.open()
+3:5 to 3:14 `open` gets no encoding, so it uses the one of the system it runs on
+
+    def load(path):
+        return path.read_text()
+2:12 to 2:26 possible: `read_text` gets no encoding, so it uses the one of the system it runs on, if this is a path: the object has no known type
+
+    def f(mode: str):
+        open('a.txt', mode)
+2:5 to 2:9 possible: `open` gets no encoding, so it uses the one of the system it runs on, if it handles text: that depends on a value that is not written here
+
+    def f(**options):
+        open('a.txt', **options)
+2:5 to 2:9 possible: `open` gets no encoding, so it uses the one of the system it runs on, unless the unpacked arguments say otherwise
+
+    import os
+    os.fdopen(3, 'w')
+2:1 to 2:10 `fdopen` gets no encoding, so it uses the one of the system it runs on
+
+    import io, sys
+    io.TextIOWrapper(sys.stdin.buffer)
+2:1 to 2:17 `TextIOWrapper` gets no encoding, so it uses the one of the system it runs on
+
+    import gzip
+    gzip.open('a.gz', 'rt')
+2:1 to 2:10 `open` gets no encoding, so it uses the one of the system it runs on
+
+    import tempfile
+    tempfile.NamedTemporaryFile('w')
+2:1 to 2:28 `NamedTemporaryFile` gets no encoding, so it uses the one of the system it runs on
+
+    import subprocess
+    subprocess.run(['ls'], capture_output=True, text=True)
+2:1 to 2:15 `run` gets no encoding, so it uses the one of the system it runs on
+
+    import subprocess
+    def f(text: bool):
+        subprocess.run(['ls'], text=text)
+3:5 to 3:19 possible: `run` gets no encoding, so it uses the one of the system it runs on, if it handles text: that depends on a value that is not written here
+
+    import logging
+    logging.FileHandler('a.log')
+2:1 to 2:20 `FileHandler` gets no encoding, so it uses the one of the system it runs on
+
+    import logging
+    logging.basicConfig(filename='a.log')
+2:1 to 2:20 `basicConfig` gets no encoding, so it uses the one of the system it runs on
+
+    import configparser
+    configparser.ConfigParser().read('a.ini')
+2:1 to 2:33 `read` gets no encoding, so it uses the one of the system it runs on
 
 tests/no-either-or-assert
 =========================
@@ -1122,6 +1249,23 @@ tests/no-skip-on-error
             raise unittest.SkipTest('no') from e
 5:5 to 5:26 any error skips the test, also one in the code that it tests
 
+    import pytest
+    def test_f():
+        try:
+            f()
+        except Exception:
+            raise pytest.skip.Exception('no')
+5:5 to 5:21 any error skips the test, also one in the code that it tests
+
+    import pytest
+    def test_f():
+        x = f()
+        try:
+            assert x == 1
+        except AssertionError:
+            pytest.skip('no')
+6:5 to 6:26 this also catches the assertion above it, so the test does not fail when that does
+
 tests/no-existence-test
 =======================
 
@@ -1183,6 +1327,11 @@ tests/no-test-detection
     if sys.modules.get('pytest'):
         x = 1
 2:4 to 2:29 this makes the code do something else in a test
+
+    import sys
+    if 'pytest' in sys.modules.keys():
+        x = 1
+2:4 to 2:34 this makes the code do something else in a test
 
 typing/no-any
 =============
@@ -1451,6 +1600,26 @@ comments/no-change-notes
     x = 1
 1:27 to 1:36 “no longer” may describe a change, not the code
 
+    # Fixed: handle empty input
+    x = 1
+1:3 to 1:8 “Fixed” may describe a change, not the code
+
+    # NEW: validated
+    x = 1
+1:3 to 1:6 “NEW” may describe a change, not the code
+
+    # Formerly 2
+    x = 1
+1:3 to 1:11 “Formerly” may describe a change, not the code
+
+    # Originally, this was a list
+    x = 1
+1:3 to 1:13 “Originally” may describe a change, not the code
+
+    def f():
+        """Sort. This now returns a tuple."""
+2:14 to 2:30 “This now returns” may describe a change, not the code
+
 structure/max-file-lines
 ========================
 
@@ -1614,6 +1783,70 @@ structure/no-discarded-argument
         _ = a, b
 2:9 to 2:10 `a` is thrown away, so passing it has no effect
 2:12 to 2:13 `b` is thrown away, so passing it has no effect
+
+    def f(a):
+        _: int = a
+2:14 to 2:15 `a` is thrown away, so passing it has no effect
+
+    def f(a, b):
+        _unused_b = b
+        return a
+2:17 to 2:18 `b` is thrown away, so passing it has no effect
+
+structure/no-import-cycles
+==========================
+
+    # file: shop/cart.py
+    from shop.order import Order
+    # file: shop/order.py
+    from shop.cart import Cart
+shop/cart.py:1:1 to 1:29 this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+shop/order.py:1:1 to 1:27 this import is part of a cycle: shop/order.py -> shop/cart.py -> shop/order.py
+
+    # file: a.py
+    import b
+    # file: b.py
+    from c import x
+    # file: c.py
+    import os, a
+a.py:1:8 to 1:9 this import is part of a cycle: a.py -> b.py -> c.py -> a.py
+b.py:1:1 to 1:16 this import is part of a cycle: b.py -> c.py -> a.py -> b.py
+c.py:1:12 to 1:13 this import is part of a cycle: c.py -> a.py -> b.py -> c.py
+
+    # file: shop/__init__.py
+    from .cart import Cart
+    # file: shop/cart.py
+    from . import Cart
+shop/__init__.py:1:1 to 1:23 this import is part of a cycle: shop/__init__.py -> shop/cart.py -> shop/__init__.py
+shop/cart.py:1:1 to 1:19 this import is part of a cycle: shop/cart.py -> shop/__init__.py -> shop/cart.py
+
+    # file: shop/__init__.py
+    # file: shop/cart.py
+    from . import order, price
+    # file: shop/order.py
+    from .cart import Cart
+    # file: shop/price.py
+shop/cart.py:1:15 to 1:20 this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+shop/order.py:1:1 to 1:23 this import is part of a cycle: shop/order.py -> shop/cart.py -> shop/order.py
+
+    # file: tools/__init__.py
+    import app
+    # file: tools/text.py
+    # file: app.py
+    from tools.text import wrap
+app.py:1:1 to 1:28 this import is part of a cycle: app.py -> tools/__init__.py -> app.py
+tools/__init__.py:1:8 to 1:11 this import is part of a cycle: tools/__init__.py -> app.py -> tools/__init__.py
+
+    # file: a.py
+    class A:
+        try:
+            import b
+        except ImportError:
+            b = None
+    # file: b.py
+    from a import *
+a.py:3:16 to 3:17 this import is part of a cycle: a.py -> b.py -> a.py
+b.py:1:1 to 1:16 this import is part of a cycle: b.py -> a.py -> b.py
 
 modern/no-old-generics
 ======================

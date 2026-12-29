@@ -12,6 +12,12 @@ pub trait Plugin {
     /// The first half of every rule's id, such as `attributes` in `attributes/no-dynamic-access`.
     fn name(&self) -> &str;
 
+    /// The top-level sections of the settings that belong to it, such as `ban` for `[[ban]]`. It gets them
+    /// from [`PluginConfig::section`].
+    fn sections(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Builds the rules. Options for each rule are read from `config`.
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>>;
 
@@ -36,7 +42,11 @@ pub struct RuleInfo {
     /// The oldest Python that has what the rule asks for instead. In a project that supports an
     /// older one, the rule does not run.
     pub needs_python: Option<PythonVersion>,
-    /// Snippets the rule must flag.
+    /// The first Python that does by itself what the rule asks for. In a project that supports no
+    /// older one, the rule does not run.
+    pub until_python: Option<PythonVersion>,
+    /// Snippets the rule must flag. For a rule that [compares files](Rule::compares_files), one can hold
+    /// several files, each after a line such as `# file: shop/cart.py`.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.
     pub good: Vec<String>,
@@ -80,6 +90,20 @@ pub enum Resolution {
     ImportName,
     /// The object has no known type. See [`Target::unknown`].
     Unknown,
+    /// The object is `self`, `cls` or `super()` in a class that doesn't have this, but a class that
+    /// inherits from it may. This also follows [`Target::unknown`].
+    MixedIn,
+    /// Only some of the types that the object may have, going by a type variable, have the target.
+    /// This also follows [`Target::unknown`].
+    SomeTypes,
+}
+
+impl Resolution {
+    /// Whether the use surely refers to the target, as far as the code says.
+    #[must_use]
+    pub const fn is_certain(self) -> bool {
+        matches!(self, Self::Definition | Self::ImportName)
+    }
 }
 
 /// One use of a [`Target`] in the code.
@@ -90,7 +114,7 @@ pub struct Use<'a> {
     pub resolution: Resolution,
     /// The call, when the target is being called rather than passed around.
     pub call: Option<&'a ExprCall>,
-    /// For [`Resolution::Unknown`], every target of the rule that this may be. Each of them is sent
+    /// For a [`Resolution`] that is not certain, every target of the rule that this may be. Each of them is sent
     /// as a use of its own.
     pub candidates: &'a [&'a Target],
     /// Whether it says what something is, as in `x: object`, `list[object]` and `cast(object, x)`. A
@@ -129,6 +153,16 @@ fn yes() -> bool {
 /// One check. Implement only the hooks the rule needs.
 pub trait Rule: Send + Sync {
     fn info(&self) -> &RuleInfo;
+
+    /// Whether what the rule finds in one file depends on others, as with import cycles.
+    ///
+    /// Such a rule reads every file of the project, also when only some are checked, and also those that
+    /// `only-in` and `allow-in` leave out. What it finds in those is dropped. So it should set aside what
+    /// it needs with [`Reporter::defer`], compare in [`Rule::finish`], and report in every file that has a
+    /// part in the problem: a run on one of them shows only what is reported there.
+    fn compares_files(&self) -> bool {
+        false
+    }
 
     /// Names to resolve. Each use is sent to [`Rule::on_use`].
     fn targets(&self) -> &[Target] {

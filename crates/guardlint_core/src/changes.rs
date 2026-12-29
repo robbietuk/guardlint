@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
@@ -51,6 +52,33 @@ pub struct Changes {
 impl Repository {
     /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
     pub fn around(folder: &Path, trust: Trust) -> Result<Option<Self>> {
+        let Some(record) = Self::record(folder)? else {
+            return Ok(None);
+        };
+        let places = Places::find(folder, trust)?;
+        Ok(Some(Self { places, record }))
+    }
+
+    /// Notes in the time of the record that the hook ran for the project in `folder`. That only informs, so nothing
+    /// is said when it can't be done.
+    pub fn note_hook(folder: &Path) {
+        if let Ok(Some(record)) = Self::record(folder)
+            && let Ok(record) = open(&record)
+        {
+            let _ = record.set_modified(SystemTime::now());
+        }
+    }
+
+    /// When the hook last ran for the project in `folder`, if it did.
+    pub fn last_hook(folder: &Path) -> Result<Option<SystemTime>> {
+        let Some(record) = Self::record(folder)? else {
+            bail!("it is remembered only in a git repository");
+        };
+        Ok(record.metadata().and_then(|about| about.modified()).ok())
+    }
+
+    /// Where the record is, whether it exists or not.
+    fn record(folder: &Path) -> Result<Option<PathBuf>> {
         // Without asking git, since that also fails when something is wrong.
         if !files::in_repository(&folder.canonicalize()?) {
             return Ok(None);
@@ -63,9 +91,7 @@ impl Repository {
         let Some(record) = answer.strip_prefix("true").map(str::trim_start) else {
             return Ok(None);
         };
-        let record = folder.join(record.trim_end_matches(['\n', '\r']));
-        let places = Places::find(folder, trust)?;
-        Ok(Some(Self { places, record }))
+        Ok(Some(folder.join(record.trim_end_matches(['\n', '\r']))))
     }
 
     pub fn is(&self, other: &Self) -> bool {
@@ -208,12 +234,7 @@ impl Repository {
 
     fn open(&self) -> Result<File> {
         let open = || {
-            let record = File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&self.record)?;
+            let record = open(&self.record)?;
             record.lock()?;
             Ok::<_, std::io::Error>(record)
         };
@@ -269,6 +290,16 @@ pub fn content(path: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
     std::fs::read(path).ok().hash(&mut hasher);
     hasher.finish()
+}
+
+/// Makes an empty one if there is none.
+fn open(record: &Path) -> std::io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(record)
 }
 
 fn read(record: &mut File) -> Result<Seen> {

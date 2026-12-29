@@ -1,5 +1,7 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
+use serde_json::Value;
+
 use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
 
 #[test]
@@ -64,6 +66,353 @@ fn a_ban_follows_imports_through_several_files() {
         ]);
         assert_eq!(found, ["2 local/dynamic"], "{source}");
     }
+}
+
+#[test]
+fn a_ban_holds_for_a_name_that_was_assigned_the_same_function() {
+    // The type stubs say `open = builtins.open` in `io`, and `error = OSError` in `socket`.
+    let source = r#"import _io
+import io
+import io as files
+from io import open
+from io import open as look
+open("x")  # bad
+look("x")  # bad
+io.open("x")  # bad
+_io.open("x")  # bad
+files.open("x")  # bad
+read = io.open  # bad
+io.open_code("x")
+io.StringIO().read()
+class Shop:
+    def open(self): ...
+Shop().open()
+"#;
+    check_marks_among("builtins.open", &[], source);
+    let source = "import _io\ndef f(x: _io.BlockingIOError): ...  # bad\n";
+    check_marks_among("builtins.BlockingIOError", &[], source);
+    let source = r"import _io
+from socket import error, timeout
+from os import error as other
+def f(x: other): ...  # bad
+def g(x: 'other', y: 'timeout'): ...  # bad
+def i(x: _io.BlockingIOError | None): ...
+def h():
+    raise error  # bad
+    raise error('This never runs')  # bad
+raise timeout
+";
+    check_marks_among("builtins.OSError", &[], source);
+}
+
+#[test]
+fn a_ban_holds_for_a_name_that_a_module_of_the_project_assigned() {
+    let compat = r"import codecs, builtins
+if codecs:
+    open = first = builtins.open  # the plain one
+fetch = open
+typed: object = builtins.open
+Other = codecs.open
+";
+    let source = r#"import compat
+import passed
+from compat import fetch, first, typed, Other
+from passed import get
+compat.open("x")  # bad
+passed.open("x")  # bad
+fetch("x")  # bad
+first("x")  # bad
+typed("x")  # bad
+get("x")  # bad
+Other("x")
+def f():
+    from passed import open
+    open("x")  # bad
+"#;
+    let passed = "from compat import *
+from compat import fetch as get
+";
+    let library = [("compat.py", compat), ("passed.py", passed)];
+    check_marks_among("builtins.open", &library, source);
+    let source = "from passed import *
+first('x')  # bad
+Other('x')
+";
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_name_in_a_module_that_was_assigned_something_else_is_not_the_banned_one() {
+    let compat = r"import builtins, codecs
+def make(): ...
+open = codecs.open
+fetch = make
+write = builtins.open
+write = make
+read = builtins.open
+def read(): ...
+look = builtins.open
+from starred import *
+";
+    let source = r#"import io
+import compat
+from compat import fetch, look, open as other, read, write
+compat.open("x")
+read("x")
+write("x")
+other("x")
+fetch("x")
+look("x")
+io.open = compat.open
+"#;
+    let starred = "def look(): ...\n";
+    let library = [("compat.py", compat), ("starred.py", starred)];
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn the_module_that_a_function_was_assigned_from_is_the_one_imported_there() {
+    let compat = r"import sys
+if sys.version_info[0] < 3:
+    import json
+else:
+    import simple as json
+loads = json.loads
+del json
+
+import json as replaced
+class replaced:
+    loads = print
+taken = replaced.loads
+
+import json as made
+made = object()
+other = made.loads
+
+import json as again
+import simple as again
+second = again.loads
+
+try:
+    import nothere as js
+except ImportError:
+    import json as js
+found = js.loads
+
+import json as early
+before = early.loads
+import simple as early
+
+import package.json, package.other, package.real
+from package import json as own, other as mine, real
+wrong = package.json.loads
+wrong_too = own.loads
+right = package.real.loads
+right_too = real.loads
+
+import json as looped
+for again in range(2):
+    import json as inside
+    first = inside.loads
+    import simple as inside
+    last = looped.loads
+    import simple as looped
+
+if sys.version_info[0] >= 3:
+    from simple import loads as open
+opened = open
+";
+    let library = [
+        ("compat.py", compat),
+        ("simple.py", "def loads(text): ...\n"),
+        (
+            "package/__init__.py",
+            "import simple as json\nfrom . import real\n",
+        ),
+        ("package/json.py", "from json import loads\n"),
+        ("package/real.py", "from json import loads\n"),
+    ];
+    let source = r#"import compat
+from compat import before, first, found, last, loads, other, right, right_too, second, taken, wrong, wrong_too
+loads("x")
+compat.loads("x")
+taken("x")
+other("x")
+second("x")
+last("x")
+first("x")  # bad
+found("x")  # bad
+before("x")  # bad
+wrong("x")
+wrong_too("x")
+right("x")  # bad
+right_too("x")  # bad
+"#;
+    check_marks_among("json.loads", &library, source);
+    let source = "from compat import opened\nopened('x')\n";
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_name_that_is_the_banned_function_on_one_system_only_is_not_reported() {
+    // For Windows, the type stubs say `TemporaryFile = NamedTemporaryFile`.
+    let source = r#"import tempfile
+from tempfile import TemporaryFile, NamedTemporaryFile as named
+from passed import TemporaryFile as other
+TemporaryFile()
+other()
+tempfile.TemporaryFile()
+make = TemporaryFile
+def f(x: TemporaryFile, y: "TemporaryFile"): ...
+named()  # bad
+"#;
+    let passed = [("passed.py", "from tempfile import *\n")];
+    check_marks_among("tempfile.NamedTemporaryFile", &passed, source);
+    // For other systems, those of `ntpath` say `realpath = abspath`.
+    let source = r#"import ntpath, os
+from os.path import realpath, abspath
+from ntpath import realpath as other
+realpath("x")
+other("x")
+os.path.realpath("x")
+ntpath.realpath("x")
+abspath("x")  # bad
+"#;
+    check_marks_among("os.path.abspath", &[], source);
+    // The same goes for a name of the project that takes its value from one of those.
+    let compat = "import os, tempfile
+from os import path
+realpath = os.path.realpath
+again = realpath
+other = path.realpath
+TemporaryFile = tempfile.TemporaryFile
+absolute = path.abspath
+named = tempfile.NamedTemporaryFile
+";
+    let library = [("compat.py", compat)];
+    let source = r#"import compat
+from compat import TemporaryFile, absolute, again, named, other, realpath
+realpath("x")
+again("x")
+other("x")
+compat.realpath("x")
+absolute("x")  # bad
+TemporaryFile()
+named()
+"#;
+    check_marks_among("os.path.abspath", &library, source);
+    let source = "from compat import TemporaryFile, named
+TemporaryFile()
+named()  # bad
+";
+    check_marks_among("tempfile.NamedTemporaryFile", &library, source);
+    let library = r#"import builtins, sys
+if sys.platform == "win32":
+    fetch = builtins.open
+    same = builtins.open
+    if sys.version_info >= (3, 0):
+        old = builtins.open
+    else:
+        def old(): ...
+else:
+    from codecs import open as fetch
+    same = builtins.open
+"#;
+    let source = r#"from library import fetch, old, same
+fetch("x")
+same("x")  # bad
+old("x")  # bad
+"#;
+    check_marks_among("builtins.open", &[("library.pyi", library)], source);
+}
+
+#[test]
+fn a_ban_follows_names_that_were_assigned_one_after_the_other() {
+    let compat = r"import builtins, codecs, sys
+from more import *
+from more import start as begin
+import io as files
+value = builtins.open
+early = value
+value = codecs.open
+late = value
+if sys.version_info >= (3, 0):
+    chosen = builtins.open
+else:
+    chosen = codecs.open
+picked = chosen
+if sys.version_info >= (3, 0):
+    old = codecs.open
+else:
+    old = builtins.open
+unpicked = old
+passed = begin
+starred = start
+filed = files.open
+open = open
+";
+    let more = "import compat
+start = compat.early
+";
+    let source = r#"from compat import chosen, early, filed, late, old, open, passed, picked, starred, unpicked
+early("x")  # bad
+late("x")
+chosen("x")  # bad
+picked("x")  # bad
+old("x")
+unpicked("x")
+passed("x")  # bad
+starred("x")  # bad
+filed("x")  # bad
+open("x")  # bad
+"#;
+    let library = [("compat.py", compat), ("more.py", more)];
+    check_marks_among("builtins.open", &library, source);
+    // `IOError` is another name for `OSError`.
+    let library = [("compat.py", "Failure = IOError\nOther = ValueError\n")];
+    let source = "from compat import Failure, Other
+raise Failure  # bad
+raise Other
+";
+    check_marks_among("builtins.OSError", &library, source);
+    // These two take their values from each other.
+    let one = "import two
+if input():
+    a = two.b
+else:
+    a = open
+";
+    let two = "import one
+b = one.a
+";
+    let source = "from one import a
+from two import b
+a('x')  # bad
+b('x')  # bad
+";
+    let library = [("one.py", one), ("two.py", two)];
+    check_marks_among("builtins.open", &library, source);
+    // A chain may be long.
+    let mut chain = "n0 = open\n".to_string();
+    for number in 1..3000 {
+        chain += &format!("n{number} = n{}\n", number - 1);
+    }
+    let source = "from chain import n2999\nn2999('x')  # bad\n";
+    check_marks_among("builtins.open", &[("chain.py", &chain)], source);
+    let same = "same = open\n".to_string() + &"same = same\n".repeat(6000);
+    let source = "from same import same\nsame('x')  # bad\n";
+    check_marks_among("builtins.open", &[("same.py", &same)], source);
+}
+
+#[test]
+fn a_function_that_was_assigned_may_come_from_either_module() {
+    let source = r#"try:
+    import codecs as files
+except ImportError:
+    import io as files
+files.open("x")  # bad
+"#;
+    check_marks_among("builtins.open", &[], source);
 }
 
 #[test]
@@ -441,6 +790,125 @@ def f(a, b=None, c: Repo | None = None):
         findings(&[("guardlint.toml", config), ("a.py", source)]),
         ["4 local/commit", "5 local/commit", "7 local/commit"]
     );
+}
+
+/// Crosses the types that a type variable stands for with the checks before a use. The use is certain if
+/// every type that is left has the banned method, possible if some have it, and nothing if none has.
+#[test]
+fn a_method_on_a_type_variable_follows_the_types_that_a_check_leaves() {
+    // One object can't have two of the classes that are final.
+    const CLASSES: &str = "
+from typing import final
+class Dog:
+    tag: str
+    def go(self) -> None: ...
+@final
+class Puppy(Dog): ...
+@final
+class Wolf(Dog):
+    def go(self) -> None: ...
+@final
+class Cat:
+    tag: str
+    def go(self) -> None: ...
+REX = Dog()
+TOM = Cat()
+";
+    const TYPES: [&str; 5] = ["Dog", "Puppy", "Wolf", "Cat", "None"];
+    const BANNED: [&str; 2] = ["Dog", "Puppy"];
+    // The code before a use, and the types that it rules out.
+    let checks: [(&str, &[&str]); 15] = [
+        ("if x.tag == 'a': USE", &[]),
+        ("if x == REX: return; USE", &[]),
+        ("if x == TOM: return; USE", &[]),
+        ("if x: USE", &["None"]),
+        ("if x is not None: USE", &["None"]),
+        ("if isinstance(x, Dog): USE", &["Cat", "None"]),
+        ("if isinstance(x, Cat): return; USE", &["Cat"]),
+        ("if not isinstance(x, Dog): USE", &["Dog", "Puppy", "Wolf"]),
+        ("if isinstance(x, (Dog, Cat)): USE", &["None"]),
+        (
+            "if isinstance(x, Dog) or isinstance(x, Cat): USE",
+            &["None"],
+        ),
+        (
+            "if not isinstance(x, (Dog, Cat)): raise ValueError; USE",
+            &["None"],
+        ),
+        (
+            "if isinstance(x, Dog): print(1); elif isinstance(x, Cat): print(2); else: return; USE",
+            &["None"],
+        ),
+        (
+            "if x is None or isinstance(x, Cat): return; USE",
+            &["Cat", "None"],
+        ),
+        ("if isinstance(x, (Wolf, Cat)): USE", &["Puppy", "None"]),
+        ("if isinstance(x, (Puppy, Cat)): USE", &["Wolf", "None"]),
+    ];
+    let mut groups = Vec::new();
+    for (at, first) in TYPES.into_iter().enumerate() {
+        for (other, second) in TYPES.into_iter().enumerate() {
+            if other != at {
+                groups.push(vec![first, second]);
+            }
+            let after = TYPES.into_iter().skip(other + 1);
+            groups.extend(
+                after
+                    .filter(|_| at < other)
+                    .map(|third| vec![first, second, third]),
+            );
+        }
+    }
+    let mut source = CLASSES.to_string();
+    for group in &groups {
+        let has_dog = group.contains(&"Dog");
+        let has_child = group.contains(&"Puppy") || group.contains(&"Wolf");
+        for (check, ruled_out) in checks {
+            // After these checks, a `Dog` may be the other kind of `Dog`.
+            let asks_for_child = check.contains("(Wolf") || check.contains("(Puppy");
+            if has_dog && asks_for_child {
+                continue;
+            }
+            let left = group.iter().filter(|name| !ruled_out.contains(name));
+            let uses: Vec<bool> = left.map(|name| BANNED.contains(name)).collect();
+            if uses.is_empty() {
+                continue;
+            }
+            let mark = match (uses.contains(&true), uses.contains(&false)) {
+                (true, false) => "  # bad",
+                (true, true) => "  # possible",
+                _ => "",
+            };
+            let body = check
+                .replace("USE", &format!("x.go(){mark}"))
+                .replace("; ", "\n    ");
+            for separator in [", ", " | "] {
+                // `Dog | Puppy` is the same as `Dog`.
+                if separator == ", " || !(has_dog && has_child) {
+                    let names = group.join(separator);
+                    source += &format!("def use[T: ({names})](x: T) -> None:\n    {body}\n");
+                }
+            }
+        }
+    }
+    let config = bans(&["a.Dog.go"]);
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
+    // The text shows only some of the possible findings.
+    let outcome = run(folder.path(), &["check", "--format", "json"]);
+    let found: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+    let found: Vec<String> = found
+        .iter()
+        .map(|it| {
+            let possible = if it["certain"] == true {
+                ""
+            } else {
+                " possible"
+            };
+            format!("{}{possible}", it["line"])
+        })
+        .collect();
+    assert_eq!(found, marked_lines(&source), "{source}");
 }
 
 #[test]
@@ -993,7 +1461,7 @@ class Child(Repo, sqlite3.Connection):
         super().commit()
 class Alone:
     def commit(self):
-        super().commit()
+        super().commit()  # possible
 ";
     assert_eq!(
         banned_lines("sqlite3.Connection.commit", source),
@@ -1031,6 +1499,58 @@ class Base:
 }
 
 #[test]
+fn the_message_for_a_mixin_says_why_it_is_possible() {
+    let bans = bans(&["sqlite3.Connection.commit"]);
+    let source = "class Mix:\n    def f(self): self.commit()\ndef g(x): x.commit()\n";
+    let project = project(&[("guardlint.toml", &bans), ("a.py", source)]);
+    let shown = run(project.path(), &["check"]).out;
+    assert!(
+        shown.contains(
+            "is banned: this class doesn't define it, but one that inherits from it may have it\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("is banned: the object, or a class it inherits from, has no known type\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_message_next_to_a_type_variable_says_which_doubt_it_is() {
+    let bans = bans(&["sqlite3.Connection.commit"]);
+    let source = "import sqlite3
+class Cat: ...
+class Dog: ...
+class Mix:
+    def f[T: (sqlite3.Connection, Cat)](self, x: T, own: bool): (self if own else x).commit()
+    def g[T: (Dog, Cat)](self, x: T, own: bool): (self if own else x).commit()
+    @classmethod
+    def h[T: (Dog, Cat)](cls, x: type[T], own: bool): (cls if own else x).commit
+";
+    let project = project(&[("guardlint.toml", &bans), ("a.py", source)]);
+    let outcome = run(project.path(), &["check", "--format", "json"]);
+    let found: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+    let found: Vec<String> = found
+        .iter()
+        .map(|it| {
+            let message = it["message"].as_str().unwrap();
+            let doubt = message.rsplit(": ").next().unwrap();
+            format!("{} {}: {doubt}", it["line"], it["certain"])
+        })
+        .collect();
+    let mixed_in = "this class doesn't define it, but one that inherits from it may have it";
+    assert_eq!(
+        found,
+        [
+            "5 false: not every type that it may be has it".to_string(),
+            format!("6 false: {mixed_in}"),
+            format!("8 false: {mixed_in}"),
+        ]
+    );
+}
+
+#[test]
 fn a_method_that_may_come_from_an_unknown_base_is_reported_as_possible() {
     let source = r"from mystery import Base
 class Mine(Base):
@@ -1048,7 +1568,7 @@ class Own(Base):
         self.commit()
 class Alone:
     def save(self):
-        self.commit()
+        self.commit()  # possible
 def f(a: Mine, b: Below, c: Own, d: Alone, e: Mine | None):
     a.commit()  # possible
     b.commit()  # possible
@@ -1354,7 +1874,7 @@ fn super_looks_in_the_same_order_as_python() {
         format!(
             "import lib\nclass E(lib.B, lib.C):\n    def f(self):\n        super().limit{mark}\n\
              class F(lib.B):\n    def f(self):\n        super().limit{other}\n\
-             class Mix:\n    def f(self):\n        super().limit\n\
+             class Mix:\n    def f(self):\n        super().limit  # possible\n\
              class G(Mix, lib.C):\n    def f(self):\n        super(Mix, self).limit{mark}\n"
         )
     };
@@ -1367,12 +1887,13 @@ fn super_looks_in_the_same_order_as_python() {
 
 #[test]
 fn assigning_over_an_unknown_base_is_reported_as_possible() {
-    let source = r"from typing import Any
+    let source = r"from typing import Any, final
 from unittest.mock import Mock
 from mystery import Base, Meta
 class A(Base):
     def __init__(self): self.row_factory = None  # possible
     def f(self): del self.row_factory  # possible
+@final
 class B(metaclass=Meta):
     def f(self): super().row_factory
 class C(Any):
@@ -1664,7 +2185,7 @@ fn a_class_that_never_runs_finds_its_bases_through_packages() {
 import pkg.sub as short
 import sys
 from pkg import sub
-from typing import Generic, List, NamedTuple, Protocol, TypeVar
+from typing import Generic, List, NamedTuple, Protocol, TypeVar, final
 T = TypeVar('T')
 if sys.version_info < (3, 0):
     class A(sub.Base):
@@ -1673,14 +2194,19 @@ if sys.version_info < (3, 0):
         def f(self): super().save()  # bad
     class C(short.Base):
         def f(self): super().save()  # bad
+    @final
     class D(sub.Plain):
         def f(self): super().save()
+    @final
     class E(Generic[T]):
         def f(self): super().save()
+    @final
     class F(Protocol[T]):
         def f(self): super().save()
+    @final
     class G(List[int]):
         def f(self): super().save()
+    @final
     class H(NamedTuple):
         def f(self): super().save()
     class I(sub.missing):
@@ -1701,19 +2227,23 @@ if sys.version_info < (3, 0):
 #[test]
 fn a_base_class_that_was_tested_keeps_its_type() {
     let library = "class User:\n    limit = 1\n    def save(self): ...\nclass Plain: ...\n";
-    let source = r"try:
+    let source = r"from typing import final
+try:
     from lib import Plain, User
 except ImportError:
     Plain = User = None
 if Plain:
+    @final
     class A(Plain):
         def f(self): super().save()
 if User:
     class B(User):
         def f(self): super().save()  # bad
 if hasattr(Plain, 'x'):
+    @final
     class C(Plain):
         def f(self): super().save()
+@final
 class D(Plain or object):
     def f(self): super().save()
 def f(unknown):

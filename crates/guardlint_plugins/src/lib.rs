@@ -32,6 +32,13 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
     ]
 }
 
+/// The sections of the settings that belong to any of them, as `Config` wants to know.
+pub fn sections() -> Vec<&'static str> {
+    let plugins = all();
+    let sections = plugins.iter().flat_map(|plugin| plugin.sections());
+    sections.copied().collect()
+}
+
 /// Turns a rule off by default: Ruff or Pyrefly already has it, its findings seldom lead to a
 /// change, or it is a matter of choice. docs/configuration.md says which, and why.
 fn off_by_default(info: RuleInfo) -> RuleInfo {
@@ -50,6 +57,7 @@ fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) 
         help: help.to_string(),
         default: true,
         needs_python: None,
+        until_python: None,
         bad: owned(bad),
         good: owned(good),
     }

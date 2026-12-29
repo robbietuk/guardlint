@@ -116,6 +116,12 @@ rule, a message or a snippet, write it again, and read in the diff whether each 
 UPDATE_MESSAGES=1 cargo test --test check as_recorded
 ```
 
+If what a rule finds in one file depends on others, let `compares_files` return `true`. It then reads the whole
+project, whichever files are checked. An example can hold several files, each after a line such as `# file: shop/cart.py`.
+Such a rule is shown in `crates/guardlint_core/tests/compares_files.rs`.
+
+A plugin can have a section of its own in the settings. Name it in `sections`.
+
 Report every match: whether it applies is decided afterwards. Record choices that someone
 might question in [docs/decisions.md](docs/decisions.md).
 

@@ -468,6 +468,175 @@ class AuditedDb(Audited, sqlite3.Connection):
         self.commit()  #! local/no-commit
 ```
 
+## A mixin that calls what another class brings
+
+Nothing in `Audited` says where `commit` comes from, so it is only possible. A class with `@final`, or an enum with
+members, has no subclass that could bring it.
+
+```python
+import sqlite3
+from enum import Enum
+from typing import Any, final
+
+class Audited:
+    def note(self) -> None:
+        self.commit()  #! local/no-commit possible
+        super().commit()  #! local/no-commit possible
+        type(self).commit(self)  #! local/no-commit possible
+        if self:
+            self.commit()  #! local/no-commit possible
+        done = [self.commit() for _ in range(2)]  #! local/no-commit possible
+        if hasattr(self, "commit"):
+            self.commit()  #! local/no-commit possible
+        if hasattr(self, "commit") or hasattr(self, "save"):
+            self.commit()  #! local/no-commit possible
+        if not hasattr(self, "commit"):
+            return
+        self.commit()  #! local/no-commit possible
+
+    @classmethod
+    def make(cls) -> None:
+        cls.commit  #! local/no-commit possible
+        if hasattr(cls, "commit"):
+            cls.commit  #! local/no-commit possible
+
+    def other(self, one: "Audited") -> None:
+        one.commit()
+        Audited().commit()
+        self.commits()
+
+class AuditedDb(Audited, sqlite3.Connection): ...
+
+class Log:
+    def commit(self) -> None: ...
+
+class Named(Log):
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+        if hasattr(self, "commit"):
+            self.commit()
+
+class Made:
+    def __init__(self) -> None:
+        self.commit = print
+
+    def note(self) -> None:
+        self.commit()
+
+class Partly(Log):
+    def rollback(self) -> None:
+        super().rollback()
+        self.commit = print
+
+class Loose(Any):
+    def note(self) -> None:
+        if hasattr(self, "save"):
+            self.commit()
+
+@final
+class Alone:
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+
+class Color(Enum):
+    RED = 1
+
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+
+class Shown(Enum):
+    def note(self) -> None:
+        self.commit()  #! local/no-commit possible
+```
+
+## A mixin whose `self` is also a type variable
+
+`self` stands for the class that joins the mixin, and `Db` for one of its types. In a value that may be either, a method
+that no type has may still come from another class, and one that only some types have is possible for that reason. An
+operator on `cls` needs a method of its metaclass, which no other class brings. With a type variable as its own type
+hint, `self` follows the types of that.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "no-add"
+names = ["a.Total.__add__"]
+message = "Use `sum`."
+```
+
+```python
+import sqlite3
+from typing import TypeVar, final
+
+class Total:
+    def __add__(self, other: int) -> int: ...
+
+@final
+class Cloud: ...
+
+@final
+class Disk: ...
+
+Db = TypeVar("Db", sqlite3.Connection, Cloud)
+Store = TypeVar("Store", Disk, Cloud)
+One = TypeVar("One", bound=Cloud)
+
+class Audited:
+    def note(self, db: Db, store: Store, one: One, own: bool) -> None:
+        self.commit()  #! local/no-commit possible
+        self + 1  #! local/no-add possible
+        some = self if own else db
+        some.commit()  #! local/no-commit possible
+        none = self if own else store
+        none.commit()  #! local/no-commit possible
+        none + 1  #! local/no-add possible
+        if hasattr(none, "commit"):
+            none.commit()  #! local/no-commit possible
+        single = self if own else one
+        single.commit()  #! local/no-commit possible
+        store.commit()
+
+    @classmethod
+    def make(cls, db: type[Db], store: type[Store], own: bool) -> None:
+        some = cls if own else db
+        some.commit  #! local/no-commit possible
+        none = cls if own else store
+        none.commit  #! local/no-commit possible
+        none + 1
+        cls + 1
+
+    def typed(self: Db) -> None:
+        self.commit()  #! local/no-commit possible
+
+    def typed_without(self: Store) -> None:
+        self.commit()
+
+class Log:
+    def commit(self) -> None: ...
+
+    def note(self, store: Store, own: bool) -> None:
+        (self if own else store).commit()
+
+    @classmethod
+    def make(cls, store: type[Store], own: bool) -> None:
+        (cls if own else store).commit
+
+@final
+class Alone:
+    def note(self, db: Db, store: Store, own: bool) -> None:
+        (self if own else db).commit()  #! local/no-commit possible
+        (self if own else store).commit()
+```
+
 ## Type parameters with an upper bound, new types and aliases
 
 All of these are ways to give one class another name in a type hint.
@@ -493,6 +662,573 @@ def three(db: Store) -> None: db.commit()  #! local/no-commit
 def four(db: Optional[Store]) -> None: db.commit()  #! local/no-commit
 def five(db: Annotated[sqlite3.Connection, "main"]) -> None: db.commit()  #! local/no-commit
 def six[T: str](text: T) -> None: text.commit()
+```
+
+## A type variable that stands for one of several classes
+
+Helpers for two kinds of database, or for text and bytes, name both in a type variable. If only some of them have the
+banned method, a use is possible. Checks with `isinstance` and `if` leave fewer, and a use is certain when all that are
+left have it.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "no-upper"
+names = ["builtins.str.upper"]
+message = "Use `casefold`."
+
+[[ban]]
+id = "no-percent"
+names = ["builtins.str.__mod__"]
+message = "Use an f-string."
+
+[[ban]]
+id = "no-add"
+names = ["builtins.list.__add__"]
+message = "Use `extend`."
+
+[[ban]]
+id = "no-equal"
+names = ["builtins.object.__eq__"]
+message = "Compare a field."
+```
+
+```python
+import sqlite3
+from typing import Any, AnyStr, ParamSpec, TypeVar
+
+from not_installed import Gone
+
+class Cloud:
+    def commit(self) -> None: ...
+    def upper(self) -> str: ...
+
+class Quiet(sqlite3.Connection):
+    def commit(self) -> None: ...
+
+type Either = sqlite3.Connection | Cloud
+Db = TypeVar("Db", sqlite3.Connection, Cloud)
+Store = TypeVar("Store", bound=sqlite3.Connection | None)
+Quoted = TypeVar("Quoted", bound="Later | None")
+Fine = TypeVar("Fine", Quiet, Cloud)
+Loop = TypeVar("Loop", bound="Loop")
+Given = TypeVar("Given", default=sqlite3.Connection)
+P = ParamSpec("P")
+
+class Later(sqlite3.Connection): ...
+
+def one(text: AnyStr) -> None: text.upper()  #! local/no-upper possible
+def two(db: Db) -> None: db.commit()  #! local/no-commit possible
+def three(db: Store) -> None:
+    if db:
+        db.commit()  #! local/no-commit
+def four(db: Quoted) -> None: db.commit()  #! local/no-commit possible
+def five[T: (sqlite3.Connection, Cloud)](db: T) -> None: db.commit()  #! local/no-commit possible
+def six[T: Either](db: T) -> None: db.commit()  #! local/no-commit possible
+def seven(db: Db | None, given: Db | sqlite3.Cursor) -> None:
+    if db is not None:
+        db.commit()  #! local/no-commit possible
+    given.commit()  #! local/no-commit possible
+def eight(kind: type[Db], db: Db) -> None: kind.commit(db)  #! local/no-commit possible
+def nine[T: (str, bytes)](text: T) -> None: print(text % 1)  #! local/no-percent possible
+def ten[T: type[sqlite3.Connection] | type[Cloud]](kind: T) -> None: print(kind.commit)  #! local/no-commit possible
+
+def narrowed(db: Db, text: AnyStr) -> None:
+    if isinstance(db, Cloud):
+        db.commit()
+    else:
+        db.commit()  #! local/no-commit
+    if isinstance(text, str):
+        text.upper()  #! local/no-upper
+        return
+    text.upper()
+
+def left[T: (sqlite3.Connection, str, None)](given: T, either: T | AnyStr) -> None:
+    if not isinstance(given, sqlite3.Connection):
+        given.commit()
+    elif given:
+        given.commit()  #! local/no-commit
+    either.commit()  #! local/no-commit possible
+    either.upper()  #! local/no-upper possible
+
+def missing[T: (sqlite3.Connection, Gone)](db: T) -> None:
+    db.commit()  #! local/no-commit possible
+    if not isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/no-commit possible
+
+def same(text: AnyStr, other: AnyStr, db: Db) -> None:
+    print(text == other)
+    print(db == other)  #! local/no-equal
+
+def anything[T: Any](given: T) -> None:
+    print(given == 1)  #! local/no-equal possible
+    given.commit()  #! local/no-commit possible
+
+def added[T: (list[int], list[str])](items: T, more: T) -> None:
+    items += more
+    print(items + more)  #! local/no-add
+
+def fine(db: Fine, loop: Loop, given: Given, *args: P.args, **kwargs: P.kwargs) -> None:
+    db.commit()
+    loop.commit()
+    given.commit()
+    args.commit()
+```
+
+## A check on a tag leaves fewer types of a type variable than anyone can tell
+
+Each class has a field that says which one it is, or a value is compared with a constant. Then a use is only possible,
+as it is for what a class makes that a type variable stands for.
+
+```toml
+select = []
+
+[[ban]]
+id = "go"
+names = ["a.Dog.go"]
+message = "Use `walk`."
+
+[[ban]]
+id = "go-if-sure"
+names = ["a.Dog.go"]
+unknown = "ignore"
+message = "Use `walk`."
+
+[[ban]]
+id = "any-go"
+names = ["a.Dog.go", "a.Cat.go"]
+unknown = "ignore"
+message = "Use `walk`."
+
+[[ban]]
+id = "cat"
+names = ["a.Cat.go"]
+message = "Use `walk`."
+
+[[ban]]
+id = "add"
+names = ["builtins.str.__add__"]
+message = "Use an f-string."
+```
+
+```python
+from typing import Literal, TypeVar
+
+class Dog:
+    kind: Literal["dog"]
+    def go(self) -> None: ...
+
+class Cat:
+    kind: Literal["cat"]
+    def go(self) -> None: ...
+
+class Bird:
+    def go(self) -> None: ...
+
+class Puppy(Dog): ...
+
+class Wolf(Dog):
+    def go(self) -> None: ...
+
+T = TypeVar("T", Dog, Cat)
+Size = TypeVar("Size", bound=str | int)
+Pet = TypeVar("Pet", bound=Dog | Cat)
+
+def early(x: T) -> T:
+    if x.kind == "dog":
+        x.go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+        return x
+    x.go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+    return x
+
+def compared(x: Size) -> None:
+    if x == 0:
+        print(x + x)  #! local/add possible
+    match x:
+        case 1 | 2:
+            print(x + x)  #! local/add possible
+        case str():
+            print(x + x)  #! local/add
+    if x in (1, 2):
+        print(x + x)  #! local/add possible
+
+def make(kind: type[Pet]) -> Pet:
+    if issubclass(kind, Dog):
+        return kind()
+    kind().go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+    thing = kind()
+    thing.go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+    return thing
+
+class Shop[P: (Dog, Cat)]:
+    kind: type[P]
+
+    def open(self) -> None:
+        self.kind().go()  #! local/go possible #! local/cat possible #! local/any-go #! local/any-go
+
+def beside(x: T | Bird, y: T | Dog) -> None:
+    x.go()  #! local/go possible #! local/cat possible
+    y.go()  #! local/go #! local/go-if-sure #! local/any-go #! local/cat possible
+
+def replaced[W: (Wolf, Dog)](x: W) -> None:
+    if x:
+        x.go()  #! local/go possible
+
+def mixed(y: type[T] | Dog) -> None:
+    y.go()  #! local/go #! local/go-if-sure #! local/any-go #! local/cat possible
+
+def same[P: (Dog, Puppy), Q: Dog](x: P, y: Q) -> None:
+    x.go()  #! local/go #! local/go-if-sure #! local/any-go
+    y.go()  #! local/go #! local/go-if-sure #! local/any-go
+```
+
+## A class that a type variable stands for is only possible
+
+Factories take a class, such as `type[T]`, and pick another way for one of them. Nothing says for sure which classes
+a check leaves, so a use is only possible unless every type has the banned method.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-create"
+names = ["a.Local.create"]
+message = "Use `open_local`."
+
+[[ban]]
+id = "no-create-if-sure"
+names = ["a.Local.create"]
+unknown = "ignore"
+message = "Use `open_local`."
+
+[[ban]]
+id = "no-close"
+names = ["a.Local.close", "a.Remote.close"]
+unknown = "ignore"
+message = "Use `with`."
+
+[[ban]]
+id = "no-save"
+names = ["a.Local.save"]
+message = "Use `store`."
+```
+
+```python
+class Local:
+    @classmethod
+    def create(cls) -> None: ...
+    @classmethod
+    def close(cls) -> None: ...
+    def save(self) -> None: ...
+
+class Remote:
+    @classmethod
+    def create(cls) -> None: ...
+    @classmethod
+    def close(cls) -> None: ...
+    def save(self) -> None: ...
+
+class Third:
+    @classmethod
+    def create(cls) -> None: ...
+
+class Near(Local): ...
+
+class Own(Local):
+    @classmethod
+    def create(cls) -> None: ...
+
+def asked[T: (Local, Remote)](kind: type[T]) -> None:
+    kind.create()  #! local/no-create possible "`a.Local.create`, which is banned: not every type that it may be has it"
+    kind.close()  #! local/no-close #! local/no-close
+    if issubclass(kind, Remote):
+        kind.create()  #! local/no-create possible
+    if issubclass(kind, Local):
+        kind.create()  #! local/no-create #! local/no-create-if-sure
+    if kind is Local:
+        kind.create()  #! local/no-create #! local/no-create-if-sure
+
+def one[T: Local, U: (Local, Near)](kind: type[T], other: type[U], given: T | type[T]) -> None:
+    kind.create()  #! local/no-create #! local/no-create-if-sure
+    other.create()  #! local/no-create #! local/no-create-if-sure
+    given.create()  #! local/no-create #! local/no-create-if-sure
+
+def replaced[T: (Local, Near)](kind: type[T]) -> None:
+    if issubclass(kind, Own):
+        kind.create()
+
+def left[T: (Local, Remote, Third)](given: T) -> None:
+    if isinstance(given, Local):
+        type(given).create()  #! local/no-create #! local/no-create-if-sure
+        return
+    given.create()
+    type(given).create()  #! local/no-create possible
+    given.__class__.create()  #! local/no-create possible
+    kind = type(given)
+    kind.create()  #! local/no-create possible
+
+def maybe[T: Local | Remote | None](given: T) -> None:
+    if given is None or isinstance(given, Local):
+        return
+    type(given).create()  #! local/no-create possible
+
+def either[T: (Local, Remote)](given: T | type[T]) -> None:
+    if isinstance(given, Remote):
+        given.save()  #! local/no-save possible
+    if isinstance(given, type) and issubclass(given, Remote):
+        given.create()  #! local/no-create possible
+    if isinstance(given, type):
+        given.create()  #! local/no-create possible
+    given.close()  #! local/no-close #! local/no-close
+
+def others[T: (Remote, Third)](kind: type[T]) -> None:
+    kind.create()
+
+def named[T: type[Local] | type[Remote]](kind: T) -> None:
+    if issubclass(kind, Remote):
+        kind.create()
+    else:
+        kind.create()  #! local/no-create #! local/no-create-if-sure
+
+class Shop[T: (Local, Remote)]:
+    kind: type[T]
+
+    def open(self) -> None:
+        self.kind.create()  #! local/no-create possible
+```
+
+## Two bans on a class that may be of a type nobody knows
+
+A factory takes the class of the project or one from a package that is not installed. What one ban says about the
+known class doesn't silence the other.
+
+```toml
+select = []
+
+[[ban]]
+id = "local"
+names = ["a.Local.create"]
+unknown = "ignore"
+message = "Use `open_local`."
+
+[[ban]]
+id = "remote"
+names = ["a.Remote.create"]
+unknown = "report"
+message = "Use `open_remote`."
+
+[[ban]]
+id = "repr"
+names = ["builtins.object.__repr__"]
+message = "Use `describe`."
+```
+
+```python
+from collections.abc import Callable
+from typing import Any
+
+from gone import Gone
+
+class Local:
+    @classmethod
+    def create(cls) -> None: ...
+
+class Remote:
+    @classmethod
+    def create(cls) -> None: ...
+
+def known[T: Local](kind: type[T]) -> None:
+    kind.create()  #! local/local
+
+def mixed[T: (Local, Gone)](kind: type[T], given: T) -> None:
+    kind.create()  #! local/remote possible
+    given.create()  #! local/remote possible
+    if given:
+        type(given).create()  #! local/remote possible
+
+def shown[T: (Callable[..., Any], Local)](given: T) -> None:
+    given.__repr__()  #! local/repr
+```
+
+## A type variable bound to a class, or to a class whose parent is not installed
+
+A registry takes the classes themselves. An operator on a class uses its metaclass, and `type(kind)` is one, so neither
+uses a method of the class. When nobody knows the parent of a class, it may have any method.
+
+```toml
+select = []
+
+[[ban]]
+id = "equal"
+names = ["a.Model.__eq__"]
+message = "Compare the keys."
+
+[[ban]]
+id = "save"
+names = ["a.Model.save", "a.Model.__call__"]
+message = "Use `store`."
+
+[[ban]]
+id = "commit"
+names = ["a.Other.commit"]
+unknown = "report"
+message = "Use `with db:`."
+
+[[ban]]
+id = "commit-of-fake"
+names = ["a.Fake.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "object"
+names = ["builtins.object.__eq__"]
+message = "Compare a field."
+
+[[ban]]
+id = "meta"
+names = ["a.Meta.__eq__"]
+message = "Use `is`."
+```
+
+```python
+from typing import TypeVar
+
+from cloudlib import Connection
+
+class Model:
+    def __eq__(self, other: object) -> bool: ...
+    def __call__(self) -> None: ...
+    def save(self) -> None: ...
+
+class User(Model): ...
+
+class Meta(type):
+    def __eq__(cls, other: object) -> bool: ...
+
+class Made(metaclass=Meta): ...
+
+class Other:
+    def commit(self) -> None: ...
+
+class Mine(Connection): ...
+
+class Fake:
+    def commit(self) -> None: ...
+
+class Plain: ...
+
+M = TypeVar("M", bound=type[Model])
+
+def register(cls: M) -> M:
+    if cls == User:
+        cls.save(User())  #! local/save
+    type(cls).__call__(cls)
+    print(type(cls).save)
+    return cls
+
+def one[T: type[str]](cls: T) -> None: print(cls == str)
+def two[T: (type[Model], type[User])](cls: T) -> None: print(cls == User)  #! local/object
+def three[T: Model](cls: T | type[T]) -> None:
+    if isinstance(cls, type):
+        print(cls == User)  #! local/object
+def four(first: type[Model] | type[Plain], given: Model | type[Model]) -> None:
+    print(first == User)  #! local/object
+    print(given == 1)  #! local/equal
+def five[T: Made](given: T | type[T]) -> None: print(type(given) == Made)  #! local/meta #! local/object
+
+def mixed[T: (Mine, Fake)](db: T) -> None:
+    db.commit()  #! local/commit possible #! local/commit-of-fake possible
+    if isinstance(db, Fake):
+        db.commit()  #! local/commit-of-fake
+def bound[T: Mine | Fake](db: T) -> None: db.commit()  #! local/commit possible #! local/commit-of-fake possible
+def maybe[T: (Mine, Fake)](db: T | None) -> None:
+    if db:
+        db.commit()  #! local/commit possible #! local/commit-of-fake possible
+def only[T: Mine](db: T) -> None: db.commit()  #! local/commit possible #! local/commit-of-fake possible
+def beside[T: (Mine, Model)](given: T) -> None: print(given == 1)  #! local/object possible #! local/equal possible #! local/meta possible
+```
+
+## A type variable for classes that assign to an attribute they inherit
+
+Two apps turn on a setting of their base class in `__init__`. Reading it is a use of the setting, whichever app it is.
+A check may name a parent of the types, or leave a union of them.
+
+```toml
+select = []
+
+[[ban]]
+id = "debug"
+names = ["a.Base.debug"]
+message = "Use `log_level`."
+
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+```
+
+```python
+import sqlite3
+from typing import TypeVar
+
+class Base:
+    debug: bool = False
+
+class App(Base):
+    def __init__(self) -> None: self.debug = True  #! local/debug
+
+class Tool(Base):
+    def __init__(self) -> None: self.debug = True  #! local/debug
+
+class Other:
+    debug = True
+
+class Quiet(sqlite3.Connection):
+    def commit(self) -> None: ...
+
+class Loud(sqlite3.Connection): ...
+
+class Cloud:
+    def commit(self) -> None: ...
+
+Db = TypeVar("Db", sqlite3.Connection, Cloud)
+Silent = TypeVar("Silent", Quiet, None)
+
+def plain(x: App | Tool) -> None: print(x.debug)  #! local/debug
+def every[T: (App, Tool)](x: T) -> None: print(x.debug)  #! local/debug
+def some[T: (App, Other)](x: T) -> None: print(x.debug)  #! local/debug possible
+def none[T: (Other, None)](x: T) -> None: print(x.debug)
+def maybe[T: App | None](x: T) -> None:
+    if x:
+        print(x.debug)  #! local/debug
+
+def silent(db: Silent) -> None:
+    if isinstance(db, sqlite3.Connection):
+        db.commit()
+
+def parent[T: (Quiet, Loud, None)](db: T) -> None:
+    if isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/commit possible
+
+def child[T: sqlite3.Connection](db: T) -> None:
+    if isinstance(db, Quiet):
+        db.commit()
+    elif isinstance(db, Loud):
+        db.commit()  #! local/commit
+
+def beside(db: Db | None) -> None:
+    if isinstance(db, (sqlite3.Connection, Cloud)):
+        db.commit()  #! local/commit possible
+
+def both[T: Quiet](db: T | Cloud) -> None:
+    if isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/commit possible
 ```
 
 ## A result behind a decorator depends on the types of the decorator

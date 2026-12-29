@@ -86,6 +86,9 @@ Nothing in `save.py` says that `db` is a connection. guardlint knows it from the
 guardlint reports the call as possible, unless the ban sets `unknown = "ignore"`. Do that for a common
 method name, such as `get`, in code with few type hints.
 
+Your next rule can come from your next review:
+[from review comment to rule](https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md#from-review-comment-to-rule) shows an agent how, with rules to copy.
+
 ## What it can do
 
 **Find what you ban**
@@ -99,7 +102,7 @@ method name, such as `get`, in code with few type hints.
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 41 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
+- Look for habits common in agent-written code, with 42 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -178,7 +181,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Nine more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Eleven more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -187,6 +190,8 @@ Nine more are [off by default](https://github.com/robbietuk/guardlint/blob/main/
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |
+| `guesses/no-default-encoding` | Reading or writing text without `encoding=`, which then depends on the system |
+| `structure/no-import-cycles` | Files that import each other, directly or through others |
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
 | `typing/no-any` | `typing.Any` |
@@ -277,7 +282,7 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
 In Claude Code, [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit)
-does steps 2 and 4 after each edit and shell command. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+does steps 2 and 4 after each edit and shell command. `guardlint setup claude` sets it up. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
 finding cannot be skipped by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer
@@ -326,9 +331,8 @@ in the pull request.
 
 ## Add your own lints
 
-When the same review comment keeps coming back, turn it into a lint. Most need only a few lines in
-`guardlint.toml`, as in [the example above](https://github.com/robbietuk/guardlint#an-example). `guardlint test` checks that every `bad`
-snippet is reported and no `good` one is.
+Most need only a few lines in `guardlint.toml`, as in [the example above](https://github.com/robbietuk/guardlint#an-example).
+`guardlint test` checks that every `bad` snippet is reported and no `good` one is.
 
 A lint can also match a shape of code, match text, or be a Python function.
 **[Adding a lint](https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md)** covers each kind, step by step, with examples to copy.
@@ -338,7 +342,7 @@ It is written for coding agents. To have yours use it, put this in your project'
 ```markdown
 Run `guardlint check` before you finish. For each finding, fix the code, or add
 `# guardlint: ignore[plugin/rule] reason` on the line above if the rule does not apply there.
-To add a lint, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
+To add a lint, or turn a review comment into one, follow https://github.com/robbietuk/guardlint/blob/main/docs/adding-lints.md
 ```
 
 ## Known gaps

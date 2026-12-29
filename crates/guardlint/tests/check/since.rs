@@ -209,6 +209,33 @@ fn a_finding_that_a_change_elsewhere_causes_is_new() {
 }
 
 #[test]
+fn an_import_that_closes_a_cycle_makes_all_of_it_new() {
+    let text = |name: &str, import: &str| format!("{import}{}", format!("{name} = 1\n").repeat(20));
+    let folder = repository(&[
+        (
+            "guardlint.toml",
+            "select = [\"structure/no-import-cycles\"]\n",
+        ),
+        ("shop/a.py", &text("a", "from . import b\n")),
+        ("shop/b.py", &text("b", "from . import a\n")),
+        ("shop/c.py", &text("c", "from . import d\n")),
+        ("shop/d.py", &text("d", "")),
+    ]);
+    // The cycle that was there is not new when one of its files changes or all of them move.
+    write(
+        folder.path(),
+        "shop/a.py",
+        &text("a", "import os\nfrom . import b\n"),
+    );
+    assert_new(folder.path(), &[]);
+    fs::rename(folder.path().join("shop"), folder.path().join("store")).unwrap();
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "store/d.py", &text("d", "import store.c\n"));
+    assert_new(folder.path(), &["store/c.py:1", "store/d.py:1"]);
+}
+
+#[test]
 fn old_code_is_read_with_the_modules_it_had() {
     let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
     let use_it = "import sqlite3\nfrom PACKAGE.db import connect\nconnect().commit()\n";
@@ -520,6 +547,27 @@ fn recorded_violations_are_left_out_as_well() {
             .out
             .ends_with("1 problem in 2 files, and 1 recorded earlier\n")
     );
+}
+
+#[test]
+fn older_violations_keep_the_record_from_shrinking_too() {
+    let record = r#"{"violations": {"a.py": {"typing/no-cast": {"x = cast(int, y)": 1}}}}"#;
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("guardlint-baseline.json", record),
+    ]);
+    let outcome = check(folder.path());
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    let advice = "while there are new violations. After fixing those, run `guardlint baseline`";
+    assert!(outcome.err.contains(advice), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 2);
+    write(folder.path(), "a.py", "x = 1\n");
+    let outcome = check(folder.path());
+    let advice = "guardlint. Run `guardlint baseline`";
+    assert!(outcome.err.contains(advice), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(check(folder.path()).err, "");
 }
 
 #[test]

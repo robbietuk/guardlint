@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-five built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Seven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Nine have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -59,6 +59,8 @@ are not checked.
 | `structure/max-instance-attributes` | Code with few large data classes |
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
+| `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
+| `structure/no-import-cycles` | Code whose files should depend on each other in one direction only. It [reads the whole project](#import-cycles) each time |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
@@ -75,6 +77,38 @@ Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules
 
 ```toml
 extend-select = ["typing/no-any", "typing/no-object"]
+```
+
+`guesses/no-default-encoding` reports what Python itself warns about under `python -X warn_default_encoding`, without running the code: `open`, the
+methods of `Path`, `subprocess` with `text=True`, `gzip`, `tempfile`, log files and a few more. A path without a known type is reported as
+possible, and so is a mode that is not written in the call. Two things to know:
+
+- **Ruff's `PLW1514` finds part of it** and can fix that, but only with `preview = true`. It misses paths that are attributes, come out of a
+  loop or are made with `/`, and `subprocess`, `gzip` and `logging`. On eight packages it found 72 of the 112 findings.
+- **Python 3.15 uses UTF-8 everywhere,** unless it is started with `PYTHONUTF8=0`. So the rule does not run when the oldest Python that
+  the project supports is 3.15 or newer, by `target-version` or `requires-python`, and guardlint says so.
+
+#### Import cycles
+
+`structure/no-import-cycles` reports every import that leads back to its own file, and names the shortest way there:
+
+```text
+shop/cart.py:1:1: structure/no-import-cycles: this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+```
+
+- **Each import of a cycle is a finding,** in every file that has a part in it. Often one import causes many of them, such as
+  `from . import __version__` in a module that the package's `__init__.py` imports. When that one is gone, so are the others.
+- **Only imports that run when the file is imported count.** Those in a function, under `if TYPE_CHECKING:` or
+  `if __name__ == "__main__":`, in a stub, or with `lazy` do not. Pylint's `cyclic-import` also counts imports in functions.
+- **`from shop import cart` leads to `shop/cart.py`** if there is such a file, and not to `shop/__init__.py`. So the modules of a package
+  can import each other like that, also when its `__init__.py` imports them all.
+- **A file that imports itself** is left to Ruff's `PLW0406`.
+- **It always reads the whole project,** also when it checks one file. So with this rule on, pre-commit and `guardlint hook` take about as long as
+  `guardlint check` without paths, for every commit and every edit. Try that command first. On a project with 583 files, checking one took 3 seconds
+  instead of 0.3. If that is too long, leave the rule out of the settings, and run it only in CI:
+
+```sh
+guardlint check --select structure/no-import-cycles
 ```
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
@@ -256,13 +290,15 @@ good = ["{}.get('key')"]
 ```
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
-other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
+other things with the same name are not. `io.open` is the same function as `builtins.open`, so a ban on `builtins.open` covers
+both. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
-  about. `unknown` decides what happens then:
+  about. So is `self.commit()`, also with `cls` and `super()`, in a class that has no `commit`: in a mixin, a class that
+  inherits from it and from another one may bring the banned method. `unknown` decides what happens then:
   - `"likely"`, the default, leaves out what can hardly be the target. A ban on `json.dumps`, a
     function in a module, does not report `thing.dumps()`. A module that `import plots` brings in is not a
     `socket.socket`, so a ban on `socket.socket.close` does not report `plots.close()`. And `await thing.execute()` is not
@@ -296,6 +332,12 @@ from where it surely replaces the import. Some details:
   `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
   `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
   covers both.
+- **Values that may be of several types.** With `db: sqlite3.Connection | Cloud`, a ban on `sqlite3.Connection.commit` reports
+  `db.commit()`. For a type variable with several types, such as `AnyStr`, `TypeVar("Db", sqlite3.Connection, Cloud)` or
+  `[T: sqlite3.Connection | None]`, guardlint can't always tell which of them a check leaves, such as `if db.kind == "cloud"`. If only
+  some of the types have the banned method, the use is reported as possible, and `unknown` decides as above. The same goes for a class
+  that it stands for, such as `kind: type[T]` or `type(db)`. After a check such as `isinstance(db, Cloud)`, only the types that are left
+  count.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
@@ -418,6 +460,23 @@ written only once:
   except Exception:  # noqa: BLE001
       return "grey"
   ```
+
+### Comments that switch off nothing
+
+`typing/no-unexplained-ignore` reports a `noqa` or `type: ignore` without a reason, needed or not. A reason on one that does
+nothing makes it look needed, so delete those first. guardlint does not work out which they are, but the checkers do:
+
+| Comment | What finds the unneeded ones |
+| --- | --- |
+| `noqa` | Ruff's `RUF100`. Add it to the project's rules, or use `--extend-select RUF100`: after `--select RUF100`, Ruff runs no other rule, and calls needed ones unused too |
+| `type: ignore` | mypy's `warn_unused_ignores`, or Pyright's `reportUnnecessaryTypeIgnoreComment` |
+| `pyright: ignore` | Pyright's `reportUnnecessaryTypeIgnoreComment` |
+
+If the project also runs Flake8, `RUF100` can call a `noqa` unused that Flake8 needs. List those codes in Ruff's `lint.external`.
+If the project runs both mypy and Pyright, each can call a `type: ignore` unused that the other needs. Delete only what both call
+unused.
+
+When many lines ignore the same code, one setting for the folder, such as Ruff's `per-file-ignores`, is better than a reason on each.
 
 ### Rules that take no exceptions
 
@@ -642,8 +701,16 @@ without `.py` in its name that starts with `uv run --script`, so only the run on
 
 `guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
 files that the agent has just changed, and shows the agent what it found. `guardlint check` can't do that,
-because Claude Code passes on only what is on standard error, and only with exit code 2. Put this in
-`.claude/settings.json`:
+because Claude Code passes on only what is on standard error, and only with exit code 2. Set it up in the folder where you
+start Claude Code:
+
+```sh
+guardlint setup claude          # add the hook to .claude/settings.json
+guardlint setup claude --check  # see whether it runs
+```
+
+The first adds this, or only what an older form of the hook lacks, and says what that was. Nothing else in the file changes.
+`--dry-run` prints the result instead, and `--remove` takes the hook out again, which can leave an empty list behind. You can also write it yourself:
 
 ```json
 {
@@ -664,9 +731,30 @@ because Claude Code passes on only what is on standard error, and only with exit
 }
 ```
 
-Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml`, you can write
+Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml` and guardlint
+among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. guardlint doesn't look whether uv finds one there,
+so try `uv run guardlint hook --help` first. If the hook is there already, it stays as it is, so use
+`--remove` first. By hand, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
+
+A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
+program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+If the hook is `guardlint hook` and the `PATH` has another guardlint than the one that checks, `--check` starts that one with `--help`, to see whether it knows the hook.
+It starts nothing else: not uv, which could install packages, and no program that the settings name by its path, since both can come with a project that you just cloned.
+For those it says "not checked" and names the command that shows it. That alone doesn't change the exit code. A path that doesn't start at
+the root is a problem, because the agent can move to another folder; `$CLAUDE_PROJECT_DIR` helps there.
+It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. Except on Windows,
+it also looks at `.claude/settings.local.json` at the root of the repository, or of the main checkout if this is a linked worktree, as Claude Code
+does since 2.1.211.
+
+`setup` knows only plain forms of the hook: `guardlint hook` with its options, with or without a folder in front, and with `uvx`, `uv run` or
+`uv run --project <folder>`. Of the variables, it knows `CLAUDE_PROJECT_DIR` and `HOME`. Any other command that names guardlint, such as `ruff format . ; guardlint hook`, is shown as "not
+checked", since only the shell knows what it does. It doesn't count as set up, so `setup` adds the plain hook beside it, and `--remove`
+leaves it as it is. The same goes for a hook with `"async": true`, because the agent doesn't hear what that one finds.
+
+A hook with an `if` that lets only some calls through, such as `Bash(git *)`, doesn't count as set up. `--check` can't see
+hooks from plugins, from your organisation or in scripts of your own, and the time is known only in a git repository. Running `guardlint hook` by hand counts too.
 
 In a notebook, guardlint counts lines through all Python cells, as if they were one file: line 3 can be the first line of the second
 cell. Text cells don't count, nor do cells in another language, such as those that start with `%%bash`.
@@ -678,14 +766,17 @@ does. A command doesn't say what it changed, so guardlint asks git:
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
   file again only after another change, so the agent hears about a file once after each change, and nothing after a
   command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
+- It looks in the project that the agent was started in, and in the repository that the agent is in now, such as a worktree. In a worktree
+  session of Claude's desktop app, hooks run in the main checkout, so it also goes by the folder that Claude Code names as `cwd` in the hook's input.
 - The first time, that includes what you changed yourself and have not committed.
 - When several agents work in one checkout, including subagents, only the first one whose hook runs after a command changed a file hears about it. That
   may not be the one that made the change. To avoid that, start each agent in its own git worktree, for example with `claude --worktree`. A subagent in a
-  worktree, or an agent that moved into one, also hears what changed in the folder where the session started, so don't let anyone change files there with
+  worktree, an agent that moved into one, or a worktree session of the desktop app also hears what changed in the folder that `CLAUDE_PROJECT_DIR` names, so don't let anyone change files there with
   shell commands meanwhile. An agent always hears about its own edits with the edit tools, and the check in pre-commit or CI finds the rest.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
-- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. You can delete it.
+- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. The time of that file says when the hook last
+  ran. You can delete it.
 
 For all changes:
 
@@ -728,6 +819,7 @@ For all changes:
 | --- | --- |
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
+| `guardlint setup claude` | Adds that hook to the settings of Claude Code. `--check` shows [whether it runs](#telling-an-agent-after-each-edit) |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
@@ -742,7 +834,8 @@ With `--no-python-plugins`, git also starts no programs that the repository's ow
 treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
 Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
 
-In JSON, `certain` is false for a finding that may be something else, because a type is not known.
+In JSON, `certain` is false for a finding that may be something else, because a type is not known or can be one of several, or because a
+class that inherits from this one may bring it.
 
 Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Error, Result, anyhow, bail};
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
-    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Ranged, Reporter,
-    Resolution, Rule, RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
+    Decision, Deferred, Environment, FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule,
+    RuleInfo, Span, Target, TextRange, TextSize, UnknownObject, Use,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,6 +68,10 @@ struct Section {
 impl Plugin for Python {
     fn name(&self) -> &'static str {
         "python"
+    }
+
+    fn sections(&self) -> &'static [&'static str] {
+        &["python-plugins"]
     }
 
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
@@ -140,6 +144,7 @@ impl Plugin for Python {
                         help: rule.help,
                         default: true,
                         needs_python: None,
+                        until_python: None,
                         bad: rule.bad,
                         good: rule.good,
                     },
@@ -737,7 +742,7 @@ impl Rule for PythonRule {
             "end_column": span.end_column,
             "name": found.target.name,
             "text": file.text(found.range),
-            "certain": found.resolution != Resolution::Unknown,
+            "certain": found.resolution.is_certain(),
             "is_call": found.call.is_some(),
             "arguments": arguments,
         });

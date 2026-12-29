@@ -45,6 +45,8 @@ pub struct Compared {
     pub older: Option<Older>,
     /// What the user should know about the record.
     pub notes: Vec<String>,
+    /// How to take out of the record what does not belong there any more.
+    pub how_to_shrink: &'static str,
 }
 
 #[derive(Debug)]
@@ -64,7 +66,7 @@ impl Compared {
             engine,
             commit,
             &paths,
-            "What such a rule finds is reported as new.",
+            "What it missed there is reported as new.",
         )?;
         let notes = std::mem::take(&mut old.notes);
         let old = old.into_findings();
@@ -219,7 +221,7 @@ fn places(findings: &[Finding]) -> BTreeMap<Place<'_>, Count> {
 
 /// Puts `text` in a file so that it holds either all of the old text or all of the new, also when
 /// the disk is full or guardlint is stopped halfway.
-fn replace(path: &Path, text: &str) -> Result<()> {
+pub fn replace(path: &Path, text: &str) -> Result<()> {
     // Only what the link points to is replaced, not the link.
     let path = if path.is_symlink() {
         path.canonicalize()?
@@ -233,7 +235,7 @@ fn replace(path: &Path, text: &str) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     let mut new = tempfile::Builder::new();
-    new.prefix(".guardlint-baseline-").suffix(".tmp");
+    new.prefix(".guardlint-").suffix(".tmp");
     // Without this, only the user who runs guardlint could read the record.
     #[cfg(unix)]
     new.permissions(PermissionsExt::from_mode(0o666));
@@ -250,6 +252,27 @@ fn replace(path: &Path, text: &str) -> Result<()> {
     new.as_file().sync_all()?;
     new.persist(path)?;
     Ok(())
+}
+
+/// What has to happen before `guardlint baseline` no longer refuses comes first.
+fn how_to_shrink(is_unreadable: bool, has_new: bool) -> &'static str {
+    match (is_unreadable, has_new) {
+        (false, false) => "Run `guardlint baseline` and commit the record.",
+        (true, false) => {
+            "`guardlint baseline` takes them out once every file can be checked. Then commit the record."
+        }
+        (false, true) => {
+            "The record can't shrink while there are new violations. After fixing those, run \
+             `guardlint baseline` and commit the record. If code was only moved or renamed, a \
+             person can record it at its new place with `guardlint baseline --allow-more`."
+        }
+        (true, true) => {
+            "The record can't shrink while there are new violations, or files that can't be checked. \
+             After fixing those, run `guardlint baseline` and commit the record. If code was only \
+             moved or renamed, a person can record it at its new place with \
+             `guardlint baseline --allow-more`."
+        }
+    }
 }
 
 impl Baseline {
@@ -375,9 +398,10 @@ impl Baseline {
 
     /// Takes out recorded violations. When a place has more than were recorded, all of them are
     /// kept, since nothing says which one is new.
-    pub fn compare(&self, engine: &Engine, report: Report) -> Compared {
+    pub fn compare(&self, engine: &Engine, mut report: Report) -> Compared {
         let ran: BTreeSet<&str> = engine.rules().iter().map(|rule| rule.id.as_str()).collect();
-        let mut checked: BTreeSet<String> = report.readable().map(ToString::to_string).collect();
+        let checked: BTreeSet<String> = report.readable().map(ToString::to_string).collect();
+        let mut empty = BTreeSet::new();
         let seen: BTreeSet<&str> = report.paths.iter().map(String::as_str).collect();
         for path in self.violations.keys() {
             // A file that is gone or excluded has no violations left, whichever paths this run was
@@ -386,37 +410,42 @@ impl Baseline {
                 || engine.excludes(path)
                 || (report.is_whole && !seen.contains(path.as_str()))
             {
-                checked.insert(path.clone());
+                empty.insert(path.as_str());
             }
         }
+        let is_unreadable = report.unreadable().next().is_some() || !report.missed.is_empty();
+        let missed = std::mem::take(&mut report.missed);
+        // A rule that compares files may need one that it could not read to find something in another.
+        let is_known = |path: &str, rule: &str| {
+            ran.contains(rule)
+                && (empty.contains(path) || (checked.contains(path) && !missed.contains_key(rule)))
+        };
+        let compared = self.take_out(report.into_findings(), is_known);
+        let how_to_shrink = how_to_shrink(is_unreadable, Self::of(&compared.new).total() > 0);
         Compared {
-            notes: self.removed_rules(engine),
-            ..self.take_out(report.into_findings(), &checked, &ran)
+            notes: self.removed_rules(engine, how_to_shrink),
+            how_to_shrink,
+            ..compared
         }
     }
 
     /// Says which rules in the record guardlint no longer has.
-    fn removed_rules(&self, engine: &Engine) -> Vec<String> {
+    fn removed_rules(&self, engine: &Engine, how_to_shrink: &str) -> Vec<String> {
         let rules: BTreeSet<&str> = self.each().map(|(_, rule, _, _)| rule).collect();
         rules
             .into_iter()
             .filter_map(|rule| {
                 let instead = engine.instead_of_removed(rule)?;
                 Some(format!(
-                    "{FILE} has violations of `{rule}`, a rule that was removed from guardlint. Run \
-                     `guardlint baseline` to take them out. {instead}"
+                    "{FILE} has violations of `{rule}`, a rule that was removed from guardlint. \
+                     {how_to_shrink} {instead}"
                 ))
             })
             .collect()
     }
 
-    /// `checked` holds the files, and `ran` the rules, that `findings` says everything about.
-    fn take_out(
-        &self,
-        findings: Vec<Finding>,
-        checked: &BTreeSet<String>,
-        ran: &BTreeSet<&str>,
-    ) -> Compared {
+    /// `is_known` tells for which files and rules `findings` says everything.
+    fn take_out(&self, findings: Vec<Finding>, is_known: impl Fn(&str, &str) -> bool) -> Compared {
         let now = Self::of(&findings);
         let (now, before) = (now.counts(), self.counts());
         let mut result = Compared::default();
@@ -436,7 +465,7 @@ impl Baseline {
         }
         result.gone = before
             .iter()
-            .filter(|((path, rule, _), _)| checked.contains(*path) && ran.contains(rule))
+            .filter(|((path, rule, _), _)| is_known(path, rule))
             .map(|(place, count)| count.saturating_sub(now.get(place).copied().unwrap_or(0)))
             .sum();
         result
@@ -472,11 +501,9 @@ mod tests {
     fn hides_recorded_violations_until_there_are_more() {
         let baseline = Baseline::of(&findings(2));
         assert_eq!(baseline.total(), 2);
-        let checked = BTreeSet::from(["a.py".to_string()]);
-        let ran = BTreeSet::from(["x/y"]);
         for (count, new, recorded, gone) in [(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 0), (3, 3, 0, 0)]
         {
-            let compared = baseline.take_out(findings(count), &checked, &ran);
+            let compared = baseline.take_out(findings(count), |_, _| true);
             assert_eq!(
                 (compared.new.len(), compared.recorded, compared.gone),
                 (new, recorded, gone),

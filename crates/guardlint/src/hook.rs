@@ -5,7 +5,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
@@ -40,6 +40,14 @@ struct ToolInput {
     command: Option<IgnoredAny>,
 }
 
+/// Read apart from [`Input`], since a folder that makes no sense must not stop the check.
+#[derive(Deserialize)]
+struct Now {
+    /// Where the agent is. The hook itself may run elsewhere: in a worktree session of Claude's desktop
+    /// app, it runs in the main checkout.
+    cwd: PathBuf,
+}
+
 pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> ExitCode {
     match check(here, config, no_python_plugins) {
         Ok(true) => ExitCode::SUCCESS,
@@ -53,7 +61,9 @@ pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool)
 
 /// Whether there is nothing to tell.
 fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Result<bool> {
-    let Input { tool_input } = serde_json::from_reader(std::io::stdin().lock())
+    let mut input = Vec::new();
+    std::io::stdin().lock().read_to_end(&mut input)?;
+    let Input { tool_input } = serde_json::from_slice(&input)
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
     let started_in = std::env::var_os("CLAUDE_PROJECT_DIR")
@@ -70,10 +80,19 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         config,
         no_python_plugins,
     };
+    // Also when there is nothing to check, so that `guardlint setup claude --check` can tell that it runs.
+    Repository::note_hook(&engines.project);
     if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
         engines.check_edited(here.join(edited))
     } else if tool_input.command.is_some() {
-        engines.check_changed(here)
+        let now = serde_json::from_slice(&input).map(|Now { cwd }| here.join(cwd));
+        let now = now.ok().filter(|folder| folder.is_dir());
+        let now = match now {
+            // `starts_with` would take a folder beside the project for one inside it.
+            Some(folder) if goes_up(&folder) => Some(without_links(folder)),
+            now => now,
+        };
+        engines.check_changed(here, now.as_deref())
     } else {
         Ok(true)
     }
@@ -86,6 +105,10 @@ struct Engines {
     no_python_plugins: bool,
     /// Where the project that the agent was started in has its settings.
     own_roots: Vec<PathBuf>,
+}
+
+fn goes_up(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
 }
 
 /// The folder without links in its path, in a form that git can start in.
@@ -143,7 +166,9 @@ fn own_roots(started_in: Option<&Path>, is_chosen: bool) -> Vec<PathBuf> {
             let root = if is_chosen {
                 Config::project_around(folder)
             } else {
-                Config::discover(folder).ok()?.root
+                Config::discover(folder, &guardlint_plugins::sections())
+                    .ok()?
+                    .root
             };
             root.canonicalize().ok()
         })
@@ -157,8 +182,7 @@ impl Engines {
             return Ok(true);
         }
         let mut project = self.project.clone();
-        let goes_up = edited.components().any(|part| part == Component::ParentDir);
-        if goes_up || !edited.starts_with(&project) {
+        if goes_up(&edited) || !edited.starts_with(&project) {
             // One of them may go through a link.
             edited = edited.canonicalize()?;
             project = project.canonicalize()?;
@@ -190,8 +214,9 @@ impl Engines {
     }
 
     /// The command may have changed any file. Those that git knows about in the project, and where the
-    /// agent is now, are looked at once after each change.
-    fn check_changed(&self, here: &Path) -> Result<bool> {
+    /// agent is now, are looked at once after each change. That is `here`, or `now` if the input names
+    /// another folder.
+    fn check_changed(&self, here: &Path, now: Option<&Path>) -> Result<bool> {
         let mut outcome = Outcome::default();
         let mut repositories: Vec<Repository> = Vec::new();
         // The same as for its rules in Python.
@@ -200,7 +225,14 @@ impl Engines {
         } else {
             Trust::Trusted
         };
-        for (folder, trust) in [(&*self.project, own), (here, Trust::Untrusted)] {
+        let mut folders = vec![(&*self.project, own)];
+        for folder in [Some(here), now].into_iter().flatten() {
+            // Asking git takes time. Nobody has chosen to trust these.
+            if !folders.iter().any(|(known, _)| *known == folder) {
+                folders.push((folder, Trust::Untrusted));
+            }
+        }
+        for (folder, trust) in folders {
             match Repository::around(folder, trust) {
                 Ok(Some(new)) if !repositories.iter().any(|known| known.is(&new)) => {
                     repositories.push(new);
@@ -272,7 +304,9 @@ impl Engines {
         let folder = real.as_deref().and_then(Path::parent);
         let is_shared = || {
             self.own_roots.iter().any(|own| {
-                let own = Config::discover(own).ok().and_then(|config| config.file);
+                let own = Config::discover(own, &guardlint_plugins::sections())
+                    .ok()
+                    .and_then(|config| config.file);
                 own.is_some_and(|own| real.is_some() && own.canonicalize().ok() == real)
             })
         };
@@ -374,7 +408,8 @@ impl Engines {
         Ok(Some(Chosen {
             file,
             root: Config::project_around(&started_in),
-            is_default_broken: Config::discover(&started_in).is_err(),
+            is_default_broken: Config::discover(&started_in, &guardlint_plugins::sections())
+                .is_err(),
             started_in,
             is_other_worktree: other.is_some(),
         }))
@@ -413,7 +448,7 @@ impl Engines {
                 is_chosen: false,
             });
         };
-        let config = Config::from_file(&chosen.file)?;
+        let config = Config::from_file(&chosen.file, &guardlint_plugins::sections())?;
         let mut notes = Vec::new();
         if let Some(file) = &config.file
             && (chosen.is_other_worktree || !project.starts_with(&config.root))
@@ -431,7 +466,7 @@ impl Engines {
     /// and a record of its own.
     fn settings_for(project: &Path, top: Option<&Path>, path: &PathBuf) -> Result<Discovered> {
         let paths = std::slice::from_ref(path);
-        let found = Config::discover_for(project, paths);
+        let found = Config::discover_for(project, paths, &guardlint_plugins::sections());
         let around = found.as_ref().map_or(project, |found| &found.config.root);
         let inner = top.filter(|top| {
             path.starts_with(top)
@@ -442,7 +477,7 @@ impl Engines {
         let Some(inner) = inner else {
             return found;
         };
-        let mut found = Config::discover_for(inner, paths)?;
+        let mut found = Config::discover_for(inner, paths, &guardlint_plugins::sections())?;
         if let Some(file) = &found.config.file
             && !project.starts_with(&found.config.root)
         {
@@ -556,7 +591,7 @@ fn is_left_out(
 
 /// What is wrong in one project.
 struct Found {
-    /// About which settings were used.
+    /// About which settings were used, and what could not be compared.
     notes: BTreeSet<String>,
     compared: Compared,
     files: usize,
@@ -570,7 +605,7 @@ impl Found {
     fn of(
         config: Config,
         is_chosen: IsChosen,
-        notes: BTreeSet<String>,
+        mut notes: BTreeSet<String>,
         paths: &[PathBuf],
     ) -> Result<Self> {
         let file = config.file.as_ref().filter(|_| is_chosen);
@@ -579,8 +614,10 @@ impl Found {
             .map(|name| name.to_string_lossy().into_owned());
         let no_python_plugins = config.no_python_plugins.is_some();
         let engine = Shared::default().engine_for(config, Format::Text)?;
-        // For single files, its notes only say that `include` leaves some out. Nobody named them here.
         let report = engine.check(paths)?;
+        // Its other notes say that `include` leaves some files out, which nobody named here, or are about
+        // the rest of the project.
+        notes.extend(report.missed.values().flatten().cloned());
         Ok(Self {
             notes,
             files: report.paths.len(),

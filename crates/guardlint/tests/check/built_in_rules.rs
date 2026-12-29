@@ -6,8 +6,9 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use guardlint_core::{Config, Engine};
+use guardlint_core::{Config, Engine, RuleEntry};
 use serde_json::Value;
+use tempfile::TempDir;
 
 use super::{built_in, findings, project, run};
 
@@ -58,19 +59,29 @@ fn what_the_built_in_rules_say_about_their_bad_snippets_is_as_recorded() {
 /// Each bad snippet of each rule, and below it the findings: where one starts and ends, and the message.
 fn what_the_built_in_rules_say() -> String {
     let folder = project(&[("guardlint.toml", "")]);
-    let config = Config::discover(folder.path()).unwrap();
+    let config = Config::discover(folder.path(), &guardlint_plugins::sections()).unwrap();
     let all = ["all".to_string()];
     let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
 
-    // Each snippet is seen by its own rule only, as in `guardlint test`.
-    let mut settings = "select = [\"all\"]\n".to_string();
+    // Each snippet is seen by its own rule only, as in `guardlint test`. One for a rule that compares files is a
+    // project of its own.
+    let is_about_files = |rule: &RuleEntry| rule.info().bad.iter().all(|it| it.starts_with(FILE));
+    let alone = engine.rules().iter().filter(|rule| is_about_files(rule));
+    let alone: Vec<&str> = alone.map(|rule| rule.id.as_str()).collect();
+    let mut settings = format!("select = [\"all\"]\nignore = {alone:?}\n");
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
+        if is_about_files(rule) {
+            continue;
+        }
         settings += &format!(
             "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
             rule.id
         );
         for (number, snippet) in rule.info().bad.iter().enumerate() {
+            if snippet.starts_with(FILE) {
+                continue;
+            }
             fs::write(folder.path().join(path(index, number)), snippet).unwrap();
         }
     }
@@ -95,8 +106,18 @@ fn what_the_built_in_rules_say() -> String {
                 said.push('\n');
             }
             let path = path(index, number);
-            for found in findings.iter().filter(|it| it["path"] == path.as_str()) {
+            let is_project = snippet.starts_with(FILE);
+            let alone = if is_project {
+                findings_in_project(&rule.id, snippet)
+            } else {
+                Vec::new()
+            };
+            let mine = findings.iter().filter(|it| it["path"] == path.as_str());
+            for found in mine.chain(&alone) {
                 assert_eq!(found["rule"], rule.id.as_str(), "{found}");
+                if is_project {
+                    said += &format!("{}:", found["path"].as_str().unwrap());
+                }
                 let possible = if found["certain"] == true {
                     ""
                 } else {
@@ -115,6 +136,28 @@ fn what_the_built_in_rules_say() -> String {
         }
     }
     said
+}
+
+/// Starts each file in a snippet that has several.
+const FILE: &str = "# file: ";
+
+/// What a rule finds in a snippet that has several files.
+fn findings_in_project(rule: &str, snippet: &str) -> Vec<Value> {
+    let settings = format!("select = [\"{rule}\"]\n");
+    let mut files = vec![("guardlint.toml", settings.as_str())];
+    files.extend(files_of(snippet));
+    let outcome = run(project(&files).path(), &["check", "--format", "json"]);
+    assert_eq!(outcome.code, 1, "{}\n{snippet}", outcome.err);
+    serde_json::from_str(&outcome.out).unwrap()
+}
+
+/// The name and text of each file in such a snippet.
+fn files_of(snippet: &str) -> Vec<(&str, &str)> {
+    let files = snippet.strip_prefix(FILE).unwrap();
+    let files = files.split("\n# file: ");
+    files
+        .map(|file| file.split_once('\n').unwrap_or((file, "")))
+        .collect()
 }
 
 #[test]
@@ -293,6 +336,77 @@ fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
 }
 
 #[test]
+fn a_note_on_a_change_can_be_allowed_by_its_words() {
+    let rule = "comments/no-change-notes";
+    let source = "# This now returns a list\n# Now returns 2\n# Fixed: x\n# NEW: y\n# Originally, z\n# Formerly, a\n";
+    for (allow, left) in [
+        // It was enough before the rule reported "This now returns".
+        ("now returns", vec![3, 4, 5, 6]),
+        ("now returns a list", vec![2, 3, 4, 5, 6]),
+        ("this now returns", vec![2, 3, 4, 5, 6]),
+        ("Fixed", vec![1, 2, 4, 5, 6]),
+        ("fixed:", vec![1, 2, 4, 5, 6]),
+        ("new: y", vec![1, 2, 3, 5, 6]),
+        ("originally", vec![1, 2, 3, 4, 6]),
+        ("formerly", vec![1, 2, 3, 4, 5]),
+        ("now accepts", vec![1, 2, 3, 4, 5, 6]),
+    ] {
+        let lines: Vec<u32> = messages(rule, &format!("allow = [\"{allow}\"]"), source)
+            .iter()
+            .map(|found| found.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(lines, left, "{allow}");
+    }
+    for allow in [
+        "Fixed",
+        "new:",
+        "formerly",
+        "originally",
+        "this now returns",
+        "now returns",
+        "now uses",
+        "changed",
+        "previously",
+        "no longer",
+    ] {
+        let config = format!("[rules.\"{rule}\"]\nallow = [\"{allow}\"]\n");
+        let folder = project(&[("guardlint.toml", &config)]);
+        let outcome = run(folder.path(), &["test"]);
+        assert_eq!(outcome.code, 0, "{allow}: {}{}", outcome.out, outcome.err);
+    }
+    for (comment, allow, all, left) in [
+        ("# New: no longer sorts", "new:", 2, 1),
+        ("# NEW:previously 2", "new", 2, 1),
+        ("# Fixed: no longer sorts", "fixed", 2, 1),
+        ("# Originally this now returns x", "originally", 2, 1),
+        ("# Originally, previously 2", "originally", 2, 1),
+        ("# Formerly this now uses x", "formerly", 2, 1),
+        ("# New: no longer sorts", "no longer", 2, 1),
+        ("# New: /items is no longer slow", "new:", 1, 1),
+    ] {
+        assert_eq!(messages(rule, "", comment).len(), all, "{comment}");
+        let found = messages(rule, &format!("allow = [\"{allow}\"]"), comment);
+        assert_eq!(found.len(), left, "{allow}: {comment}: {found:?}");
+    }
+    let wrapped = "\"\"\"Of all shops, this now\n    returns a list.\"\"\"\n";
+    assert_eq!(messages(rule, "", wrapped).len(), 1);
+    assert!(messages(rule, "allow = [\"now returns\"]", wrapped).is_empty());
+    for wrong in [
+        "new rows",
+        "a fixed width",
+        "originally by",
+        "originally: x",
+        "what now",
+    ] {
+        let error = refused(rule, &format!("allow = [\"{wrong}\"]"));
+        assert!(
+            error.contains("has no wording that this rule reports"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn an_allowed_word_does_not_hide_the_phrase_around_it() {
     let notes = "comments/no-change-notes";
     let source = "y = 2  # the old path was removed\n";
@@ -433,6 +547,199 @@ def passed_on():
     );
 }
 
+/// The exit code of a check, or `None` when it had to be stopped, after far longer than a slow machine needs.
+fn check_quickly(folder: &TempDir) -> Option<i32> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .arg("check")
+        .current_dir(folder.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = command.try_wait().unwrap() {
+            return status.code();
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            command.kill().unwrap();
+            command.wait().unwrap();
+            return None;
+        }
+        sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_flag_that_fails_right_after_the_try_is_no_silent_fallback() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    let raise = "if failed:\n    raise RuntimeError\n";
+    let set = "failed = True";
+    // How the only handler ends, and what comes after the `try`.
+    let handler = |then: &str, after: &str| {
+        format!("try:\n    x = a()\nexcept KeyError:\n    {then}\n{after}")
+    };
+    let fails = |then: &str| {
+        format!(
+            "import sys\n{}",
+            handler(set, &format!("if failed:\n    {then}\n"))
+        )
+    };
+    for source in [
+        handler(set, raise),
+        handler("failed: bool = True", raise),
+        handler("failed = other = True", raise),
+        handler("failed = True; x = []; y = {}; z = DEFAULT", raise),
+        handler("ok = False", "if not ok:\n    raise RuntimeError\n"),
+        handler("ok = False", "if ok is False:\n    raise RuntimeError\n"),
+        handler("x = None", "if x is None:\n    raise RuntimeError\nelse:\n    b()\n"),
+        handler(set, "if failed or strict:\n    raise RuntimeError\n"),
+        // An `else` doesn't run after a handler.
+        handler(set, &format!("else:\n    failed = False\n{raise}")),
+        // It always raises, so nothing is hidden.
+        format!("failed = True\n{}", handler(set, raise)),
+        format!("import failed\n{}", handler(set, raise)),
+        "def f():\n    global x\n    try:\n        a()\n    except KeyError:\n        x = None\n    \
+         if x is None:\n        raise RuntimeError\n"
+            .to_string(),
+        "for y in b:\n    try:\n        if y: continue\n        a()\n    except KeyError:\n        x = None\n    \
+         if x is None:\n        raise RuntimeError\n"
+            .to_string(),
+        "with b:\n    def f():\n        try:\n            a()\n        except KeyError:\n            x = None\n        \
+         if x is None:\n            raise RuntimeError\n"
+            .to_string(),
+        fails("clean()\n    text = 'no'\n    raise RuntimeError(text)"),
+        fails("assert False, 'no'"),
+        fails("sys.exit(1)"),
+        fails("print(1); sys.exit(f'no {x}')"),
+        fails("raise SystemExit('no')"),
+        fails("raise sys.exit(1)"),
+        fails("raise typer.Exit(1)"),
+        fails("raise typer.Exit(code=1)"),
+        format!("from sys import exit as leave\n{}", fails("leave(1)")),
+        handler("assert False", ""),
+        handler("x = 1; assert 0, 'never'", ""),
+        handler("if b: assert False", ""),
+    ] {
+        assert_eq!(lines(&source), 0, "{source}");
+    }
+    for source in [
+        handler(set, ""),
+        handler("assert x", ""),
+        handler("assert True", ""),
+        // Something else decides, too.
+        handler(set, "if failed and strict:\n    raise RuntimeError\n"),
+        handler(set, "if clear() or failed:\n    raise RuntimeError\n"),
+        handler(set, "if strict:\n    raise RuntimeError\n"),
+        handler(set, "if strict:\n    pass\nelif failed:\n    raise RuntimeError\n"),
+        handler("if b: failed = True", raise),
+        // Not the flag, but its opposite.
+        handler("failed = False", raise),
+        handler("failed = True; failed = False", raise),
+        handler("failed = True; ﬀ = failed = None", raise),
+        handler(set, "if not failed:\n    raise RuntimeError\n"),
+        handler("x = None", "if x is not None:\n    raise RuntimeError\n"),
+        // The value is a fallback, whatever is raised with it.
+        handler("x = 80", "if x > 65535:\n    raise OverflowError\n"),
+        handler("x = 1", "if x:\n    raise Redirect(x)\n"),
+        handler("x = 1", "if True:\n    raise Redirect(x)\n"),
+        handler("x = 1", "raise Redirect(x)\n"),
+        handler("x = 1", "assert False, 'never returns'\n"),
+        handler("x = 1", "if x == 'quit':\n    done()\nelse:\n    raise Redirect(x)\n"),
+        // Something in the handler may change it.
+        handler("failed = True; x = clear()", raise),
+        handler("failed = True; x = (failed := False)", raise),
+        handler("failed = True; failed, x = b", raise),
+        handler("failed = True; del failed", raise),
+        // Something in between may change it, or leave.
+        handler(set, &format!("finally:\n    failed = False\n{raise}")),
+        handler(set, &format!("print(1)\n{raise}")),
+        handler(set, &format!("failed = False\n{raise}")),
+        handler(set, &format!("for failed in b: pass\n{raise}")),
+        handler(set, &format!("try:\n    c()\nexcept OSError as failed:\n    log(failed)\n{raise}")),
+        handler(set, "def f():\n    if failed:\n        raise RuntimeError\n"),
+        "try:\n    a()\nexcept KeyError as x:\n    x = None\nif x is None:\n    raise RuntimeError\n".to_string(),
+        "try:\n    a()\nexcept* KeyError:\n    x = None\nexcept* OSError as error:\n    log(error)\n    x = 1\n\
+         if x is None:\n    raise RuntimeError\n"
+            .to_string(),
+        // Only one of two handlers sets it.
+        "try:\n    a()\nexcept KeyError:\n    x = None\nexcept OSError:\n    x = 1\n\
+         if x is None:\n    raise RuntimeError\n"
+            .to_string(),
+        "for y in b:\n    try:\n        a()\n    except KeyError:\n        failed = True\n        continue\n    \
+         if failed:\n        raise RuntimeError\n"
+            .to_string(),
+        // It may not fail.
+        fails("print(1)"),
+        fails("if strict:\n        raise RuntimeError"),
+        fails("if strict: return\n    raise RuntimeError"),
+        fails("yield x\n    raise RuntimeError"),
+        fails("x = yield\n    raise RuntimeError"),
+        fails("def f():\n        raise RuntimeError"),
+        fails("sys.exit()"),
+        fails("sys.exit(0)"),
+        fails("sys.exit(256)"),
+        fails("sys.exit(None)"),
+        fails("sys.exit(run(x))"),
+        fails("sys.exit(0)\n    raise RuntimeError"),
+        fails("raise SystemExit"),
+        // These don't say that anything went wrong.
+        fails("raise StopIteration"),
+        fails("raise StopIteration(x)"),
+        fails("raise StopAsyncIteration"),
+        format!("from builtins import StopIteration as Stop\n{}", fails("raise Stop")),
+        fails("raise typer.Exit()"),
+        fails("raise typer.Exit(code=0)"),
+        fails("raise click.exceptions.Exit"),
+        format!("from sys import exit as leave\n{}", fails("leave(0); raise RuntimeError")),
+        fails("raise SystemExit(0)"),
+        fails("raise SystemExit(run(x))"),
+        // The call ends the program before anything is raised.
+        fails("raise sys.exit(0)"),
+        fails("raise exit()"),
+        fails("raise quit(0)"),
+        fails("raise os._exit(0)"),
+        format!("from sys import exit as leave\n{}", fails("raise leave(0)")),
+        fails("exit = print; exit(1)"),
+    ] {
+        assert_eq!(lines(&source), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_flag_counts_only_where_its_raise_gets_out() {
+    let lines = |source: &str| messages("exceptions/no-silent-fallback", "", source).len();
+    let hides = "try:\n    a()\nexcept KeyError:\n    x = None\n";
+    let check = "if x is None:\n    raise RuntimeError\n";
+    // What is around the `try`, and how many findings there are with the check inside of that. With the
+    // check after it, there is always one.
+    for (before, after, expected) in [
+        ("if b:\n", "", 0),
+        ("if b:\n    pass\nelif c:\n", "else:\n    pass\n", 0),
+        ("for y in b:\n", "", 0),
+        ("for y in b:\n    pass\nelse:\n", "", 0),
+        ("while b:\n", "", 0),
+        ("class A:\n", "", 0),
+        ("match b:\n  case 1:\n", "", 0),
+        ("with lock:\n", "", 1),
+        ("with suppress(RuntimeError):\n", "", 1),
+        ("with suppress(RuntimeError):\n  if b:\n", "", 1),
+        ("try:\n", "finally:\n    c()\n", 1),
+        ("while b:\n  try:\n", "  finally:\n    break\n", 1),
+        ("try:\n    c()\nexcept OSError:\n", "", 1),
+        ("try:\n    c()\nexcept OSError:\n    raise\nelse:\n", "", 1),
+        ("try:\n    c()\nfinally:\n", "", 1),
+    ] {
+        let inside = |text: &str| {
+            let lines = text.lines().map(|line| format!("        {line}\n"));
+            lines.collect::<String>()
+        };
+        let near = format!("{before}{}{}{after}", inside(hides), inside(check));
+        assert_eq!(lines(&near), expected, "{near}");
+        let far = format!("{before}{}{after}{check}", inside(hides));
+        assert_eq!(lines(&far), 1, "{far}");
+    }
+}
+
 #[test]
 fn deeply_nested_branches_in_a_handler_are_read_quickly() {
     let nested = |levels: &[&str], innermost: &str| {
@@ -461,31 +768,27 @@ fn deeply_nested_branches_in_a_handler_are_read_quickly() {
                 ),
                 ("a.py", &nested(levels, innermost)),
             ]);
-            let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
-                .arg("check")
-                .current_dir(folder.path())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap();
-            let start = Instant::now();
-            let status = loop {
-                if let Some(status) = command.try_wait().unwrap() {
-                    break status;
-                }
-                if start.elapsed() > Duration::from_secs(20) {
-                    command.kill().unwrap();
-                    command.wait().unwrap();
-                    panic!("{levels:?} with `{innermost}` takes too long");
-                }
-                sleep(Duration::from_millis(10));
-            };
             assert_eq!(
-                status.code(),
+                check_quickly(&folder),
                 Some(expected),
                 "{levels:?} with `{innermost}`"
             );
         }
     }
+}
+
+#[test]
+fn many_flags_that_fail_are_read_quickly() {
+    let one =
+        "try:\n    a()\nexcept KeyError:\n    x = None\nif x is None:\n    raise RuntimeError\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"exceptions/no-silent-fallback\"]\n",
+        ),
+        ("a.py", &one.repeat(20_000)),
+    ]);
+    assert_eq!(check_quickly(&folder), Some(0));
 }
 
 #[test]
@@ -525,6 +828,24 @@ d = 1
     assert_eq!(built_in(rule, source), expected);
     let old_mac = "# The code is older than its types.\r# pyright: basic\r";
     assert!(built_in(rule, old_mac).is_empty());
+}
+
+#[test]
+fn the_help_for_a_bare_ignore_starts_with_deleting_it() {
+    let config = "select = [\"typing/no-unexplained-ignore\"]\n";
+    let folder = project(&[
+        ("guardlint.toml", config),
+        ("a.py", "x = 1  # noqa: E501\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let delete = outcome.out.find("delete it if not");
+    let explain = outcome.out.find("add the reason");
+    assert!(delete.is_some() && delete < explain, "{}", outcome.out);
+    assert!(
+        outcome.out.contains("`--extend-select RUF100`"),
+        "{}",
+        outcome.out
+    );
 }
 
 #[test]
@@ -590,6 +911,40 @@ fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
         ]),
         ["2 typing/no-any"]
     );
+}
+
+/// Files `m0.py` to `m<count>.py`, each of which imports the next, and the last one the first.
+fn ring(count: usize) -> TempDir {
+    let folder = project(&[(
+        "guardlint.toml",
+        "select = [\"structure/no-import-cycles\"]\n",
+    )]);
+    for number in 0..count {
+        let text = format!("import m{}\n", (number + 1) % count);
+        fs::write(folder.path().join(format!("m{number}.py")), text).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn a_long_cycle_is_shortened_and_the_same_for_one_file() {
+    let folder = ring(12);
+    let whole = run(folder.path(), &["check", "--format", "json"]);
+    let whole: Vec<Value> = serde_json::from_str(&whole.out).unwrap();
+    assert_eq!(whole.len(), 12);
+    let one = run(folder.path(), &["check", "--format", "json", "m3.py"]);
+    let one: Vec<Value> = serde_json::from_str(&one.out).unwrap();
+    assert_eq!(
+        one[0]["message"],
+        "this import is part of a cycle: m3.py -> m4.py -> m5.py -> m6.py -> 5 more files -> m0.py -> m1.py -> m2.py -> m3.py"
+    );
+    assert_eq!(one.len(), 1);
+    assert!(whole.contains(&one[0]));
+}
+
+#[test]
+fn a_huge_cycle_is_read_quickly() {
+    assert_eq!(check_quickly(&ring(3000)), Some(1));
 }
 
 #[test]
@@ -786,6 +1141,36 @@ fn a_required_python_that_is_unclear_is_mentioned_when_it_matters() {
     );
     assert_eq!(tested, "");
     assert_eq!(with("").0.err, "");
+}
+
+#[test]
+fn a_rule_that_a_newer_python_makes_needless_says_that_it_does_not_run() {
+    let with = |select: &str, python: &str| {
+        let folder = project(&[
+            ("guardlint.toml", select),
+            (
+                "pyproject.toml",
+                &format!("[project]\nrequires-python = \"{python}\"\n"),
+            ),
+            ("a.py", "open('a.txt')\n"),
+        ]);
+        run(folder.path(), &["check"])
+    };
+    let on = "extend-select = [\"guesses/no-default-encoding\"]\n";
+    for python in [">=3.10", ">=3.14,<3.16"] {
+        let outcome = with(on, python);
+        assert_eq!((outcome.code, outcome.err.as_str()), (1, ""));
+    }
+    let outcome = with(on, ">=3.15");
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("no Python before 3.15")
+            && outcome.err.contains("guesses/no-default-encoding (3.15)"),
+        "{}",
+        outcome.err
+    );
+    // Nobody who did not ask for the rule has to hear about it.
+    assert_eq!(with("", ">=3.15").err, "");
 }
 
 #[test]
@@ -1421,6 +1806,43 @@ fn a_test_that_accepts_anything_is_told_which_name_it_is_about() {
             "9 this also catches the assertion above it, so the test passes when that fails",
         ]
     );
+}
+
+/// Each of these took over a minute when the rules looked at the rest of the test again for every level or statement.
+#[test]
+fn a_huge_generated_test_is_read_quickly() {
+    let nested = format!("    y = {}A{}\n", "(".repeat(60), " == 1)".repeat(60));
+    let fails = "    if y:\n        pytest.fail('no')\n".repeat(3000);
+    let ifs = "    if x:\n        assert x.a == 1\n".repeat(3000);
+    let opposite =
+        "    if x.b:\n        assert x.a == 1\n    if not x.b:\n        assert x.a == 2\n";
+    // Setting it each time leaves every `if` without its opposite.
+    let set_again =
+        format!("{opposite}    x.b = 1\n").replace("    if not", "    x.b = 1\n    if not");
+    let returns = "    if not x:\n        return\n".repeat(10_000);
+    let asserts = "    assert x.a == 1\n".repeat(10_000);
+    let attempts =
+        "    try:\n        z = 1\n        assert f() == 1\n    except Exception:\n        pass\n";
+    let attempts = attempts.repeat(10_000);
+    for (what, body, expected) in [
+        ("a nested comparison", nested, 0),
+        ("many `if`s", fails + &ifs, 1),
+        ("many opposite `if`s", opposite.repeat(10_000), 0),
+        (
+            "many `if`s without an opposite",
+            set_again.repeat(10_000),
+            1,
+        ),
+        ("many `return`s", returns + &asserts, 1),
+        ("many `try`s", attempts + &asserts, 1),
+        ("many statements", "    x.a = 1\n".repeat(50_000), 0),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", "select = [\"tests\"]\n"),
+            ("test_a.py", &format!("def test_f():\n    x = f()\n{body}")),
+        ]);
+        assert_eq!(check_quickly(&folder), Some(expected), "{what}");
+    }
 }
 
 #[test]

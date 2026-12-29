@@ -2,13 +2,14 @@
 
 mod hook;
 mod output;
+mod setup;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use guardlint_core::{
     Baseline, Commit, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE, Trust,
 };
@@ -72,6 +73,26 @@ enum Command {
         #[arg(long)]
         no_python_plugins: bool,
     },
+    /// Add `guardlint hook` to the settings of a coding agent, or see whether it runs.
+    ///
+    /// Run it in the folder where you start the agent. It adds only what is missing to
+    /// `.claude/settings.json` there, says what that was, and leaves the rest of the file as it is.
+    Setup {
+        agent: Agent,
+        /// Run the guardlint of the project with `uv run` instead of the one on the `PATH`.
+        #[arg(long, conflicts_with_all = ["remove", "check"])]
+        uv: bool,
+        /// Take the hook out again.
+        #[arg(long, conflicts_with = "check")]
+        remove: bool,
+        /// Print how the settings would be, and change nothing.
+        #[arg(long, conflicts_with = "check")]
+        dry_run: bool,
+        /// Change nothing, and show where the hook is set up, whether its program is found, which settings
+        /// it uses and when it last ran. The exit code is 1 when something keeps it from running.
+        #[arg(long)]
+        check: bool,
+    },
     /// List every inline exception with its reason, so that they can be reviewed.
     Exceptions {
         paths: Vec<PathBuf>,
@@ -95,6 +116,12 @@ enum Command {
         #[command(flatten)]
         shared: Shared,
     },
+}
+
+/// The agents whose settings `setup` knows.
+#[derive(Clone, Copy, ValueEnum)]
+enum Agent {
+    Claude,
 }
 
 /// Why the rules in Python do not run with the option.
@@ -142,9 +169,9 @@ impl Shared {
 
     fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
         let mut config = if let Some(path) = &self.config {
-            Config::from_file(&here.join(path))?
+            Config::from_file(&here.join(path), &guardlint_plugins::sections())?
         } else {
-            let found = Config::discover_for(here, paths)?;
+            let found = Config::discover_for(here, paths, &guardlint_plugins::sections())?;
             for note in found.notes {
                 eprintln!("note: {note}");
             }
@@ -228,7 +255,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let report = engine.check(&paths)?;
             warn(format, &report.notes);
             let files = report.paths.len();
-            let is_unreadable = report.unreadable().next().is_some();
             let mut compared = compare(&engine, report)?;
             warn(format, &compared.notes);
             if let Some(commit) = &since {
@@ -239,25 +265,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             if compared.gone > 0 {
                 let verb = if compared.gone == 1 { "is" } else { "are" };
-                // What is not recorded yet has to go first, or the command refuses.
-                let is_refused = compared.older.as_ref().is_some_and(|older| older.count > 0)
-                    || compared
-                        .new
-                        .iter()
-                        .any(|finding| !finding.rule.starts_with("guardlint/"));
-                let advice = if is_unreadable {
-                    "`guardlint baseline` takes them out once every file can be checked. Then commit the \
-                     record."
-                } else if is_refused {
-                    "The record can't shrink while there are new ones. After fixing those, run \
-                     `guardlint baseline` and commit the record. If code was only moved or renamed, a \
-                     person can record it at its new place with `guardlint baseline --allow-more`."
-                } else {
-                    "Run `guardlint baseline` and commit the record."
-                };
                 let gone = format!(
-                    "{} {verb} gone. {advice}",
-                    output::count(compared.gone, "recorded violation")
+                    "{} {verb} gone. {}",
+                    output::count(compared.gone, "recorded violation"),
+                    compared.how_to_shrink
                 );
                 if exact_baseline {
                     output::fail(format, &gone);
@@ -285,6 +296,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     "{path} could not be checked, so nothing was recorded. See `guardlint check`."
                 );
             }
+            if let Some(rule) = report.missed.keys().next() {
+                bail!(
+                    "`{rule}` compares files and could not read all of them, so nothing was recorded. \
+                     Correct the files, or ask a person to list them in `exclude`."
+                );
+            }
             let new = Baseline::of(report.findings());
             new.save(&engine, old.as_ref(), &allow_more)?;
             let count = output::count(new.total(), "violation");
@@ -296,6 +313,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
             config,
             no_python_plugins,
         } => return Ok(hook::run(&here, config, no_python_plugins)),
+        Command::Setup {
+            agent: Agent::Claude,
+            uv,
+            remove,
+            dry_run,
+            check,
+        } => {
+            if check {
+                setup::check(&mut out, &here)?
+            } else {
+                let change = if remove {
+                    setup::Change::Remove
+                } else {
+                    setup::Change::Add { with_uv: uv }
+                };
+                setup::change(&mut out, &here, change, dry_run)?;
+                if !remove && !dry_run {
+                    setup::check(&mut out, &here)?;
+                }
+                true
+            }
+        }
         Command::Exceptions {
             paths,
             format,
