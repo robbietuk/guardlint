@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use guardlint_core::{Config, Engine};
 use serde_json::Value;
+use tempfile::TempDir;
 
 use super::{built_in, findings, project, run};
 
@@ -293,6 +294,77 @@ fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
 }
 
 #[test]
+fn a_note_on_a_change_can_be_allowed_by_its_words() {
+    let rule = "comments/no-change-notes";
+    let source = "# This now returns a list\n# Now returns 2\n# Fixed: x\n# NEW: y\n# Originally, z\n# Formerly, a\n";
+    for (allow, left) in [
+        // It was enough before the rule reported "This now returns".
+        ("now returns", vec![3, 4, 5, 6]),
+        ("now returns a list", vec![2, 3, 4, 5, 6]),
+        ("this now returns", vec![2, 3, 4, 5, 6]),
+        ("Fixed", vec![1, 2, 4, 5, 6]),
+        ("fixed:", vec![1, 2, 4, 5, 6]),
+        ("new: y", vec![1, 2, 3, 5, 6]),
+        ("originally", vec![1, 2, 3, 4, 6]),
+        ("formerly", vec![1, 2, 3, 4, 5]),
+        ("now accepts", vec![1, 2, 3, 4, 5, 6]),
+    ] {
+        let lines: Vec<u32> = messages(rule, &format!("allow = [\"{allow}\"]"), source)
+            .iter()
+            .map(|found| found.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(lines, left, "{allow}");
+    }
+    for allow in [
+        "Fixed",
+        "new:",
+        "formerly",
+        "originally",
+        "this now returns",
+        "now returns",
+        "now uses",
+        "changed",
+        "previously",
+        "no longer",
+    ] {
+        let config = format!("[rules.\"{rule}\"]\nallow = [\"{allow}\"]\n");
+        let folder = project(&[("guardlint.toml", &config)]);
+        let outcome = run(folder.path(), &["test"]);
+        assert_eq!(outcome.code, 0, "{allow}: {}{}", outcome.out, outcome.err);
+    }
+    for (comment, allow, all, left) in [
+        ("# New: no longer sorts", "new:", 2, 1),
+        ("# NEW:previously 2", "new", 2, 1),
+        ("# Fixed: no longer sorts", "fixed", 2, 1),
+        ("# Originally this now returns x", "originally", 2, 1),
+        ("# Originally, previously 2", "originally", 2, 1),
+        ("# Formerly this now uses x", "formerly", 2, 1),
+        ("# New: no longer sorts", "no longer", 2, 1),
+        ("# New: /items is no longer slow", "new:", 1, 1),
+    ] {
+        assert_eq!(messages(rule, "", comment).len(), all, "{comment}");
+        let found = messages(rule, &format!("allow = [\"{allow}\"]"), comment);
+        assert_eq!(found.len(), left, "{allow}: {comment}: {found:?}");
+    }
+    let wrapped = "\"\"\"Of all shops, this now\n    returns a list.\"\"\"\n";
+    assert_eq!(messages(rule, "", wrapped).len(), 1);
+    assert!(messages(rule, "allow = [\"now returns\"]", wrapped).is_empty());
+    for wrong in [
+        "new rows",
+        "a fixed width",
+        "originally by",
+        "originally: x",
+        "what now",
+    ] {
+        let error = refused(rule, &format!("allow = [\"{wrong}\"]"));
+        assert!(
+            error.contains("has no wording that this rule reports"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn an_allowed_word_does_not_hide_the_phrase_around_it() {
     let notes = "comments/no-change-notes";
     let source = "y = 2  # the old path was removed\n";
@@ -433,6 +505,28 @@ def passed_on():
     );
 }
 
+/// The exit code of a check, or `None` when it had to be stopped, after far longer than a slow machine needs.
+fn check_quickly(folder: &TempDir) -> Option<i32> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .arg("check")
+        .current_dir(folder.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = command.try_wait().unwrap() {
+            return status.code();
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            command.kill().unwrap();
+            command.wait().unwrap();
+            return None;
+        }
+        sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn deeply_nested_branches_in_a_handler_are_read_quickly() {
     let nested = |levels: &[&str], innermost: &str| {
@@ -461,26 +555,8 @@ fn deeply_nested_branches_in_a_handler_are_read_quickly() {
                 ),
                 ("a.py", &nested(levels, innermost)),
             ]);
-            let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"))
-                .arg("check")
-                .current_dir(folder.path())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap();
-            let start = Instant::now();
-            let status = loop {
-                if let Some(status) = command.try_wait().unwrap() {
-                    break status;
-                }
-                if start.elapsed() > Duration::from_secs(20) {
-                    command.kill().unwrap();
-                    command.wait().unwrap();
-                    panic!("{levels:?} with `{innermost}` takes too long");
-                }
-                sleep(Duration::from_millis(10));
-            };
             assert_eq!(
-                status.code(),
+                check_quickly(&folder),
                 Some(expected),
                 "{levels:?} with `{innermost}`"
             );
@@ -786,6 +862,36 @@ fn a_required_python_that_is_unclear_is_mentioned_when_it_matters() {
     );
     assert_eq!(tested, "");
     assert_eq!(with("").0.err, "");
+}
+
+#[test]
+fn a_rule_that_a_newer_python_makes_needless_says_that_it_does_not_run() {
+    let with = |select: &str, python: &str| {
+        let folder = project(&[
+            ("guardlint.toml", select),
+            (
+                "pyproject.toml",
+                &format!("[project]\nrequires-python = \"{python}\"\n"),
+            ),
+            ("a.py", "open('a.txt')\n"),
+        ]);
+        run(folder.path(), &["check"])
+    };
+    let on = "extend-select = [\"guesses/no-default-encoding\"]\n";
+    for python in [">=3.10", ">=3.14,<3.16"] {
+        let outcome = with(on, python);
+        assert_eq!((outcome.code, outcome.err.as_str()), (1, ""));
+    }
+    let outcome = with(on, ">=3.15");
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("no Python before 3.15")
+            && outcome.err.contains("guesses/no-default-encoding (3.15)"),
+        "{}",
+        outcome.err
+    );
+    // Nobody who did not ask for the rule has to hear about it.
+    assert_eq!(with("", ">=3.15").err, "");
 }
 
 #[test]
@@ -1421,6 +1527,32 @@ fn a_test_that_accepts_anything_is_told_which_name_it_is_about() {
             "9 this also catches the assertion above it, so the test passes when that fails",
         ]
     );
+}
+
+/// Each of these took over a minute when the rules looked at the rest of the test again for every level or statement.
+#[test]
+fn a_huge_generated_test_is_read_quickly() {
+    let nested = format!("    y = {}A{}\n", "(".repeat(60), " == 1)".repeat(60));
+    let fails = "    if y:\n        pytest.fail('no')\n".repeat(3000);
+    let ifs = "    if x:\n        assert x.a == 1\n".repeat(3000);
+    let returns = "    if not x:\n        return\n".repeat(10_000);
+    let asserts = "    assert x.a == 1\n".repeat(10_000);
+    let attempts =
+        "    try:\n        z = 1\n        assert f() == 1\n    except Exception:\n        pass\n";
+    let attempts = attempts.repeat(10_000);
+    for (what, body, expected) in [
+        ("a nested comparison", nested, 0),
+        ("many `if`s", fails + &ifs, 1),
+        ("many `return`s", returns + &asserts, 1),
+        ("many `try`s", attempts + &asserts, 1),
+        ("many statements", "    x.a = 1\n".repeat(50_000), 0),
+    ] {
+        let folder = project(&[
+            ("guardlint.toml", "select = [\"tests\"]\n"),
+            ("test_a.py", &format!("def test_f():\n    x = f()\n{body}")),
+        ]);
+        assert_eq!(check_quickly(&folder), Some(expected), "{what}");
+    }
 }
 
 #[test]

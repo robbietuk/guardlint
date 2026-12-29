@@ -65,6 +65,7 @@ fn info(
         help,
         default: true,
         needs_python: None,
+        until_python: None,
         bad,
         good,
     })
@@ -148,10 +149,12 @@ impl Rule for BanRule {
         // One finding for all that it may be.
         if found.candidates.first() == Some(&found.target) {
             let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
-            let why = if found.resolution == Resolution::Protocol {
-                "its class fits the Protocol that the object is typed as"
-            } else {
-                "the object, or a class it inherits from, has no known type"
+            let why = match found.resolution {
+                Resolution::Protocol => "its class fits the Protocol that the object is typed as",
+                Resolution::MixedIn => {
+                    "this class doesn't define it, but one that inherits from it may have it"
+                }
+                _ => "the object, or a class it inherits from, has no known type",
             };
             let names = names.join("` or `");
             report.report_possible(

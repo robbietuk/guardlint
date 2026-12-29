@@ -71,7 +71,9 @@ class Use:  # guardlint: ignore[structure/max-instance-attributes] all that a pl
     text: str
     """What the code says, such as ``getattr`` or an alias of it."""
     certain: bool
-    """False when this may be something else, as with no known type or a Protocol as the type."""
+    """False when this may be something else, because the object has no known type or a Protocol as
+    its type, or because it is ``self`` in a class that doesn't have the name, but a class that
+    inherits from it may."""
     is_call: bool
     """False when the name is passed around instead of called."""
     arguments: Sequence[Argument]
