@@ -232,6 +232,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   get can differ with what is active: see [pre-commit](docs/configuration.md#pre-commit).
 - **The warning about a removed rule in the record no longer advises a command that then refuses.** When there are new violations, or files
   that can't be checked, it says to fix those first. So does the note about recorded violations that are gone when there are both.
+- The rules in `tests` no longer hang on a generated test with deeply nested comparisons or thousands of `if`, `try` or other statements.
 
 ## 0.4.0 (2026-12-27)
 
