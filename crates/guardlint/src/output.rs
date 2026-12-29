@@ -125,7 +125,7 @@ pub(crate) fn exceptions(
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     let (shown, left_out) = first(&compared.new, usize::MAX, POSSIBLE);
-    list(out, &shown, &left_out)?;
+    list(out, &shown, &left_out, false)?;
     how_to_fix(out, &compared.new)?;
     if !compared.new.is_empty() {
         writeln!(out)?;
@@ -210,7 +210,7 @@ impl ForAgent<'_> {
         }
         how_to_fix(out, shown.iter().copied())?;
         writeln!(out)?;
-        list(out, &shown, &left_out)
+        list(out, &shown, &left_out, true)
     }
 
     /// After a command, the agent does not know which files were checked.
@@ -312,15 +312,21 @@ fn first<'a>(
     })
 }
 
-fn list(out: &mut impl Write, shown: &[&Finding], left_out: &[&Finding]) -> Result<()> {
-    for Finding {
-        path,
-        span,
-        rule,
-        message,
-        ..
-    } in shown
-    {
+fn list(
+    out: &mut impl Write,
+    shown: &[&Finding],
+    left_out: &[&Finding],
+    with_code: bool,
+) -> Result<()> {
+    for (index, finding) in shown.iter().enumerate() {
+        let Finding {
+            path,
+            span,
+            rule,
+            message,
+            code,
+            ..
+        } = finding;
         writeln!(
             out,
             "{}:{}:{}: {rule}: {}",
@@ -329,6 +335,13 @@ fn list(out: &mut impl Write, shown: &[&Finding], left_out: &[&Finding]) -> Resu
             span.column,
             visible(message)
         )?;
+        // Several can be about one line.
+        let is_last = shown
+            .get(index + 1)
+            .is_none_or(|next| (&next.path, next.span.line) != (path, span.line));
+        if with_code && is_last && !code.is_empty() {
+            writeln!(out, "    | {}", visible_code(code))?;
+        }
     }
     let mut others: BTreeMap<_, usize> = BTreeMap::new();
     for finding in left_out {
@@ -429,6 +442,30 @@ pub(crate) fn visible(text: &str) -> String {
     shown
 }
 
+/// A line of code, with what can't be seen or changes how the rest looks spelled out. A tab is one space.
+fn visible_code(code: &str) -> String {
+    let mut shown = String::new();
+    for letter in code.chars() {
+        let is_hidden = letter.is_control()
+            || matches!(
+                letter,
+                '\u{ad}' | '\u{61c}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+                // Spaces without width, joiners, other line breaks and changes of direction.
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                // Letters that show nothing.
+                | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+                // Tags, which can hold a text of their own.
+                | '\u{e0000}'..='\u{e0fff}'
+            );
+        match letter {
+            '\t' => shown.push(' '),
+            _ if is_hidden => shown.extend(letter.escape_default()),
+            _ => shown.push(letter),
+        }
+    }
+    shown
+}
+
 /// Shows why the run failed, when no finding says so.
 pub(crate) fn fail(format: Format, problem: &str) {
     match format {
@@ -495,6 +532,7 @@ mod tests {
             certain: true,
             help: "Do this.\nThen that.".into(),
             place: String::new(),
+            code: String::new(),
             can_except: true,
         }
     }
@@ -512,6 +550,16 @@ mod tests {
         assert_eq!(
             visible("a\u{1b}[2K\nb\tc é \u{202e}"),
             "a\\u{1b}[2K\\nb\tc é \\u{202e}"
+        );
+    }
+
+    #[test]
+    fn code_shows_what_can_not_be_seen() {
+        assert_eq!(
+            visible_code(
+                "f(\"\\n\",\t'é 名 e\u{301}')\u{200b}\u{202e}\u{1b}[2K\u{e0041}\u{2028}\r"
+            ),
+            "f(\"\\n\", 'é 名 e\u{301}')\\u{200b}\\u{202e}\\u{1b}[2K\\u{e0041}\\u{2028}\\r"
         );
     }
 

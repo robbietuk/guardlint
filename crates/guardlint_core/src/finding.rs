@@ -36,6 +36,10 @@ pub struct Finding {
     /// exception too. Empty for a file that could not be checked.
     #[serde(skip)]
     pub place: String,
+    /// The line of code where it starts, or a part of that when it is very long. Empty for what is about a
+    /// whole file or one that could not be read.
+    #[serde(skip)]
+    pub code: String,
     /// Whether a comment can make an exception for it. `help` says so when it can't.
     #[serde(skip)]
     pub can_except: bool,

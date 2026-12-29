@@ -92,6 +92,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **`guardlint hook` shows the line of code under each finding,** so that the agent need not open the file for it.
+
 ### Fixed
 
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

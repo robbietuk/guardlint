@@ -904,6 +904,8 @@ For all changes:
   below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
   out and in which files, and gives the `guardlint check` command that lists them all. When there are too many files to name, the command has their folder. It then leaves out
   hidden files that git does not track.
+- Under each finding is its line of code, after `    | `. Of a line with more than 160 characters, that is only a part. Characters that can't be seen are
+  spelled out, as in `\u{200b}`, so that the code can't hide something or pass for a line of guardlint's.
 - If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
   relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same

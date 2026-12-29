@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use super::{BAN, PLUGIN, git, project};
+use super::{BAN, PLUGIN, git, project, run};
 
 /// The exit code, and what is on standard error. Nothing may be on standard output.
 pub(super) fn hook(folder: &Path, project: Option<&Path>, input: &str) -> (i32, String) {
@@ -93,6 +93,29 @@ fn a_hook_tells_the_agent_about_the_file_it_edited() {
     // Wherever the agent is now.
     let (code, _) = hook(&folder.path().join("sub"), Some(folder.path()), &at("a.py"));
     assert_eq!(code, 2);
+}
+
+#[test]
+fn a_hook_shows_the_line_of_code() {
+    let text = "def f(x):\n\treturn getattr(x, 'a'),\tgetattr(x, 'b')  # \u{1b}[2K\u{202e}\n\n\ngetattr(\n    1, 'c')\n";
+    let folder = project(&[
+        ("guardlint.toml", BAN),
+        ("a.py", text),
+        ("broken.py", "x = 1\ny = = 2\n"),
+        ("empty.py", "\u{feff}getattr(1, 'a')"),
+    ]);
+    let at = |name: &str| hook(folder.path(), None, &edit(&folder.path().join(name))).1;
+    let err = at("a.py");
+    // Two on one line show it once.
+    assert_eq!(err.matches("    | ").count(), 2, "{err}");
+    let line = "\n    | return getattr(x, 'a'), getattr(x, 'b')  # \\u{1b}[2K\\u{202e}\na.py:5:1: ";
+    assert!(err.contains(line), "{err}");
+    assert!(err.ends_with("\n    | getattr(\n"), "{err}");
+    assert!(at("broken.py").ends_with("\n    | y = = 2\n"));
+    assert!(at("empty.py").ends_with("\n    | getattr(1, 'a')\n"));
+    // Not in a run of `check`, where a person or a program reads it.
+    let outcome = run(folder.path(), &["check", "a.py"]);
+    assert!(!outcome.out.contains("    | "), "{}", outcome.out);
 }
 
 /// Claude Code cuts longer output to its first 2,000 characters.

@@ -134,6 +134,12 @@ impl Places {
         }
     }
 
+    /// See [`Finding::code`](crate::Finding::code).
+    pub(crate) fn first_line(&self, span: &Span) -> String {
+        let line = self.lines.get(span.line.saturating_sub(1));
+        line.map_or_else(String::new, |line| excerpt(&line.text, span.column))
+    }
+
     fn is_in_comment(&self, span: &Span) -> bool {
         let Some(line) = self.lines.get(span.line.saturating_sub(1)) else {
             return false;
@@ -189,6 +195,25 @@ impl Places {
         }
         code
     }
+}
+
+/// At most this many characters of a line are shown.
+const WIDTH: usize = 160;
+
+/// A line without its indentation. Of a long one, this is the start, or what follows `column` if that is
+/// further along.
+pub(crate) fn excerpt(line: &str, column: usize) -> String {
+    let code = line.trim_start();
+    let indent = line[..line.len() - code.len()].chars().count();
+    let at = column.saturating_sub(1 + indent);
+    let from = if at < WIDTH / 2 { 0 } else { at };
+    let mut rest = code.trim_end().chars().skip(from);
+    let mut shown = String::from(if from > 0 { "..." } else { "" });
+    shown.extend(rest.by_ref().take(WIDTH));
+    if rest.next().is_some() {
+        shown.push_str("...");
+    }
+    shown
 }
 
 /// What two places have in common when only a formatter has been at work between them. The record
@@ -371,5 +396,21 @@ impl<'a> Visitor<'a> for Finder<'a> {
         });
         // The type it catches is part of that already.
         self.visit_body(&inner.body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_excerpt_of_a_long_line_has_the_finding_in_it() {
+        assert_eq!(excerpt("\t  x = 1  ", 4), "x = 1");
+        let long = format!("    x = [{}getattr(a, 'é')]", "1, ".repeat(100));
+        let start = excerpt(&long, 5);
+        assert!(start.starts_with("x = [1, 1") && start.ends_with("..."));
+        assert_eq!(start.chars().count(), WIDTH + 3);
+        assert_eq!(excerpt(&long, 310), "...getattr(a, 'é')]");
+        assert_eq!(excerpt("x", 9), "x");
     }
 }

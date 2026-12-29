@@ -1182,3 +1182,10 @@ enough for the linters. Only the docstring says that the caller needs the error.
 
 **What this misses:** a change that deletes the promise too, and the shapes in [Known gaps](evaluation.md#known-gaps).
 **To change:** easy.
+
+## 88. What the hook leaves out to stay short, and how it remembers what it said
+
+**Why:** an agent pays for everything in its context again on every later turn, and the hook is what it sees most of guardlint.
+
+- **The line of code is under each finding.** In [a small study](https://arxiv.org/abs/2608.13568), a list of places led to 15.2 file reads per task,
+  and the same list with the code to 3.2. `guardlint check` stays as it is, because people and scripts read that.

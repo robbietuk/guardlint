@@ -492,6 +492,7 @@ mod tests {
                 certain: true,
                 help: String::new(),
                 place: "f: g()".into(),
+                code: String::new(),
                 can_except: true,
             })
             .collect()
