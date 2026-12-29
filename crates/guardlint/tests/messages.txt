@@ -134,6 +134,35 @@ exceptions/no-swallowed-errors
         a()
 2:6 to 2:14 `contextlib.suppress` hides the error
 
+    def f():
+        for x in y:
+            try:
+                return a()
+            except OSError:
+                continue
+        return None
+5:9 to 5:23 `OSError` is caught and ignored
+
+    def f():
+        for x in y:
+            try:
+                return a()
+            except Exception:
+                continue
+        raise ValueError
+5:9 to 5:25 `Exception` is caught and ignored
+
+    def f():
+        for x in y:
+            try:
+                a()
+            except OSError:
+                pass
+            if b:
+                return x
+        raise ValueError
+5:9 to 5:23 `OSError` is caught and ignored
+
 exceptions/no-silent-fallback
 =============================
 

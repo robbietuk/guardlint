@@ -285,6 +285,18 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
 
+## What agents do with a handler that swallows an error
+
+In [a study from 2026](https://arxiv.org/abs/2612.02421), agents had to clear a lint warning about a handler that swallows an error, although the
+docstring says that the error must reach the caller. The authors published the code that the agents wrote, and hidden tests say which repairs are
+right. On December 29, 2026, guardlint ran on 162 wrong and 269 right ones. The code is synthetic, and a finding counts when it is inside a `try` of
+the function that had the warning.
+
+**Loops that try again.** `no-swallowed-errors` no longer reports a loop that catches a named error and is followed by a `raise`. In 14 packages from
+PyPI, 1,773 files, that takes away 10 of its 325 findings. Claude read all 10, and in each the failure still gets out. In the
+study it takes away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`.
+Only the docstring says that this is meant.
+
 ## Known gaps
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
@@ -321,6 +333,8 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
+- `no-swallowed-errors` still reports an attempt in a loop when the loop and its raise are inside a `with` or another `try`, which may drop the raise,
+  when the raise is behind an `if`, as in `if answer is None: raise`, and when the attempt is inside `contextlib.suppress`.
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
