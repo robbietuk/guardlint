@@ -36,7 +36,7 @@ pub use config::{
 };
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};
-pub use examples::{ExampleFailure, ExampleReport};
+pub use examples::{CHANGE, ExampleFailure, ExampleReport, before_and_after};
 pub use files::{PathMatcher, is_python};
 pub use finding::{Finding, Span};
 pub use git::Trust;

@@ -551,9 +551,22 @@ def try_twice(limit: int) -> int:
     return limit
 
 
-def configure(value: int) -> int:
+def configure(value: int) -> None:
     retries = value
-    return retries
+    print(retries)
+
+
+def newest(pages: list[str]) -> str | None:
+    page = None
+    for each in pages:
+        if each:
+            page = each
+    return page
+
+
+def last_two(pages: list[str]) -> tuple[str, int]:
+    page = pages[-1]
+    return page, 2
 
 
 def attempts() -> int:

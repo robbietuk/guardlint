@@ -35,20 +35,22 @@ impl HiddenGlobal {
                 ],
                 &[
                     "_a = None\ndef f(x):\n    global _a\n    _a = x\ndef g():\n    return _a",
-                    "_a = None\ndef f(x):\n    _a = x\n    return _a\ndef g():\n    global _a\n    _a = 1\ndef h():\n    return _a",
+                    "_a = None\ndef f(x):\n    _a = x\n    print(_a)\ndef g():\n    global _a\n    _a = 1\ndef h():\n    return _a",
                     // The module gives it a value, so reading that makes sense.
-                    "a = 3\ndef f(x):\n    a = x\n    return a\ndef g():\n    return a",
-                    "a = None\nif b:\n    a = 1\ndef f(x):\n    a = x\n    return a\ndef g():\n    return a",
-                    "try:\n    import a\nexcept ImportError:\n    a = None\ndef f(x):\n    a = x\n    return a\ndef g():\n    return a",
+                    "a = 3\ndef f(x):\n    a = x\n    print(a)\ndef g():\n    return a",
+                    "a = None\nif b:\n    a = 1\ndef f(x):\n    a = x\n    print(a)\ndef g():\n    return a",
+                    "try:\n    import a\nexcept ImportError:\n    a = None\ndef f(x):\n    a = x\n    print(a)\ndef g():\n    return a",
                     // Nothing reads the module's variable.
-                    "a = None\ndef f(x):\n    a = x\n    return a",
+                    "a = None\ndef f(x):\n    a = x\n    print(a)",
                     "a = None\ndef f(x):\n    a = x\n    def g():\n        return a\n    return g",
                     "a = None\ndef f(a):\n    a = a + 1\n    return a\ndef g(a):\n    return a",
-                    "a = None\ndef f(x):\n    a = x\n    return a\ndef g(x):\n    return [a for a in x]",
-                    "from b import *\na = None\ndef f(x):\n    a = x\n    return a\ndef g():\n    return a",
-                    "a = None\ndef f(x):\n    a = x\n    return a\ndef g(x=a):\n    return x",
-                    "a = None\ndef f(x):\n    a = None\n    for a in x:\n        pass\n    return a\ndef g():\n    return a",
-                    "a = None\ndef f():\n    a: int | None = None\n    return a\ndef g():\n    return a",
+                    "a = None\ndef f(x):\n    a = x\n    print(a)\ndef g(x):\n    return [a for a in x]",
+                    "from b import *\na = None\ndef f(x):\n    a = x\n    print(a)\ndef g():\n    return a",
+                    "a = None\ndef f(x):\n    a = x\n    print(a)\ndef g(x=a):\n    return x",
+                    // It is meant to be the function's own.
+                    "a = None\ndef f(x):\n    a = None\n    for b in x:\n        a = b\n    print(a)\ndef g():\n    return a",
+                    "a = None\ndef f(x):\n    a: int = x\n    print(a)\ndef g():\n    return a",
+                    "a = None\ndef f(x):\n    a = x\n    return a, 1\ndef g():\n    return a",
                     // No assignment.
                     "a = None\ndef f(x):\n    for a in x:\n        print(a)\ndef g():\n    return a",
                     "_a = None\ndef f(x):\n    _a = x\n    globals()['_a'] = _a\ndef g():\n    return _a",
@@ -95,7 +97,8 @@ impl Rule for HiddenGlobal {
             }
         }
         for function in &scopes.functions {
-            let mut seen = HashSet::new();
+            let mut seen: HashSet<&str> =
+                function.own.iter().map(|name| name.id.as_str()).collect();
             for target in &function.assigned {
                 let name = target.id.as_str();
                 let Some(reader) = readers.get(name) else {
@@ -144,8 +147,10 @@ struct Function<'a> {
     outer: Option<usize>,
     /// Every name that belongs to it, however it got its value.
     local: HashSet<&'a str>,
-    /// Those that an assignment sets.
+    /// Those that an assignment sets to something.
     assigned: Vec<&'a ExprName>,
+    /// Those that are surely meant to be its own: it starts them with `None` or a type, or returns them.
+    own: Vec<&'a ExprName>,
     reads: HashSet<&'a str>,
 }
 
@@ -254,23 +259,26 @@ impl<'a> Visitor<'a> for Scopes<'a> {
                 if assign.value.is_none() && matches!(self.scope, Scope::Module) => {}
             _ => {
                 if let Scope::Function(index) = self.scope {
-                    let targets = match stmt {
-                        // Nothing is lost when the module has `None` too.
-                        Stmt::Assign(assign) if !assign.value.is_none_literal_expr() => {
-                            &*assign.targets
+                    let function = &mut self.functions[index];
+                    match stmt {
+                        Stmt::Assign(assign) => {
+                            let names = if assign.value.is_none_literal_expr() {
+                                &mut function.own
+                            } else {
+                                &mut function.assigned
+                            };
+                            for target in &assign.targets {
+                                add_names(target, names);
+                            }
                         }
-                        Stmt::AnnAssign(assign)
-                            if assign
-                                .value
-                                .as_ref()
-                                .is_some_and(|value| !value.is_none_literal_expr()) =>
-                        {
-                            std::slice::from_ref(&*assign.target)
+                        // Python refuses this for a name in a `global` statement.
+                        Stmt::AnnAssign(assign) => add_names(&assign.target, &mut function.own),
+                        Stmt::Return(end) => {
+                            if let Some(value) = &end.value {
+                                add_names(value, &mut function.own);
+                            }
                         }
-                        _ => &[],
-                    };
-                    for target in targets {
-                        add_names(target, &mut self.functions[index].assigned);
+                        _ => {}
                     }
                 }
                 walk_stmt(self, stmt);
@@ -315,7 +323,7 @@ impl<'a> Visitor<'a> for Scopes<'a> {
     }
 }
 
-/// The names in `a`, `a, b` and `a, *b` on the left of an assignment.
+/// The names in `a`, `a, b` and `a, *b`.
 fn add_names<'a>(target: &'a Expr, names: &mut Vec<&'a ExprName>) {
     match target {
         Expr::Name(name) => names.push(name),
