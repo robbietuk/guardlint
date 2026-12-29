@@ -193,6 +193,44 @@ Not in capitals, `# todo` counts with a colon, `(`, a dash or nothing behind it.
 Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another
 comment on the line. In the packages from PyPI, they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
 
+## Wording that narrates an edit
+
+On December 28, 2026, more wordings were tried for `no-change-notes`. They were counted in the comments of about 130,000 files: what is
+installed in a cloud image, 70 packages from PyPI, mostly tools for AI, and 1,427 packages picked at random from those on PyPI with a word such as `mcp`, `agent` or
+`claude` in their name, nearly all from 2025 and 2026. Claude read each different comment, or a sample where the table says so, and asked whether
+it compares the code with an earlier version. A wording stayed if at most about one in five did not.
+
+| Added | Read | About an edit |
+| --- | --- | --- |
+| `# Fixed:`, `# FIXED:` | 16 | 15 |
+| `# New:`, `# NEW:` | 31 | 30 |
+| `# Formerly` | 19 | 18 |
+| `# Originally`, with a comma or "I", "there", "this" or "we" behind it | 21 | 21 |
+| "this now returns", "uses", "calls" and so on, anywhere and also in docstrings | 8 | 8 |
+
+21 of the 33 notes with "New" come from two packages. Of the 12 others, 11 are about an edit.
+In a second set of 1,431 packages with such names, `New:` was wrong 26 of 70 times, always in one package that lists paths as `# Old: /path` and
+`# New: /path`. So a path that starts with `/` doesn't count. In that set the new wordings added 3.1% to the findings, or 1.7% without the package with the most.
+
+| Left out | Read | About an edit |
+| --- | --- | --- |
+| `# Fix:` | 81 | about 56. The others say what is still to do, give advice, or describe how data is repaired |
+| `# fixed:`, `# new:` in lower case | 5 | 0: labels for a state or a value |
+| "we now use", "we now return" and so on | 12 | 8. The others are steps of a calculation |
+| "it now uses", "it now returns" and so on | 10 | 7. The others are about another program, or about what happens while it runs |
+| `# Fixed` without a colon | 45 of 346 | about 5. The others are "fixed width", "fixed seed", or fixed in another program |
+| `# Originally` otherwise | 27 | few: mostly who wrote the code, or where it is from |
+| `# Enhanced` | 89 | at most half: often a title, as in "Enhanced metrics" |
+| `# Improved` | 17 | about 6 |
+| `# Simplified` | 50 of 74 | few: mostly "simpler than the real thing" |
+| `# Modified` | 65 of 188 | few: mostly data that was modified, or a notice that a licence asks for |
+| `# Switched to`, `# Switched from` | 4 | 1 |
+| `# Rewritten`, `# Migrated` | 67 | few: mostly the middle of a sentence |
+
+"Improved:", "Enhanced:", "Refactor:", "Modified:", "was:" and "As requested" were found at most four times each, which is too few to judge. In the 70
+packages and the installed ones, the rule went from 4,567 findings to 4,599, and lost none. That was before
+wording that goes on in the next line counted, but the comments that were read include those.
+
 ## The first run on six packages
 
 On December 28, 2026, guardlint, built from `main` after 0.4.0, ran with its default settings on the packages (wheels, so nearly without tests) of requests 2.34.2, click 8.5.1,
@@ -236,8 +274,22 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
   functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
 
+## Text without an encoding
+
+On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, huggingface_hub, MkDocs, Nox, pip-tools, Poetry and Sphinx,
+769 files. It made 112 findings, most of them in aider and none in Nox, Poetry and Sphinx. One was only possible.
+
+- **Ruff's `PLW1514` found 72 of them,** and nothing else. It missed 34 calls that open, read or write a file, mostly on an attribute, an item of a
+  loop or a path made with `/`, four calls in `subprocess`, one log file and one temporary file whose mode is an argument.
+- **Claude read 30, picked at random.** 7 handle text that can hold any character, such as a user's shell settings, a log and the
+  output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
+  on every system, which is why the rule is off by default.
+
 ## Known gaps
 
+- `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
+  `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,
+  `subprocess.getoutput`, `fileinput`, `compression.zstd`, and files inside a package or zip file, as in `importlib.resources.files("shop")`.
 - A run on the whole project skips Python files with another extension, such as an executable `run.job` that starts with
   `#!/usr/bin/env python3`. pre-commit names those, so its hook checks them.
 - If `include` has a symbolic link, a run on the project checks the files behind it under the link's path. A file that is named by its
@@ -274,6 +326,7 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   It also takes a check that some way through the code skips, such as in a loop, as done.
 - `no-number-for-unknown` takes `if not x: return 0` as an answer for a missing value only if `return x` is the next statement or in the
   `else`. After `if not items: return 0`, a calculation with `items` is more common, and there 0 may be right. It doesn't read an `elif`.
+- `no-change-notes` misses "Fix:", "We now use a cache" and other wording that is [often about something else](#wording-that-narrates-an-edit).
 - No rule sees into a program that is kept in a string.
 - In a notebook, code on the line of a magic command is not checked, as in `%time load(path)`, and neither is a cell that starts
   with `%%python`. The lines below `%%time`, `%%timeit` and `%%capture` are checked.
@@ -297,5 +350,7 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   another version in a notebook, and in a project whose own path has a folder called `site-packages` or `dist-packages`.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
+- `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
+  `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.
 - Memory and speed on a repository much larger than the standard library are not measured.
