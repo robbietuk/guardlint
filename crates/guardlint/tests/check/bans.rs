@@ -2721,6 +2721,194 @@ def f(a: Text, b: Label, c: Text | None, d: int):
     }
 }
 
+/// A module that takes its names from `old.py` or `new.py`, which define the same ones.
+const BY_VERSION: &str = "import sys
+if sys.version_info >= (3, 11):
+    from new import Client, Kind
+else:
+    from old import Client, Kind
+IS_NEW = sys.version_info >= (3, 11)
+held = Client()
+def client() -> Client: ...
+def kind() -> type[Kind]: ...
+";
+const EITHER: &str = "class Client:
+    def close(self): ...
+    def __mod__(self, other): ...
+class Meta(type):
+    def __getitem__(cls, name): ...
+class Kind(metaclass=Meta): ...
+";
+
+fn bans_on_old() -> String {
+    "select = []
+[[ban]]
+id = 'old'
+names = ['old.Client.close', 'old.Client.__mod__', 'old.Meta.__getitem__']
+message = 'No.'
+"
+    .to_string()
+}
+
+#[test]
+fn code_that_ty_leaves_out_gives_no_more_findings_than_code_that_runs() {
+    // Without the version, `client()` gives either of the two. On this Python it is the new one.
+    let code = "client().close()
+compat.held.close()
+Client().close()
+client() % 1
+kind()['a']
+Kind['a']
+old.Client().close()  # bad
+old.Client() % 1  # bad
+old.Kind['a']  # bad
+def f(a: Client, b: Client | None, c: type[Kind], d: old.Client):
+    client().close()
+    client() % 1
+    kind()['a']
+    a.close()
+    b.close()
+    c['a']
+    d.close()  # bad
+class Inner(Client):
+    made = client()
+    def go(self):
+        self.close()
+        super().close()
+        self.made.close()
+        self % 1
+";
+    let start = "import os, sys, typing
+from typing import TYPE_CHECKING
+import compat, old
+from compat import *
+";
+    let hidden = [
+        "if not TYPE_CHECKING:\n",
+        "if not typing.TYPE_CHECKING:\n",
+        "if TYPE_CHECKING:\n    pass\nelse:\n",
+        "if TYPE_CHECKING and sys.version_info >= (3, 11):\n    pass\nelse:\n",
+        "if TYPE_CHECKING and compat.IS_NEW:\n    pass\nelif compat.held:\n",
+        "if not TYPE_CHECKING or sys.version_info < (3, 0):\n",
+        "if not TYPE_CHECKING and sys.version_info >= (3, 11):\n",
+        "if not TYPE_CHECKING:\n  if sys.version_info >= (3, 11):\n",
+        "if sys.version_info >= (3, 11):\n  if not TYPE_CHECKING:\n",
+        "def around():\n    if TYPE_CHECKING:\n        return\n",
+        "if False:\n",
+        "if 0:\n",
+        "while False:\n",
+        "def around():\n    return\n",
+        "def around():\n    raise ValueError\n",
+        "def around():\n    while True: pass\n",
+        "def around():\n    sys.exit()\n",
+    ];
+    let marked: Vec<usize> = (1..)
+        .zip(code.lines())
+        .filter_map(|(at, line)| line.ends_with("# bad").then_some(at))
+        .collect();
+    let body = code.trim_end().replace('\n', "\n    ");
+    let files: Vec<(String, String)> = ["if os.environ:\n"]
+        .iter()
+        .chain(&hidden)
+        .enumerate()
+        .map(|(at, before)| {
+            let source = format!("{start}{before}    {body}\nprint(sys.version_info)\n");
+            (format!("a{at}.py"), source)
+        })
+        .collect();
+    let config = bans_on_old();
+    // By default, an object with no known type gives a possible finding, as in any other code.
+    for config in [config.clone(), format!("{config}unknown = 'ignore'\n")] {
+        let mut all = vec![
+            ("guardlint.toml", config.as_str()),
+            ("compat.py", BY_VERSION),
+            ("old.py", EITHER),
+            ("new.py", EITHER),
+        ];
+        all.extend(files.iter().map(|(path, source)| (&**path, &**source)));
+        let folder = project(&all);
+        let outcome = run(folder.path(), &["check"]);
+        assert_ne!(outcome.code, 2, "{}", outcome.err);
+        let sure = |path: &str, before: &str| -> Vec<usize> {
+            let first = start.lines().count() + before.lines().count();
+            let is_sure = |line: &&str| config.contains("ignore") || !line.contains("this may be");
+            let of_file = |line: &str| {
+                let rest = line.strip_prefix(path)?.strip_prefix(':')?;
+                rest.split(':').next()?.parse().ok()
+            };
+            let found = outcome.out.lines().filter(is_sure).filter_map(of_file);
+            found.map(|line: usize| line - first).collect()
+        };
+        assert_eq!(sure("a0.py", "if os.environ:\n"), marked);
+        for ((path, _), before) in files[1..].iter().zip(hidden) {
+            let found = sure(path, before);
+            assert!(
+                found.iter().all(|line| marked.contains(line)),
+                "{before}{config}{found:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_expression_behind_type_checking_stays_possible() {
+    let source = "import sys
+from typing import TYPE_CHECKING
+from compat import client
+not TYPE_CHECKING and client().close()  # possible
+(not TYPE_CHECKING or sys.version_info < (3, 0)) and client().close()  # possible
+client().close() if not TYPE_CHECKING or sys.version_info < (3, 0) else 1  # possible
+sys.version_info < (3, 0) and client().close()  # bad
+client().close() if sys.version_info < (3, 0) else 1  # bad
+";
+    let files = [
+        ("compat.py", BY_VERSION),
+        ("old.py", EITHER),
+        ("new.py", EITHER),
+    ];
+    check_marks_among("old.Client.close", &files, source);
+}
+
+#[test]
+fn what_is_clear_in_code_for_another_python_stays_as_it_is() {
+    let code = "def f(db: old.Client, other: new.Client):
+    client().close()
+    compat.held.close()
+    client() % 1
+    kind()['a']
+    old.Client().close()  # bad
+    old.Client() % 1  # bad
+    old.Kind['a']  # bad
+    new.Client().close()
+    new.Kind['a']
+    db.close()  # bad
+    other.close()
+client().close()  # bad
+Kind['a']  # bad
+";
+    for condition in [
+        "sys.version_info < (3, 0)",
+        "sys.version_info >= (3, 99)",
+        "not compat.IS_NEW",
+    ] {
+        let code = code.trim_end().replace('\n', "\n    ");
+        let start = "import sys\nimport compat, new, old\nfrom compat import *\n";
+        let source = format!("{start}if {condition}:\n    {code}\n");
+        let found = findings(&[
+            ("guardlint.toml", &bans_on_old()),
+            ("compat.py", BY_VERSION),
+            ("old.py", EITHER),
+            ("new.py", EITHER),
+            ("a.py", &source),
+        ]);
+        let expected: Vec<String> = marked_lines(&source)
+            .iter()
+            .map(|line| format!("{line} local/old"))
+            .collect();
+        assert_eq!(found, expected, "{condition}");
+    }
+}
+
 #[test]
 fn a_module_called_version_info_is_found_in_code_for_another_python() {
     let own = [

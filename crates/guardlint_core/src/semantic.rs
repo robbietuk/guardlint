@@ -55,6 +55,7 @@ use ty_python_semantic::{
     definitions_for_name, map_stub_definition,
 };
 
+use crate::ast::find_node::covering_node;
 use crate::ast::helpers::map_callable;
 use crate::ast::name::Name;
 use crate::ast::token::Tokens;
@@ -1090,6 +1091,9 @@ impl<'db> Resolver<'db> {
     /// A second look for code that never runs, which ty gives no type: this file in the project as it is
     /// when the version of Python is not known. `None` when that does not help, as after a `return`.
     ///
+    /// Only for what the first look leaves in doubt. A name that is imported from one place for old versions
+    /// and from another for new ones is either of them here, so this knows less about it.
+    ///
     /// Not for the code inside a string.
     pub(crate) fn for_any_version<'a>(
         &'a self,
@@ -1118,7 +1122,38 @@ impl<'db> Resolver<'db> {
         let has_all = targets
             .iter()
             .all(|&id| resolver.targets[id].is_empty() == self.targets[id].is_empty());
-        (has_all && !open.is_unreachable(object)).then_some((resolver, open))
+        // Something else than the version may hide it too, such as `if not TYPE_CHECKING:`. Then it is code
+        // that runs here, or never does, and what holds for other versions says nothing about it.
+        let is_hidden = open.is_unreachable(object) || open.never_runs(object).is_some();
+        (has_all && !is_hidden).then_some((resolver, open))
+    }
+
+    /// Whether ty may know only a part of what `object` is, although it has a type for it: a class with a base
+    /// of no known type, or `type[Color]` when nothing is known of `Color`.
+    pub(crate) fn is_partly_unknown(&self, file: &OpenFile<'db>, object: &Expr) -> bool {
+        let Some(held) = object.inferred_type(&file.model) else {
+            return true;
+        };
+        let has_unknown_base = |class| self.ancestors(class).contains(&Ancestor::Unknown);
+        if let Type::BoundSuper(bound) = held {
+            let pivot = || class_of(&file.model, Type::from(bound.pivot_class(self.db)));
+            return file
+                .class_around(object)
+                .or_else(pivot)
+                .is_some_and(has_unknown_base);
+        }
+        let elements = file.elements_of(held);
+        let mut parts = elements.iter().flat_map(|element| {
+            let others = element.others.iter().copied();
+            element.parts.iter().map(|part| part.held).chain(others)
+        });
+        parts.any(|part| {
+            let own = || file.class_of_any_self(object, part);
+            match class_definition(&file.model, part).or_else(own) {
+                Some(class) => has_unknown_base(class),
+                None => matches!(part, Type::SubclassOf(_)),
+            }
+        })
     }
 
     /// Whether what a call to a target gives is known, and does not have `method`, which is one of
@@ -3806,34 +3841,66 @@ impl<'db> OpenFile<'db> {
     /// Whether ty may know less about `object` than it could, only because the code is for another version of
     /// Python.
     fn may_be_for_another_version(&self, object: &Expr) -> bool {
-        let is_never = self.is_unreachable(object);
-        let known = &self.known.names_version;
-        if *known.get_or_init(|| self.source.contains("version_info")) && is_never {
-            return true;
-        }
         // In a function inside such code, ty gives types. They may lack what comes from around the function.
-        if !is_never && !self.is_defined_on_condition(object) {
-            return false;
-        }
-        let ranges = unreachable_ranges(self.model.db(), self.model.program_file());
-        let next = ranges.partition_point(|dead| dead.range.end() <= object.start());
-        ranges.get(next).is_some_and(|dead| {
-            // The condition may also be a constant from another file.
-            let may_be_version =
-                known.get() == Some(&true) || dead.kind == UnreachableKind::CurrentAnalysis;
-            may_be_version && dead.range.contains_range(object.range())
-        })
+        let is_in_doubt = self.is_on_condition(object, 1)
+            || self.is_on_condition(object, 0) && self.is_unreachable(object);
+        let names_version = || {
+            let known = &self.known.names_version;
+            *known.get_or_init(|| self.source.contains("version_info"))
+        };
+        // The condition may also be a constant from another file.
+        is_in_doubt
+            && self
+                .never_runs(object)
+                .is_some_and(|why| why == UnreachableKind::CurrentAnalysis || names_version())
+            && !self.asks_for_type_checking(object)
     }
 
-    /// Whether a function or class around `object` is defined where a condition, or a call before it that may
-    /// not return, decides if the code runs. Says so without working out the condition, which is slow.
-    fn is_defined_on_condition(&self, object: &Expr) -> bool {
+    /// Whether a condition that `object` is behind names `TYPE_CHECKING`, which is true for ty and false when the
+    /// code runs. Below the `else` of `if TYPE_CHECKING and sys.version_info >= (3, 11):` is code for this
+    /// Python too, although without the version ty no longer says that it never runs.
+    fn asks_for_type_checking(&self, object: &Expr) -> bool {
+        const NAME: &str = "TYPE_CHECKING";
+        let names_it = |test: &Expr| self.source[test.range()].contains(NAME);
+        self.source.contains(NAME)
+            && covering_node(self.module.syntax().into(), object.range())
+                .ancestors()
+                .any(|around| match around {
+                    AnyNodeRef::StmtIf(choice) => {
+                        let clauses = &choice.elif_else_clauses;
+                        let others = clauses.iter().filter_map(|clause| clause.test.as_ref());
+                        std::iter::once(&*choice.test)
+                            .chain(others)
+                            .take_while(|test| test.start() < object.start())
+                            .any(names_it)
+                    }
+                    AnyNodeRef::ExprIf(choice) => names_it(&choice.test),
+                    AnyNodeRef::ExprBoolOp(tests) => tests.values.iter().any(names_it),
+                    _ => false,
+                })
+    }
+
+    /// Why ty says that the code around `object` never runs, if it does, also when that code is around the
+    /// function that `object` is in.
+    fn never_runs(&self, object: &Expr) -> Option<UnreachableKind> {
+        let ranges = unreachable_ranges(self.model.db(), self.model.program_file());
+        let next = ranges.partition_point(|dead| dead.range.end() <= object.start());
+        let dead = ranges.get(next)?;
+        dead.range
+            .contains_range(object.range())
+            .then_some(dead.kind)
+    }
+
+    /// Whether a condition, or a call before it that may not return, decides if `object` is read, or, after
+    /// `skipped` functions and classes around it, if the next ones are defined. Says so without working out
+    /// the condition, which is slow.
+    fn is_on_condition(&self, object: &Expr, skipped: usize) -> bool {
         let db = self.model.db();
         let index = semantic_index(db, self.model.program_file());
         let Some(own) = index.try_expression_scope_id(object) else {
             return true;
         };
-        index.ancestor_scopes(own).skip(1).any(|(scope, _)| {
+        index.ancestor_scopes(own).skip(skipped).any(|(scope, _)| {
             index
                 .use_def_map(db, scope)
                 .reachability_constraints_for(object.range())

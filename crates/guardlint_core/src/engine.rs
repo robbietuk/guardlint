@@ -2001,7 +2001,15 @@ impl<'a, 'db> Walk<'a, 'db> {
                     AttributeUse::default()
                 }
             });
-            if found.targets.is_empty()
+            let is_in_doubt = if is_class {
+                found.targets.is_empty()
+                    && (found.may_be_inherited || !found.in_some_types(candidates).is_empty())
+            } else {
+                self.open.is_unknown(object)
+                    || self.open.is_unreachable(object)
+                    || self.resolver.is_partly_unknown(self.open, object)
+            };
+            if is_in_doubt
                 && let Some((resolver, open)) =
                     self.resolver.for_any_version(self.open, object, candidates)
             {
@@ -2417,16 +2425,14 @@ impl<'a, 'db> Walk<'a, 'db> {
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        let is_sure = !found.targets.is_empty() && found.in_types.is_empty();
-        let (mut possible, mut doubt) = if is_sure {
-            (Vec::new(), Resolution::Definition)
-        } else {
-            self.resolver
-                .may_also_be(self.open, attribute, &found, candidates)
-        };
+        if !found.targets.is_empty() && found.in_types.is_empty() {
+            return;
+        }
+        let (mut possible, mut doubt) = self
+            .resolver
+            .may_also_be(self.open, attribute, &found, candidates);
+        // In code that runs, that is no reason for a finding, but code for another version of Python can tell.
         let is_ruled_out = possible.is_empty();
-        let mut left = candidates.to_vec();
-        left.retain(|id| !found.targets.contains(id));
         if !possible.is_empty() {
             // ty gives code that never runs no type, but its imports still say what it means. The same
             // goes for `unittest.mock.patch` when this file only imports `unittest`.
@@ -2443,28 +2449,35 @@ impl<'a, 'db> Walk<'a, 'db> {
                         .is_some_and(|dotted| self.is_imported(dotted, name))
                 })
                 .collect();
-            left.retain(|id| !imported.contains(id));
             for id in imported {
                 self.send(id, expr.range(), Resolution::ImportName, call);
             }
         }
-        // This comes last, so that it can't take away what is certain. It is not only for objects with no
-        // known type: of a class with the base `Db`, after `Db = sqlite3.Connection`, ty knows all but that
-        // base.
-        if !left.is_empty()
+        // This comes last, and only for what is in doubt, so that it can't change what is certain. That is not
+        // only an object with no known type: of a class with the base `Db`, after `Db = sqlite3.Connection`,
+        // ty knows all but that base.
+        let mut asked = if !is_ruled_out {
+            possible.clone()
+        } else if self.resolver.is_partly_unknown(self.open, object) {
+            candidates.to_vec()
+        } else {
+            Vec::new()
+        };
+        asked.retain(|id| !found.targets.contains(id));
+        if !asked.is_empty()
             && !self.in_string
-            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, &left)
+            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, &asked)
         {
             let sent = std::mem::take(&mut found.targets);
-            found = resolver.attribute_is(open, attribute, &left, by_operator);
+            found = resolver.attribute_is(open, attribute, &asked, by_operator);
             for &id in &found.targets {
                 self.send(id, expr.range(), Resolution::Definition, call);
             }
-            if is_sure || !found.targets.is_empty() && found.in_types.is_empty() {
+            if !found.targets.is_empty() && found.in_types.is_empty() {
                 return;
             }
-            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &left);
-            // Knowing less there is no reason to doubt what was clear here.
+            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &asked);
+            // Knowing less there is no reason to doubt what was ruled out here.
             if is_ruled_out && doubt == Resolution::Unknown {
                 return;
             }

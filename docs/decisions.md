@@ -1098,9 +1098,18 @@ they import. In a debug build, one small file took 0.56 seconds of processor tim
 ban on 3 methods that no such code uses cost nothing that could be measured, and one on `dict.items`, `dict.get` and `str.join`, which 9 of the
 files use in code that ty says never runs, about 7%.
 
+**It settles doubts, and nothing else.** What the first look is sure of, a finding or none, stays as it is, also below a check of the version. The
+second look comes only for an object with no known type, or with a type that ty knows a part of, such as a class with an unknown base.
+**Code that ty hides for another reason gets no second look,** also in a file that names `version_info`: below `if not TYPE_CHECKING:` or
+`if False:`, and after a `return`. Such code may well run on this Python, and other versions say nothing about it. An object
+in it that ty gives no type is reported as possible, as before, and `unknown = "ignore"` leaves it out. The same goes for code behind a
+condition that names both `TYPE_CHECKING` and the version.
+
 **What this misses:** a constant such as `six.PY2` from an installed package, and notebooks. Code after a `return` still has no types.
-A name that is imported from one place for old versions and from another for new ones can be either in the second look. So a method that
-only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
+A name that is imported from one place for old versions and from another for new ones can be either in the second look. So where the first
+look knows no type, a method that only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
+That is so too after `if TYPE_CHECKING and sys.version_info >= (3, 11): return`. A class that inherits from such a name has the methods
+of both, and if both have the method, only that of the first counts, as in code that runs. So a banned one of the other is missed.
 **To change:** easy.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
