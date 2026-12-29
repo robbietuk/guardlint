@@ -784,7 +784,7 @@ fn a_hook_notices_a_finding_that_comes_back() {
     assert!(after("x = 1\n").contains("no longer"));
     let text = after(moved);
     assert!(text.contains(marked) && text.contains(advice), "{text}");
-    assert_eq!(text.matches("(back)").count(), 1, "{text}");
+    assert_eq!(text.matches("(back)\n").count(), 1, "{text}");
     // Said once, until it is gone again.
     assert!(!after(moved).contains("back"));
     after("x = 1\n");
