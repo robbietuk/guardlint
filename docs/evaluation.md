@@ -294,5 +294,7 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
+- `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
+  `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.
 - Memory and speed on a repository much larger than the standard library are not measured.

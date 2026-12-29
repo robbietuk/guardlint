@@ -470,12 +470,13 @@ class AuditedDb(Audited, sqlite3.Connection):
 
 ## A mixin that calls what another class brings
 
-Nothing in `Audited` says where `commit` comes from, so it is only possible. A class with `@final` has no subclass
-that could bring it.
+Nothing in `Audited` says where `commit` comes from, so it is only possible. A class with `@final`, or an enum with
+members, has no subclass that could bring it.
 
 ```python
 import sqlite3
-from typing import final
+from enum import Enum
+from typing import Any, final
 
 class Audited:
     def note(self) -> None:
@@ -485,10 +486,19 @@ class Audited:
         if self:
             self.commit()  #! local/no-commit possible
         done = [self.commit() for _ in range(2)]  #! local/no-commit possible
+        if hasattr(self, "commit"):
+            self.commit()  #! local/no-commit possible
+        if hasattr(self, "commit") or hasattr(self, "save"):
+            self.commit()  #! local/no-commit possible
+        if not hasattr(self, "commit"):
+            return
+        self.commit()  #! local/no-commit possible
 
     @classmethod
     def make(cls) -> None:
         cls.commit  #! local/no-commit possible
+        if hasattr(cls, "commit"):
+            cls.commit  #! local/no-commit possible
 
     def other(self, one: "Audited") -> None:
         one.commit()
@@ -504,6 +514,8 @@ class Named(Log):
     def note(self) -> None:
         self.commit()
         super().commit()
+        if hasattr(self, "commit"):
+            self.commit()
 
 class Made:
     def __init__(self) -> None:
@@ -517,11 +529,27 @@ class Partly(Log):
         super().rollback()
         self.commit = print
 
+class Loose(Any):
+    def note(self) -> None:
+        if hasattr(self, "save"):
+            self.commit()
+
 @final
 class Alone:
     def note(self) -> None:
         self.commit()
         super().commit()
+
+class Color(Enum):
+    RED = 1
+
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+
+class Shown(Enum):
+    def note(self) -> None:
+        self.commit()  #! local/no-commit possible
 ```
 
 ## Type parameters with an upper bound, new types and aliases

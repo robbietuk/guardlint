@@ -149,7 +149,7 @@ impl Rule for BanRule {
         if found.candidates.first() == Some(&found.target) {
             let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
             let why = if found.resolution == Resolution::MixedIn {
-                "this class doesn't have it, but one that inherits from it may"
+                "this class doesn't define it, but one that inherits from it may have it"
             } else {
                 "the object, or a class it inherits from, has no known type"
             };

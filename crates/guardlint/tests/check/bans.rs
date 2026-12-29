@@ -1037,8 +1037,9 @@ fn the_message_for_a_mixin_says_why_it_is_possible() {
     let project = project(&[("guardlint.toml", &bans), ("a.py", source)]);
     let shown = run(project.path(), &["check"]).out;
     assert!(
-        shown
-            .contains("is banned: this class doesn't have it, but one that inherits from it may\n"),
+        shown.contains(
+            "is banned: this class doesn't define it, but one that inherits from it may have it\n"
+        ),
         "{shown}"
     );
     assert!(

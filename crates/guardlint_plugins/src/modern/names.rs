@@ -239,7 +239,7 @@ impl Rule for OldName {
             return;
         }
         let why = if found.resolution == Resolution::MixedIn {
-            "this class doesn't have it, but one that inherits from it may"
+            "this class doesn't define it, but one that inherits from it may have it"
         } else {
             "the object has no known type"
         };

@@ -314,9 +314,9 @@ no known type, `os.environ = {}`, `os.path.join` after `import os`, and names fr
 - What a base class with no known type may define is reported as possible. A base that is written
   as `Any` does not count, since every `Mock()` in a test has one.
 - What `self`, `cls` or `super()` lacks is reported as possible too, since a mixin gets it from the class it is
-  joined with. With `commit`, `get`, `close`, `execute` and `start` banned, that added 4 possible findings to 2,458 in
-  Django, SQLAlchemy, pandas, Celery and five more packages. All 4 were in a mixin, a wrapper or a base class. Looking for a class that joins
-  both would miss those that other projects make. A class with `@final` is left out.
+  joined with. With `commit`, `get`, `close`, `execute` and `start` banned, that added 6 possible findings to 2,250 in
+  Django, SQLAlchemy, pandas, Celery and five more packages. All 6 were in a mixin, a wrapper or a base class. Looking for a class that joins
+  both would miss those that other projects make. A class with `@final` and an enum with members are left out.
 - Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
   in the class that has the attribute are not, because they create it. After assigning over a base
   class with no known type, reading `self.name` is not reported again.
