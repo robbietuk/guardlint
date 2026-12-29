@@ -253,6 +253,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `kind = type(value)` with `value: int | str`, `kind == other` was reported for a ban on `str.__eq__`, but Python uses the method of `type`.
 - **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
   Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
+- **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
+  a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
+  `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.
 
 ## 0.4.0 (2026-12-27)
 
