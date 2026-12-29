@@ -82,6 +82,8 @@ const USUAL_AT_TOP: [&str; 29] = [
     "wsgi",
 ];
 
+/// How many new scripts to look for at most, since each takes a search through the repository.
+const SCRIPTS: usize = 10;
 /// Bytes above which a file that git does not track is taken for data, and not looked through.
 const LARGE: u64 = 1_000_000;
 /// Bytes of such files to look through at most, where opening each counts too.
@@ -274,29 +276,32 @@ impl Repository {
             return Ok(Vec::new());
         }
         let is_new = |path: &&PathBuf| {
-            is_script(path) && !is_usual(path) && !tracked.contains(&name_of(path))
+            // git could not find a name that is no Unicode.
+            path.to_str().is_some()
+                && is_script(path)
+                && !is_usual(path)
+                && !tracked.contains(&name_of(path))
         };
-        let mut unused: Vec<_> = files.iter().filter(is_new).cloned().collect();
-        if unused.is_empty() {
-            return Ok(unused);
-        }
+        let new: Vec<_> = files.iter().filter(is_new).collect();
         // That one of them uses another says nothing.
-        let own: HashSet<String> = unused.iter().map(|path| name_of(path)).collect();
-        let mut words = git();
-        words.args(["grep", "--no-recurse-submodules", "-hoIwF"]);
-        for path in &unused {
-            words.args(["-e", &stem_of(path)]);
+        let own: HashSet<String> = new.iter().map(|path| name_of(path)).collect();
+        let mut unused = Vec::new();
+        for path in new.into_iter().take(SCRIPTS) {
+            // One name at a time, up to its first place. With several, git searches the rest of the file for each of them
+            // again after every place that it finds, which takes minutes in a large file.
+            let status = git()
+                .args(["grep", "--no-recurse-submodules", "-qIwF", "-e"])
+                .args([&stem_of(path), "--", "."])
+                .args(own.iter().map(|name| format!(":(exclude,literal){name}")))
+                .stderr(Stdio::null())
+                .status()
+                .context("could not run git")?;
+            match status.code() {
+                Some(0) => {}
+                Some(1) => unused.push(path.clone()),
+                _ => bail!("git could not look for the names of the new files"),
+            }
         }
-        words.args(["--", "."]);
-        words.args(own.iter().map(|name| format!(":(exclude,literal){name}")));
-        let found = words.output().context("could not run git")?;
-        // With 1, there is none.
-        if !matches!(found.status.code(), Some(0 | 1)) {
-            bail!("git could not look for the names of the new files");
-        }
-        let found = String::from_utf8_lossy(&found.stdout);
-        let found: HashSet<&str> = found.lines().collect();
-        unused.retain(|path| !found.iter().any(|text| mentions(text, &stem_of(path))));
         if unused.is_empty() {
             return Ok(unused);
         }

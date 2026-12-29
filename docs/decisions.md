@@ -1277,8 +1277,8 @@ input that its documentation describes. Whether agents fix more this way has not
   agent that is asked to delete a file of the person's could do real harm, and git could not bring the file back. The price: it misses scripts that a shell command wrote.
 - **The project has to have its Python files in folders, and no scripts at the top.** Otherwise a script there is normal.
 - **One mention of its name in another file is enough to leave it alone,** as a whole word, whatever the word means there. Patterns for imports, commands and settings missed
-  `import os, repro`, `py_modules = repro` and `flask --app repro`, and a wrong note can cost a file that is needed. git searches what it tracks, for all names at once. New
-  files are read only up to a size, because git would search data of any size.
+  `import os, repro`, `py_modules = repro` and `flask --app repro`, and a wrong note can cost a file that is needed. git searches what it tracks, for one name after the other and
+  for 10 at most: for several at once, it took 38 seconds in a table of 9 MB with one of the names in each line. New files that it does not track are read only up to a size, because git would search data of any size.
 
 **Measured:** in those 712 patches, 579 of the 595 new files in the top folder would be named, in 229 patches. 8 have a usual name, and the patch mentions 8 elsewhere.
 What the rest of each project says was not looked at, nor how the files were made, so the real number is lower. In the whole history of 23 projects by people, among them Flask, Requests, Rich and

@@ -959,7 +959,9 @@ It also names scripts that the agent made in the top folder of the repository, s
 It does so once for each file. This is no finding, so nothing fails, and `guardlint check` doesn't say it. It leaves these alone:
 
 - Files whose name, without `.py`, is a word anywhere in another text file of the repository, such as an import, `pyproject.toml` or a comment. So a script with a
-  common word for a name, such as `test.py` or `debug.py`, is seldom named. Files that git doesn't track count too, but not those over 1 MB. With more than about 50 MB of the smaller ones, it says nothing.
+  common word for a name, such as `test.py` or `debug.py`, is seldom named. Files that git doesn't track count too, but not those over 1 MB. With more than about 50 MB of the smaller ones, or thousands of
+  them, it says nothing. A mention doesn't count if it is only in a file that git ignores, in a submodule, in a file that a sparse checkout leaves out, or in UTF-16.
+  Of more than 10 new scripts, it looks only at the first 10.
 - All files if the last commit already has such a script in the top folder, or has no Python file in any other folder.
 - `setup.py`, `conftest.py`, `noxfile.py`, `manage.py`, `main.py`, `app.py`, `hatch_build.py` and other names that tools or hosts look for there.
 - Files that are committed by then, that git ignores, or that the agent didn't make with the tool `Write`. After a shell command, no one can tell

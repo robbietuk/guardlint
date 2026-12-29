@@ -939,6 +939,41 @@ fn a_hook_leaves_scripts_alone_that_may_belong_in_the_top_folder() {
 }
 
 #[test]
+fn a_hook_finds_mentions_whatever_colours_git_uses() {
+    for key in ["color.ui", "color.grep"] {
+        let folder = repository(&[&PACKAGE[..], &[("run.txt", "repro\n")]].concat());
+        let here = folder.path();
+        git(here, &["config", key, "always"]);
+        make(here, &[("repro.py", ""), ("other.py", "")]);
+        let text = at_end(here, MAIN, &[]);
+        assert!(text.contains("mentions them: other.py."), "{key}: {text}");
+    }
+}
+
+#[test]
+fn a_common_name_in_a_large_file_does_not_hold_up_the_agent() {
+    // git took over a minute to look for both names at once, and takes far less than a second for one after the other.
+    let table = "2026-01-01,debug,a line of a log\n".repeat(450_000);
+    let folder = repository(&[&PACKAGE[..], &[("log.csv", &table)]].concat());
+    let here = folder.path();
+    make(here, &[("debug.py", ""), ("repro.py", "")]);
+    let start = SystemTime::now();
+    let text = at_end(here, MAIN, &[]);
+    assert!(text.contains("mentions them: repro.py."), "{text}");
+    let time = start.elapsed().unwrap();
+    assert!(time < Duration::from_secs(30), "{time:?}");
+}
+
+#[test]
+fn a_hook_says_nothing_about_scripts_when_git_can_not_search() {
+    let folder = repository(&PACKAGE);
+    let here = folder.path();
+    make(here, &[("repro.py", "")]);
+    fs::write(here.join(".git/index"), "damaged").unwrap();
+    assert_eq!(at_end(here, MAIN, &[]), "");
+}
+
+#[test]
 fn an_agent_can_stop_when_the_last_check_can_not_run() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
     let here = folder.path();
