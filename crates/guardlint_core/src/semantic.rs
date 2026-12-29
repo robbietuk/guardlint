@@ -273,7 +273,7 @@ pub(crate) enum TargetKind {
 
 /// An open project, ready to be shared between threads by cloning the database.
 pub(crate) struct Project {
-    /// Never dropped: guardlint opens one project, or two with `--since`, and ends, and the system frees it all at once.
+    /// Never dropped: guardlint opens a few projects at most, and ends, and the system frees it all at once.
     db: ManuallyDrop<Database>,
     probe: SystemPathBuf,
     /// A file with a function for each target, which calls it and asks for each of [`WAITED_FOR`].
@@ -2440,6 +2440,9 @@ impl<'db> OpenFile<'db> {
         if *known.get_or_init(|| self.source.contains("version_info")) && is_never {
             return true;
         }
+        if !is_never && !self.is_defined_on_condition(object) {
+            return false;
+        }
         let ranges = unreachable_ranges(self.model.db(), self.model.program_file());
         let next = ranges.partition_point(|dead| dead.range.end() <= object.start());
         ranges.get(next).is_some_and(|dead| {
@@ -2447,6 +2450,22 @@ impl<'db> OpenFile<'db> {
             let may_be_version =
                 known.get() == Some(&true) || dead.kind == UnreachableKind::CurrentAnalysis;
             may_be_version && dead.range.contains_range(object.range())
+        })
+    }
+
+    /// Whether a function or class around `object` is defined where a condition, or a call before it that may
+    /// not return, decides if the code runs. Says so without working out the condition, which is slow.
+    fn is_defined_on_condition(&self, object: &Expr) -> bool {
+        let db = self.model.db();
+        let index = semantic_index(db, self.model.program_file());
+        let Some(own) = index.try_expression_scope_id(object) else {
+            return true;
+        };
+        index.ancestor_scopes(own).skip(1).any(|(scope, _)| {
+            index
+                .use_def_map(db, scope)
+                .reachability_constraints_for(object.range())
+                .any(|it| it != ScopedReachabilityConstraintId::ALWAYS_TRUE)
         })
     }
 
