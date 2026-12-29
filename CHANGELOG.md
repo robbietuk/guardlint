@@ -24,6 +24,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
+    reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
@@ -152,7 +154,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
 - **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
-  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
+  `return self.fail("why")`.
 - **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
   and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
   lambda inside.
@@ -225,8 +228,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
-  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
-  `return self.fail("why")`.
 - **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
   as notices in the pull request. There is `--format json` too.
   [How to review them](docs/configuration.md#reviewing-new-exceptions).
@@ -236,6 +237,17 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **The warning about a removed rule in the record no longer advises a command that then refuses.** When there are new violations, or files
   that can't be checked, it says to fix those first. So does the note about recorded violations that are gone when there are both.
 - The rules in `tests` no longer hang on a generated test with deeply nested comparisons or thousands of `if`, `try` or other statements.
+- **A guide for turning a review comment into a rule,** in [Adding a lint](docs/adding-lints.md#from-review-comment-to-rule), with three rules to
+  copy: against `id()` for telling objects apart, against changing the logger that the whole program shares, and against waiting for another
+  program without a time limit.
+- **`comments/no-change-notes` finds more notes about an edit:** comments that start with "Fixed:", "New:", "Formerly" or "Originally, ...", and "this
+  now returns", "this now uses" and the like anywhere. In lower case, "fixed:" and "new:" don't count. Findings
+  rose by under 1% in well-known packages, and by about 3% in small ones for AI agents. [The
+  evaluation](docs/evaluation.md#wording-that-narrates-an-edit) says which wordings were left out.
+- **`select = ["guesses"]` and `"all"` now include the new `guesses/no-default-encoding`,** so expect its findings, or put it in `ignore`.
+- **`guesses/no-default-encoding`, off by default, bans reading or writing text without an encoding,** as in `path.read_text()`, `open(name)`
+  and `subprocess.run(command, text=True)`. That uses the encoding of the system, so it can fail on Windows only. The rule does not run in projects
+  for Python 3.15 or newer, which uses UTF-8 everywhere.
 
 ## 0.4.0 (2026-12-27)
 

@@ -313,6 +313,10 @@ built-in bad examples that a project allows, so its settings can't make them fai
 no known type, `os.environ = {}`, `os.path.join` after `import os`, and names from a star import.
 - What a base class with no known type may define is reported as possible. A base that is written
   as `Any` does not count, since every `Mock()` in a test has one.
+- What `self`, `cls` or `super()` lacks is reported as possible too, since a mixin gets it from the class it is
+  joined with. With `commit`, `get`, `close`, `execute` and `start` banned, that added 6 possible findings to 2,250 in
+  Django, SQLAlchemy, pandas, Celery and five more packages. All 6 were in a mixin, a wrapper or a base class. Looking for a class that joins
+  both would miss those that other projects make. A class with `@final` and an enum with members are left out.
 - Assigning to an attribute is a use of it, also as `self.name = value` in a subclass. Assignments
   in the class that has the attribute are not, because they create it. After assigning over a base
   class with no known type, reading `self.name` is not reported again.
@@ -997,6 +1001,29 @@ looks the same as code without findings.
 **What this misses:** hooks from plugins, organisations and scripts of your own, the time outside git, and whether the agent's `PATH` is the same as
 that of the terminal.
 **To change:** easy. Other agents can follow, each with a name of its own after `setup`.
+## 72. A wording counts as a note about an edit only if it nearly always is one
+
+**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
+and "this now returns" were added because at most about one in five in real code was about something else:
+[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
+**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
+write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
+these where they are not normal.
+**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
+**To change:** easy. It is one pattern.
+
+## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
+
+**Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in
+eight packages, and nothing that guardlint missed. See [how well it works](evaluation.md#text-without-an-encoding).
+
+- **What counts is what Python warns about** under `-X warn_default_encoding`. That gives a line to draw, and a way to check the rule.
+- **`subprocess` counts too.** UTF-8 can be wrong there, because the other program decides, so the advice is to name the encoding that it uses.
+- **Off by default.** Much of it is only ever ASCII, or runs only on systems that use UTF-8.
+- **It stops at Python 3.15,** which uses UTF-8 by itself. A project that still supports an older Python needs the rule for that one.
+- **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
+
+**What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
