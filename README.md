@@ -102,7 +102,7 @@ Your next rule can come from your next review:
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 45 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
+- Look for habits common in agent-written code, with 47 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -181,7 +181,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Fourteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Fifteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -197,6 +197,7 @@ Fourteen more are [off by default](https://github.com/robbietuk/guardlint/blob/m
 | `structure/no-copied-function` | A function with the same body as another one, also when its names and texts were changed |
 | `structure/no-copied-fields` | A data class with the same fields as another one |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
+| `changes/no-weaker-test` | Skipping a test that ran before, or marking it `xfail`. It works only in `guardlint check --since` |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-object` | `object` as a type, as in `x: object`, `dict[str, object]` and `cast(object, x)` |
 

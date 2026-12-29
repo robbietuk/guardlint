@@ -274,12 +274,12 @@ fn tests<'a>(file: &FileContext<'a>) -> impl Iterator<Item = &'a StmtFunctionDef
 }
 
 /// `test_that_it_works`, and `testThatItWorks` for `unittest`.
-fn is_test(name: &str) -> bool {
+pub(crate) fn is_test(name: &str) -> bool {
     name.strip_prefix("test")
         .is_some_and(|rest| rest.starts_with(|next: char| next == '_' || next.is_uppercase()))
 }
 
-fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
+pub(crate) fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
     function
         .decorator_list
         .iter()
@@ -288,15 +288,15 @@ fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
 
 /// Everything that a block runs itself, so without the functions and classes in it.
 #[derive(Default)]
-struct Parts<'a> {
+pub(crate) struct Parts<'a> {
     /// Each block in it: the test itself, the body of an `if` and so on.
     blocks: Vec<&'a [Stmt]>,
-    stmts: Vec<&'a Stmt>,
-    exprs: Vec<&'a Expr>,
+    pub(crate) stmts: Vec<&'a Stmt>,
+    pub(crate) exprs: Vec<&'a Expr>,
 }
 
 impl<'a> Parts<'a> {
-    fn of(body: &'a [Stmt]) -> Self {
+    pub(crate) fn of(body: &'a [Stmt]) -> Self {
         let mut parts = Self::default();
         parts.visit_body(body);
         parts
@@ -337,7 +337,14 @@ impl<'a> Parts<'a> {
     }
 
     fn asserts(&self) -> bool {
-        self.stmts.iter().any(|stmt| stmt.is_assert_stmt()) || self.calls().any(is_assertion)
+        self.assertions().next().is_some()
+    }
+
+    /// Where the assertions are.
+    pub(crate) fn assertions(&self) -> impl Iterator<Item = TextRange> + '_ {
+        let stmts = self.stmts.iter().filter(|stmt| stmt.is_assert_stmt());
+        let calls = self.calls().filter(|call| is_assertion(call));
+        stmts.map(Ranged::range).chain(calls.map(Ranged::range))
     }
 }
 
@@ -1278,7 +1285,7 @@ impl Rule for SkipOnError {
 }
 
 /// `pytest.skip`, `pytest.skip.Exception`, `self.skipTest` and `unittest.SkipTest`.
-fn is_skip(file: &FileContext, expr: &Expr) -> bool {
+pub(crate) fn is_skip(file: &FileContext, expr: &Expr) -> bool {
     match last_name(expr) {
         Some("Exception") => expr
             .as_attribute_expr()
