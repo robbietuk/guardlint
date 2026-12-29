@@ -977,6 +977,17 @@ Both ways, the wheel is for macOS 10.12 and newer.
 **What is slowest now:** Windows, and sometimes the ARM Macs.
 **To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
 
+## 72. A wording counts as a note about an edit only if it nearly always is one
+
+**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
+and "this now returns" were added because at most about one in five in real code was about something else:
+[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
+**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
+write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
+these where they are not normal.
+**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
+**To change:** easy. It is one pattern.
+
 ## 75. Layers say which part of a project may import which
 
 **Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
@@ -1000,16 +1011,6 @@ some files are checked, as in pre-commit. `[[layer]]` names each folder once, an
 
 **What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
 **To change:** hard once projects use it, because it is a setting.
-## 72. A wording counts as a note about an edit only if it nearly always is one
-
-**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
-and "this now returns" were added because at most about one in five in real code was about something else:
-[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
-**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
-write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
-these where they are not normal.
-**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
-**To change:** easy. It is one pattern.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
