@@ -281,7 +281,7 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
 In Claude Code, [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit)
-does steps 2 and 4 after each edit and shell command. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+does steps 2 and 4 after each edit and shell command. `guardlint setup claude` sets it up. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
 finding cannot be skipped by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer
