@@ -285,7 +285,40 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
 
+## Import cycles
+
+On December 29, 2026, `structure/no-import-cycles` ran on 14 packages, 1,591 files, next to Pylint 4.2.1's `cyclic-import`: aiohttp, click, Flask,
+httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, pydantic, Rich and Sphinx.
+
+| Package | guardlint, imports | Pylint, cycles |
+| --- | --- | --- |
+| networkx | 838 | 265 |
+| aiohttp | 31 | 14 |
+| poetry-core | 10 | 1 |
+| Nox | 7 | 2 |
+| Sphinx | 6 | 5 |
+| click | 2 | 5 |
+| pydantic | 2 | 35 |
+| Rich, Jinja2, pip-tools, Flask, huggingface_hub | 0 | 106 |
+| httpx, MkDocs | 0 | 0 |
+
+- **A separate script found the same,** with Python's own parser and without ty, except for 8 more findings of guardlint in networkx. These
+  come through a name that `networkx/utils/__init__.py` has from a star import, which the script did not follow.
+- **What only Pylint has goes through an import in a function.** The script finds cycles there too when it counts such imports.
+- **What only guardlint has is right:** a cycle in poetry-core, which has no `__init__.py` in its outer folder, and one in Sphinx where importing
+  `sphinx.builders.latex.nodes` first runs `sphinx/builders/latex/__init__.py`.
+- **Claude read all 58 outside networkx, and 12 there.** All are cycles, in packages that work, because the order happens to be right. In click and
+  Sphinx, an import stands at the end of a file for that reason. Few imports cause most of them: without one
+  `from . import __version__`, aiohttp has none left, and without `import networkx as nx` in its own modules, networkx has 71.
+- **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
+  optimization on a busy computer with 4 cores, so take only the proportion from it.
+
 ## Known gaps
+
+- `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
+  that are checked under the name of a symbolic link.
+  It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:
+  with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,
@@ -304,12 +337,18 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
-  `no-guarded-assert` also leaves out assertions that something is absent.
+  `no-guarded-assert` also leaves out assertions that something is absent, and what `case.get(...)` gives back when `case` is an
+  argument from `parametrize`, even with `indirect=True`, where a fixture makes it.
 - `no-either-or-assert` can't tell an answer that nobody decided from one that depends on the system or the date.
-- `no-guarded-assert` takes any other assertion about the same name that always runs as enough, whatever it says.
+- `no-guarded-assert` takes any other assertion about the same name that always runs as enough, whatever it says. Of several `if`s that
+  cover every case together, it knows only two with opposite tests, one right after the other, such as `if x.a:` and `if not x.a:`.
+- `no-unfailing-assert` leaves out a loop that tries an assertion several times and never fails, if any other assertion follows the loop,
+  because that one may be about the same thing.
 - `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`.
   It also leaves out plain text from functions that otherwise return nothing, because there the text is the result. It misses
-  an error put into a dictionary that was there already, as in `result["error"] = str(error)`.
+  an error put into a dictionary that was there already, as in `result["error"] = str(error)`. Finding those gave 188 more findings in
+  15 packages, all in salt, which wants such a dictionary back from the functions that it calls. It also misses a text that one branch of an
+  `if` replaces, as in `if short: text = "busy"`.
 - `no-error-hiding-helper` finds a helper only when it is in the same file as the call, and leaves out calls that may run
   something else, as when an `import` in the same scope sets the name too. It still blames the helper when a function replaces it
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
@@ -324,7 +363,8 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error.
-- `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
+- `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It follows
+  text through a call such as `clean(p.stderr)` only when a method of text is called on what that gives, such as `.lower()`. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
 - `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`. It
@@ -346,6 +386,10 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - Patterns do not look inside quotes.
 - Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
 - A target reached through an attribute that renames it is missed. See decision 9.
+- What another module assigns is followed only for a line that gives a name the value of another name or of a function in an imported
+  module, as in `fetch = files.open`. A value in brackets, with a condition or on several lines is missed, and so are
+  `a, b = open, print`, a method such as `wait = Popen.wait`, and a module that was itself assigned, as in `files = io`. It is
+  also missed when it isn't clear what the name on the right held there, such as in a loop that changes it.
 - A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
 - With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.
   A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.

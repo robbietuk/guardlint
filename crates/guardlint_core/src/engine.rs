@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use ruff_python_parser::parse_parenthesized_expression_range;
+use ruff_python_parser::{Mode, parse_parenthesized_expression_range};
 use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
@@ -30,7 +30,7 @@ use crate::semantic::{
     AttributeUse, Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver,
     TargetKind, attribute_of, find_environment,
 };
-use crate::source::STACK_SIZE;
+use crate::source::{STACK_SIZE, too_deep};
 use crate::{Ranged, TextRange, TextSize};
 
 /// Types in quotes are shorter than this many bytes, give or take a very rare one.
@@ -1107,6 +1107,7 @@ impl Checker {
         let active_ids = may_report.iter().map(|&rule| self.rules[rule].id.as_str());
         let may_be = |expr: &Expr, class: &str| self.may_be(resolver, &open, expr, class);
         let file = FileContext::new(
+            &self.root,
             &result.path,
             source,
             parsed.syntax(),
@@ -2092,8 +2093,11 @@ impl<'a, 'db> Walk<'a, 'db> {
         let text = text.strip_prefix('*').unwrap_or(text);
         let parse =
             || parse_parenthesized_expression_range(text, TextRange::up_to(TextSize::of(text)));
-        // The parser runs out of stack on data like `((((`, so ty has to say that it is code first.
-        if text.len() <= LONG_STRING && parse().is_err() {
+        // Parsing a long string is slow, so ty has to say that it is code first. Code that nests too
+        // deeply can't be read without running out of stack.
+        if (text.len() <= LONG_STRING && parse().is_err())
+            || too_deep(text, Mode::ParenthesizedExpression).is_some()
+        {
             return;
         }
         if self.unread.is_none()
@@ -2102,6 +2106,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             let may_be =
                 |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
             let file = FileContext::new(
+                &self.checker.root,
                 self.file.path(),
                 self.file.source(),
                 self.file.module(),

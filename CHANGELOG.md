@@ -21,10 +21,13 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   agent's own repository, rules in Python run too, also when it is outside the project's folder. After a shell command, it also looks in
   the folder that `cwd` in its input names, since hooks run in the main checkout in a worktree session of Claude's desktop app.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
-- **Bans on methods find more.** These were missed without a word:
+- **Bans find more.** These were missed without a word:
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Functions and classes that a module has under a name it assigned, such as `io.open` for a ban on `builtins.open`, and `error` after
+    `from socket import error` for one on `builtins.OSError`. An attribute with another name than the banned one, such as
+    `socket.error`, is still missed.
   - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
@@ -70,6 +73,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
   warning says so until you run `guardlint baseline`.
 - **`select = ["typing"]` and `"all"` now include the new `typing/no-object`,** so expect its findings, or put it in `ignore`.
+- **`select = ["structure"]` and `"all"` now include the new `structure/no-import-cycles`,** so expect its findings, or put it in `ignore`. It
+  reads the whole project, also when only some files are checked, so pre-commit and `guardlint hook` take longer with it.
+- **`structure/no-import-cycles`, off by default, bans imports that lead back to the file they are in,** as when `cart.py` imports `order.py` and
+  that imports `cart.py`. The message names the files of the cycle. Imports in functions and under `if TYPE_CHECKING:` do not count.
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
@@ -263,6 +270,25 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
   a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
   `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.
+- **Four more rules that are on by default find more** of what they are for:
+  - `exceptions/no-error-as-result`: a shortened text, such as `str(error)[:200]`.
+  - `tests/no-skip-on-error`: `except AssertionError: pytest.skip(...)` around an assertion, and `raise pytest.skip.Exception(...)`.
+  - `tests/no-test-detection`: `"pytest" in sys.modules.keys()`.
+  - `exceptions/no-error-hiding-helper`: a helper that returns from both sides of an `if` in its handler.
+- **`guesses/no-cause-from-error-text` follows error text** through `clean((p.stderr or "").strip()).lower()`, `clean(text=p.stderr).lower()` and
+  `match (p.returncode, p.stderr): case (1, text) if "denied" in text`.
+- **`tests/no-guarded-assert` has fewer false alarms.** It knows more that a test is given: a value with a type or `:=`, `parametrize` on a class
+  or with `argnames=`, `environ` and `getenv` imported from `os`, `getoption(...)` and `shutil.which(...)`. It leaves out two `if`s right after one another
+  with opposite tests that both check something, and more ways to say that nothing is there, such as `0 == len(x)`, `text.count("a") == 0` and `frozenset()`.
+- **`tests/no-either-or-assert`** leaves out Python's own encodings, as in `sys.getdefaultencoding() in ("utf-8", "ascii")`.
+- **`exceptions/no-error-hiding-helper`** sees that a helper raises when the result it kept with `:=` is missing.
+- **`structure/no-discarded-argument`** also finds `_: int = x` and `_unused = x`.
+- **Code that is nested too deeply is reported after an error too**, such as an f-string with an unclosed brace. The same goes for a type
+  in quotes and for cells of a notebook after one with an error. All of these stopped the whole run with a stack overflow. A few odd
+  kinds of broken code still can.
+- **`guardlint setup claude` puts the hook into `.claude/settings.json`** and leaves the rest of the file as it is. It also adds what an
+  older hook lacks for shell commands. `--check` shows whether the hook is set up, whether its program is found, which settings it uses and when it last ran.
+  [How to use it](docs/configuration.md#telling-an-agent-after-each-edit).
 
 ## 0.4.0 (2026-12-27)
 
