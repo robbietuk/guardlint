@@ -1751,6 +1751,11 @@ fn a_huge_generated_test_is_read_quickly() {
     let nested = format!("    y = {}A{}\n", "(".repeat(60), " == 1)".repeat(60));
     let fails = "    if y:\n        pytest.fail('no')\n".repeat(3000);
     let ifs = "    if x:\n        assert x.a == 1\n".repeat(3000);
+    let opposite =
+        "    if x.b:\n        assert x.a == 1\n    if not x.b:\n        assert x.a == 2\n";
+    // Setting it each time leaves every `if` without its opposite.
+    let set_again =
+        format!("{opposite}    x.b = 1\n").replace("    if not", "    x.b = 1\n    if not");
     let returns = "    if not x:\n        return\n".repeat(10_000);
     let asserts = "    assert x.a == 1\n".repeat(10_000);
     let attempts =
@@ -1759,6 +1764,12 @@ fn a_huge_generated_test_is_read_quickly() {
     for (what, body, expected) in [
         ("a nested comparison", nested, 0),
         ("many `if`s", fails + &ifs, 1),
+        ("many opposite `if`s", opposite.repeat(10_000), 0),
+        (
+            "many `if`s without an opposite",
+            set_again.repeat(10_000),
+            1,
+        ),
         ("many `return`s", returns + &asserts, 1),
         ("many `try`s", attempts + &asserts, 1),
         ("many statements", "    x.a = 1\n".repeat(50_000), 0),

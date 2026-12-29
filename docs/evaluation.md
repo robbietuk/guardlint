@@ -304,12 +304,18 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
-  `no-guarded-assert` also leaves out assertions that something is absent.
+  `no-guarded-assert` also leaves out assertions that something is absent, and what `case.get(...)` gives back when `case` is an
+  argument from `parametrize`, even with `indirect=True`, where a fixture makes it.
 - `no-either-or-assert` can't tell an answer that nobody decided from one that depends on the system or the date.
-- `no-guarded-assert` takes any other assertion about the same name that always runs as enough, whatever it says.
+- `no-guarded-assert` takes any other assertion about the same name that always runs as enough, whatever it says. Of several `if`s that
+  cover every case together, it knows only two with opposite tests, one right after the other, such as `if x.a:` and `if not x.a:`.
+- `no-unfailing-assert` leaves out a loop that tries an assertion several times and never fails, if any other assertion follows the loop,
+  because that one may be about the same thing.
 - `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`.
   It also leaves out plain text from functions that otherwise return nothing, because there the text is the result. It misses
-  an error put into a dictionary that was there already, as in `result["error"] = str(error)`.
+  an error put into a dictionary that was there already, as in `result["error"] = str(error)`. Finding those gave 188 more findings in
+  15 packages, all in salt, which wants such a dictionary back from the functions that it calls. It also misses a text that one branch of an
+  `if` replaces, as in `if short: text = "busy"`.
 - `no-error-hiding-helper` finds a helper only when it is in the same file as the call, and leaves out calls that may run
   something else, as when an `import` in the same scope sets the name too. It still blames the helper when a function replaces it
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
@@ -327,7 +333,8 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   `last` for a use, also one that never runs after the handler.
 - `no-silent-fallback` doesn't report `if missing_ok: return None` with a `raise` below it, but does report the reverse, `if strict: raise`
   with a `return None` below it.
-- `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
+- `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It follows
+  text through a call such as `clean(p.stderr)` only when a method of text is called on what that gives, such as `.lower()`. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
 - `no-unproven-import` can't tell a module that was just imported from one that was there already, as in `sys.modules`. It
@@ -364,8 +371,7 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   type hints gets more findings to judge.
 - A banned method on an object typed as a Protocol is reported as possible only if the class that the ban names fits the Protocol. It is missed when
   only a subclass fits, on `self` inside the Protocol, and when a ban on the Protocol's own method, or on `object.__eq__`, finds the same
-  place for sure. After
-  `if isinstance(db, Connection): return` it is left out, but not when the test names another Protocol that a `Connection` fits.
+  place for sure. After `if isinstance(db, Connection): return` it is left out, but not when the test names another Protocol that a `Connection` fits.
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.

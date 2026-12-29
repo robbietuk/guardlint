@@ -509,6 +509,7 @@ impl ErrorAsResult {
                     "async def f():\n    try:\n        return a(), None\n    except OSError as error:\n        return None, f'failed: {error}'",
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        text = f'Error: {error}'\n        log(text)\n        return text",
                     "def f():\n    try:\n        return a()\n    except OSError as error:\n        return dict(ok=False, error=str(error))",
+                    "def f():\n    try:\n        return a()\n    except OSError as error:\n        text = str(error)\n        text = text[:200]\n        return text",
                     "import json\ndef f():\n    try:\n        return a()\n    except OSError as error:\n        return json.dumps({'error': str(error)})",
                     "import functools\ndef d(fn):\n    @functools.wraps(fn)\n    def g():\n        try:\n            return fn()\n        except OSError as error:\n            return f'{error}'\n    return g",
                     "class A:\n    @staticmethod\n    def f():\n        try:\n            return a()\n        except OSError as error:\n            if b:\n                return {'errors': [repr(error)]}\n            raise",
@@ -653,6 +654,8 @@ impl ErrorReturns<'_> {
         };
         match value {
             Expr::Name(name) => self.texts.contains(&name.id.as_str()),
+            // `text[:200]`
+            Expr::Subscript(part) => part.slice.is_slice_expr() && holds(&part.value),
             Expr::Dict(dict) => dict.items.iter().any(|item| holds(&item.value)),
             Expr::Tuple(tuple) => tuple.iter().any(holds),
             Expr::List(list) => list.iter().any(holds),
@@ -739,6 +742,7 @@ impl HidingHelper {
                     "class A:\n    @staticmethod\n    def _try(fn):\n        try:\n            return fn()\n        except Exception:\n            return dict()\nx = A._try(a)",
                     "def quiet(fn, name):\n    try:\n        value = fn()\n    except Exception:\n        value = None\n    if name == 'x':\n        raise ValueError(name)\n    return value\nquiet(a, 'b')",
                     "def run(fn):\n    try:\n        value = fn()\n    except Exception:\n        return None\n    if not isinstance(value, str):\n        raise TypeError\n    return value\nrun(a)",
+                    "def run(fn, x):\n    try:\n        value = fn()\n    except Exception:\n        if x:\n            return None\n        else:\n            return 0\n    if not isinstance(value, str):\n        raise TypeError\n    return value\nrun(a, b)",
                     "def two(fn, other):\n    try:\n        x = fn()\n    except Exception:\n        x = None\n    try:\n        y = other()\n    except Exception:\n        raise RuntimeError\n    return x, y\ntwo(a, b)",
                 ],
                 &[
@@ -758,6 +762,7 @@ impl HidingHelper {
                     "def check(fn):\n    failed = False\n    try:\n        fn()\n    except Exception:\n        failed = True\n    if failed:\n        raise RuntimeError\ncheck(a)",
                     "def run(fn):\n    result = None\n    try:\n        result = fn()\n    except Exception:\n        pass\n    if result is None:\n        raise RuntimeError\n    return result\nrun(a)",
                     "def run(fn):\n    result = None\n    try:\n        with lock:\n            result = fn()\n    except Exception:\n        pass\n    if result is None:\n        raise RuntimeError\n    return result\nrun(a)",
+                    "def run(fn):\n    result = None\n    try:\n        log(result := fn())\n    except Exception:\n        pass\n    if result is None:\n        raise RuntimeError\n    return result\nrun(a)",
                     "def run(all, fn):\n    errors = 0\n    for each in all:\n        try:\n            fn(each)\n        except Exception:\n            errors += 1\n    if errors:\n        raise RuntimeError\nrun(a, b)",
                     "def raises(fn):\n    try:\n        fn()\n    except Exception:\n        pass\n    else:\n        raise AssertionError\nraises(a)",
                     "class A:\n    @classmethod\n    def parse(cls, text):\n        try:\n            return cls(text)\n        except Exception:\n            return None\nA.parse('x')",
@@ -902,8 +907,11 @@ impl Runner<'_> {
                 Stmt::Try(attempt) => {
                     let is_hidden = |handler: &ExceptHandlerExceptHandler| {
                         // What comes after sees nothing of the `try` when the handler returns.
-                        let returns = handler.body.last().is_some_and(Stmt::is_return_stmt);
-                        let tried = if returns { &[][..] } else { &*attempt.body };
+                        let tried = if always_returns(&handler.body) {
+                            &[][..]
+                        } else {
+                            &*attempt.body
+                        };
                         hides_everything(handler)
                             && !is_retried
                             && !raises(&attempt.orelse)
@@ -954,10 +962,10 @@ impl Runner<'_> {
     /// Whether a failure still gets out in what comes after a `try`: it raises, runs the function
     /// once more, or raises depending on what the `try` or its handler set, as in `if failed: raise`.
     fn fails_in(&self, after: &[&[Stmt]], attempt: &[&[Stmt]]) -> bool {
-        let targets = attempt.iter().copied().flatten().flat_map(targets_of);
-        let set: Vec<&str> = targets
-            .filter_map(|target| Some(target.as_name_expr()?.id.as_str()))
-            .collect();
+        let mut set = SetNames(HashSet::new());
+        for body in attempt {
+            set.visit_body(body);
+        }
         after.iter().copied().flatten().any(|stmt| match stmt {
             Stmt::Raise(_) => true,
             Stmt::Return(_) | Stmt::Expr(_) | Stmt::Assign(_) => {
@@ -966,29 +974,35 @@ impl Runner<'_> {
             Stmt::If(branches) => {
                 let mut names = Names(Vec::new());
                 names.visit_expr(&branches.test);
-                names.0.iter().any(|name| set.contains(name)) && raises(&branches.body)
+                names.0.iter().any(|name| set.0.contains(name)) && raises(&branches.body)
             }
             _ => false,
         })
     }
 }
 
-/// What a statement sets, also inside a `with` or an `if`.
-fn targets_of(stmt: &Stmt) -> Vec<&Expr> {
-    match stmt {
-        Stmt::Assign(assign) => assign
-            .targets
-            .iter()
-            .flat_map(|target| match target {
-                Expr::Tuple(targets) => targets.elts.iter().collect(),
-                _ => vec![target],
-            })
-            .collect(),
-        Stmt::AnnAssign(assign) => vec![&*assign.target],
-        Stmt::AugAssign(assign) => vec![&*assign.target],
-        Stmt::With(block) => block.body.iter().flat_map(targets_of).collect(),
-        Stmt::If(branches) => branches.body.iter().flat_map(targets_of).collect(),
-        _ => Vec::new(),
+/// Every name that a block gives a value, also with `:=`.
+struct SetNames<'a>(HashSet<&'a str>);
+
+impl<'a> Visitor<'a> for SetNames<'a> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        let name = expr.as_name_expr().filter(|name| name.ctx.is_store());
+        self.0.extend(name.map(|name| name.id.as_str()));
+        walk_expr(self, expr);
+    }
+}
+
+/// Whether every way through a block ends with a `return`.
+fn always_returns(body: &[Stmt]) -> bool {
+    match body.last() {
+        Some(Stmt::Return(_)) => true,
+        Some(Stmt::If(branches)) => {
+            let others = &branches.elif_else_clauses;
+            others.last().is_some_and(|last| last.test.is_none())
+                && always_returns(&branches.body)
+                && others.iter().all(|other| always_returns(&other.body))
+        }
+        _ => false,
     }
 }
 
