@@ -173,6 +173,131 @@ bad = ["import os\nos.execve('a', [], {})"]
 good = ["import os\nos.getcwd()"]
 ```
 
+## Lints to copy for tests
+
+An agent can make a failing test pass by emptying or skipping it. Much of this is found already:
+
+| The test | Found by |
+| --- | --- |
+| `assert True`, or an assertion inside a `try` that hides its failure | `tests/no-unfailing-assert`, on by default |
+| `except Exception: pytest.skip(...)` | `tests/no-skip-on-error`, on by default |
+| `# assert total == 3` | Ruff's `ERA001` |
+| `assert (total == 3, "wrong")`, `assert total == total`, `assert total == 3 or True` | Ruff's `F631`, `PLR0124` and `SIM222` |
+
+These two find what is left. Both go in a [file for Python rules](#a-rule-in-python).
+
+**A test with nothing in it** counts as passed. The rule leaves out tests that are skipped, because those don't, whether
+the skip is on the test, on its class or in `pytestmark`:
+
+```python
+import ast
+from collections.abc import Iterator
+
+from guardlint import File, file_rule
+
+
+@file_rule(
+    help="Call the code and assert what it should do, or delete the test. To leave it out for now, use "
+    "`@pytest.mark.skip(reason=...)`, so that it does not count as passed.",
+    bad=[
+        "def test_a():\n    pass",
+        "class TestA:\n    async def test_a(self):\n        '''Checks a.'''\n        ...",
+        "import pytest\n@pytest.mark.usefixtures('db')\ndef test_a():\n    return",
+    ],
+    good=[
+        "def test_a():\n    assert f() == 1",
+        "import pytest\n@pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    pass",
+        "import unittest\n@unittest.skip('needs a GPU')\nclass TestA:\n    def test_a(self):\n        pass",
+        "import pytest\npytestmark = pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    pass",
+        "import pytest\n@pytest.fixture\ndef test_client():\n    pass",
+        "class FakeFile:\n    def close(self):\n        pass",
+    ],
+)
+def no_empty_test(file: File) -> Iterator[tuple[ast.AST, str]]:
+    """Bans tests that do nothing, and so always pass."""
+    if is_left_out(file.tree):
+        return
+    classes = [node for node in file.tree.body if isinstance(node, ast.ClassDef)]
+    for scope in [file.tree, *(node for node in classes if not is_left_out(node))]:
+        for test in scope.body:
+            if (
+                isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and test.name.startswith("test")
+                and not is_left_out(test)
+                and all(does_nothing(line) for line in test.body)
+            ):
+                yield test, f"`{test.name}` does nothing"
+
+
+def is_left_out(node: "ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef") -> bool:
+    """Whether it is skipped, by a decorator or by `pytestmark`, or is a fixture."""
+    marks = [] if isinstance(node, ast.Module) else [ast.dump(mark) for mark in node.decorator_list]
+    for line in node.body:
+        if isinstance(line, ast.Assign) and "'pytestmark'" in ast.dump(line.targets[0]):
+            marks.append(ast.dump(line.value))
+    return any("skip" in mark or "'fixture'" in mark for mark in marks)
+
+
+def does_nothing(line: ast.stmt) -> bool:
+    """Whether it is `pass`, `...`, a docstring or a `return` of nothing."""
+    if isinstance(line, (ast.Expr, ast.Return)):
+        return line.value is None or isinstance(line.value, ast.Constant)
+    return isinstance(line, ast.Pass)
+```
+
+It misses an empty test inside an `if` or a class within a class. If code outside of your tests has functions whose names start
+with `test`, such as `test_connection`, set [`only-in`](configuration.md#settings-for-one-rule) to the folder with the tests.
+
+**A test that is skipped, or expected to fail, without a reason.** The rule can't judge a reason that is given, so read
+those in review:
+
+```python
+import re
+from collections.abc import Iterator
+
+from guardlint import Use, rule
+
+
+@rule(
+    uses=["pytest.skip", "pytest.xfail", "pytest.mark.skip", "pytest.mark.xfail"],
+    help="Fix the test or the code. If the test can't run or pass here, give the cause, as in "
+    "`skip(reason='needs a GPU')`. That it fails is no reason.",
+    bad=[
+        "import pytest\n@pytest.mark.skip\ndef test_a():\n    assert f() == 1",
+        "import pytest\n@pytest.mark.skip()\nclass TestA: ...",
+        "from pytest import mark\n@mark.xfail(strict=True)\ndef test_a():\n    assert f() == 1",
+        "import pytest\nCASE = pytest.param(1, marks=pytest.mark.xfail)",
+        "import pytest\ndef test_a():\n    pytest.skip('')",
+        "import pytest\n@pytest.mark.skip(reason=None)\ndef test_a():\n    assert f() == 1",
+    ],
+    good=[
+        "import pytest\n@pytest.mark.skip(reason='needs a GPU')\ndef test_a():\n    assert f() == 1",
+        "import pytest\ndef test_a():\n    pytest.skip('needs a GPU')",
+        "import pytest\ntry:\n    f()\nexcept pytest.skip.Exception:\n    raise",
+    ],
+)
+def no_unexplained_skip(use: Use) -> Iterator[str]:
+    """Bans skipping a test, or expecting it to fail, without a reason."""
+    if not use.certain or not (use.is_call or ".mark." in use.name):
+        return
+    given = [argument for argument in use.arguments if argument.keyword in (None, "reason")]
+    if all(re.fullmatch(r"None|[a-zA-Z]*['\"\s]+", argument.text) for argument in given):
+        yield f"`{use.text}` gives no reason"
+```
+
+For `unittest`, Pyrefly reports `@unittest.skip` without a reason, but only in a project that has settings for it: the `basic`
+preset, which it uses otherwise, does not.
+
+**How often they are right.** We tried both on about 2,000 test files from 51 packages, and read every finding:
+
+| Lint | Findings | Right | The others |
+| --- | --- | --- | --- |
+| `no-empty-test` | 26 | 16 | Nine in pytest's own examples and test data, empty on purpose, and a test of a decorator |
+| `no-unexplained-skip` | 30 | 28 | Two short names, as in `xfail = pytest.mark.xfail`, that are given a reason where they are used |
+
+Nine of the 16 empty tests switch off one from a base class, which a skip with a reason does too, and visibly. Some of the 28
+have the reason in a comment beside them. In `reason=`, pytest prints it.
+
 ## If something goes wrong
 
 | Output | What to do |
