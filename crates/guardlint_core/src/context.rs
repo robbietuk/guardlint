@@ -153,6 +153,11 @@ impl<'a> FileContext<'a> {
         (self.types.catches)(caught, named, docstring)
     }
 
+    /// Whether `except kind:` surely catches every `Exception`, also through another name or in a tuple.
+    pub fn catches_every_error(&self, kind: &Expr) -> bool {
+        self.types.of_file.catches_every_error(kind)
+    }
+
     /// Whether a value or class has an attribute, set anywhere in it or in what it inherits
     /// from. `None` when its type is not known.
     pub fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {

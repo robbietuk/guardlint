@@ -216,6 +216,245 @@ def quit_on_error(text):
         sys.exit("no number")
 ```
 
+## A promised error that is raised later
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+def read_all(texts):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    errors = []
+    for text in texts:
+        try:
+            use(int(text))
+        except ValueError as error:
+            errors.append(error)
+    if errors:
+        raise ValueError(errors)
+
+def read_by_name(texts):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    errors = {}
+    for text in texts:
+        try:
+            use(int(text))
+        except ValueError as error:
+            errors[text] = error
+    if errors:
+        raise ValueError("some are no numbers")
+
+def read_first(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    number = None
+    try:
+        number = int(text)
+    except ValueError:
+        pass
+    if number is None:
+        raise ValueError(text)
+    return number
+
+def read_stubborn(source):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    failures = 0
+    while True:
+        if failures > 3:
+            raise ValueError(source)
+        try:
+            return int(source.read())
+        except ValueError:
+            failures += 1
+
+def read_and_forget(texts):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    errors = []
+    for text in texts:
+        try:
+            use(int(text))
+        except ValueError as error:  #! exceptions/no-broken-promise
+            errors.append(error)
+    return errors
+
+def read_or_zero(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    number = 0
+    try:
+        number = int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        pass
+    if number is None:
+        raise ValueError(text)
+    return number
+
+def read_every(items):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    for item in items:
+        try:
+            use(int(item))
+            if item.last:
+                return
+        except ValueError:  #! exceptions/no-broken-promise
+            continue
+    if not items:
+        raise ValueError(items)
+```
+
+## Other ways to hide a promised error
+
+`suppress` is a handler with nothing in it, and an exit without an error tells nobody.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+import contextlib
+import sys
+from contextlib import suppress as quiet
+
+def read(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    with contextlib.suppress(ValueError):  #! exceptions/no-broken-promise "`ValueError` is caught and not raised again"
+        return int(text)
+
+def read_quietly(text, lock):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    with lock, quiet(KeyError, Exception):  #! exceptions/no-broken-promise "`KeyError, Exception` is caught"
+        return int(text)
+
+def read_strictly(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    with contextlib.suppress(OSError):
+        return int(text)
+    with contextlib.suppress(ValueError):
+        return int(text, 16)
+    raise ValueError(text)
+
+def main(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        sys.exit(0)
+
+def main_too(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        raise SystemExit
+
+def main_loud(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        sys.exit(2)
+```
+
+## A promise on one line
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+def one(text):
+    """Read.
+
+    Raises: ValueError if it is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def two(text):
+    """Read.
+
+    Raises:
+        ValueError if it is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def three(text):
+    """Read.
+
+    :raises: ValueError: It is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def four(text):
+    """Read.
+
+    Raises: nothing. ValueError is handled.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+```
+
 ## Another function called suppress
 
 Projects have their own `suppress` and `suppress_warnings`, which hide no error.
@@ -588,6 +827,107 @@ def fetch_in_a_block(url, lock):
             except ConnectionError:  #! exceptions/no-swallowed-errors
                 continue
         raise RuntimeError("no connection")
+```
+
+## A loop that goes on after a round that worked
+
+One round is not another attempt at the same thing here, so the error of a middle item is lost.
+
+```toml
+select = ["exceptions/no-swallowed-errors"]
+```
+
+```python
+def send_all(items):
+    for item in items:
+        try:
+            send(item)
+            if item.last:
+                return
+        except OSError:  #! exceptions/no-swallowed-errors
+            continue
+    raise ValueError("no last item")
+
+def send_all_then_look(items):
+    for item in items:
+        try:
+            send(item)
+        except OSError:  #! exceptions/no-swallowed-errors
+            continue
+        if not item.last:
+            continue
+        return
+    raise ValueError("no last item")
+
+def send_or_leave(items):
+    for item in items:
+        if item.ready:
+            try:
+                return send(item)
+            except OSError:  #! exceptions/no-swallowed-errors
+                pass
+        if item.last:
+            return
+    raise ValueError("no last item")
+
+def ask_servers(servers, name):
+    for server in servers:
+        try:
+            if server.prefix:
+                if name.startswith(server.prefix):
+                    name = name.removeprefix(server.prefix)
+                else:
+                    continue
+            answer = server.ask(name)
+            return answer.text
+        except LookupError:
+            continue
+    raise LookupError(name)
+```
+
+## Every error under another name
+
+```toml
+select = ["exceptions/no-swallowed-errors"]
+```
+
+```python
+ALL = (Exception,)
+BROAD = (OSError, Exception)
+AnyError = Exception
+MORE = (OSError,) + ALL
+SOME = (OSError, KeyError)
+
+def fetch(url, kind):
+    for _ in range(3):
+        try:
+            return load(url)
+        except ALL:  #! exceptions/no-swallowed-errors
+            continue
+    for _ in range(3):
+        try:
+            return load(url)
+        except BROAD:  #! exceptions/no-swallowed-errors
+            continue
+    for _ in range(3):
+        try:
+            return load(url)
+        except AnyError:  #! exceptions/no-swallowed-errors
+            continue
+    for _ in range(3):
+        try:
+            return load(url)
+        except MORE:  #! exceptions/no-swallowed-errors
+            continue
+    raise RuntimeError("no connection")
+
+def fetch_some(url):
+    for _ in range(3):
+        try:
+            return load(url)
+        except SOME:
+            continue
+    raise RuntimeError("no connection")
 ```
 
 ## A stream that ends when the other side hangs up

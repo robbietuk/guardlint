@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use guardlint_core::ast::visitor::{Visitor, walk_stmt};
 use guardlint_core::ast::{
-    ExceptHandlerExceptHandler, Expr, ExprStringLiteral, Stmt, StmtFunctionDef, StmtIf, StmtTry,
+    Expr, ExprStringLiteral, Number, Stmt, StmtFunctionDef, StmtIf, StmtTry, StmtWith,
 };
 use guardlint_core::{Catch, FileContext, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize};
 use regex::Regex;
@@ -36,6 +36,7 @@ impl BrokenPromise {
                     "import json\ndef f(x):\n    \"\"\"Read.\n\n    :raises ValueError: If it is no JSON.\n    \"\"\"\n    try:\n        return json.loads(x)\n    except json.JSONDecodeError:\n        return {}",
                     "def f(x):\n    \"\"\"Read. A missing key must raise KeyError.\"\"\"\n    try:\n        return y[x]\n    except LookupError:\n        pass",
                     "def f(x):\n    \"\"\"Send. Any other error, such as ValueError, must propagate.\"\"\"\n    try:\n        return send(x)\n    except:\n        return None",
+                    "from contextlib import suppress\ndef f(x):\n    \"\"\"Read. A missing key must raise KeyError.\"\"\"\n    with suppress(KeyError):\n        return y[x]",
                     "class Closed(Exception): ...\nclass Locked(Closed): ...\ndef f(x):\n    \"\"\"Read; raise Closed if it is not open.\"\"\"\n    try:\n        return x.read()\n    except Locked:\n        return \"\"",
                     "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        n = int(x)\n    except ValueError:\n        n = 0\n    if n < 0:\n        raise ValueError(n)\n    return n",
                 ],
@@ -62,7 +63,7 @@ impl Rule for BrokenPromise {
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        if !file.mentions("except") {
+        if !file.mentions("except") && !file.mentions("suppress") {
             return;
         }
         let mut functions = Functions {
@@ -106,16 +107,19 @@ fn check(
     if promises.is_empty() {
         return;
     }
-    let mut attempts = Attempts(Vec::new());
+    let mut attempts = Attempts {
+        found: Vec::new(),
+        may_suppress: file.mentions("suppress"),
+    };
     attempts.visit_body(&function.body);
     let mut raised = Raised::default();
     raised.visit_body(&function.body);
-    for attempt in attempts.0 {
+    for attempt in attempts.found {
         let mut open = promises.clone();
-        for handler in handlers_of(attempt) {
+        for handler in attempt.handlers(file) {
             let mut swallowed = Vec::new();
             open.retain(|name| {
-                let catch = catches(file, handler, name, docstring);
+                let catch = catches(file, &handler.kinds, name, docstring);
                 if matches!(catch, Catch::Always | Catch::Sometimes) {
                     swallowed.push(format!("`{name}`"));
                 }
@@ -123,21 +127,89 @@ fn check(
                 catch != Catch::Always
             });
             if swallowed.is_empty()
-                || retried.contains(&handler.range())
-                || may_raise(file, handler)
-                || raises_later(function, &raised, handler)
+                || retried.contains(&handler.range)
+                || may_raise(file, handler.body)
+                || raises_later(function, &raised, attempt.body(), &handler)
             {
                 continue;
             }
             report.report(
-                header(file, handler),
+                handler.place,
                 format!(
                     "{} is caught and not raised again, but the docstring of `{}` promises {}",
-                    caught(file, handler),
+                    handler.caught,
                     function.name,
                     swallowed.join(" and "),
                 ),
             );
+        }
+    }
+}
+
+/// Something that may catch what a block raises.
+#[derive(Clone, Copy)]
+enum Attempt<'a> {
+    Try(&'a StmtTry),
+    /// `with suppress(ValueError):`, if the call is that.
+    With(&'a StmtWith),
+}
+
+/// An `except`, or a `suppress(...)`, which is one with nothing in it.
+struct Handler<'a> {
+    range: TextRange,
+    place: TextRange,
+    caught: String,
+    /// `None` for a bare `except`.
+    kinds: Vec<Option<&'a Expr>>,
+    error: Option<&'a str>,
+    body: &'a [Stmt],
+}
+
+impl<'a> Attempt<'a> {
+    fn body(self) -> &'a [Stmt] {
+        match self {
+            Self::Try(attempt) => &attempt.body,
+            Self::With(block) => &block.body,
+        }
+    }
+
+    fn handlers(self, file: &FileContext) -> Vec<Handler<'a>> {
+        match self {
+            Self::Try(attempt) => handlers_of(attempt)
+                .map(|handler| Handler {
+                    range: handler.range(),
+                    place: header(file, handler),
+                    caught: caught(file, handler),
+                    kinds: match handler.type_.as_deref() {
+                        Some(Expr::Tuple(kinds)) => kinds.iter().map(Some).collect(),
+                        kind => vec![kind],
+                    },
+                    error: handler.name.as_deref(),
+                    body: &handler.body,
+                })
+                .collect(),
+            Self::With(block) => {
+                let calls = block.items.iter().rev();
+                let calls = calls.filter_map(|item| item.context_expr.as_call_expr());
+                calls
+                    .filter(|call| {
+                        let names = file.full_names(&call.func);
+                        names.iter().any(|name| name == "contextlib.suppress")
+                    })
+                    .map(|call| Handler {
+                        range: block.range(),
+                        place: call.range(),
+                        caught: {
+                            let kinds = call.arguments.args.iter();
+                            let kinds: Vec<_> = kinds.map(|kind| file.text(kind)).collect();
+                            format!("`{}`", kinds.join(", "))
+                        },
+                        kinds: call.arguments.args.iter().map(Some).collect(),
+                        error: None,
+                        body: &[],
+                    })
+                    .collect()
+            }
         }
     }
 }
@@ -147,10 +219,10 @@ fn docstring_of(function: &StmtFunctionDef) -> Option<&ExprStringLiteral> {
     first.value.as_string_literal_expr()
 }
 
-/// Whether a handler catches what the docstring calls `name`.
+/// Whether a handler of these errors catches what the docstring calls `name`.
 fn catches(
     file: &FileContext,
-    handler: &ExceptHandlerExceptHandler,
+    kinds: &[Option<&Expr>],
     name: &str,
     docstring: &ExprStringLiteral,
 ) -> Catch {
@@ -168,19 +240,17 @@ fn catches(
             found
         }
     };
-    match handler.type_.as_deref() {
-        Some(Expr::Tuple(kinds)) => {
-            let found: Vec<_> = kinds.iter().map(|kind| one(Some(kind))).collect();
-            let either = [Catch::Always, Catch::Sometimes, Catch::Unknown];
-            let either = either.into_iter().find(|catch| found.contains(catch));
-            either.unwrap_or(Catch::Never)
-        }
-        kind => one(kind),
-    }
+    let found: Vec<_> = kinds.iter().map(|kind| one(*kind)).collect();
+    let either = [Catch::Always, Catch::Sometimes, Catch::Unknown];
+    let either = either.into_iter().find(|catch| found.contains(catch));
+    either.unwrap_or(Catch::Never)
 }
 
 /// Every `try` of a function from which an error could get out to the caller.
-struct Attempts<'a>(Vec<&'a StmtTry>);
+struct Attempts<'a> {
+    found: Vec<Attempt<'a>>,
+    may_suppress: bool,
+}
 
 impl<'a> Visitor<'a> for Attempts<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
@@ -188,7 +258,7 @@ impl<'a> Visitor<'a> for Attempts<'a> {
             // This runs when it is called, somewhere else.
             Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
             Stmt::Try(attempt) => {
-                self.0.push(attempt);
+                self.found.push(Attempt::Try(attempt));
                 self.visit_body(&attempt.body);
                 self.visit_body(&attempt.orelse);
                 for handler in handlers_of(attempt) {
@@ -197,6 +267,10 @@ impl<'a> Visitor<'a> for Attempts<'a> {
                         self.visit_body(&handler.body);
                     }
                 }
+            }
+            Stmt::With(block) if self.may_suppress => {
+                self.found.push(Attempt::With(block));
+                self.visit_body(&block.body);
             }
             _ => walk_stmt(self, stmt),
         }
@@ -207,7 +281,7 @@ impl<'a> Visitor<'a> for Attempts<'a> {
 }
 
 /// Whether a handler has a `raise` that can run, or calls something that never returns.
-fn may_raise(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> bool {
+fn may_raise(file: &FileContext, body: &[Stmt]) -> bool {
     struct Raises<'f, 'a> {
         file: &'f FileContext<'a>,
         found: bool,
@@ -225,9 +299,15 @@ fn may_raise(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> bool {
 
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
             let is_end = |call: &Expr| {
-                call.is_call_expr() && self.file.type_name(call).as_deref() == Some("Never")
+                call.is_call_expr()
+                    && self.file.type_name(call).as_deref() == Some("Never")
+                    && !ends_quietly(self.file, call)
             };
-            self.found |= always_raises(stmt)
+            let is_quiet = stmt.as_raise_stmt().is_some_and(|raise| {
+                let error = raise.exc.as_deref();
+                error.is_some_and(|error| ends_quietly(self.file, error))
+            });
+            self.found |= (always_raises(stmt) && !is_quiet)
                 || match stmt {
                     Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
                     Stmt::Expr(stmt) => is_end(&stmt.value),
@@ -241,8 +321,31 @@ fn may_raise(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> bool {
         fn visit_expr(&mut self, _: &'a Expr) {}
     }
     let mut raises = Raises { file, found: false };
-    raises.visit_body(&handler.body);
+    raises.visit_body(body);
     raises.found
+}
+
+/// Whether this ends the program as if nothing went wrong: `sys.exit()`, `sys.exit(0)`, or the same with `SystemExit`.
+fn ends_quietly(file: &FileContext, end: &Expr) -> bool {
+    let (class, code) = match end {
+        Expr::Call(call) => match (&*call.arguments.args, &*call.arguments.keywords) {
+            ([], []) => (&*call.func, None),
+            ([code], []) => (&*call.func, Some(code)),
+            ([], [keyword]) => (&*call.func, Some(&keyword.value)),
+            _ => return false,
+        },
+        _ => (end, None),
+    };
+    let is_good = code.is_none_or(|code| {
+        let number = code.as_number_literal_expr();
+        code.is_none_literal_expr()
+            || number.is_some_and(|number| matches!(&number.value, Number::Int(code) if *code == 0))
+    });
+    is_good
+        && file.full_names(class).iter().any(|name| {
+            let last = name.rsplit('.').next();
+            matches!(last, Some("SystemExit" | "exit" | "_exit" | "quit"))
+        })
 }
 
 /// Whether the function goes on after a handler and raises in the end: always, as when every attempt failed, or
@@ -250,16 +353,17 @@ fn may_raise(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> bool {
 fn raises_later(
     function: &StmtFunctionDef,
     raised: &Raised,
-    handler: &ExceptHandlerExceptHandler,
+    attempt: &[Stmt],
+    handler: &Handler,
 ) -> bool {
-    if leaves_function(&handler.body) {
+    if leaves_function(handler.body) {
         return false;
     }
     let raises_at_end = function.body.last().is_some_and(|last| match last {
         // The last of several places to look. A value that the handler made up would get there, too.
         Stmt::Try(attempt) => {
             let mut others = handlers_of(attempt).peekable();
-            does_nothing(&handler.body)
+            does_nothing(handler.body)
                 && others.peek().is_some()
                 && others.all(|other| other.body.last().is_some_and(always_raises))
         }
@@ -268,35 +372,75 @@ fn raises_later(
     if raises_at_end {
         return true;
     }
+    let end = handler.range.end();
     let is_later = |raised: &HashMap<&str, TextSize>, name: &str| {
-        raised.get(name).is_some_and(|&at| at >= handler.end())
+        raised.get(name).is_some_and(|&at| at >= end)
     };
-    let mut set = SetNames(HashSet::new());
-    set.visit_body(&handler.body);
-    if set.0.iter().any(|name| is_later(&raised.alone, name)) {
+    // `if name:` with a raise in it, when `name` has this value.
+    let is_raised_for = |name: &str, value: &Expr| {
+        raised.checks.get(name).is_some_and(|check| {
+            check.start() >= end && holds(&check.test, &[(name, value)]) == Some(true)
+        })
+    };
+    let names_set = |body: &[Stmt]| -> HashSet<String> {
+        let mut set = SetNames(HashSet::new());
+        set.visit_body(body);
+        set.0.into_iter().map(ToString::to_string).collect()
+    };
+    let set = names_set(handler.body);
+    if set.iter().any(|name| is_later(&raised.alone, name)) {
         return true;
     }
-    let error = handler.name.as_deref();
-    let mut assigned = handler.body.iter().filter_map(Stmt::as_assign_stmt);
-    assigned.any(|assign| {
-        let has_error = error.is_some_and(|error| {
+    let has_error = |value: &Expr| {
+        handler.error.is_some_and(|error| {
             let mut names = Names(Vec::new());
-            names.visit_expr(&assign.value);
+            names.visit_expr(value);
             names.0.contains(&error)
-        });
-        let mut names = assign.targets.iter().filter_map(Expr::as_name_expr);
-        names.any(|name| {
-            let name = name.id.as_str();
-            let is_raised_if = || {
-                let check = raised.checks.get(name);
-                check.is_some_and(|check| {
-                    check.start() >= handler.end()
-                        && holds(&check.test, &[(name, &assign.value)]) == Some(true)
-                })
-            };
-            (has_error && is_later(&raised.mentioned, name))
-                || (is_singleton(&assign.value) && is_raised_if())
         })
+    };
+    let is_raised = |stmt: &Stmt| match stmt {
+        Stmt::Assign(assign) => assign.targets.iter().any(|target| match target {
+            Expr::Name(name) => {
+                (has_error(&assign.value) && is_later(&raised.mentioned, &name.id))
+                    || (is_singleton(&assign.value) && is_raised_for(&name.id, &assign.value))
+            }
+            // `errors[name] = error`
+            Expr::Subscript(item) => {
+                has_error(&assign.value) && raised.is_collected(&item.value, end)
+            }
+            _ => false,
+        }),
+        // A loop may get to the check before it gets here again.
+        Stmt::AugAssign(count) => count
+            .target
+            .as_name_expr()
+            .is_some_and(|name| raised.checks.contains_key(name.id.as_str())),
+        // `errors.append(error)`
+        Stmt::Expr(stmt) => stmt.value.as_call_expr().is_some_and(|call| {
+            call.func.as_attribute_expr().is_some_and(|method| {
+                matches!(
+                    method.attr.as_str(),
+                    "append" | "add" | "extend" | "appendleft"
+                ) && call.arguments.args.iter().any(has_error)
+                    && raised.is_collected(&method.value, end)
+            })
+        }),
+        _ => false,
+    };
+    if handler.body.iter().any(is_raised) {
+        return true;
+    }
+    // `row = None`, then the `try` that sets it, and `if row is None: raise` after that.
+    let start = attempt.first().map_or(end, Ranged::start);
+    names_set(attempt).iter().any(|name| {
+        let values = raised
+            .values
+            .get(name.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let before = values[..values.partition_point(|(at, _)| *at < start)].last();
+        !set.contains(name)
+            && before
+                .is_some_and(|(_, value)| value.is_some_and(|value| is_raised_for(name, value)))
     })
 }
 
@@ -310,6 +454,20 @@ struct Raised<'a> {
     mentioned: HashMap<&'a str, TextSize>,
     /// `if failed:` with a raise in it.
     checks: HashMap<&'a str, &'a StmtIf>,
+    /// Where each name gets a value, and the value if it is `True`, `False` or `None`.
+    values: HashMap<&'a str, Vec<(TextSize, Option<&'a Expr>)>>,
+}
+
+impl Raised<'_> {
+    /// Whether something after `end` raises because of what is in this list or dictionary.
+    fn is_collected(&self, list: &Expr, end: TextSize) -> bool {
+        list.as_name_expr().is_some_and(|name| {
+            let name = name.id.as_str();
+            let check = self.checks.get(name);
+            self.mentioned.get(name).is_some_and(|&at| at >= end)
+                || check.is_some_and(|check| check.start() >= end)
+        })
+    }
 }
 
 impl<'a> Visitor<'a> for Raised<'a> {
@@ -326,6 +484,13 @@ impl<'a> Visitor<'a> for Raised<'a> {
                     let names = names.0.into_iter();
                     self.mentioned
                         .extend(names.map(|name| (name, stmt.start())));
+                }
+            }
+            Stmt::Assign(assign) => {
+                let value = Some(&*assign.value).filter(|value| is_singleton(value));
+                for name in assign.targets.iter().filter_map(Expr::as_name_expr) {
+                    let known = self.values.entry(name.id.as_str()).or_default();
+                    known.push((stmt.start(), value));
                 }
             }
             Stmt::If(check) if raises(&check.body) => {
@@ -366,13 +531,16 @@ fn leaves_function(body: &[Stmt]) -> bool {
 const NAME: &str = r"(?::[\w:]+:)?[`*\[]*[~!]?((?:\w+\.)*_?[A-Z]\w*)[`*\]]*";
 
 static NAMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(NAME).expect("the pattern is valid"));
-/// One or more errors with nothing or a colon behind them.
+/// One or more errors with nothing, a colon or a condition behind them.
 static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
     let more = format!(r"(?:\s*(?:,\s*or\b|,\s*and\b|,|/|\||\bor\b|\band\b)\s*{NAME})*");
-    Regex::new(&format!(r"^\s*(?:[-*]\s+)?({NAME}{more})\s*(?::|$)")).expect("the pattern is valid")
+    Regex::new(&format!(
+        r"^\s*(?:[-*]\s+)?({NAME}{more})\s*(?::|$|\b(?:if|when|for|unless)\b)"
+    ))
+    .expect("the pattern is valid")
 });
 static FIELD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*:(?:raises?|except|exception)\s+").expect("the pattern is valid")
+    Regex::new(r"^\s*:(?:raises?|except|exception)(?::\s*|\s+)").expect("the pattern is valid")
 });
 static RAISE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"\b[Rr]aises?\s+(?:an?\s+)?{NAME}")).expect("the pattern is valid")
@@ -391,6 +559,8 @@ fn promises_in(docstring: &str) -> Vec<String> {
             found.extend(entry(&line[field.end()..]));
         } else if matches!(line.trim(), "Raises" | "Raises:") {
             found.extend(section(line, &lines[index + 1..]));
+        } else if let Some(rest) = line.trim_start().strip_prefix("Raises:") {
+            found.extend(entry(rest));
         }
     }
     for phrase in RAISE.captures_iter(docstring) {
@@ -405,8 +575,11 @@ fn promises_in(docstring: &str) -> Vec<String> {
             found.extend(phrase.get(1).map(|name| name.as_str()));
         }
     }
+    let mut last_end = 0;
     for phrase in MUST_PROPAGATE.find_iter(docstring) {
-        let before = &docstring[..phrase.start()];
+        // Not back to the start each time, which would be slow for a long text without a full stop.
+        let before = &docstring[last_end..phrase.start()];
+        last_end = phrase.end();
         let start = [". ", ".\n", ";"]
             .iter()
             .filter_map(|end| before.rfind(end));

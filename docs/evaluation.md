@@ -300,13 +300,13 @@ the function that had the warning.
 
 **A handler that breaks a promise.** `no-broken-promise` was written after seeing this data, whose docstrings all say plainly what must happen, so 94% shows
 that it works and not how much it would find elsewhere. The study's own checker finds 153 and 0 too. In finished code the rule is nearly always
-wrong. In the 15 packages from PyPI named below it made 13 findings, and in the library of Python 3.13 with the packages installed beside it 31. Claude read all 44, and one is
+wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 31. Claude read all 45, and one is
 a broken promise: a search tool in crewai-tools returns the text of an error where its docstring promises `ValueError`. Most of the others are about a
 `try` that has nothing to do with the promise, or try another way when the first one fails. So the rule is off by default, and
 [meant for changes](configuration.md#promises-in-docstrings).
 
 **Loops that try again.** `no-swallowed-errors` no longer reports a loop that catches a named error and is followed by a `raise`. In 14 of the
-packages, 1,773 files, that takes away 10 of its 325 findings. Claude read all 10, and in each the failure still gets out. In the
+packages, 1,773 files, that takes away 11 of its 325 findings. Claude read all 11, and in each the failure still gets out. In the
 study it takes away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`.
 Only the docstring says that this is meant.
 
@@ -390,11 +390,13 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
-- `no-swallowed-errors` still reports an attempt in a loop when the loop and its raise are inside a `with` or another `try`, which may drop the raise,
+- `no-swallowed-errors` still reports an attempt in a loop when a round that works may go on with the next one, when the loop and its raise are inside a `with` or another `try`, which may drop the raise,
   when the raise is behind an `if`, as in `if answer is None: raise`, and when the attempt is inside `contextlib.suppress`.
 - `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
   never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
-  nor a sentence such as "a ValueError is raised", and it misses a promise that the change deletes.
+  nor a sentence such as "a ValueError is raised", and it misses a promise that the change deletes. After a handler, it sees that the function raises when that is its last
+  statement, or because of an `if` or `raise` with the name of a flag, a counter, the error, or a list that got the error. It doesn't follow the error into
+  `self.errors`, another function, or a list that got only its text through another name, so it reports those.
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,

@@ -1099,12 +1099,12 @@ soon depend on each other. `structure/no-import-cycles` is the first built-in ru
 **What this misses:** `importlib.import_module`, and files behind a symbolic link.
 **To change:** easy.
 
-## 86. A promise in the docstring counts, but only in a rule that is off by default
+## 87. A promise in the docstring counts, but only in a rule that is off by default
 
 **Why:** in [a study](https://arxiv.org/abs/2612.02421), agents cleared the warning about a handler and still swallowed the error. Logging it or catching less was
 enough for the linters. Only the docstring says that the caller needs the error.
 
-- **Off by default,** because in finished code 1 of 44 findings was right, and in the study's repairs 153 of 153.
+- **Off by default,** because in finished code 1 of 45 findings was right, and in the study's repairs 153 of 153.
 - **No setting that runs it only with `--since`.** `check --since --select` does that already. A rule that is silent in a plain `check` would surprise
   those who turn it on.
 - **Errors are compared by type,** so a project's own errors, aliases and base classes count. If a type is not known, as for a package that is not installed, the

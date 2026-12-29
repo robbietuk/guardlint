@@ -56,7 +56,7 @@ use crate::ast::token::Tokens;
 use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprContext, ExprName,
-    ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt, StmtImportFrom,
+    ExprStringLiteral, Identifier, ModExpression, Operator, PythonVersion, Stmt, StmtImportFrom,
 };
 use crate::before::Before;
 use crate::config::{Config, Environment};
@@ -3388,6 +3388,8 @@ pub(crate) trait FileTypeSource {
     /// Whether ty decided that this code never runs, and so gives it no type.
     fn is_unreachable(&self, expr: &Expr) -> bool;
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
+    /// See [`crate::FileContext::catches_every_error`].
+    fn catches_every_error(&self, kind: &Expr) -> bool;
     /// The full names of what a name or attribute refers to, where it is defined.
     fn full_names(&self, expr: &Expr) -> Vec<String>;
     /// Where this file defines what a name or attribute refers to, with `None` for another file.
@@ -3429,6 +3431,19 @@ impl FileTypeSource for OpenFile<'_> {
 
     fn is_unreachable(&self, expr: &Expr) -> bool {
         matches!(expr.inferred_type(&self.model), Some(Type::Never))
+    }
+
+    fn catches_every_error(&self, kind: &Expr) -> bool {
+        let db = self.model.db();
+        let mut classes = Vec::new();
+        add_classes_in(&self.model, kind, MOST_STEPS, &mut classes);
+        classes.into_iter().any(|class| {
+            standard_module(db, class.program_file(db)) == Some("builtins")
+                && matches!(
+                    class.name(db).as_deref(),
+                    Some("Exception" | "BaseException")
+                )
+        })
     }
 
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
@@ -3925,11 +3940,16 @@ fn add_classes_in<'db>(
     steps: usize,
     classes: &mut Vec<Definition<'db>>,
 ) {
-    if let Expr::Tuple(each) = expr {
-        for expr in each {
-            add_classes_in(model, expr, steps, classes);
+    let mut add = |expr: &Expr| add_classes_in(model, expr, steps, classes);
+    match expr {
+        Expr::Tuple(each) => return each.iter().for_each(add),
+        Expr::Starred(more) => return add(&more.value),
+        // `ERRORS + (KeyError,)`
+        Expr::BinOp(joined) if joined.op == Operator::Add => {
+            add(&joined.left);
+            return add(&joined.right);
         }
-        return;
+        _ => {}
     }
     let db = model.db();
     let parts = match expr.inferred_type(model) {
