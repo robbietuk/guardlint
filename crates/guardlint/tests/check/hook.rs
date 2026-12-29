@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
@@ -976,10 +976,10 @@ fn a_common_name_in_a_large_file_does_not_hold_up_the_agent() {
     let folder = repository(&[&PACKAGE[..], &[("log.csv", &table)]].concat());
     let here = folder.path();
     make(here, &[("debug.py", ""), ("repro.py", "")]);
-    let start = SystemTime::now();
+    let start = Instant::now();
     let text = at_end(here, MAIN, &[]);
     assert!(text.contains("mentions them: repro.py."), "{text}");
-    let time = start.elapsed().unwrap();
+    let time = start.elapsed();
     assert!(time < Duration::from_secs(30), "{time:?}");
 }
 
