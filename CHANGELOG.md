@@ -270,6 +270,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`tests/no-either-or-assert`** leaves out Python's own encodings, as in `sys.getdefaultencoding() in ("utf-8", "ascii")`.
 - **`exceptions/no-error-hiding-helper`** sees that a helper raises when the result it kept with `:=` is missing.
 - **`structure/no-discarded-argument`** also finds `_: int = x` and `_unused = x`.
+- **Code that is nested too deeply is reported after an error too**, such as an f-string with an unclosed brace. The same goes for a type
+  in quotes and for cells of a notebook after one with an error. All of these stopped the whole run with a stack overflow. A few odd
+  kinds of broken code still can.
 
 ## 0.4.0 (2026-12-27)
 
