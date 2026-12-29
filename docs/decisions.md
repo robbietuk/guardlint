@@ -59,7 +59,7 @@ judgement explicit. So:
 ## 8. Built-in plugins see Ruff's syntax tree, but never ty
 
 **Why:** wrapping the whole syntax tree in our own types would be thousands of lines to keep
-in step. ty is the part that changes most, so it stays behind one file, `semantic.rs`.
+in step. ty is the part that changes most, so it stays behind one module, `semantic`.
 Built-in rules ask questions through `FileContext` instead.
 **To change:** moderate.
 
