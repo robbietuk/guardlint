@@ -2165,6 +2165,25 @@ class Mixin:
         Box['RED']
         one['RED']  # bad
         kind['RED']  # possible
+if sys.version_info < (3, 0):
+    def one(kind: type[Color]): kind['RED']  # bad
+    def maybe(kind: type[Color] | None): kind['RED']  # bad
+    def many(kinds: list[type[Color]]): kinds[0]['RED']  # bad
+    def of_object(color: Color): type(color)['RED']  # bad
+    def several(kind: type[Color] | type[Box]): kind['RED']  # bad
+    def other(kind: type[Box] | None): kind['RED']
+    def anything(kind: type): kind['RED']
+    class Size(enum.Enum):
+        @classmethod
+        def named(cls, name): return cls[name]  # bad
+",
+        ),
+        (
+            "sqlite3.Connection.commit",
+            "if sys.version_info < (3, 0):
+    def one(kind: type[sqlite3.Connection], db): kind.commit(db)  # bad
+    def maybe(kind: type[sqlite3.Connection] | None, db): kind.commit(db)  # bad
+    def other(kind: type[Cloud] | None, db): kind.commit(db)
 ",
         ),
         (
@@ -2547,6 +2566,17 @@ def none[T: (Box, Name)](kind: type[Box], given: T): given['RED']
 def of_class[T: type[Color]](kind: T): kind['RED']  # bad
 def of_classes[T: type[Color] | type[Box]](kind: T): kind['RED']  # possible
 def either(kind: type[Color] | type[Size]): kind['RED']  # bad
+class Own(enum.Enum):
+    RED = 1
+    @classmethod
+    def named(cls, name): return cls[name]  # bad
+    def other(self, name):
+        self[name]
+        type(self)[name]  # bad
+        self.__class__[name]  # bad
+class Mixin:
+    @classmethod
+    def named(cls, name): return cls[name]
 ";
     check_marks("enum.EnumMeta.__getitem__", "", source);
 }

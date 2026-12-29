@@ -191,7 +191,7 @@ impl SilentFallback {
         let kind = handler.type_.as_deref();
         // Doing nothing at all is the other rule.
         if does_nothing(&handler.body)
-            || only_raises(&handler.body)
+            || only_raises(&handler.body, handler.name.as_deref()) == Some(true)
             || kind.is_some_and(|kind| self.allows(kind))
         {
             return None;
@@ -1355,28 +1355,32 @@ pub(crate) fn does_nothing(body: &[Stmt]) -> bool {
     })
 }
 
-/// Whether nothing happens here apart from raising, as in `if not missing_ok: raise`. There is no fallback then.
-fn only_raises(body: &[Stmt]) -> bool {
+/// Whether something here raises, as in `if not missing_ok: raise`, or `None` when more happens than that.
+/// There is no fallback then. `error` is the name of the caught error.
+fn only_raises(body: &[Stmt], error: Option<&str>) -> Option<bool> {
     let mut raises = false;
     for stmt in body {
-        let raises_here = match stmt {
-            _ if always_raises(stmt) => Some(true),
+        raises |= match stmt {
+            _ if always_raises(stmt) => true,
             Stmt::If(branches) => {
                 let others = branches.elif_else_clauses.iter();
                 let others = others.map(|clause| &*clause.body);
-                one_only_raises(std::iter::once(&*branches.body).chain(others))
+                one_only_raises(std::iter::once(&*branches.body).chain(others), error)?
             }
-            Stmt::Match(choice) => one_only_raises(choice.cases.iter().map(|case| &*case.body)),
-            // Counting the attempts makes nothing up.
-            _ if counted(stmt).is_some_and(|count| is_limited(&count, body)) => Some(false),
-            _ => does_nothing(std::slice::from_ref(stmt)).then_some(false),
+            Stmt::Match(choice) => {
+                one_only_raises(choice.cases.iter().map(|case| &*case.body), error)?
+            }
+            // Counting the attempts makes nothing up, and nor does keeping the error.
+            _ if counted(stmt).is_some_and(|count| is_limited(&count, body))
+                || error.is_some_and(|error| names_given_to(stmt, error).is_some()) =>
+            {
+                false
+            }
+            _ if does_nothing(std::slice::from_ref(stmt)) => false,
+            _ => return None,
         };
-        let Some(raises_here) = raises_here else {
-            return false;
-        };
-        raises |= raises_here;
     }
-    raises
+    Some(raises)
 }
 
 /// What `tries += 1`, `left -= 1` or `tries = tries + 1` counts.
@@ -1416,15 +1420,13 @@ fn is_limited(count: &UnqualifiedName, body: &[Stmt]) -> bool {
 }
 
 /// Whether one of these branches only raises, or `None` when another does more than nothing.
-/// It reads each branch once: twice would take twice as long with each level of nesting.
-fn one_only_raises<'a>(branches: impl Iterator<Item = &'a [Stmt]>) -> Option<bool> {
+fn one_only_raises<'a>(
+    branches: impl Iterator<Item = &'a [Stmt]>,
+    error: Option<&str>,
+) -> Option<bool> {
     let mut raises = false;
     for branch in branches {
-        if only_raises(branch) {
-            raises = true;
-        } else if !does_nothing(branch) {
-            return None;
-        }
+        raises |= only_raises(branch, error)?;
     }
     Some(raises)
 }

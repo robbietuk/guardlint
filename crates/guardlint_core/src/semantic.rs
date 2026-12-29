@@ -2056,7 +2056,10 @@ impl<'db> Resolver<'db> {
             .flat_map(|element| &element.parts)
             .map(|part| {
                 let class = (part.kind(self.db) == Kind::Class)
-                    .then(|| class_definition(&file.model, part.held))
+                    .then(|| {
+                        let own = || file.class_of_any_self(&attribute.value, part.held);
+                        class_definition(&file.model, part.held).or_else(own)
+                    })
                     .flatten();
                 let found = class.map_or_default(|class| {
                     self.defined_in_metaclass(class, attribute.attr.as_str())
@@ -3341,7 +3344,7 @@ impl<'db> OpenFile<'db> {
     fn may_be_for_another_version(&self, object: &Expr) -> bool {
         let is_never = self.is_unreachable(object);
         // In a function inside such code, types are unknown instead.
-        if !is_never && !self.is_unknown(object) {
+        if !is_never && !self.is_unknown(object) && !self.may_be_unknown_class(object) {
             return false;
         }
         let known = &self.known.names_version;
@@ -3359,6 +3362,13 @@ impl<'db> OpenFile<'db> {
                 known.get() == Some(&true) || dead.kind == UnreachableKind::CurrentAnalysis;
             may_be_version && dead.range.contains_range(object.range())
         })
+    }
+
+    /// Whether an expression may be a class of which nothing is known, as `type[Color]` is when `Color` has
+    /// no known type.
+    pub(crate) fn may_be_unknown_class(&self, expr: &Expr) -> bool {
+        let held = expr.inferred_type(&self.model);
+        held.is_some_and(|held| holds_unknown_class(&self.model, held))
     }
 
     /// Whether a function or class around `object` is defined where a condition, or a call before it that may
@@ -3544,6 +3554,19 @@ fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
             .iter()
             .any(|&part| may_be_dynamic(db, part)),
         Type::Intersection(both) => both.iter_positive(db).any(|part| may_be_dynamic(db, part)),
+        _ => false,
+    }
+}
+
+/// See [`OpenFile::may_be_unknown_class`].
+fn holds_unknown_class<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> bool {
+    let db = model.db();
+    let is_one = |&part: &Type<'db>| holds_unknown_class(model, part);
+    match held {
+        Type::TypeAlias(alias) => is_one(&alias.value_type(db)),
+        Type::Union(union) => union.elements(db).iter().any(is_one),
+        Type::Intersection(both) => both.iter_positive(db).any(|part| is_one(&part)),
+        Type::SubclassOf(_) => held.definition(db, &model.program_environment()).is_none(),
         _ => false,
     }
 }

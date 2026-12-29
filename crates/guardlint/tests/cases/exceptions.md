@@ -369,6 +369,46 @@ def counts(host):
             if tries > 9:
                 raise ConnectionError(host) from last
 
+def counts_and_forgets(host):
+    tries = 0
+    while True:
+        try:
+            return dial(host)
+        except OSError as error:
+            last = error
+            tries += 1
+            if tries > 9:
+                raise
+
+def raises_the_last(host):
+    for attempt in range(5):
+        try:
+            return dial(host)
+        except OSError as error:
+            last = error
+            if attempt == 4:
+                raise
+
+def raises_or_keeps(host):
+    for attempt in range(5):
+        try:
+            return dial(host)
+        except OSError as error:
+            if attempt == 4:
+                raise
+            else:
+                last = error
+
+def makes_something_up(host, strict):
+    try:
+        answer = dial(host)
+    except OSError as error:  #! exceptions/no-silent-fallback
+        last = error
+        answer = None
+        if strict:
+            raise
+    return answer
+
 class Settings:
     problem = None
     try:

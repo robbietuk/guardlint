@@ -2389,7 +2389,9 @@ impl<'a, 'db> Walk<'a, 'db> {
         let (possible, mut doubt) = self
             .resolver
             .may_also_be(self.open, attribute, &found, candidates);
-        if possible.is_empty() {
+        // In code for another version of Python, that is all ty knows of `kind: type[Color] | None`.
+        let is_unknown_class = possible.is_empty() && self.open.may_be_unknown_class(object);
+        if possible.is_empty() && !is_unknown_class {
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means. The same
@@ -2410,20 +2412,24 @@ impl<'a, 'db> Walk<'a, 'db> {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
         // This comes last, so that it can't take away what is certain.
-        if !possible.is_empty()
+        let asked = if is_unknown_class {
+            candidates
+        } else {
+            &possible
+        };
+        if !asked.is_empty()
             && found.targets.is_empty()
             && !self.in_string
-            && let Some((resolver, open)) =
-                self.resolver.for_any_version(self.open, object, &possible)
+            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, asked)
         {
-            found = resolver.attribute_is(open, attribute, &possible, by_operator);
+            found = resolver.attribute_is(open, attribute, asked, by_operator);
             for &id in &found.targets {
                 self.send(id, expr.range(), Resolution::Definition, call);
             }
             if !found.targets.is_empty() && found.in_types.is_empty() {
                 return;
             }
-            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &possible);
+            (possible, doubt) = resolver.may_also_be(open, attribute, &found, asked);
         }
         self.send_possible(&possible, doubt, object, &found, expr.range(), call);
     }

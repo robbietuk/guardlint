@@ -363,7 +363,8 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - A banned method on an object typed as a Protocol is reported as possible only if the class that the ban names fits the Protocol. It is missed when
-  only a subclass fits, and on `self` inside the Protocol. After
+  only a subclass fits, on `self` inside the Protocol, and when a ban on the Protocol's own method, or on `object.__eq__`, finds the same
+  place for sure. After
   `if isinstance(db, Connection): return` it is left out, but not when the test names another Protocol that a `Connection` fits.
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
