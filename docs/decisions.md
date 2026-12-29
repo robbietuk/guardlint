@@ -1251,6 +1251,8 @@ linter is an inference. The check after each edit stays, since one only at the e
 
 - **It asks only about what the hook told this agent, and what is still there.** The event comes after each answer, also when the agent only explained something. git can't tell who
   made a change, so a look at all changes would send the agent to work on what the person is in the middle of. The price: what no hook saw stays unsaid.
+- **Older findings in a file that the agent changed are asked about too,** because the hook told it about them. Whoever doesn't want that after an edit
+  has the record or `--since`, and both hold here as well.
 - **It can't keep an agent going without end.** It says nothing when `stop_hook_active` is set. A finding that it asked about counts as asked, also for later
   turns, until the hook after an edit or command tells the agent about it again. An agent that keeps a finding on purpose is told to add the exception comment, or to tell the person.
 - **It answers with JSON and exit code 0,** although code 2 with the text on standard error does the same. At these events, Claude Code takes a text on
@@ -1270,15 +1272,17 @@ input that its documentation describes. Whether agents fix more this way has not
 [raw patches by seven models](https://arxiv.org/abs/2612.23351) for three projects, 236 of 712 do, by our own count.
 
 - **It is advice and not a rule.** Only the agent knows what a file is for, and while it works, the file may be needed. So it hears of it once, when it wants
-  to stop, and the text says to leave what it was asked for.
+  to stop, and the text asks first whether it is still needed.
 - **Only files that the tool `Write` made count.** Claude Code says when that tool made a new file. After a shell command, git shows new files without saying whose they are. An
   agent that is asked to delete a file of the person's could do real harm, and git could not bring the file back. The price: it misses scripts that a shell command wrote.
 - **The project has to have its Python files in folders, and no scripts at the top.** Otherwise a script there is normal.
-- **Something uses the file if it imports it, runs it, or has its name in quotes, as a file or as an entry point.** The bare word would find `debug` or `example` in any text.
+- **One mention of its name in another file is enough to leave it alone,** as a whole word, whatever the word means there. Patterns for imports, commands and settings missed
+  `import os, repro`, `py_modules = repro` and `flask --app repro`, and a wrong note can cost a file that is needed. git searches what it tracks, for all names at once. New
+  files are read only up to a size, because git would search data of any size.
 
-**Measured:** in those 712 patches, 579 of the 595 new files in the top folder have no usual name and no use in the same patch, in 231 patches.
-What the rest of each project says was not looked at, nor how the files were made. In the whole history of 23 projects by people, among them Flask, Requests, Rich and
-Datasette, 54 Python files were added to the top folder after the first commit, and 7 would have been named. All 7 were committed on purpose or by
-mistake, such as `run-tests.py` and `t2.py`, and 6 of them are gone from there today. So a new script at the top is rare in such projects, but when a person does ask for one, this is a false alarm that costs a turn.
-**What this misses:** scripts from shell commands, in other folders, committed ones, and other kinds of files, such as `IMPLEMENTATION_SUMMARY.md`.
+**Measured:** in those 712 patches, 579 of the 595 new files in the top folder would be named, in 229 patches. 8 have a usual name, and the patch mentions 8 elsewhere.
+What the rest of each project says was not looked at, nor how the files were made, so the real number is lower. In the whole history of 23 projects by people, among them Flask, Requests, Rich and
+Datasette, 54 Python files were added to the top folder after the first commit, and 4 would have been named, such as `run-tests.py`. 3 of them are gone from there
+today. So a new script at the top is rare in such projects, but when a person does ask for one, this is a false alarm that costs a turn.
+**What this misses:** scripts whose name is a common word, such as `test.py`, those from shell commands, in other folders or committed, and other kinds of files, such as `IMPLEMENTATION_SUMMARY.md`.
 **To change:** easy: `unused_scripts` in `changes.rs`.

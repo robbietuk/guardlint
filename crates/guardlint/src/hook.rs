@@ -815,9 +815,9 @@ fn about_scripts(scripts: &BTreeSet<PathBuf>) -> Option<String> {
         .collect();
     (!names.is_empty()).then(|| {
         format!(
-            "You made new Python files in the top folder of the project, where it keeps no scripts, and nothing imports or names \
-             them: {}. Delete what you made only to try something, and put a test that is worth keeping with the other \
-             tests. Leave what you were asked for.\n",
+            "You made new Python files in the top folder of the project, where it keeps no scripts, and guardlint found no other \
+             file that mentions them: {}. Is each still needed? Leave what you were asked for, and what something uses. \
+             Put a test that is worth keeping with the other tests. Delete only what you made to try something.\n",
             some_of(&names)
         )
     })

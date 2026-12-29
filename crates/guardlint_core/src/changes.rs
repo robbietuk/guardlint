@@ -50,32 +50,43 @@ pub struct Changes {
 }
 
 /// Python files that projects keep in their top folder, because a tool or a host looks for them there.
-const USUAL_AT_TOP: [&str; 24] = [
+const USUAL_AT_TOP: [&str; 29] = [
     "__init__",
     "__main__",
     "app",
     "asgi",
+    "conanfile",
     "config",
     "conftest",
     "distribute_setup",
     "dodo",
     "ez_setup",
     "fabfile",
+    "function_app",
     "gunicorn_conf",
+    "hatch_build",
     "hubconf",
     "locustfile",
     "main",
     "manage",
     "noxfile",
     "pavement",
+    "pdm_build",
     "settings",
     "setup",
     "sitecustomize",
+    "streamlit_app",
     "tasks",
     "toxfile",
     "versioneer",
     "wsgi",
 ];
+
+/// Bytes above which a file that git does not track is taken for data, and not looked through.
+const LARGE: u64 = 1_000_000;
+/// Bytes of such files to look through at most, where opening each counts too.
+const UNTRACKED: u64 = 50_000_000;
+const OPENING: u64 = 10_000;
 
 impl Repository {
     /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
@@ -246,7 +257,7 @@ impl Repository {
     }
 
     /// Which of these files in the top folder look like scripts that were made to try something: they are not in the last
-    /// commit, nothing imports or names them, and the project has its Python files in folders.
+    /// commit, no other file mentions them, and the project has its Python files in folders.
     pub fn unused_scripts(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>> {
         let top = &self.places.top;
         let git = || git::command(top, Trust::Untrusted);
@@ -255,10 +266,7 @@ impl Repository {
         let tracked: Vec<String> = git::names(&listed)
             .filter(|name| is_script(Path::new(name)))
             .collect();
-        let is_usual = |path: &Path| {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            USUAL_AT_TOP.contains(&&*name.to_ascii_lowercase())
-        };
+        let is_usual = |path: &Path| USUAL_AT_TOP.contains(&&*stem_of(path).to_ascii_lowercase());
         let keeps_scripts = tracked
             .iter()
             .any(|name| !name.contains('/') && !is_usual(Path::new(name)));
@@ -266,40 +274,52 @@ impl Repository {
             return Ok(Vec::new());
         }
         let is_new = |path: &&PathBuf| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            is_script(path) && !is_usual(path) && !tracked.iter().any(|known| *known == *name)
+            is_script(path) && !is_usual(path) && !tracked.contains(&name_of(path))
         };
-        let new: Vec<_> = files.iter().filter(is_new).collect();
+        let mut unused: Vec<_> = files.iter().filter(is_new).cloned().collect();
+        if unused.is_empty() {
+            return Ok(unused);
+        }
         // That one of them uses another says nothing.
-        let others = new.iter().map(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            format!(":(exclude,literal){name}")
-        });
-        let others: Vec<String> = others.collect();
-        let mut unused = Vec::new();
-        for path in new {
-            let Some(pattern) = path
-                .file_stem()
-                .and_then(|name| use_of(&name.to_string_lossy()))
-            else {
+        let own: HashSet<String> = unused.iter().map(|path| name_of(path)).collect();
+        let mut words = git();
+        words.args(["grep", "--no-recurse-submodules", "-hoIwF"]);
+        for path in &unused {
+            words.args(["-e", &stem_of(path)]);
+        }
+        words.args(["--", "."]);
+        words.args(own.iter().map(|name| format!(":(exclude,literal){name}")));
+        let found = words.output().context("could not run git")?;
+        // With 1, there is none.
+        if !matches!(found.status.code(), Some(0 | 1)) {
+            bail!("git could not look for the names of the new files");
+        }
+        let found = String::from_utf8_lossy(&found.stdout);
+        let found: HashSet<&str> = found.lines().collect();
+        unused.retain(|path| !found.iter().any(|text| mentions(text, &stem_of(path))));
+        if unused.is_empty() {
+            return Ok(unused);
+        }
+
+        // Read here, since git would search data of any size.
+        let listed = git::output(git().args(["ls-files", "-z", "--others", "--exclude-standard"]))
+            .context("could not list the new files")?;
+        let mut budget = UNTRACKED;
+        for name in git::names(&listed).filter(|name| !own.contains(name)) {
+            let path = top.join(name);
+            let Ok(about) = path.symlink_metadata() else {
                 continue;
             };
-            let status = git()
-                .args([
-                    "grep",
-                    "--untracked",
-                    "--no-recurse-submodules",
-                    "-qIE",
-                    "-e",
-                ])
-                .args([&pattern, "--", "."])
-                .args(&others)
-                .stderr(Stdio::null())
-                .status()
-                .context("could not run git")?;
-            if status.code() == Some(1) {
-                unused.push(path.clone());
+            if !about.is_file() || about.len() > LARGE {
+                continue;
             }
+            let Some(left) = budget.checked_sub(about.len() + OPENING) else {
+                return Ok(Vec::new());
+            };
+            budget = left;
+            let text = std::fs::read(&path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            unused.retain(|path| !mentions(&text, &stem_of(path)));
         }
         Ok(unused)
     }
@@ -354,16 +374,21 @@ fn is_script(path: &Path) -> bool {
     path.extension().is_some_and(|kind| kind == "py")
 }
 
-/// A pattern for what uses the module with this name: an import, `python -m`, its file, an entry point, or its name
-/// alone in quotes. The word alone would find `debug` or `example` in any text. `None` for a name that can't be imported,
-/// apart from dashes.
-fn use_of(module: &str) -> Option<String> {
-    let is_plain = |letter: char| letter.is_alphanumeric() || letter == '_' || letter == '-';
-    module.chars().all(is_plain).then(|| {
-        let (start, end) = ("(^|[^[:alnum:]_])", "([^[:alnum:]_]|$)");
-        format!(
-            "{start}((import|from|-m)[[:space:]]+{module}{end}|{module}(\\.py{end}|:)|[\"']{module}[\"'])"
-        )
+fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn stem_of(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Whether a text has this word, wherever: there are too many ways to use a module to tell them from plain words.
+fn mentions(text: &str, word: &str) -> bool {
+    let is_part = |letter: char| letter.is_alphanumeric() || letter == '_';
+    text.match_indices(word).any(|(start, _)| {
+        !text[..start].ends_with(is_part) && !text[start + word.len()..].starts_with(is_part)
     })
 }
 

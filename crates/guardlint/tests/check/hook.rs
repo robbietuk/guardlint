@@ -848,7 +848,9 @@ fn a_hook_names_scripts_that_an_agent_leaves_in_the_top_folder() {
     assert_eq!(at_end(here, SUBAGENT, &[]), "");
     let text = at_end(here, MAIN, &[]);
     assert!(
-        text.contains("nothing imports or names them: repro.py, test-edge.py. Delete"),
+        text.contains(
+            "no other file that mentions them: repro.py, test-edge.py. Is each still needed?"
+        ),
         "{text}"
     );
     assert!(!text.contains("problem"), "{text}");
@@ -863,7 +865,7 @@ fn a_hook_names_scripts_that_an_agent_leaves_in_the_top_folder() {
     assert_eq!(heard(here, &input, &[]).0, 2);
     let text = at_end(here, MAIN, &[]);
     assert!(
-        text.contains("repro.py:1:1: ") && text.contains("names them: other.py."),
+        text.contains("repro.py:1:1: ") && text.contains("mentions them: other.py."),
         "{text}"
     );
 }
@@ -873,18 +875,31 @@ fn a_hook_leaves_scripts_alone_that_may_belong_in_the_top_folder() {
     let repro = [("repro.py", "")];
     assert_ne!(after_making(&PACKAGE, &repro), "");
     let with = |file| [&PACKAGE[..], &[file]].concat();
-    // Something uses it.
+    // Another file mentions it, in whatever way.
     for (name, text) in [
         ("pyproject.toml", "[project.scripts]\nx = \"repro:main\"\n"),
-        ("setup.cfg", "py_modules = ['repro']\n"),
-        ("Makefile", "x:\n\tpython repro.py\n"),
+        ("setup.cfg", "[options]\npy_modules =\n    repro\n"),
+        ("Makefile", "x:\n\tflask --app repro run\n"),
         ("README.md", "Run `python -m repro`.\n"),
-        ("shop/a.py", "from repro import x\n"),
+        ("shop/a.py", "import os, repro\n"),
+        ("__init__.py", "from . import (\n    repro,\n)\n"),
     ] {
         assert_eq!(after_making(&with((name, text)), &repro), "", "{name}");
     }
-    // Another word, or only the word, is no use.
-    for text in ["import repro_all\n", "x.repro.pyc\n", "# a repro of it\n"] {
+    // Also one that is not in git yet, unless it is so large that it must be data.
+    for (length, is_named) in [(0, false), (1_000_000, true)] {
+        let folder = repository(&PACKAGE);
+        let text = format!("import repro\n{}", "#".repeat(length));
+        fs::write(folder.path().join("shop/new.py"), text).unwrap();
+        make(folder.path(), &repro);
+        assert_eq!(!at_end(folder.path(), MAIN, &[]).is_empty(), is_named);
+    }
+    // Among several, only that one, also when the name of one is in that of another.
+    let several = [("repro.py", ""), ("a-repro.py", ""), ("b.py", "")];
+    let text = after_making(&with(("shop/a.py", "# a-repro\n")), &several);
+    assert!(text.contains("mentions them: b.py."), "{text}");
+    // A part of a word is another one.
+    for text in ["import repro_all\n", "reproduce\n"] {
         assert_ne!(
             after_making(&with(("shop/a.py", text)), &repro),
             "",
@@ -899,7 +914,11 @@ fn a_hook_leaves_scripts_alone_that_may_belong_in_the_top_folder() {
     make(folder.path(), &repro);
     assert_eq!(at_end(folder.path(), MAIN, &[]), "");
     // Names that a tool looks for, and what git ignores.
-    let usual = [("conftest.py", ""), ("noxfile.py", ""), ("manage.py", "")];
+    let usual = [
+        ("conftest.py", ""),
+        ("hatch_build.py", ""),
+        ("manage.py", ""),
+    ];
     assert_eq!(after_making(&PACKAGE, &usual), "");
     assert_eq!(
         after_making(&with((".gitignore", "repro.py\n")), &repro),

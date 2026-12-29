@@ -949,22 +949,23 @@ why they stay. A hook that was set up before this existed lacks these events; `g
   finding only if the agent has heard of it again, after another change to the file.
 - **It asks only about what it told this agent.** The rest may be your own work, or another agent's. So it says nothing about files that no hook looked at,
   such as those that a command in the background or a tool from an MCP server changed, or about findings that it left out of a long list. The check in pre-commit or CI finds those.
+- That includes older findings in a file that the agent changed, since it was told about those too, unless the hook has `--since`.
 - What is gone, [recorded](#starting-on-code-that-already-has-violations), or older than the commit of `--since` doesn't count.
 - It goes by `guardlint-hook-told.json`, so it does nothing outside a git repository, more than 24 hours after the agent last heard of a finding, or when its options differ from
   those at the other events.
 - A guardlint without this check, such as 0.4.0, does nothing at these events.
 
-It also names scripts that the agent made in the top folder of the repository, such as `repro.py` or `test_edge_cases.py`, and asks it to delete what it made only to try something.
+It also names scripts that the agent made in the top folder of the repository, such as `repro.py` or `test_edge_cases.py`, and asks whether they are still needed.
 It does so once for each file. This is no finding, so nothing fails, and `guardlint check` doesn't say it. It leaves these alone:
 
-- Files that something else in the repository imports, runs or names, for example `pyproject.toml`: as `repro.py`, `repro:main` or `"repro"`.
+- Files whose name, without `.py`, is a word anywhere in another text file of the repository, such as an import, `pyproject.toml` or a comment. So a script with a
+  common word for a name, such as `test.py` or `debug.py`, is seldom named. Files that git doesn't track count too, but not those over 1 MB. With more than about 50 MB of the smaller ones, it says nothing.
 - All files if the last commit already has such a script in the top folder, or has no Python file in any other folder.
-- `setup.py`, `conftest.py`, `noxfile.py`, `manage.py`, `main.py`, `app.py` and other names that tools or hosts look for there.
+- `setup.py`, `conftest.py`, `noxfile.py`, `manage.py`, `main.py`, `app.py`, `hatch_build.py` and other names that tools or hosts look for there.
 - Files that are committed by then, that git ignores, or that the agent didn't make with the tool `Write`. After a shell command, no one can tell
   whether a new file is the agent's or yours.
 
 ### What holds for all changes
-
 
 - It leaves out what a run on the project would: files that git ignores, and hidden ones that git does not track,
   unless `include` names their folder.
