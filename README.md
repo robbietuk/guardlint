@@ -102,7 +102,7 @@ Your next rule can come from your next review:
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 49 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 17 of them on by default.
+- Look for habits common in agent-written code, with 50 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 17 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -198,6 +198,7 @@ Sixteen more are [off by default](https://github.com/robbietuk/guardlint/blob/ma
 | `structure/no-empty-function` | A function with a docstring and nothing else |
 | `structure/no-copied-function` | A function with the same body as another one, also when its names and texts were changed |
 | `structure/no-copied-fields` | A data class with the same fields as another one |
+| `structure/no-unused-private-function` | A function whose name starts with `_` and that nothing in the project uses |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
 | `changes/no-weaker-test` | Skipping a test that ran before, or marking it `xfail`. It works only in `guardlint check --since` |
 | `typing/no-any` | `typing.Any` |
@@ -288,7 +289,7 @@ def load_handler(module: ModuleType, handler_name: str) -> Handler:
 5. The reviewer reads the exceptions in the diff, instead of hunting for the patterns.
 
 In Claude Code, [`guardlint hook`](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#telling-an-agent-after-each-edit)
-does steps 2 and 4 after each edit and shell command. `guardlint setup claude` sets it up. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
+does steps 2 and 4 after each edit and shell command, and asks once more about what is left when the agent wants to stop. `guardlint setup claude` sets it up. The same check runs in [pre-commit](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#pre-commit) and in CI, so a
 finding cannot be skipped by not running it.
 
 Exceptions keep the assessment honest. Each must give a reason, and one that no longer

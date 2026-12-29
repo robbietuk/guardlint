@@ -92,6 +92,12 @@ struct Ban {
     id: String,
     names: Vec<String>,
     message: String,
+    /// The full name of what to use instead.
+    #[serde(rename = "use")]
+    replacement: Option<String>,
+    /// Whether a library no longer has these names.
+    #[serde(default)]
+    removed: bool,
     /// What to do when the type of the object is not known.
     #[serde(default)]
     unknown: Unknown,
@@ -128,8 +134,13 @@ impl Ban {
             targets: self
                 .names
                 .into_iter()
-                .map(|name| Target { name, unknown })
+                .map(|name| Target {
+                    name,
+                    unknown,
+                    is_removed: self.removed,
+                })
                 .collect(),
+            replacement: self.replacement,
             info: info(self.id, summary, self.message, self.bad, self.good)?,
         })
     }
@@ -138,6 +149,7 @@ impl Ban {
 struct BanRule {
     info: RuleInfo,
     targets: Vec<Target>,
+    replacement: Option<String>,
 }
 
 impl Rule for BanRule {
@@ -147,6 +159,10 @@ impl Rule for BanRule {
 
     fn targets(&self) -> &[Target] {
         &self.targets
+    }
+
+    fn replacement(&self) -> Option<&str> {
+        self.replacement.as_deref()
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {

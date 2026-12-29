@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Thirty-two built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Thirty-three built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Thirteen have findings that often are fine as they are.** Turn them on where they suit your code:
+**Fourteen have findings that often are fine as they are, or cost something else.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -66,6 +66,7 @@ are not checked.
 | `structure/no-empty-function` | Code that an agent has just written, where a docstring without a body is a stub. In finished code, many are examples and data for tests |
 | `structure/no-copied-function` | Code that agents add to. Leave out database migrations and tests, which repeat themselves on purpose |
 | `structure/no-copied-fields` | Code that has one class for each thing, not one for each layer |
+| `structure/no-unused-private-function` | Code that agents change. It [reads the whole project](#private-functions-that-nothing-uses) each time |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
@@ -133,6 +134,27 @@ shop/cart.py:1:1: structure/no-import-cycles: this import is part of a cycle: sh
 ```sh
 guardlint check --select structure/no-import-cycles
 ```
+
+#### Private functions that nothing uses
+
+`structure/no-unused-private-function` reports a function of a module whose name starts with `_` when nothing uses it, such as a helper that stayed
+after its work moved. Ruff and Pyrefly don't report these. Nearly all findings are right. It is off by default for two other reasons:
+
+- **It always reads the whole project,** also when it checks one file, so what is said above about time goes for it too.
+- **While an agent works, it reports a helper that is written before the code that calls it.** So the end of a task is a better time than each edit:
+
+```sh
+guardlint check --select structure/no-unused-private-function
+```
+
+- **Any mention in a checked Python file counts as a use,** also in a string, a docstring or `__all__`. A start such as `f"_run_{name}"`
+  counts for every name that begins with `_run_`. A comment does not count, and neither does what the function says about itself. In another file, only an import, an
+  attribute or a string counts, since a bare name there is something else.
+- **Let `include` cover the tests.** Otherwise a function that only they use is reported. So is one in a notebook that only a cell in another
+  language or with a magic such as `%%px` uses, because those cells are not read.
+- **When a file can't be read, this rule reports nothing,** because the use may be in there. The error in that file is reported, or a warning names it.
+- **Functions with a decorator are left out,** and so are names that start with two underscores or end with one, such as `_`, `__helper` and `_repr_`, and those with `jupyter` in them, which Jupyter looks for. For another
+  tool that finds functions by name, use `allow-in` or an exception.
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
@@ -375,7 +397,8 @@ rule is `local/` and its id.
 id = "no-direct-http"
 names = ["requests.get", "requests.Session.get"]
 unknown = "ignore"        # `get` is a common name; see below
-message = "Call `our_app.http.fetch`, which sets timeouts and retries."
+message = "Call `fetch`, which sets timeouts and retries."
+use = "our_app.http.fetch"  # optional: the advice shows how to import and call it
 bad = ["import requests as rq\nrq.get('https://example.com')"]
 good = ["{}.get('key')"]
 ```
@@ -386,6 +409,34 @@ both. One on `builtins.OSError` also covers `socket.error`, its other name. Assi
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
+- **`use` names the replacement.** The advice then ends with a line that guardlint reads from your code each time:
+
+  ```text
+  The replacement: `from our_app.http import fetch`, then `fetch(url: str, *, timeout: float = 10)`
+  ```
+
+  A name that does not exist there is an error, so the line can't go out of date. If its package is not installed, that is a warning, and
+  the advice gives only the name. For a class, the line has what is needed to make an object, and for a module only the import. A method
+  called on its class shows `self`, so it needs an object. A long list of parameters is cut down to their names, and a very long one to the first of them. When there are several ways to call
+  it, only the first is shown, and a decorator without types can hide the parameters.
+- **`removed = true` is for names that a library no longer has.** Agents write those from memory, and without this setting, a
+  name that does not exist is an error:
+
+  ```toml
+  [[ban]]
+  id = "no-old-numpy"
+  names = ["numpy.product", "numpy.in1d"]
+  removed = true
+  message = "Call `np.prod` and `np.isin`. NumPy 2 no longer has the old names."
+  bad = ["import numpy as np\nnp.product([1, 2])"]
+  ```
+
+  A type checker finds most of these too. What a ban adds is the message.
+  - It goes by what is imported, and finds a builtin such as `builtins.unicode` by its bare name. That is left out where the file gives the name another meaning, as
+    with `unicode = str` at the top level, and in a file with a star import. It does not go by types. So for a method that is gone from a class that is still there, such as
+    `pandas.DataFrame.append`, it finds only code that names the class, not `frame.append(row)`. A warning says so.
+  - guardlint can't check the spelling, so add a `bad` example. `guardlint test` fails if the name in it is another one.
+  - If the installed version still has one of the names, or has it again, the ban finds it like any other, with a warning.
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. So is `self.commit()`, also with `cls` and `super()`, in a class that has no `commit`: in a mixin, a class that
@@ -553,6 +604,16 @@ allow-in = ["src/app/view"]
 ```
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
+
+### Rules that find nothing
+
+Rules pile up. `guardlint rules --without-findings` checks the project, and lists the rules of its own that match nothing in it: bans, patterns, text
+rules, layers and rules in Python. What an exception covers counts as a match, and so do code in `allow-in` and a violation in
+[the record](#starting-on-code-that-already-has-violations), also one that is gone. Built-in rules and those that don't run are left out. The exit code is 0
+however many it lists.
+
+A rule on that list is not useless: it may be the reason that nothing is there, and for a layer, finding nothing is the aim. Take one out when what it
+is about is gone, such as a package that the project no longer uses.
 
 ## Exceptions
 
@@ -743,6 +804,8 @@ guardlint reads the old version of each file that has findings, and compares the
 - Both versions are checked with today's settings, rules and environment. A rule that the change
   adds is therefore silent about old code, and so is a file that the change takes out of `exclude`.
 - A file that can't be read is always reported. If only its old version can't be, all its findings are new.
+  `structure/no-unused-private-function` still compares the old files that could be read. So a function that only the broken one used counts as unused
+  before the change too, and is not new.
 - A Python rule that fails on the old code gives a warning, and all it finds is reported as new.
 - A finding that was only possible, because a type was not known, is new once it is certain.
 - When a ban names something that the change moves or renames, as from `old.db.load` to `new.db.load`, uses
@@ -878,6 +941,16 @@ The first adds this, or only what an older form of the hook lacks, and says what
         "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "guardlint hook" }]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
     ]
   }
 }
@@ -892,6 +965,7 @@ so try `uv run guardlint hook --help` first. If the hook is there already, it st
 
 A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
 program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+Only a missing [last check](#when-the-agent-wants-to-stop) at `Stop` or `SubagentStop` leaves it at 0, since the rest works without it. It shows as "not set up".
 If the hook is `guardlint hook` and the `PATH` has another guardlint than the one that checks, `--check` starts that one with `--help`, to see whether it knows the hook.
 It starts nothing else: not uv, which could install packages, and no program that the settings name by its path, since both can come with a project that you just cloned.
 For those it says "not checked" and names the command that shows it. That alone doesn't change the exit code. A path that doesn't start at
@@ -932,7 +1006,35 @@ does. A command doesn't say what it changed, so guardlint asks git:
 - What it told each agent in the last 24 hours is in `guardlint-hook-told.json` beside that file, as numbers and paths of files, without code. It is
   only there to keep the output short, so you can delete it too. Outside a git repository, nothing is remembered.
 
-For all changes:
+### When the agent wants to stop
+
+At `Stop`, and at `SubagentStop` for a subagent, the hook looks again at the files with findings that it told this agent about. If some
+are still there, the agent hears of them again and goes on, so that it can fix them, add an exception comment with the reason, or tell you
+why they stay. A hook that was set up before this existed lacks these events; `guardlint setup claude` adds them. To do without, delete the two blocks.
+
+- **It asks once.** When a hook has already kept the agent going in this turn, it says nothing. In later turns, it asks about the same
+  finding only if the agent has heard of it again, after another change to the file.
+- **It asks only about what it told this agent.** The rest may be your own work, or another agent's. So it says nothing about files that no hook looked at,
+  such as those that a command in the background or a tool from an MCP server changed, or about findings that it left out of a long list. The check in pre-commit or CI finds those.
+- That includes older findings in a file that the agent changed, since it was told about those too, unless the hook has `--since`.
+- What is gone, [recorded](#starting-on-code-that-already-has-violations), or older than the commit of `--since` doesn't count.
+- It goes by `guardlint-hook-told.json`, so it does nothing outside a git repository, more than 24 hours after the agent last heard of a finding, or when its options differ from
+  those at the other events.
+- A guardlint without this check, such as 0.4.0, does nothing at these events.
+
+It also names scripts that the agent made in the top folder of the repository, such as `repro.py` or `test_edge_cases.py`, and asks whether they are still needed.
+It does so once for each file. This is no finding, so nothing fails, and `guardlint check` doesn't say it. It leaves these alone:
+
+- Files whose name, without `.py`, is a word anywhere in another text file of the repository, such as an import, `pyproject.toml` or a comment. So a script with a
+  common word for a name, such as `test.py` or `debug.py`, is seldom named. Files that git doesn't track count too, but not those over 1 MB. With more than about 50 MB of the smaller ones, or thousands of
+  them, it says nothing. A mention doesn't count if it is only in a file that git ignores, in a submodule, in a file that a sparse checkout leaves out, or in UTF-16.
+  Of more than 10 new scripts, it looks only at the first 10.
+- All files if the last commit already has such a script in the top folder, or has no Python file in any other folder.
+- `setup.py`, `conftest.py`, `noxfile.py`, `manage.py`, `main.py`, `app.py`, `hatch_build.py` and other names that tools or hosts look for there.
+- Files that are committed by then, that git ignores, or that the agent didn't make with the tool `Write`. After a shell command, no one can tell
+  whether a new file is the agent's or yours.
+
+### What holds for all changes
 
 - It leaves out what a run on the project would: files that git ignores, and hidden ones that git does not track,
   unless `include` names their folder.
@@ -971,7 +1073,7 @@ For all changes:
 - On old code, the agent hears about every old violation in each file that it touches. To avoid that,
   [record them](#starting-on-code-that-already-has-violations) first, or use `guardlint hook --since HEAD`. That leaves out what the last
   commit had too, as [`check --since`](#checking-only-what-a-change-adds) does, and says how many findings these are. `setup` doesn't add the option, so
-  write it into `.claude/settings.json` at both events, or into `args` if the hook has them. What the agent commits
+  write it into `.claude/settings.json` at each event, or into `args` if the hook has them. What the agent commits
   counts as old from then on; `--since origin/main` compares with where the branch began. When the files can't be compared, as outside git or before the
   first commit, a note says why and everything is listed. A guardlint that doesn't know the option can't run the hook, so everyone who shares
   the settings needs a version that does.
@@ -989,7 +1091,7 @@ For all changes:
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
 | `guardlint setup claude` | Adds that hook to the settings of Claude Code. `--check` shows [whether it runs](#telling-an-agent-after-each-edit) |
-| `guardlint rules` | Lists every rule and whether it runs |
+| `guardlint rules` | Lists every rule and whether it runs. `--without-findings` lists only the project's own that [find nothing](#rules-that-find-nothing) |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off. `--since origin/main` lists only [the new ones](#reviewing-new-exceptions). `--format json` or `github` changes the output |

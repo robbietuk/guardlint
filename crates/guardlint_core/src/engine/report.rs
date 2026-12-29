@@ -1,6 +1,6 @@
 //! What a run found.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -17,6 +17,8 @@ pub struct Report {
     pub paths: Vec<String>,
     /// Whether this was a run on the whole project.
     pub(crate) is_whole: bool,
+    /// The rules that matched something, also when an exception covers it.
+    pub(crate) matched: BTreeSet<String>,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
     /// Things the user should know that are not findings.

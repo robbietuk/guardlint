@@ -22,13 +22,20 @@ use crate::output::{count, visible};
 use crate::{Cli, Command, because_of_option};
 
 /// When the hook has to run, and after which tools.
-const EVENTS: [(&str, &[&str]); 2] = [
+const EVENTS: [(&str, &[&str]); 4] = [
     (
         "PostToolUse",
         &["Edit", "Write", "NotebookEdit", "Bash", "PowerShell"],
     ),
     ("PostToolUseFailure", &["Bash", "PowerShell"]),
+    (AT_END, &[ALWAYS]),
+    ("SubagentStop", &[ALWAYS]),
 ];
+
+/// When the agent wants to stop.
+const AT_END: &str = "Stop";
+/// In place of a tool, at events that have to do with none.
+const ALWAYS: &str = "always";
 
 const PLAIN: &str = r#"{ "type": "command", "command": "guardlint hook" }"#;
 /// Without a shell, so that it is the same on Windows. Claude Code fills in the folder.
@@ -188,6 +195,14 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
         }
     }
     for (event, tools) in missing.iter().filter(|(_, tools)| !tools.is_empty()) {
+        if *tools == [ALWAYS] {
+            // The hook does the rest without it, and older settings don't have it.
+            writeln!(
+                out,
+                "not set up: a last check at {event}, when the agent wants to stop. `guardlint setup claude` adds it"
+            )?;
+            continue;
+        }
         is_fine = false;
         writeln!(
             out,
@@ -451,9 +466,13 @@ fn added(text: &str, here: &Path, hook: &str) -> Result<(String, Vec<String>)> {
         let hooks = member(&new, "hooks")?.unwrap_or_default();
         let groups = member(hooks, event)?.unwrap_or_default();
         let unit = unit(&new);
+        let matcher = if missing == [ALWAYS] {
+            String::new()
+        } else {
+            format!("{unit}\"matcher\": \"{}\",\n", missing.join("|"))
+        };
         let group = format!(
-            "{{\n{unit}\"matcher\": \"{}\",\n{unit}\"hooks\": [{}]\n}}",
-            missing.join("|"),
+            "{{\n{matcher}{unit}\"hooks\": [{}]\n}}",
             hook.replace('\n', &format!("\n{unit}"))
         );
         new = insert(&new, groups, &group);
@@ -519,7 +538,16 @@ fn found<'a>(text: &'a str, here: &Path) -> Result<Hooks<'a>> {
                     .map(serde_json::from_str::<String>)
                     .transpose()
                     .context("a `matcher` is not a text")?;
-                let mut tools = matched(matcher.as_deref().unwrap_or_default(), tools)?;
+                // Claude Code looks at no matcher there.
+                let matcher = matcher.filter(|_| event != AT_END).unwrap_or_default();
+                let mut tools = if tools != [ALWAYS] {
+                    matched(&matcher, tools)?
+                } else if matched(&matcher, &[""])?.is_empty() {
+                    // The matcher names kinds of agents.
+                    Vec::new()
+                } else {
+                    tools.to_vec()
+                };
                 let limit = member(hooks[hook], "if")?
                     .map(|limit| serde_json::from_str(limit).unwrap_or_else(|_| limit.to_string()));
                 if let Some(limit) = &limit {
@@ -571,7 +599,12 @@ fn matched(matcher: &str, tools: &[&'static str]) -> Result<Vec<&'static str>> {
 impl Found<'_> {
     /// What it runs and when, for a person.
     fn line(&self) -> String {
+        let is_about_tools = self.event.starts_with("PostToolUse");
         let tools = match &self.limit {
+            Some(limit) if !is_about_tools => {
+                format!("nothing, because of its `if`: `{}`", visible(limit))
+            }
+            None if self.tools.is_empty() && !is_about_tools => "only some agents".to_string(),
             Some(limit) => format!("only some calls, by its `if`: `{}`", visible(limit)),
             None if self.tools.is_empty() => "no tool that changes files".to_string(),
             None => self.tools.join(", "),
@@ -833,7 +866,12 @@ fn is_program(path: &Path) -> bool {
 }
 
 fn describe(event: &str, tools: &str, shown: &str) -> String {
-    format!("`{}` at {event} for {tools}", visible(shown))
+    let tools = if tools == ALWAYS {
+        String::new()
+    } else {
+        format!(" for {tools}")
+    };
+    format!("`{}` at {event}{tools}", visible(shown))
 }
 
 fn ago(time: SystemTime) -> String {

@@ -1,6 +1,7 @@
 //! Opening the project with ty: its Python environment, its folders, and what each target name is.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +27,9 @@ use ty_python_semantic::{
     map_stub_definition,
 };
 
-use super::{Resolver, WAITED_FOR, definitions, may_have_twin, symbol_name, twins_of, utf8};
+use super::{
+    Resolver, WAITED_FOR, definitions, has_no_type, may_have_twin, symbol_name, twins_of, utf8,
+};
 use crate::ast::Expr;
 use crate::before::Before;
 use crate::config::{Config, Environment};
@@ -228,6 +231,17 @@ pub(crate) enum TargetKind {
     ImportName,
 }
 
+/// What a name in the settings or in a rule is for. If it has several purposes, the last of them counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NamedFor {
+    /// A rule looks for it, although a library removed it.
+    RemovedName,
+    /// The advice of a rule shows it.
+    Advice,
+    /// A rule looks for it.
+    Rule,
+}
+
 /// An open project, ready to be shared between threads by cloning the database.
 pub(crate) struct Project {
     /// Never dropped: guardlint opens one project, or two with `--since`, and ends, and the system frees it all at once.
@@ -245,6 +259,10 @@ pub(crate) struct Project {
     /// Targets that their module may make with a `__getattr__` of its own. They are compared by import
     /// name.
     pub on_demand: Vec<String>,
+    /// Targets that are not there, as the settings say. They are compared by import name.
+    pub removed: Vec<String>,
+    /// Those of them that were in a class that is still there.
+    pub gone_methods: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -259,7 +277,7 @@ impl Project {
     pub(crate) fn open(
         config: &Config,
         packages: Packages,
-        names: &[&str],
+        names: &[(&str, NamedFor)],
         before: Option<Arc<Before>>,
     ) -> Result<Self> {
         let is_old = before.is_some();
@@ -291,7 +309,7 @@ impl Project {
         let package = root.join("src");
         if config.src.is_empty()
             && (package.join("__init__.py").as_std_path().is_file()
-                || names.iter().any(|name| name.starts_with("src.")))
+                || names.iter().any(|(name, _)| name.starts_with("src.")))
         {
             roots.sort_by_key(|path| *path == package);
         }
@@ -353,13 +371,15 @@ impl Project {
             hidden: Vec::new(),
             only_folders: Vec::new(),
             on_demand: Vec::new(),
+            removed: Vec::new(),
+            gone_methods: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names, is_old)?;
         Ok(project)
     }
 
-    fn write_probe(&mut self, names: &[&str], is_old: bool) -> Result<()> {
+    fn write_probe(&mut self, names: &[(&str, NamedFor)], is_old: bool) -> Result<()> {
         // An empty file is enough to ask which part of each name is a module.
         let empty = utf8(&self.probe_folder.path().canonicalize()?)?.join("guardlint_modules.py");
         std::fs::write(empty.as_std_path(), "")?;
@@ -371,7 +391,9 @@ impl Project {
         // Names without a module. Python finds builtins that way, but a target needs a module.
         let mut bare: Vec<(&str, usize)> = Vec::new();
         let mut kinds = Vec::with_capacity(names.len());
-        for name in names {
+        // What removed names are in, by the index of each name.
+        let mut owners = HashMap::new();
+        for (index, (name, purpose)) in names.iter().enumerate() {
             let parts: Vec<&str> = name.split('.').collect();
             if parts.iter().any(|part| !is_identifier(part)) {
                 bail!("`{name}` is not a dotted Python name");
@@ -409,9 +431,16 @@ impl Project {
             } else {
                 source += &format!("import {}\n{name}\n", parts[..module_parts].join("."));
                 statements += 2;
+                let statement = statements - 1;
+                let in_class = parts.len() > module_parts + 1;
+                if in_class && *purpose == NamedFor::RemovedName {
+                    source += &format!("{}\n", parts[..parts.len() - 1].join("."));
+                    owners.insert(index, statements);
+                    statements += 1;
+                }
                 TargetKind::Symbol {
-                    statement: statements - 1,
-                    in_class: parts.len() > module_parts + 1,
+                    statement,
+                    in_class,
                 }
             });
         }
@@ -435,12 +464,21 @@ impl Project {
         let mut hidden = Vec::new();
         let mut only_folders = Vec::new();
         let mut on_demand = Vec::new();
-        for (index, (name, (kind, definitions))) in names
+        let mut removed = Vec::new();
+        let mut gone_methods = Vec::new();
+        for (index, (&(name, purpose), (kind, found))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
             .enumerate()
         {
-            if matches!(kind, TargetKind::Symbol { .. }) && definitions.is_empty() {
+            // A module that Python itself removed. Any other one may just not be installed.
+            if *kind == TargetKind::ImportName
+                && purpose == NamedFor::RemovedName
+                && self.db.is_in_standard_library(name)
+            {
+                removed.push(index);
+            }
+            if matches!(kind, TargetKind::Symbol { .. }) && found.is_empty() {
                 if self.db.hides_standard_library(&model, name) {
                     hidden.push(index);
                     continue;
@@ -449,28 +487,51 @@ impl Project {
                     only_folders.push(index);
                     continue;
                 }
+                if purpose == NamedFor::RemovedName {
+                    removed.push(index);
+                    if let Some(&owner) = owners.get(&index)
+                        && let Some(stmt) = module.syntax().body[owner].as_expr_stmt()
+                        && !definitions(&probe, &stmt.value).is_empty()
+                        && !has_no_type(&probe, &stmt.value)
+                    {
+                        gone_methods.push(name.to_string());
+                    }
+                    continue;
+                }
                 if self.db.may_make_on_demand(&model, name) {
                     on_demand.push(index);
                     continue;
                 }
+                if purpose == NamedFor::Advice {
+                    bail!(
+                        "`{name}`, which `use` names, does not exist. Check the spelling, and use the full \
+                         name, such as `shop.http.fetch`."
+                    );
+                }
                 bail!(
                     "`{name}` does not exist, so a rule about it would never match. \
-                     Check the spelling, and use the full name, such as `builtins.getattr`."
+                     Check the spelling, and use the full name, such as `builtins.getattr`. If a library \
+                     removed it, a `[[ban]]` with `removed = true` finds code that still uses it."
                 );
             }
         }
         for index in hidden {
             self.kinds[index] = TargetKind::ImportName;
-            self.hidden.push(names[index].to_string());
+            self.hidden.push(names[index].0.to_string());
         }
         for index in only_folders {
             self.kinds[index] = TargetKind::ImportName;
-            self.only_folders.push(names[index].to_string());
+            self.only_folders.push(names[index].0.to_string());
         }
         for index in on_demand {
             self.kinds[index] = TargetKind::ImportName;
-            self.on_demand.push(names[index].to_string());
+            self.on_demand.push(names[index].0.to_string());
         }
+        for index in removed {
+            self.kinds[index] = TargetKind::ImportName;
+            self.removed.push(names[index].0.to_string());
+        }
+        self.gone_methods = gone_methods;
         Ok(())
     }
 
@@ -484,6 +545,8 @@ impl Project {
             hidden: self.hidden.clone(),
             only_folders: self.only_folders.clone(),
             on_demand: self.on_demand.clone(),
+            removed: self.removed.clone(),
+            gone_methods: self.gone_methods.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }

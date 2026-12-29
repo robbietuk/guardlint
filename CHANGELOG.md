@@ -89,6 +89,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
+- **`select = ["structure"]` and `"all"` now include the new `structure/no-unused-private-function`,** so expect its findings, or put it in
+  `ignore`. It reads the whole project too.
+- **`structure/no-unused-private-function`, off by default, bans functions of a module whose name starts with `_` and that nothing uses,** such as a
+  helper that stayed after its work moved. A mention in a string, or in the tests, counts as a use. See
+  [the configuration guide](docs/configuration.md#private-functions-that-nothing-uses).
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 - **`select = ["exceptions"]` and `"all"` now include the new `exceptions/no-broken-promise`,** so expect its findings, or put it in `ignore`.
@@ -108,12 +113,24 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### New
 
+- **A ban can name its replacement, as in `use = "our_app.http.fetch"`.** The advice then shows how to import it and what it takes, read from
+  the code. A name that does not exist is an error.
+- **A ban can be about names that a library removed, with `removed = true`,** such as `numpy.product`. Before, guardlint stopped
+  because the name does not exist. It still does without the setting.
+- **`guardlint rules --without-findings` lists the project's own rules that match nothing in it,** not even where an exception, `allow-in` or the
+  record covers it. It never fails, because such a rule may be the reason that nothing is there.
+- **[The guide](docs/adding-lints.md#lints-to-copy-if-they-suit-the-project) has four more rules to copy:** for certificate checks that are switched off, a request for
+  each item of a loop, comments that name a test as the reason for the code, and new comments that switch off another checker.
 - **`guardlint hook` shows the line of code under each finding,** so that the agent need not open the file for it.
 - **`guardlint hook --since HEAD` tells the agent only what is new since the last commit,** and how many older findings it left out. Without the
   option, it still reports everything in the files that the agent changed. `guardlint setup claude` doesn't add the option.
 - **`guardlint hook` tells the agent when the findings that it reported in a file are gone.** Before, it was silent then, as if it had not run.
 - **`guardlint hook` gives an agent the whole advice of a rule once in half an hour,** and in between only its first sentence. A subagent gets the
   whole advice too. A finding that comes back after it was gone is marked, and the agent is asked to try another way.
+- **`guardlint hook` asks an agent that wants to stop about the findings that it was told about and that are still there,** once. An older
+  setup needs `guardlint setup claude` again for this, which adds the hook at `Stop` and `SubagentStop`. Until then, `--check` shows it as "not set up", and still passes.
+- **At the end of a turn, `guardlint hook` names new scripts that the agent left in the top folder of the project,** such as `repro.py`, if no other file
+  mentions them and the project keeps no scripts there. It says so once for each file, and it is no finding.
 - **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
   code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
 
