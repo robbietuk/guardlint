@@ -983,6 +983,18 @@ write both. Also "Originally returned None", since without a comma or "this" the
 these where they are not normal.
 **What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
 **To change:** easy. It is one pattern.
+## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
+
+**Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in
+eight packages, and nothing that guardlint missed. See [how well it works](evaluation.md#text-without-an-encoding).
+
+- **What counts is what Python warns about** under `-X warn_default_encoding`. That gives a line to draw, and a way to check the rule.
+- **`subprocess` counts too.** UTF-8 can be wrong there, because the other program decides, so the advice is to name the encoding that it uses.
+- **Off by default.** Much of it is only ever ASCII, or runs only on systems that use UTF-8.
+- **It stops at Python 3.15,** which uses UTF-8 by itself. A project that still supports an older Python needs the rule for that one.
+- **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
+
+**What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
