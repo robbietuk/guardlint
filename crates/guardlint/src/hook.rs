@@ -1,23 +1,27 @@
 //! `guardlint hook`, which tells a coding agent about the files that it has just changed.
 //!
 //! The codes and streams are those of <https://code.claude.com/docs/en/hooks>: with exit code 2, the
-//! agent sees what is on standard error. With any other code, only the person does.
+//! agent sees what is on standard error. With any other code, only the person does. With 0, the agent sees
+//! `additionalContext` in JSON on standard output.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Error, Result};
 use guardlint_core::{
-    Compared, Config, Discovered, Engine, Repository, Standing, Trust, content, is_python,
+    Commit, Compared, Config, Discovered, Engine, Repository, Standing, Trust, content, is_python,
     uses_settings_in,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde_json::{Value, json};
 
-use crate::output::{ForAgent, Format, for_agent, visible_lines};
+use crate::output::{AGENT_SEES, ForAgent, Format, for_agent, some_of, visible_lines};
+use crate::told::{Told, whole_path};
 use crate::{Shared, because_of_option, compare};
 
 /// The agent should look at this.
@@ -25,11 +29,22 @@ const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
 pub(crate) const TELL_PERSON: u8 = 1;
 
+/// How the hook was started. As text, this tells hooks apart that report different things.
+#[derive(Debug)]
+pub(crate) struct Options {
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) no_python_plugins: bool,
+    /// The commit that findings have to be newer than.
+    pub(crate) since: Option<String>,
+}
+
 /// Only what is needed here, so that nothing else in the input matters.
 #[derive(Deserialize)]
 struct Input {
     #[serde(default)]
     tool_input: ToolInput,
+    #[serde(default)]
+    hook_event_name: Value,
 }
 
 #[derive(Deserialize, Default)]
@@ -48,8 +63,8 @@ struct Now {
     cwd: PathBuf,
 }
 
-pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> ExitCode {
-    match check(here, config, no_python_plugins) {
+pub(crate) fn run(here: &Path, options: Options) -> ExitCode {
+    match check(here, options) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(TELL_AGENT),
         Err(error) => {
@@ -63,10 +78,19 @@ pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool)
 }
 
 /// Whether there is nothing to tell.
-fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Result<bool> {
+fn check(here: &Path, options: Options) -> Result<bool> {
+    let hook = format!("{options:?}");
+    let Options {
+        config,
+        no_python_plugins,
+        since,
+    } = options;
     let mut input = Vec::new();
     std::io::stdin().lock().read_to_end(&mut input)?;
-    let Input { tool_input } = serde_json::from_slice(&input)
+    let Input {
+        tool_input,
+        hook_event_name: event,
+    } = serde_json::from_slice(&input)
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
     let started_in = std::env::var_os("CLAUDE_PROJECT_DIR")
@@ -82,11 +106,12 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         },
         config,
         no_python_plugins,
+        since,
     };
     // Also when there is nothing to check, so that `guardlint setup claude --check` can tell that it runs.
-    Repository::note_hook(&engines.project);
-    if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
-        engines.check_edited(here.join(edited))
+    let record = Repository::note_hook(&engines.project);
+    let outcome = if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
+        engines.check_edited(here.join(edited))?
     } else if tool_input.command.is_some() {
         let now = serde_json::from_slice(&input).map(|Now { cwd }| here.join(cwd));
         let now = now.ok().filter(|folder| folder.is_dir());
@@ -97,8 +122,13 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         };
         engines.check_changed(here, now.as_deref())
     } else {
-        Ok(true)
-    }
+        Outcome::default()
+    };
+    outcome.tell(
+        &engines.project,
+        Told::open(record.as_deref(), &input, &hook),
+        &event,
+    )
 }
 
 struct Engines {
@@ -106,6 +136,7 @@ struct Engines {
     /// The settings that the user chose for `project`, relative to it.
     config: Option<PathBuf>,
     no_python_plugins: bool,
+    since: Option<String>,
     /// Where the project that the agent was started in has its settings.
     own_roots: Vec<PathBuf>,
 }
@@ -179,10 +210,10 @@ fn own_roots(started_in: Option<&Path>, is_chosen: bool) -> Vec<PathBuf> {
 }
 
 impl Engines {
-    fn check_edited(&self, mut edited: PathBuf) -> Result<bool> {
+    fn check_edited(&self, mut edited: PathBuf) -> Result<Outcome> {
         let is_notebook = edited.extension().is_some_and(|kind| kind == "ipynb");
         if !edited.is_file() || !(is_notebook || is_python(&edited)) {
-            return Ok(true);
+            return Ok(Outcome::default());
         }
         let mut project = self.project.clone();
         if goes_up(&edited) || !edited.starts_with(&project) {
@@ -213,13 +244,13 @@ impl Engines {
                 let _ = repository.remember(&edited, had);
             }
         }
-        outcome.tell(&self.project)
+        Ok(outcome)
     }
 
     /// The command may have changed any file. Those that git knows about in the project, and where the
     /// agent is now, are looked at once after each change. That is `here`, or `now` if the input names
     /// another folder.
-    fn check_changed(&self, here: &Path, now: Option<&Path>) -> Result<bool> {
+    fn check_changed(&self, here: &Path, now: Option<&Path>) -> Outcome {
         let mut outcome = Outcome::default();
         let mut repositories: Vec<Repository> = Vec::new();
         // The same as for its rules in Python.
@@ -249,7 +280,7 @@ impl Engines {
                 outcome.problem = Some(error);
             }
         }
-        outcome.tell(&self.project)
+        outcome
     }
 
     fn check_repository(&self, repository: &Repository, outcome: &mut Outcome) -> Result<()> {
@@ -547,8 +578,7 @@ impl Engines {
             }
         }
         for ((_, is_chosen), (config, notes, paths)) in projects {
-            match Found::of(config, is_chosen, notes, &paths) {
-                Ok(found) if found.compared.new.is_empty() => {}
+            match Found::of(config, is_chosen, notes, &paths, self.since.as_deref()) {
                 Ok(found) => outcome.found.push(found),
                 Err(error) => {
                     outcome.unchecked.extend(paths);
@@ -598,6 +628,9 @@ struct Found {
     notes: BTreeSet<String>,
     compared: Compared,
     files: usize,
+    /// The findings in each file by their [`id`](guardlint_core::Finding::id), with those that are recorded or older. Files
+    /// that could not be checked are left out.
+    present: BTreeMap<String, BTreeSet<u64>>,
     engine: Engine,
     /// The name of the file with the settings, in the folder of the project, if the user chose it.
     chosen: Option<String>,
@@ -610,6 +643,7 @@ impl Found {
         is_chosen: IsChosen,
         mut notes: BTreeSet<String>,
         paths: &[PathBuf],
+        since: Option<&str>,
     ) -> Result<Self> {
         let file = config.file.as_ref().filter(|_| is_chosen);
         let chosen = file
@@ -621,10 +655,38 @@ impl Found {
         // Its other notes say that `include` leaves some files out, which nobody named here, or are about
         // the rest of the project.
         notes.extend(report.missed.values().flatten().cloned());
+        let files = report.paths.len();
+        let mut present = BTreeMap::new();
+        // Otherwise a rule may have missed what was there before.
+        if report.missed.is_empty() {
+            present.extend(report.readable().map(|path| (path.into(), BTreeSet::new())));
+        }
+        for finding in report.findings() {
+            if let Some(present) = present.get_mut(&finding.path) {
+                present.insert(finding.id());
+            }
+        }
+        let mut compared = compare(&engine, report)?;
+        if let Some(since) = since.filter(|_| !compared.new.is_empty()) {
+            // This starts no programs of the repository, whoever chose it.
+            let newer = Commit::find(engine.root(), since, Trust::Untrusted)
+                .and_then(|commit| compared.clone().since(&engine, &commit));
+            match newer {
+                Ok(newer) => {
+                    notes.extend(newer.older.iter().flat_map(|older| older.notes.clone()));
+                    compared = newer;
+                }
+                // The agent hears too much then, which is better than nothing.
+                Err(error) => {
+                    notes.insert(format!("older problems are listed too, because {error:#}"));
+                }
+            }
+        }
         Ok(Self {
             notes,
-            files: report.paths.len(),
-            compared: compare(&engine, report)?,
+            compared,
+            files,
+            present,
             engine,
             chosen,
             no_python_plugins,
@@ -634,6 +696,7 @@ impl Found {
 
 #[derive(Default)]
 struct Outcome {
+    /// One for each project, also when nothing is wrong in it.
     found: Vec<Found>,
     /// Those that have no settings, or had a problem.
     unchecked: Vec<PathBuf>,
@@ -644,9 +707,22 @@ struct Outcome {
 impl Outcome {
     /// Prints what was found, and says whether that is nothing. `project` is the folder that the agent was
     /// started in.
-    fn tell(mut self, project: &Path) -> Result<bool> {
+    fn tell(mut self, project: &Path, mut told: Told, event: &Value) -> Result<bool> {
+        let gone = self.gone(project, &mut told);
+        self.found.retain(|found| !found.compared.new.is_empty());
         if self.found.is_empty() {
-            return self.problem.map_or(Ok(true), Err);
+            if let Some(problem) = self.problem {
+                return Err(problem);
+            }
+            told.save();
+            // The agent sees this only in JSON, and for these events.
+            let is_known = matches!(event.as_str(), Some("PostToolUse" | "PostToolUseFailure"));
+            if let Some(gone) = gone.filter(|_| is_known) {
+                let output = json!({ "hookEventName": event, "additionalContext": gone });
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", json!({ "hookSpecificOutput": output }))?;
+            }
+            return Ok(true);
         }
         // Nothing names the agent's own project, so it must not look like a part of another one. Of the
         // projects around that folder, it is the innermost.
@@ -665,16 +741,58 @@ impl Outcome {
                 root: found.engine.root(),
                 chosen: found.chosen.as_deref(),
                 no_python_plugins: found.no_python_plugins,
+                told: &told,
             })
             .collect();
-        let mut out = std::io::stderr().lock();
+        let mut text = String::new();
         if let Some(error) = self.problem {
             writeln!(
-                out,
+                text,
                 "warning: guardlint had a problem with the changed files: {error:#}"
             )?;
         }
-        write!(out, "{}", for_agent(&projects)?)?;
+        if let Some(gone) = gone {
+            writeln!(text, "{gone}")?;
+        }
+        let (findings, shown) = for_agent(&projects)?;
+        text += &findings;
+        let shown: Vec<_> = (self.found.iter().zip(shown))
+            .flat_map(|(found, shown)| {
+                let root = found.engine.root();
+                let shown = shown.into_iter().cloned();
+                shown.map(|finding| (whole_path(root, &finding.path), finding))
+            })
+            .collect();
+        for (file, finding) in shown {
+            if text.len() < AGENT_SEES {
+                told.advise(&finding);
+            }
+            told.tell(file, &finding);
+        }
+        told.save();
+        std::io::stderr().lock().write_all(text.as_bytes())?;
         Ok(false)
+    }
+
+    /// Names the files in which everything that the agent has heard of is gone, and nothing else is wrong.
+    fn gone(&self, project: &Path, told: &mut Told) -> Option<String> {
+        let mut files = Vec::new();
+        for found in &self.found {
+            let wrong: BTreeSet<_> = found.compared.new.iter().map(|it| &it.path).collect();
+            for (path, present) in &found.present {
+                let whole = whole_path(found.engine.root(), path);
+                if told.look(&whole, present) && !wrong.contains(path) {
+                    let inside = Path::new(&whole).strip_prefix(project);
+                    let shown = inside.map(|path| path.to_string_lossy().into_owned());
+                    files.push(shown.unwrap_or(whole));
+                }
+            }
+        }
+        (!files.is_empty()).then(|| {
+            format!(
+                "guardlint no longer finds the problems that it reported in {}.",
+                some_of(&files)
+            )
+        })
     }
 }
