@@ -511,7 +511,8 @@ fn is_skip(file: &FileContext, expr: &Expr) -> bool {
             let option = |name| call.arguments.find_keyword(name);
             let is_strict = option("strict").is_some_and(|strict| !is_false(&strict.value));
             let has_condition = !call.arguments.args.is_empty() || option("condition").is_some();
-            !has_condition && !(is_strict && option("raises").is_some())
+            let wants_error = is_strict && option("raises").is_some();
+            !has_condition && !wants_error
         }),
         _ => false,
     };

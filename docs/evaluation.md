@@ -290,9 +290,10 @@ pip's copy of distlib that a file name can't lead outside a package.
 
 **`changes/no-weaker-test` reports only a test that lost its last assertion or is skipped now.** A script with the logic of an earlier draft found 9 of these in
 3,549 commits of Celery, Poetry, Black and httpx. 7 were right: 6 tests that were skipped or marked `xfail`, and one that no longer looked
-at the result. The other 2 had asserted only a warning that is gone. guardlint itself reported the same 9 on
-those commits, and nothing else on the newest 60 of Celery and httpx. The rule has since learned to see a few more ways to skip a
-test, such as a tuple of marks, which the script did not look for.
+at the result. The other 2 had asserted only a warning that is gone. Since then, a removed assertion counts only if nothing new is in the test.
+On December 29, guardlint itself reported the 7 on those commits and not the other 2, and nothing on the newest 60 of
+Celery and httpx. The 2 went because those tests got something new, not because the rule knows about such warnings. The other
+commits were not checked with guardlint, and the script did not look for all ways to skip a test, such as a tuple of marks.
 
 These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
 
@@ -324,8 +325,11 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
 - `changes/no-weaker-test` misses a test that is removed or renamed, assertions that go one by one, and an assertion that was replaced by a weaker one.
+  A test that got anything new when it lost its assertion is not reported, such as one that now has its call in a `try`.
   It doesn't look into calls with a word such as `check` in their name: a test that still has one is not reported, and neither is one that lost it.
-  Helpers go by their name alone, so a test that calls something with the name of a helper that asserts is not reported either.
+  Helpers go by their name alone, so a test that uses something with the name of a helper that asserts is not reported either.
+  A mark under a name of its own, as in `mark = pytest.mark` and `@mark.skip`, is not seen as a skip.
+  An automatic fixture in a `conftest.py` that asserted before does not stop a finding.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
