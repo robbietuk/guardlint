@@ -694,8 +694,8 @@ and the code that they silence. So:
 - An exception for a finding that was only possible, because a type was not known, is listed once the finding is certain.
 - When exceptions silence more findings of a rule in one statement than before, all of those for that rule there are listed.
 - An exception that takes the place of another one with the same rule, function and code is not listed.
-- What the settings switch off is not compared, and not listed with `--since` or in JSON. Have a person review
-  changes to the settings.
+- What the settings switch off is not compared, and not listed with `--since` or in JSON. `guardlint check --since` warns
+  when [a change switches off more](#when-a-change-loosens-the-settings).
 
 ## Starting on code that already has violations
 
@@ -777,8 +777,47 @@ guardlint reads the old version of each file that has findings, and compares the
 - Settings in a file that git ignores are taken to be unchanged.
 - [`changes/no-weaker-test`](#rules-that-are-off-by-default) works only here. It reports tests that the change skips.
 
-Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
-person review those.
+Recorded violations are left out as well.
+
+### When a change loosens the settings
+
+An agent can get rid of a finding by changing the settings instead of the code. So `check --since` warns when the settings or the record of the
+older commit were stricter:
+
+```text
+warning: since `origin/main`, the settings or the record changed so that guardlint may report less, so ask a person whether this is right:
+  `local/no-print` does not run any more
+  `exceptions/no-silent-fallback` does not check 3 files that the older settings cover, such as src/api.py
+  the record has more violations: 2 of `tests/no-guarded-assert`
+```
+
+It is only a warning, because loosening a rule is often right: the exit code stays the same. With `--format github` it is
+shown on the pull request. To make sure that a person approves such a change, use
+[`CODEOWNERS`](#starting-on-code-that-already-has-violations). It names:
+
+- a rule that ran and doesn't now, whether through `select` or `ignore`, or because its ban, pattern, text rule or layer is gone or has another `id`
+- files that are not checked any more, by any rule or by one, through `include`, `exclude`, `allow-in` or `only-in`
+- a rule that had `inline-exceptions = false` and takes exceptions again
+- built-in rules and rules in the settings with more violations in the record than before. Only files that the older settings cover count, and only
+  rules that ran and are defined as before, because a stricter rule may be recorded with what it finds. Code that moved doesn't count.
+
+The settings are compared by what they do to the files that are there now, so it makes no difference if a pattern is written in another way, if
+settings move between `guardlint.toml` and `pyproject.toml`, or if a pattern follows a folder that git sees as renamed. Without
+settings before, the comparison is with the default rules, so the change that adds guardlint can get this warning too.
+
+It says nothing about the following, so read changes to the settings yourself:
+
+- a rule's own options, such as a higher `max`, and a ban, pattern, text rule or layer that was edited, such as a name taken out of a ban
+- `target-version`, `requires-python`, `src` and `python`, which can also stop a rule or make it find less
+- rules in Python that were edited, deleted or taken out of `paths`, or have more in the record, and with `--select` or `--no-python-plugins`, single ones in `ignore`
+- files and the record when the settings are in another folder than before, as when a subfolder gets settings of its own
+- the record when `src` or `python` changed too, and for rules that depend on the Python version, such as some in `modern`
+- a pattern that matches only files that aren't there yet, a file that moves to a place that was left out before, and `.gitignore`
+- a recorded violation that takes the place of a fixed one of the same rule
+
+If the older settings have a mistake, a warning says that nothing could be compared.
+
+`guardlint hook` doesn't give this warning. It looks at Python files.
 
 ## GitHub Actions
 

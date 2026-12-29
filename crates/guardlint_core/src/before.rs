@@ -414,6 +414,12 @@ impl Before {
         Old::Same(self.places.shown(&path))
     }
 
+    /// The old path of a file that git sees as renamed.
+    pub(crate) fn moved_from(&self, path: &Path) -> Option<PathBuf> {
+        let old = self.renamed.get(&self.places.real(path))?;
+        Some(self.places.shown(old))
+    }
+
     /// Whether the file at `path` is the same as it was there.
     pub(crate) fn is_same(&self, path: &Path) -> bool {
         matches!(self.at(path), Old::Same(_))
@@ -600,7 +606,7 @@ impl Before {
     }
 
     /// Whether a run on the whole project, with these settings, looked in the folder of this file.
-    fn is_included(&self, path: &Path, config: &Config) -> bool {
+    pub(crate) fn is_included(&self, path: &Path, config: &Config) -> bool {
         if config.include.is_empty() {
             return path.starts_with(&config.root)
                 || self.follow(path).starts_with(self.follow(&config.root));

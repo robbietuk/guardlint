@@ -315,6 +315,15 @@ impl Baseline {
         self.each().map(|(_, _, _, count)| count).sum()
     }
 
+    /// How many violations each rule has, of those whose file and rule count.
+    pub(crate) fn by_rule(&self, counts: impl Fn(&str, &str) -> bool) -> BTreeMap<&str, usize> {
+        let mut rules = BTreeMap::new();
+        for (_, rule, _, count) in self.each().filter(|(path, rule, _, _)| counts(path, rule)) {
+            *rules.entry(rule).or_default() += count;
+        }
+        rules
+    }
+
     /// Every path, rule and place, with its count.
     fn each(&self) -> impl Iterator<Item = (&str, &str, &str, usize)> {
         self.violations.iter().flat_map(|(path, rules)| {

@@ -310,6 +310,267 @@ fn an_exception_that_was_unused_before_is_not_new() {
     assert_new(folder.path(), &["a.py:1"]);
 }
 
+/// What the warning about a loosened check says after a change to these files, a line for each kind.
+fn loosened(before: &[(&str, &str)], after: &[(&str, &str)]) -> Vec<String> {
+    let folder = repository(before);
+    for (path, text) in after {
+        write(folder.path(), path, text);
+    }
+    less_since(folder.path())
+}
+
+fn less_since(folder: &Path) -> Vec<String> {
+    let outcome = check(folder);
+    // Nothing here breaks a rule, and this is only a warning.
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    assert!(!outcome.err.contains("could not"), "{}", outcome.err);
+    let lines = outcome.err.lines();
+    let mut lines = lines.skip_while(|line| !line.contains("so that guardlint may report less"));
+    lines.next();
+    let lines = lines.map_while(|line| line.strip_prefix("  "));
+    lines.map(str::to_string).collect()
+}
+
+const CODE: (&str, &str) = ("a.py", "x = 1\n");
+const SAME: [&str; 0] = [];
+
+#[test]
+fn a_warning_names_the_rules_that_a_change_switches_off() {
+    let changed = |before: &str, after: &str| {
+        let before = [("guardlint.toml", before), CODE];
+        loosened(&before, &[("guardlint.toml", after)])
+    };
+    let gone = ["`local/dynamic` does not run any more"];
+    let with = |settings: &str| BAN.replace("select = []\n", settings);
+    for after in [
+        with("select = [\"comments\"]\nignore = [\"local/dynamic\"]\n"),
+        with("select = [\"comments\"]\n").replace("\"dynamic\"", "\"other\""),
+        "select = [\"comments\"]\n".to_string(),
+    ] {
+        assert_eq!(changed(BAN, &after), gone, "{after}");
+    }
+    // More rules, or the same ones written in another way.
+    for after in [
+        with(""),
+        with("# None.\nselect = []\nignore = [\"comments\"]\n"),
+    ] {
+        assert_eq!(changed(BAN, &after), SAME, "{after}");
+    }
+    assert_eq!(
+        changed(
+            "",
+            "ignore = [\"exceptions/no-silent-fallback\", \"typing/no-any\"]\n"
+        ),
+        ["`exceptions/no-silent-fallback` does not run any more"]
+    );
+    // A shorter list of names can find the same: `io.open` is another name of `open`, and `os.path` has `join` in it.
+    let ban = |names: &str| BAN.replace("[\"builtins.getattr\"]", names);
+    for (names, fewer) in [
+        ("[\"builtins.open\", \"io.open\"]", "[\"builtins.open\"]"),
+        ("[\"os.path.join\"]", "[\"os.path\"]"),
+    ] {
+        assert_eq!(changed(&ban(names), &ban(fewer)), SAME);
+    }
+    // Exceptions that only a person could make.
+    let strict = format!("{BAN}[rules.\"local/dynamic\"]\ninline-exceptions = false\n");
+    assert_eq!(
+        changed(&strict, BAN),
+        ["`local/dynamic` takes exceptions in comments"]
+    );
+}
+
+#[test]
+fn a_warning_names_what_a_change_to_the_settings_leaves_out() {
+    let before = format!("{BAN}[rules.\"local/dynamic\"]\nallow-in = [\"lib/*.py\"]\n");
+    let files = [
+        ("guardlint.toml", &*before),
+        CODE,
+        ("lib/b.py", ""),
+        ("tests/c.py", ""),
+        ("tests/d.py", ""),
+    ];
+    let changed = |after: &str| loosened(&files, &[("guardlint.toml", after)]);
+    let allow = |paths: &str| before.replace("\"lib/*.py\"", paths);
+    let not_in_a = ["`local/dynamic` does not check a.py, which the older settings cover"];
+    assert_eq!(changed(&allow("\"lib/*.py\", \"a.py\"")), not_in_a);
+    // The same files, or fewer.
+    assert_eq!(changed(&allow("\"lib/b.py\"")), SAME);
+    assert_eq!(changed(BAN), SAME);
+    assert_eq!(
+        changed(&format!("exclude = [\"lib\"]\n{BAN}")),
+        ["no rule checks lib/b.py, which the older settings cover"]
+    );
+    let two = "2 files that the older settings cover, such as tests/c.py";
+    assert_eq!(
+        changed(&format!("include = [\"a.py\", \"lib\"]\n{before}")),
+        [format!("no rule checks {two}")]
+    );
+    let only = before.replace("allow-in", "only-in = [\"a.py\"]\nallow-in");
+    assert_eq!(
+        changed(&only),
+        [format!("`local/dynamic` does not check {two}")]
+    );
+}
+
+#[test]
+fn settings_that_only_move_loosen_nothing() {
+    let settings =
+        format!("exclude = [\"old\"]\n{BAN}[rules.\"local/dynamic\"]\nallow-in = [\"lib\"]\n");
+    let code = |name: &str| format!("{name} = 1\n").repeat(9);
+    let folder = repository(&[
+        ("guardlint.toml", &settings),
+        CODE,
+        ("old/b.py", &code("b")),
+        ("lib/c.py", &code("c")),
+    ]);
+    let folder = folder.path();
+    git(folder, &["mv", "old", "older"]);
+    git(folder, &["mv", "lib", "library"]);
+    let moved = settings
+        .replace("\"old\"", "\"older\"")
+        .replace("\"lib\"", "\"library\"");
+    write(folder, "guardlint.toml", &moved);
+    assert_eq!(less_since(folder), SAME);
+    // To the other file.
+    fs::remove_file(folder.join("guardlint.toml")).unwrap();
+    let own = moved
+        .replace("[[ban", "[[tool.guardlint.ban")
+        .replace("[rules", "[tool.guardlint.rules");
+    let own = format!("[tool.guardlint]\n{own}");
+    write(folder, "pyproject.toml", &own);
+    assert_eq!(less_since(folder), SAME);
+    write(
+        folder,
+        "pyproject.toml",
+        &own.replace("[\"library\"]", "[\"library\", \"a.py\"]"),
+    );
+    assert_eq!(
+        less_since(folder),
+        ["`local/dynamic` does not check a.py, which the older settings cover"]
+    );
+    // Without any, the rules in them are gone.
+    fs::remove_file(folder.join("pyproject.toml")).unwrap();
+    assert_eq!(
+        less_since(folder),
+        ["`local/dynamic` does not run any more"]
+    );
+}
+
+#[test]
+fn a_warning_names_what_a_change_adds_to_the_record() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let folder = folder.path();
+    let record = |options: &[&str]| {
+        let outcome = run(folder, &[&["baseline"], options].concat());
+        assert_eq!(outcome.code, 0, "{}", outcome.err);
+    };
+    record(&["--allow-more"]);
+    let more = |count: usize| format!("the record has more violations: {count} of `local/dynamic`");
+    assert_eq!(less_since(folder), [more(1)]);
+    commit(folder);
+    assert_eq!(less_since(folder), SAME);
+    // Code that moves is recorded at its new place.
+    fs::rename(folder.join("a.py"), folder.join("b.py")).unwrap();
+    record(&["--allow-more"]);
+    assert_eq!(less_since(folder), SAME);
+    write(folder, "c.py", "getattr(1, 'c')\ngetattr(1, 'd')\n");
+    record(&["--allow-more"]);
+    assert_eq!(less_since(folder), [more(2)]);
+    // A rule that is new brings what it found.
+    commit(folder);
+    let second = BAN.replace("select = []", "").replace("dynamic", "again");
+    write(folder, "guardlint.toml", &format!("{BAN}{second}"));
+    record(&["--allow-more", "local/again"]);
+    assert_eq!(less_since(folder), SAME);
+}
+
+#[test]
+fn what_a_stricter_rule_adds_to_the_record_is_no_loosening() {
+    let getattr = "getattr(1, 'a')\n";
+    let settings = format!("exclude = [\"old\"]\n{BAN}");
+    let folder = repository(&[
+        ("guardlint.toml", &settings),
+        ("a.py", getattr),
+        ("b.py", "setattr(1, 'a', 1)\n"),
+        ("old/c.py", getattr),
+    ]);
+    let folder = folder.path();
+    let record = || {
+        let outcome = run(folder, &["baseline", "--allow-more"]);
+        assert_eq!(outcome.code, 0, "{}", outcome.err);
+    };
+    record();
+    commit(folder);
+    // More files, then more names.
+    write(folder, "guardlint.toml", BAN);
+    record();
+    assert_eq!(less_since(folder), SAME);
+    let more = "[\"builtins.getattr\", \"builtins.setattr\"]";
+    write(
+        folder,
+        "guardlint.toml",
+        &settings.replace("[\"builtins.getattr\"]", more),
+    );
+    record();
+    assert_eq!(less_since(folder), SAME);
+    // New code in a file that was checked counts, whatever else was added.
+    write(folder, "guardlint.toml", BAN);
+    write(folder, "a.py", &getattr.repeat(3));
+    record();
+    assert_eq!(
+        less_since(folder),
+        ["the record has more violations: 2 of `local/dynamic`"]
+    );
+}
+
+#[test]
+fn a_record_that_moves_with_its_settings_is_no_larger() {
+    let text = "getattr(1, 'a')\n".repeat(9);
+    let folder = repository(&[
+        ("a-long-name-of-a-folder/guardlint.toml", BAN),
+        ("a-long-name-of-a-folder/a.py", &text),
+    ]);
+    let root = folder.path();
+    let inner = root.join("a-long-name-of-a-folder");
+    let record = |folder: &Path| run(folder, &["baseline", "--allow-more"]).code;
+    assert_eq!(record(&inner), 0);
+    commit(root);
+    git(root, &["mv", "a-long-name-of-a-folder/guardlint.toml", "."]);
+    fs::remove_file(inner.join("guardlint-baseline.json")).unwrap();
+    assert_eq!(record(root), 0);
+    git(root, &["add", "-A"]);
+    assert_eq!(less_since(root), SAME);
+}
+
+#[test]
+fn older_settings_with_a_mistake_are_a_note() {
+    let folder = repository(&[("guardlint.toml", "exclude = 1\n"), CODE]);
+    write(folder.path(), "guardlint.toml", BAN);
+    let outcome = check(folder.path());
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(
+        outcome.err.contains("the older settings have a mistake"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_function_that_loses_its_last_use_is_new() {
+    let config = "select = [\"structure/no-unused-private-function\"]\n";
+    let folder = repository(&[
+        ("guardlint.toml", config),
+        (
+            "a.py",
+            "def _load():\n    return 1\n\ndef _old():\n    return 1\n",
+        ),
+        ("b.py", "from a import _load\n\nprint(_load())\n"),
+    ]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "b.py", "print(1)\n");
+    assert_new(folder.path(), &["a.py:1"]);
+}
+
 const CHANGES: &str = "extend-select = [\"changes\"]\n";
 const TESTED: &str = "from a import load\n\ndef test_load():\n    assert load(1) == 2\n";
 const SKIPPED: &str = "from a import load\nimport pytest\n\ndef test_load():\n    pytest.skip()\n    assert load(1) == 2\n";

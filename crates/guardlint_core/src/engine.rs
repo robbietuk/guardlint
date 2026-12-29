@@ -1,3 +1,4 @@
+mod loosened;
 mod report;
 mod rules;
 mod walk;

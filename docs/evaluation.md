@@ -442,6 +442,22 @@ a test in Nox that sets an extra attribute on purpose, to see that it is copied.
 clear. Claude read the names there too, and saw no misspelt one. Tests with a wrong name probably seldom last, because the code then
 gets another mock where it expects a value.
 
+## Code that lost its last use in a change
+
+On December 29, 2026, a rough script, not guardlint, went through the last 599 changes on the main branch of aider, HTTPie, mitmproxy, openai-agents, pip, Poetry and Sphinx, 4,193 together. It
+looked for functions and classes of a module whose name something mentioned before a change and nothing mentions after it, in any Python file with the tests. A mention in a string counts as a use, as
+in `structure/no-unused-private-function`, and names that are defined twice are left out.
+
+- **People delete them right away.** 418 functions and classes went in the change that took their last use, and 14 stayed: 7 in Sphinx, 3 in HTTPie, 2 in mitmproxy, and 1 each in
+  pip and Poetry. openai-agents deleted 172 and left none, and aider deleted 1 and left none.
+- **Claude read the 14.** Four look like leftovers, such as `humanize_bytes` in HTTPie and `_has_option` in pip. Seven are public names that may be there for others, such as
+  `XMLWriter` in Sphinx and an old name that calls the new function. The other three are a command that Poetry loads by a text put together from its name, a hook
+  that a packaging tool calls, and a class of a test that is switched off.
+- **Nobody deleted one of them later for good,** in the 16 to 466 changes that followed.
+- **Only `_has_option` is private.** `guardlint check --since` with `structure/no-unused-private-function` reports it on that change.
+
+So there is [no rule for it](decisions.md#99-code-that-lost-its-last-use-in-a-change-has-no-rule-of-its-own).
+
 ## Known gaps
 
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
