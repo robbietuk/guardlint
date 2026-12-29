@@ -251,6 +251,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   certain before for a variable with constraints, also when some of the types replace it.
 - **A ban on an operator no longer finds it on a class that has it for its objects,** when the class is one of several. After
   `kind = type(value)` with `value: int | str`, `kind == other` was reported for a ban on `str.__eq__`, but Python uses the method of `type`.
+- **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
+  Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
 
 ## 0.4.0 (2026-12-27)
 
