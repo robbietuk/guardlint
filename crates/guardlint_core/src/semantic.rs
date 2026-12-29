@@ -577,6 +577,7 @@ impl Project {
             imported: RefCell::default(),
             assigned: RefCell::default(),
             builtins: RefCell::default(),
+            held: RefCell::default(),
             re_exported: RefCell::default(),
             passed_on: RefCell::default(),
             may_pass_on: RefCell::default(),
@@ -707,10 +708,12 @@ pub(crate) struct Resolver<'db> {
     sources: RefCell<HashMap<ProgramFile<'db>, Rc<Sources>>>,
     /// The words in those imports. `None` when they do not say enough.
     imported: RefCell<HashMap<ProgramFile<'db>, Option<HashSet<String>>>>,
-    /// The names in those files that were assigned another name.
-    assigned: RefCell<HashMap<ProgramFile<'db>, HashSet<String>>>,
+    /// The names in those files that were assigned another name, and which ones.
+    assigned: RefCell<HashMap<ProgramFile<'db>, HashMap<Name, Vec<Name>>>>,
     /// What each builtin is, once it was asked for.
     builtins: RefCell<HashMap<Name, Rc<[ResolvedDefinition<'db>]>>>,
+    /// The answers of [`Self::held_in`] so far.
+    held: RefCell<HashMap<Place<'db>, Rc<[usize]>>>,
     /// The answers of [`Self::re_exported`] so far, by the file with the imports.
     re_exported: RefCell<KnownExports<'db>>,
     /// The same for what a module of the project passes on, whichever file asks.
@@ -769,6 +772,59 @@ struct Starred<'db> {
 
 /// The targets that names lead to.
 type KnownExports<'db> = HashMap<Export<'db>, Rc<[usize]>>;
+
+/// Where a name gets its value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Place<'db> {
+    /// A name of a module, once all of the module has run.
+    Global(ProgramFile<'db>, Name),
+    Definition(Definition<'db>),
+    Builtin(Name),
+}
+
+/// How to find the targets that a [`Place`] holds.
+struct Step {
+    /// The targets that it is itself.
+    own: Vec<usize>,
+    /// The numbers of the places that may give it its value.
+    onward: Vec<usize>,
+    /// Whether it holds only what all of those hold. Type stubs say what a name is on each system,
+    /// as in `if sys.platform == "win32": TemporaryFile = NamedTemporaryFile`. It is surely that one
+    /// if it is on all of them.
+    needs_all: bool,
+}
+
+impl Step {
+    /// For a place that is one of `targets`, and leads nowhere else.
+    fn to(targets: Vec<usize>) -> Self {
+        Self {
+            own: targets,
+            onward: Vec::new(),
+            needs_all: false,
+        }
+    }
+
+    /// For a place that holds what others in `file` do.
+    fn through<'db>(file: ProgramFile<'db>, db: &'db dyn SemanticDb) -> Self {
+        Self {
+            needs_all: file.file(db).is_stub(db),
+            ..Self::to(Vec::new())
+        }
+    }
+
+    /// Its targets, when `held` has those of each place so far.
+    fn targets(&self, held: &[BTreeSet<usize>]) -> BTreeSet<usize> {
+        let mut onward = self.onward.iter().map(|&next| &held[next]);
+        let mut found: BTreeSet<usize> = if self.needs_all {
+            let first = onward.next().cloned().unwrap_or_default();
+            onward.fold(first, |found, held| &found & held)
+        } else {
+            onward.flatten().copied().collect()
+        };
+        found.extend(&self.own);
+        found
+    }
+}
 
 /// A class that another one gets its attributes from.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -958,14 +1014,18 @@ impl<'db> Resolver<'db> {
         if matched.len() == targets.len() {
             return self.without_replaced(file, name, matched, read);
         }
-        self.add_assigned_names(file, &mut found);
         if let Some(held) = name.inferred_type(&file.model) {
             if held == Type::Never {
                 self.add_assigned(file, &mut found);
             }
             add_definitions_of_value(&file.model, held, &mut found);
         }
-        self.without_replaced(file, name, self.matching(&found, targets), read)
+        self.without_replaced(
+            file,
+            name,
+            self.matching_or_held(file, &found, targets),
+            read,
+        )
     }
 
     /// Leaves out the targets that a name had before something else surely took it.
@@ -1038,14 +1098,13 @@ impl<'db> Resolver<'db> {
         targets: &[usize],
     ) -> Vec<usize> {
         // ty knows the string, but not the name, so the string says where to look from.
-        let mut found = definitions_for_name(
+        let found = definitions_for_name(
             &file.model,
             name.id.as_str(),
             AnyNodeRef::ExprStringLiteral(string),
             ImportAliasResolution::ResolveAliases,
         );
-        self.add_assigned_names(file, &mut found);
-        self.without_twins(self.matching(&found, targets), || {
+        self.without_twins(self.matching_or_held(file, &found, targets), || {
             twins_of_name(&file.model, name, string.into())
         })
     }
@@ -1107,36 +1166,44 @@ impl<'db> Resolver<'db> {
     }
 
     /// Whether `name` in a module can lead to a target, going by the imports of each file on the
-    /// way. ty would work out the scopes of all those files to tell, which is slow.
-    fn may_lead_to_target(
-        &self,
-        model: &SemanticModel<'db>,
-        source: &Source,
-        name: &Name,
-        seen: &mut HashSet<(ProgramFile<'db>, Name)>,
-    ) -> bool {
+    /// way, and by what it assigns. ty would work out the scopes of all those files to tell, which is
+    /// slow.
+    fn may_lead_to_target(&self, model: &SemanticModel<'db>, source: &Source, name: &Name) -> bool {
         let Some(homes) = &self.homes else {
             return true;
         };
-        // Without a file, the name can only be a module, and no target is one.
-        let Some(file) = model
-            .resolve_module(source.module.as_deref(), source.level)
-            .and_then(|module| module.file(self.db))
-        else {
-            return false;
+        let file_of = |model: &SemanticModel<'db>, source: &Source| {
+            let module = model.resolve_module(source.module.as_deref(), source.level)?;
+            Some(self.db.program_file(module.file(self.db)?))
         };
-        let file = self.db.program_file(file);
-        if homes.contains(&file) || self.may_assign_a_name(file, name) {
-            return true;
+        // Without a file, the name can only be a module, and no target is one.
+        let mut waiting: Vec<(ProgramFile, Name)> = file_of(model, source)
+            .map(|file| (file, name.clone()))
+            .into_iter()
+            .collect();
+        let mut seen: HashSet<_> = waiting.iter().cloned().collect();
+        while let Some((file, name)) = waiting.pop() {
+            if homes.contains(&file) {
+                return true;
+            }
+            let mut onward = Vec::new();
+            for value in self.values_of(file, &name) {
+                // Where an attribute comes from takes longer to find out.
+                if value.contains('.') || !self.held_in(&Place::Builtin(value.clone())).is_empty() {
+                    return true;
+                }
+                onward.push((file, value));
+            }
+            if self.may_import(file, &name) {
+                let model = SemanticModel::new(self.db, file);
+                let sources = self.sources(file).of_name(&name);
+                onward.extend(sources.iter().filter_map(|(source, name)| {
+                    file_of(&model, source).map(|file| (file, name.clone()))
+                }));
+            }
+            waiting.extend(onward.into_iter().filter(|next| seen.insert(next.clone())));
         }
-        if !self.may_import(file, name) || !seen.insert((file, name.clone())) {
-            return false;
-        }
-        let model = SemanticModel::new(self.db, file);
-        self.sources(file)
-            .of_name(name)
-            .iter()
-            .any(|(source, name)| self.may_lead_to_target(&model, source, name, seen))
+        false
     }
 
     /// Whether an import in the file may bind `name`. This only reads the text, since most files
@@ -1153,17 +1220,22 @@ impl<'db> Resolver<'db> {
             .is_none_or(|words| !name.is_ascii() || words.contains(name.as_str()))
     }
 
-    /// Whether a line in the file may give `name` what another name holds, as in
-    /// `open = builtins.open`. This only reads the text, like [`Self::may_import`].
-    fn may_assign_a_name(&self, file: ProgramFile<'db>, name: &Name) -> bool {
+    /// The names that lines in the file may assign to `name`, as in `open = builtins.open`. This only
+    /// reads the text, like [`Self::may_import`].
+    fn values_of(&self, file: ProgramFile<'db>, name: &Name) -> Vec<Name> {
         let mut known = self.assigned.borrow_mut();
-        let names = known.entry(file).or_insert_with(|| {
+        let values = known.entry(file).or_insert_with(|| {
             let source = source_text(self.db, file.file(self.db));
-            names_assigned_names(source.as_str())
-                .map(str::to_string)
-                .collect()
+            let mut values: HashMap<Name, Vec<Name>> = HashMap::new();
+            for (name, value) in names_assigned_names(source.as_str()) {
+                values
+                    .entry(Name::new(name))
+                    .or_default()
+                    .push(Name::new(value));
+            }
+            values
         });
-        names.contains(name.as_str())
+        values.get(name).cloned().unwrap_or_default()
     }
 
     fn sources(&self, file: ProgramFile<'db>) -> Rc<Sources> {
@@ -1416,10 +1488,6 @@ impl<'db> Resolver<'db> {
         let mut found = definitions_for_attribute(model, attribute);
         if let Some(receiver) = receiver {
             self.add_overlooked(file, attribute, receiver, &mut found);
-            // In the type stubs, `io.open` is a name that was assigned `builtins.open`.
-            if attribute.ctx.is_load() && may_be_module(self.db, receiver) {
-                self.add_assigned_names(file, &mut found);
-            }
         }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
@@ -1439,7 +1507,11 @@ impl<'db> Resolver<'db> {
                 },
             };
         }
-        let targets_here = self.matching(&found, targets);
+        let targets_here = if attribute.ctx.is_load() {
+            self.matching_or_held(file, &found, targets)
+        } else {
+            self.matching(&found, targets)
+        };
         if targets_here.is_empty() {
             return self.assigned_over(file, attribute, class, &found, targets);
         }
@@ -1689,46 +1761,206 @@ impl<'db> Resolver<'db> {
             level: import.level,
         };
         let name = Name::new(symbol);
-        if !self.may_lead_to_target(&file.model, &source, &name, &mut HashSet::new()) {
+        if !self.may_lead_to_target(&file.model, &source, &name) {
             return Vec::new();
         }
-        let mut found = definitions_for_imported_symbol(
+        let found = definitions_for_imported_symbol(
             &file.model,
             import,
             symbol,
             ImportAliasResolution::ResolveAliases,
         );
-        self.add_assigned_names(file, &mut found);
-        self.matching(&found, targets)
+        self.matching_or_held(file, &found, targets)
     }
 
-    /// Adds the functions and classes that the names in `found` hold, for those that another file
-    /// assigned another name, as in `open = builtins.open`. What this file assigns is in the types.
-    fn add_assigned_names(&self, file: &OpenFile<'db>, found: &mut Vec<ResolvedDefinition<'db>>) {
-        let mut more = Vec::new();
+    /// Like [`Self::matching`], but also finds what a module holds under a name that it assigned, as
+    /// in `open = builtins.open`. What this file assigns is in the types.
+    fn matching_or_held(
+        &self,
+        file: &OpenFile<'db>,
+        found: &[ResolvedDefinition<'db>],
+        targets: &[usize],
+    ) -> Vec<usize> {
+        let mut matched = self.matching(found, targets);
+        if matched.len() == targets.len() {
+            return matched;
+        }
+        let mut last = None;
         for definition in found.iter().filter_map(ResolvedDefinition::definition) {
             let from = definition.program_file(self.db);
-            if from == file.model.program_file() {
+            let is_assigned = matches!(
+                definition.kind(self.db),
+                DefinitionKind::Assignment(_) | DefinitionKind::AnnotatedAssignment(_)
+            );
+            if !is_assigned
+                || from == file.model.program_file()
+                || !definition.file_scope(self.db).is_global()
+            {
                 continue;
             }
-            let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
-            let model = SemanticModel::new(self.db, from);
-            let held_by = |definition| match assigned_value(self.db, definition, &module)? {
-                value @ (Expr::Name(_) | Expr::Attribute(_)) => value.inferred_type(&model),
-                _ => None,
-            };
-            let Some(held) = held_by(definition) else {
+            let Some(name) = global_name(self.db, definition) else {
                 continue;
             };
-            let left = left_at_the_end(&model, definition);
-            // Type stubs say what a name is on each system, as in `if sys.platform == "win32":
-            // TemporaryFile = NamedTemporaryFile`. It is surely this one if it is on all of them.
-            let is_sure = || left.iter().all(|&other| held_by(other) == Some(held));
-            if left.contains(&definition) && (!from.file(self.db).is_stub(self.db) || is_sure()) {
-                add_definitions_of_value(&model, held, &mut more);
+            let place = Place::Global(from, name);
+            // A module may assign to one name many times.
+            if last.as_ref() != Some(&place) {
+                matched.extend_from_slice(&self.held_in(&place));
+                last = Some(place);
             }
         }
-        found.extend(more);
+        targets
+            .iter()
+            .copied()
+            .filter(|target| matched.contains(target))
+            .collect()
+    }
+
+    /// The targets that a name in a module may hold when all of the module has run.
+    ///
+    /// This follows imports and assignments of names by what they say. Asking ty for the type of a
+    /// value is no option: it works out the whole module for that, which can take a second.
+    fn held_in(&self, first: &Place<'db>) -> Rc<[usize]> {
+        if let Some(known) = self.held.borrow().get(first) {
+            return known.clone();
+        }
+        let mut places = vec![first.clone()];
+        let mut numbers = HashMap::from([(first.clone(), 0)]);
+        // What each place leads to, the ones that lead to it, and the targets found for it.
+        let mut steps: Vec<Step> = Vec::new();
+        let mut led_from: Vec<Vec<usize>> = vec![Vec::new()];
+        while let Some(place) = places.get(steps.len()) {
+            let known = self.held.borrow().get(place).cloned();
+            let (step, onward) = match known {
+                Some(known) => (Step::to(known.to_vec()), Vec::new()),
+                None => self.step(place),
+            };
+            let number = steps.len();
+            steps.push(step);
+            for place in onward {
+                let next = *numbers.entry(place).or_insert_with_key(|place| {
+                    places.push(place.clone());
+                    led_from.push(Vec::new());
+                    places.len() - 1
+                });
+                steps[number].onward.push(next);
+                led_from[next].push(number);
+            }
+        }
+        // Names can lead to each other in a circle, so go on until nothing changes.
+        let mut held: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); steps.len()];
+        let mut waiting: Vec<usize> = (0..steps.len()).collect();
+        while let Some(number) = waiting.pop() {
+            let found = steps[number].targets(&held);
+            if found != held[number] {
+                held[number] = found;
+                waiting.extend_from_slice(&led_from[number]);
+            }
+        }
+        let mut known = self.held.borrow_mut();
+        for (place, held) in places.into_iter().zip(held) {
+            known.insert(place, held.into_iter().collect());
+        }
+        known[first].clone()
+    }
+
+    /// The targets that a place is itself, and the places that say what else it holds.
+    fn step(&self, place: &Place<'db>) -> (Step, Vec<Place<'db>>) {
+        let db = self.db;
+        let definition = match place {
+            Place::Builtin(name) => {
+                // `IOError` was assigned `OSError`.
+                let found = self.builtin(name);
+                let onward = found.iter().filter_map(ResolvedDefinition::definition);
+                let onward = onward.map(Place::Definition).collect();
+                return (Step::to(Vec::new()), onward);
+            }
+            Place::Global(file, name) => {
+                let left = left_at_the_end(db, *file, name);
+                let onward = left.into_iter().map(Place::Definition).collect();
+                return (Step::through(*file, db), onward);
+            }
+            Place::Definition(definition) => *definition,
+        };
+        let file = definition.program_file(db);
+        let model = SemanticModel::new(db, file);
+        let module = parsed_module(db, file.python_file(db)).load(db);
+        let in_module = |from: &StmtImportFrom, name: &Name| {
+            let module = model.resolve_module(from.module.as_deref(), from.level)?;
+            let file = db.program_file(module.file(db)?);
+            Some(Place::Global(file, name.clone()))
+        };
+        let onward = match definition.kind(db) {
+            DefinitionKind::ImportFrom(import) => {
+                let name = &import.alias(&module).name.id;
+                in_module(import.import(&module), name)
+                    .into_iter()
+                    .collect()
+            }
+            DefinitionKind::StarImport(import) => global_name(db, definition)
+                .and_then(|name| in_module(import.import(&module), &name))
+                .into_iter()
+                .collect(),
+            _ => match assigned_value(db, definition, &module) {
+                Some(Expr::Name(name)) => self.places_at_use(file, name),
+                Some(Expr::Attribute(attribute)) => module_by_name(&model, &attribute.value)
+                    .map(|file| Place::Global(file, attribute.attr.id.clone()))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            },
+        };
+        let all: Vec<usize> = (0..self.targets.len()).collect();
+        let own = self.matching(&[ResolvedDefinition::Definition(definition)], &all);
+        let step = Step {
+            own,
+            ..Step::through(file, db)
+        };
+        (step, onward)
+    }
+
+    /// What may give `name` its value where the top level of a module reads it.
+    fn places_at_use(&self, file: ProgramFile<'db>, name: &ExprName) -> Vec<Place<'db>> {
+        let index = semantic_index(self.db, file);
+        let global = FileScopeId::global();
+        let builtin = || Place::Builtin(name.id.clone());
+        if index
+            .place_table(global)
+            .symbol_id(name.id.as_str())
+            .is_none_or(|id| !index.place_table(global).symbol(id).is_bound())
+        {
+            return vec![builtin()];
+        }
+        let Some(at) = index.try_expression_use_id(name.into()) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        let mut may_be_builtin = false;
+        let bindings = index.use_def_map(self.db, global).bindings_at_use(at);
+        for binding in bindings.take(MOST_DEFINITIONS + 1) {
+            if binding.reachability_constraint == ScopedReachabilityConstraintId::ALWAYS_FALSE {
+                continue;
+            }
+            match binding.binding.definition() {
+                Some(definition) if definition.kind(self.db).is_user_visible() => {
+                    found.push(definition);
+                }
+                Some(_) => {}
+                None => may_be_builtin = true,
+            }
+        }
+        if found.len() > MOST_DEFINITIONS {
+            return Vec::new();
+        }
+        // Those that are still there at the end leave out what is for another version of Python.
+        let left = left_at_the_end(self.db, file, &name.id);
+        if found.iter().any(|definition| left.contains(definition)) {
+            found.retain(|definition| left.contains(definition));
+        }
+        let mut places: Vec<_> = found.into_iter().map(Place::Definition).collect();
+        if may_be_builtin && !self.builtin(&name.id).is_empty() {
+            places.push(builtin());
+        }
+        places
     }
 
     /// Whether a target is a class, also one with a second name or made by a call.
@@ -3273,31 +3505,28 @@ fn may_be_unknown<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     }
 }
 
-/// What the name that this defines may be when all of its module has run, so that other files see
-/// it. Leaves out what never runs with the Python version in use.
-fn left_at_the_end<'db>(
-    model: &SemanticModel<'db>,
-    definition: Definition<'db>,
-) -> Vec<Definition<'db>> {
-    let db = model.db();
-    let left = || {
-        let file = model.program_file();
-        let table = semantic_index(db, file).place_table(definition.file_scope(db));
-        let name = table.symbol(definition.place(db).as_symbol()?).name();
-        model.definitions_for_module_global(file_to_module(db, file.resolver_file(db))?, name)
-    };
-    left().map_or_else(Vec::new, |left| left.definitions().to_vec())
+/// The name that a definition at the top level of a module binds.
+fn global_name<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> Option<Name> {
+    let table = semantic_index(db, definition.program_file(db)).place_table(FileScopeId::global());
+    let symbol = definition.place(db).as_symbol()?;
+    Some(table.symbol(symbol).name().clone())
 }
 
-/// Whether a value is a module, or may be.
-fn may_be_module<'db>(db: &'db dyn SemanticDb, held: Type<'db>) -> bool {
-    match held {
-        Type::Union(union) => union
-            .elements(db)
-            .iter()
-            .any(|&element| may_be_module(db, element)),
-        _ => matches!(held, Type::ModuleLiteral(_)),
-    }
+/// The definitions that a name in a module may have when all of the module has run, so that other
+/// files see them. Leaves out what never runs with the Python version in use. Empty when there are
+/// more than [`MOST_DEFINITIONS`].
+fn left_at_the_end<'db>(
+    db: &'db dyn SemanticDb,
+    file: ProgramFile<'db>,
+    name: &Name,
+) -> Vec<Definition<'db>> {
+    file_to_module(db, file.resolver_file(db))
+        .and_then(|module| {
+            SemanticModel::new(db, file).definitions_for_module_global(module, name.as_str())
+        })
+        .map(|left| left.definitions().to_vec())
+        .filter(|left| left.len() <= MOST_DEFINITIONS)
+        .unwrap_or_default()
 }
 
 /// Whether a value is the module called `name`, or may be.

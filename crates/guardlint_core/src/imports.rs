@@ -187,18 +187,37 @@ pub(crate) fn words_in_imports(source: &str) -> Option<HashSet<&str>> {
     Some(found)
 }
 
-/// Every name that a line of a file assigns another name to, as in `open = builtins.open`, found
-/// without parsing it. A value in brackets or on several lines is not seen.
-pub(crate) fn names_assigned_names(source: &str) -> impl Iterator<Item = &str> {
+/// Every name that a line of a file assigns another name to, with that one, as in
+/// `open = builtins.open`. Found without parsing the file, so a value in brackets or on several lines
+/// is not seen.
+pub(crate) fn names_assigned_names(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    let bytes = source.as_bytes();
+    let may_be_in_name = |byte: u8| {
+        byte.is_ascii_alphanumeric()
+            || !byte.is_ascii()
+            || matches!(byte, b'_' | b'.' | b' ' | b'\t')
+    };
+    // Going from one `=` to the next is much quicker than looking at each line.
     source
-        .lines()
-        .filter_map(|line| {
-            let line = line.split('#').next().unwrap_or(line);
-            let (names, value) = line.rsplit_once('=')?;
-            let value = value.trim();
+        .match_indices('=')
+        .filter_map(move |(at, _)| {
+            // A line can be very long, so read no further than the name.
+            let mut end = at + 1;
+            while end < bytes.len() && may_be_in_name(bytes[end]) {
+                end += 1;
+            }
+            if end < bytes.len() && !matches!(bytes[end], b'\n' | b'\r' | b'#') {
+                return None;
+            }
+            let value = source[at + 1..end].trim();
             let is_name =
                 value.split('.').all(is_identifier) && !matches!(value, "True" | "False" | "None");
-            is_name.then(|| words(names))
+            if !is_name {
+                return None;
+            }
+            let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
+            let names = &source[start..at];
+            (!names.contains('#')).then(|| words(names).map(move |name| (name, value)))
         })
         .flatten()
 }
@@ -280,7 +299,16 @@ mod tests {
     fn the_text_of_an_assignment_shows_which_names_get_another_name() {
         let source = "a = b\nif c:\n    d = e = f.g  # = 1\r\nh: i = j\n";
         let found: Vec<_> = names_assigned_names(source).collect();
-        assert_eq!(found, ["a", "d", "e", "h", "i"]);
+        assert_eq!(
+            found,
+            [
+                ("a", "b"),
+                ("d", "f.g"),
+                ("e", "f.g"),
+                ("h", "j"),
+                ("i", "j")
+            ]
+        );
         let source = "a = 1\nb = True\nc = d()\ne = 'f'\ng = 1.5\nh =\ni\n# j = k\n";
         assert_eq!(names_assigned_names(source).count(), 0);
     }

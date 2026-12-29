@@ -194,6 +194,33 @@ ntpath.realpath("x")
 abspath("x")  # bad
 "#;
     check_marks_among("os.path.abspath", &[], source);
+    // The same goes for a name of the project that takes its value from one of those.
+    let compat = "import os, tempfile
+from os import path
+realpath = os.path.realpath
+again = realpath
+other = path.realpath
+TemporaryFile = tempfile.TemporaryFile
+absolute = path.abspath
+named = tempfile.NamedTemporaryFile
+";
+    let library = [("compat.py", compat)];
+    let source = r#"import compat
+from compat import TemporaryFile, absolute, again, named, other, realpath
+realpath("x")
+again("x")
+other("x")
+compat.realpath("x")
+absolute("x")  # bad
+TemporaryFile()
+named()
+"#;
+    check_marks_among("os.path.abspath", &library, source);
+    let source = "from compat import TemporaryFile, named
+TemporaryFile()
+named()  # bad
+";
+    check_marks_among("tempfile.NamedTemporaryFile", &library, source);
     let library = r#"import builtins, sys
 if sys.platform == "win32":
     fetch = builtins.open
@@ -212,6 +239,81 @@ same("x")  # bad
 old("x")  # bad
 "#;
     check_marks_among("builtins.open", &[("library.pyi", library)], source);
+}
+
+#[test]
+fn a_ban_follows_names_that_were_assigned_one_after_the_other() {
+    let compat = r#"import builtins, codecs, sys
+from more import *
+from more import start as begin
+import io as files
+value = builtins.open
+early = value
+value = codecs.open
+late = value
+if sys.version_info >= (3, 0):
+    chosen = builtins.open
+else:
+    chosen = codecs.open
+picked = chosen
+if sys.version_info >= (3, 0):
+    old = codecs.open
+else:
+    old = builtins.open
+unpicked = old
+passed = begin
+starred = start
+filed = files.open
+open = open
+"#;
+    let more = "import compat
+start = compat.early
+";
+    let source = r#"from compat import chosen, early, filed, late, old, open, passed, picked, starred, unpicked
+early("x")  # bad
+late("x")
+chosen("x")  # bad
+picked("x")  # bad
+old("x")
+unpicked("x")
+passed("x")  # bad
+starred("x")  # bad
+filed("x")  # bad
+open("x")  # bad
+"#;
+    let library = [("compat.py", compat), ("more.py", more)];
+    check_marks_among("builtins.open", &library, source);
+    // `IOError` is another name for `OSError`.
+    let library = [("compat.py", "Failure = IOError\nOther = ValueError\n")];
+    let source = "from compat import Failure, Other
+raise Failure  # bad
+raise Other
+";
+    check_marks_among("builtins.OSError", &library, source);
+    // These two take their values from each other.
+    let one = "import two
+if input():
+    a = two.b
+else:
+    a = open
+";
+    let two = "import one
+b = one.a
+";
+    let source = "from one import a
+from two import b
+a('x')  # bad
+b('x')  # bad
+";
+    let library = [("one.py", one), ("two.py", two)];
+    check_marks_among("builtins.open", &library, source);
+    // A chain may be long.
+    let mut chain = "n0 = open\n".to_string();
+    for number in 1..3000 {
+        chain += &format!("n{number} = n{}\n", number - 1);
+    }
+    let source = "from chain import n2999\nn2999('x')  # bad\n";
+    check_marks_among("builtins.open", &[("chain.py", &chain)], source);
 }
 
 #[test]
