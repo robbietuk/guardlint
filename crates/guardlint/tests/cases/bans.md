@@ -316,9 +316,15 @@ message = "No."
 ```
 
 ```python
+import collections.abc
 import typing as t
 from collections.abc import Mapping
-from typing import Dict, List, Union
+from dataclasses import dataclass
+
+try:
+    from typing import Dict, List, Union
+except ImportError:
+    from typing_extensions import Dict, List, Union
 
 def in_function() -> None:
     global Tree
@@ -334,15 +340,24 @@ def with_builtins() -> None:
 
 class Box(t.Generic[t.TypeVar("T")]): ...
 
+@dataclass
+class Node(t.Generic[t.TypeVar("T")]): ...
+
 Boxes = Box["Json"]
+Nodes = Node["Json"]
 Rows = List["Json"]
 Pairs = Mapping[str, "Json"]
-Json = Union[Boxes, Rows, Pairs, None]
+Others = collections.abc.Sequence["Json"]
+Json = Union[Boxes, Nodes, Rows, Pairs, Others, None]
+
+if not t.TYPE_CHECKING:
+    # ty takes this for code that never runs, and knows no types in it.
+    Plain = List[int]
 ```
 
 ## Brackets of values that look like a type
 
-A name counts as a type only when it refers to nothing but a class or a form of `typing`.
+A name counts as a type only when everything that gives it something gives it the same class or form of `typing`.
 
 ```toml
 select = []
@@ -398,9 +413,58 @@ def shadowed(List: list[int], rows: dict[str, int]) -> int:
     )
 ```
 
+## Brackets of a name that may be one of two classes
+
+The brackets of a class call a method of its class. ty tells which, unless the name can only be that one class.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["enum.EnumMeta.__getitem__", "new.Meta.__getitem__"]
+message = "No."
+```
+
+```python new.py
+from enum import Enum
+
+class Meta(type):
+    def __getitem__(cls, key: str) -> int: ...
+
+class Color(Enum):
+    RED = 1
+
+class Named(metaclass=Meta): ...
+```
+
+```python old.py
+from enum import Enum
+
+class Color(Enum):
+    RED = 1
+```
+
+```python
+import new
+
+try:
+    from new import Color
+except ImportError:
+    from old import Color
+
+if input():
+    class Own(metaclass=new.Meta): ...
+else:
+    class Own(metaclass=new.Meta): ...
+
+Color["RED"]  #! local/no-item
+Own["a"]  #! local/no-item
+```
+
 ## Brackets of a name that something else may replace
 
-A class or an import is no proof of a type when a function, a class body or another module can give the name something else.
+A class or an import is no proof of a type when other code, in any scope, can give the name something else.
 
 ```toml
 select = []
@@ -489,6 +553,8 @@ from stub import deque as private
 
 if isinstance(own.Shelf, list):
     own.Shelf[0]  #! local/no-item possible
+if isinstance(plain, list):
+    plain.Shelf[0]  #! local/no-item possible
 if isinstance(Kind, list):
     Kind[0]  #! local/no-item possible
 private[0]  #! local/no-item possible

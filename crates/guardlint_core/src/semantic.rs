@@ -40,6 +40,7 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
+use ty_python_semantic::types::list_members::all_members;
 use ty_python_semantic::types::{
     IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind, UnionType,
 };
@@ -830,8 +831,18 @@ struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
-    /// What [`OpenFile::surely_names_type`] found for a name, or for an attribute of the name.
-    types: RefCell<HashMap<(Place<'db>, Option<Name>), bool>>,
+    /// See [`OpenFile::all_named`].
+    named: OnceCell<HashMap<Name, Named<'db>>>,
+    /// What is in each module that [`OpenFile::standard_member`] looked at.
+    members: RefCell<HashMap<Type<'db>, HashMap<Name, Type<'db>>>>,
+}
+
+/// Everything in a file that gives a name something.
+#[derive(Default)]
+struct Named<'db> {
+    by: Vec<Definition<'db>>,
+    /// The type, if all of them give it the same one. See [`OpenFile::type_by_name`].
+    held: OnceCell<Option<Type<'db>>>,
 }
 
 /// What [`OpenFile::bound`] gives.
@@ -2852,79 +2863,122 @@ impl<'db> OpenFile<'db> {
         }
     }
 
-    /// Whether this surely names a class, or a form such as `List` or `Union` from `typing`. Goes by
-    /// what the code binds only, because asking ty for a type works out all others around it. `false`
-    /// means that ty has to tell.
+    /// Whether this surely names a class, or a form such as `List` or `Union` from `typing`. Asks ty
+    /// only about the imports and classes that give the name, because asking for the type of an
+    /// expression works out all others around it. `false` means that ty has to tell.
     pub(crate) fn surely_names_type(&self, expr: &Expr) -> bool {
-        let db = self.model.db();
-        let (name, attribute) = match expr {
-            Expr::Name(name) => (name, None),
-            Expr::Attribute(attribute) => match &*attribute.value {
-                Expr::Name(module) => (module, Some(&attribute.attr.id)),
-                _ => return false,
-            },
-            _ => return false,
-        };
-        let file = self.model.program_file();
-        let index = semantic_index(db, file);
-        let Some(start) = self.model.scope(AnyNodeRef::ExprName(name)) else {
-            return false;
-        };
-        let read = PlaceExpr::try_from_expr(expr);
-        let mut scopes = index.visible_ancestor_scopes(start);
+        matches!(
+            self.type_by_name(expr),
+            Some(Type::ClassLiteral(_) | Type::SpecialForm(_))
+        )
+    }
+
+    /// The type of a name, or of an attribute of a module in the standard library, if everything in
+    /// the file that gives the name something, in any scope, gives it this type.
+    fn type_by_name(&self, expr: &Expr) -> Option<Type<'db>> {
         // After `isinstance(name, list)`, it is a list too.
-        let is_narrowed = scopes.any(|(scope, _)| {
-            let table = index.place_table(scope);
-            let id = read.as_ref().and_then(|read| table.place_id(read));
-            id.is_some_and(|id| index.use_def_map(db, scope).may_narrow(id))
-        });
-        if is_narrowed {
-            return false;
+        if self.may_be_narrowed(expr) {
+            return None;
         }
-        let scope = index.visible_ancestor_scopes(start).find(|&(scope, _)| {
-            let table = index.place_table(scope);
-            table.symbol_id(name.id.as_str()).is_some_and(|id| {
-                let symbol = table.symbol(id);
-                symbol.is_bound()
-                    || symbol.is_declared()
-                    || symbol.has_scope_declaration()
-                    // For ty, `global` in a function does not make a name of the module bound.
-                    || index
-                        .use_def_map(db, scope)
-                        .reachable_symbol_bindings(id)
-                        .any(|binding| binding.binding.definition().is_some())
-            })
-        });
-        let place = match scope {
-            // Until a class binds a name, code in its body gets the one from outside.
-            Some((_, scope)) if scope.kind() == ScopeKind::Class => return false,
-            Some((scope, _)) => (file, scope, name.id.clone()),
-            None => {
-                // A project can add names of its own to the builtins, in `__builtins__.pyi`.
-                let found = ["__builtins__", "builtins"].into_iter().find_map(|module| {
-                    let module = self.model.resolve_module(Some(module), 0)?;
-                    let file = db.program_file(module.file(db)?);
-                    let table = semantic_index(db, file).place_table(FileScopeId::global());
-                    table.symbol_id(name.id.as_str()).map(|_| file)
-                });
-                let Some(builtins) = found else {
-                    return false;
-                };
-                (builtins, FileScopeId::global(), name.id.clone())
+        let name = match expr {
+            Expr::Name(name) => &name.id,
+            Expr::Attribute(attribute) => {
+                let module = self.type_by_name(&attribute.value)?;
+                return self.standard_member(module, &attribute.attr.id);
             }
+            _ => return None,
         };
-        let key = (place, attribute.cloned());
-        if let Some(&known) = self.known.types.borrow().get(&key) {
-            return known;
+        let builtin = || {
+            let module = self.model.resolve_module_type(Some("builtins"), 0)?;
+            self.standard_member(module, name)
+        };
+        let named = self.known.named.get_or_init(|| self.all_named());
+        let Some(named) = named.get(name) else {
+            // A project can add names of its own to the builtins, in `__builtins__.pyi`.
+            let own = self.model.resolve_module(Some("__builtins__"), 0);
+            return own.is_none().then(builtin).flatten();
+        };
+        *named.held.get_or_init(|| {
+            let mut types = named.by.iter().map(|&by| self.type_from(by));
+            let first = types.next()??;
+            // Before the file binds a name of the builtins, or after `del`, it is still theirs.
+            (types.all(|other| other == Some(first)) && builtin().is_none()).then_some(first)
+        })
+    }
+
+    fn may_be_narrowed(&self, expr: &Expr) -> bool {
+        let index = semantic_index(self.model.db(), self.model.program_file());
+        let start = self.model.scope(expr.into());
+        let (Some(read), Some(start)) = (PlaceExpr::try_from_expr(expr), start) else {
+            return true;
+        };
+        index.visible_ancestor_scopes(start).any(|(scope, _)| {
+            let id = index.place_table(scope).place_id(&read);
+            id.is_some_and(|id| index.use_def_map(self.model.db(), scope).may_narrow(id))
+        })
+    }
+
+    /// Everything that gives a name something, in any scope of the file. `shop.price = 3` counts for
+    /// `shop`.
+    fn all_named(&self) -> HashMap<Name, Named<'db>> {
+        let db = self.model.db();
+        let index = semantic_index(db, self.model.program_file());
+        let mut named: HashMap<Name, Named> = HashMap::new();
+        for scope in index.scope_ids() {
+            let scope = scope.file_scope_id(db);
+            let table = index.place_table(scope);
+            for (_, definition, _) in index.use_def_map(db, scope).definitions_with_usage() {
+                let name = match definition.place(db) {
+                    ScopedPlaceId::Symbol(id) => table.symbol(id).name().clone(),
+                    place @ ScopedPlaceId::Member(_) => {
+                        let member = table.place(place).to_string();
+                        Name::new(member.split(['.', '[']).next().unwrap_or_default())
+                    }
+                };
+                named.entry(name).or_default().by.push(definition);
+            }
         }
-        let place = match attribute {
-            None => Some(key.0.clone()),
-            Some(attribute) => only_module(db, &key.0)
-                .map(|module| (module, FileScopeId::global(), attribute.clone())),
-        };
-        let found = place.is_some_and(|place| holds_only_types(db, file, place));
-        self.known.types.borrow_mut().insert(key, found);
-        found
+        named
+    }
+
+    /// The type that an import or a class gives its name.
+    fn type_from(&self, definition: Definition<'db>) -> Option<Type<'db>> {
+        if definition.place(self.model.db()).as_symbol().is_none() {
+            return None;
+        }
+        match definition.kind(self.model.db()) {
+            DefinitionKind::Import(import) => import.alias(&self.module).inferred_type(&self.model),
+            DefinitionKind::ImportFrom(import) => {
+                import.alias(&self.module).inferred_type(&self.model)
+            }
+            DefinitionKind::Class(class) => class.node(&self.module).inferred_type(&self.model),
+            _ => None,
+        }
+    }
+
+    /// The type of `name` in a module of the standard library. Not for others: this works out the
+    /// types of all that is in the module.
+    fn standard_member(&self, module: Type<'db>, name: &Name) -> Option<Type<'db>> {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        if !matches!(module, Type::ModuleLiteral(_)) {
+            return None;
+        }
+        let mut known = self.known.members.borrow_mut();
+        let members = known.entry(module).or_insert_with(|| {
+            let Some(TypeDefinition::Module(found)) = module.definition(db, &environment) else {
+                return HashMap::new();
+            };
+            let file = found.file(db).map(|file| db.program_file(file));
+            if file.is_none_or(|file| standard_module(db, file).is_none()) {
+                return HashMap::new();
+            }
+            all_members(db, &environment, module)
+                .into_iter()
+                .map(|member| (member.name, member.ty))
+                .collect()
+        });
+        members.get(name).copied()
     }
 
     /// The type of an expression, unless ty knows nothing about it.
@@ -3634,139 +3688,6 @@ fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor
         })
     };
     (!definitions.any(is_typing)).then_some(Ancestor::Unknown)
-}
-
-/// A name in a scope of a file.
-type Place<'db> = (ProgramFile<'db>, FileScopeId, Name);
-
-/// Everything that may give a name its value, also a function that does so with `global`. `None`
-/// when nothing does, when there are too many to look at, or when the name is another scope's.
-fn all_definitions<'db>(
-    db: &'db dyn SemanticDb,
-    (file, scope, name): &Place<'db>,
-) -> Option<Vec<Definition<'db>>> {
-    let index = semantic_index(db, *file);
-    let table = index.place_table(*scope);
-    let id = table.symbol_id(name.as_str())?;
-    if table.symbol(id).has_scope_declaration() {
-        return None;
-    }
-    let uses = index.use_def_map(db, *scope);
-    let bindings = uses.reachable_symbol_bindings(id);
-    let declarations = uses.reachable_symbol_declarations(id);
-    let found: Vec<_> = bindings
-        .filter_map(|binding| binding.binding.definition())
-        .chain(declarations.filter_map(|declaration| declaration.declaration.definition()))
-        .take(MOST_DEFINITIONS + 1)
-        .collect();
-    (!found.is_empty() && found.len() <= MOST_DEFINITIONS).then_some(found)
-}
-
-/// The module that a name holds, if only `import module` or `import module as name` binds it.
-fn only_module<'db>(db: &'db dyn SemanticDb, place: &Place<'db>) -> Option<ProgramFile<'db>> {
-    let file = place.0;
-    let parsed = parsed_module(db, file.python_file(db)).load(db);
-    let mut modules = all_definitions(db, place)?.into_iter().map(|definition| {
-        let DefinitionKind::Import(import) = definition.kind(db) else {
-            return None;
-        };
-        let alias = import.alias(&parsed);
-        let full_name = alias.name.id.as_str();
-        // `import a.b` binds `a`.
-        let package = full_name.split('.').next()?;
-        Some(alias.asname.as_ref().map_or(package, |_| full_name))
-    });
-    let module = modules.next()??;
-    if !modules.all(|other| other == Some(module)) {
-        return None;
-    }
-    let module = SemanticModel::new(db, file).resolve_module(Some(module), 0)?;
-    Some(db.program_file(module.file(db)?))
-}
-
-/// Whether a name that code in the file `reader` reads can hold nothing but classes and forms of
-/// `typing`, wherever the imports lead.
-fn holds_only_types<'db>(
-    db: &'db dyn SemanticDb,
-    reader: ProgramFile<'db>,
-    place: Place<'db>,
-) -> bool {
-    let mut seen = HashSet::from([place.clone()]);
-    let mut left = vec![place];
-    let mut has_type = false;
-    while let Some(place) = left.pop() {
-        let Some(definitions) = all_definitions(db, &place) else {
-            return false;
-        };
-        let (file, _, name) = place;
-        let parsed = parsed_module(db, file.python_file(db)).load(db);
-        let module = standard_module(db, file);
-        // What a stub imports for itself is not there for others.
-        let is_for_all = file == reader
-            || !file.file(db).is_stub(db)
-            || static_dunder_all(db, file).is_some_and(|names| names.contains(&name));
-        for definition in definitions {
-            if !is_for_all && !definition.is_reexported(db) {
-                return false;
-            }
-            let kind = definition.kind(db);
-            let (import, name) = match kind {
-                DefinitionKind::ImportFrom(import) => {
-                    let alias = import.alias(&parsed);
-                    (import.import(&parsed), alias.name.id.clone())
-                }
-                DefinitionKind::StarImport(import) => (import.import(&parsed), name.clone()),
-                DefinitionKind::Class(class)
-                    // A decorator may make something else of it.
-                    if module.is_some() || class.node(&parsed).decorator_list.is_empty() =>
-                {
-                    has_type = true;
-                    continue;
-                }
-                _ if matches!(module, Some("typing" | "typing_extensions"))
-                    && is_special_form(kind, &parsed) =>
-                {
-                    has_type = true;
-                    continue;
-                }
-                _ => return false,
-            };
-            let model = SemanticModel::new(db, file);
-            let source = model
-                .resolve_module(import.module.as_deref(), import.level)
-                .and_then(|module| module.file(db));
-            let Some(source) = source else {
-                return false;
-            };
-            let place = (db.program_file(source), FileScopeId::global(), name);
-            if seen.insert(place.clone()) {
-                left.push(place);
-            }
-        }
-        if seen.len() > MOST_DEFINITIONS {
-            return false;
-        }
-    }
-    has_type
-}
-
-/// Whether the stub of `typing` defines a form that takes types in brackets here, such as `Union` or
-/// `List`, and not a value such as `__all__`.
-fn is_special_form(kind: &DefinitionKind, module: &ParsedModuleRef) -> bool {
-    let is_named = |expr: &Expr, name: &str| expr.as_name_expr().is_some_and(|it| it.id == name);
-    match kind {
-        DefinitionKind::AnnotatedAssignment(form) => match form.annotation(module) {
-            // `Generic: type[_Generic]`
-            Expr::Subscript(held) => is_named(&held.value, "type"),
-            held => is_named(held, "_SpecialForm"),
-        },
-        // `List = _Alias()`
-        DefinitionKind::Assignment(form) => form
-            .value(module)
-            .as_call_expr()
-            .is_some_and(|call| is_named(&call.func, "_Alias")),
-        _ => false,
-    }
 }
 
 /// The targets that `first` leads to, when `onward` tells the next step from each name. `known` has
