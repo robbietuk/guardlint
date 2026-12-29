@@ -1231,3 +1231,22 @@ linter is an inference. The check after each edit stays, since one only at the e
 keeps the agent going, what it breaks after that is not asked about at the end of the turn. It has not been tried in a session of Claude Code, only with the
 input that its documentation describes. Whether agents fix more this way has not been measured.
 **To change:** easy: `check_at_end` in `hook.rs`.
+
+## 97. Scripts left in the top folder are named at the end of a turn, and only if the agent surely made them
+
+**Why:** agents write `repro.py` or `final_test.py` into the top folder to try something, and leave them there. In
+[raw patches by seven models](https://arxiv.org/abs/2612.23351) for three projects, 236 of 712 do, by our own count.
+
+- **It is advice and not a rule.** Only the agent knows what a file is for, and while it works, the file may be needed. So it hears of it once, when it wants
+  to stop, and the text says to leave what it was asked for.
+- **Only files that the tool `Write` made count.** Claude Code says when that tool made a new file. After a shell command, git shows new files without saying whose they are. An
+  agent that is asked to delete a file of the person's could do real harm, and git could not bring the file back. The price: it misses scripts that a shell command wrote.
+- **The project has to have its Python files in folders, and no scripts at the top.** Otherwise a script there is normal.
+- **Something uses the file if it imports it, runs it, or has its name in quotes, as a file or as an entry point.** The bare word would find `debug` or `example` in any text.
+
+**Measured:** in those 712 patches, 579 of the 595 new files in the top folder have no usual name and no use in the same patch, in 231 patches.
+What the rest of each project says was not looked at, nor how the files were made. In the whole history of 23 projects by people, among them Flask, Requests, Rich and
+Datasette, 54 Python files were added to the top folder after the first commit, and 7 would have been named. All 7 were committed on purpose or by
+mistake, such as `run-tests.py` and `t2.py`, and 6 of them are gone from there today. So a new script at the top is rare in such projects, but when a person does ask for one, this is a false alarm that costs a turn.
+**What this misses:** scripts from shell commands, in other folders, committed ones, and other kinds of files, such as `IMPLEMENTATION_SUMMARY.md`.
+**To change:** easy: `unused_scripts` in `changes.rs`.

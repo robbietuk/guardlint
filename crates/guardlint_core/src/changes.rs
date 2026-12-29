@@ -49,6 +49,34 @@ pub struct Changes {
     now: Seen,
 }
 
+/// Python files that projects keep in their top folder, because a tool or a host looks for them there.
+const USUAL_AT_TOP: [&str; 24] = [
+    "__init__",
+    "__main__",
+    "app",
+    "asgi",
+    "config",
+    "conftest",
+    "distribute_setup",
+    "dodo",
+    "ez_setup",
+    "fabfile",
+    "gunicorn_conf",
+    "hubconf",
+    "locustfile",
+    "main",
+    "manage",
+    "noxfile",
+    "pavement",
+    "settings",
+    "setup",
+    "sitecustomize",
+    "tasks",
+    "toxfile",
+    "versioneer",
+    "wsgi",
+];
+
 impl Repository {
     /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
     pub fn around(folder: &Path, trust: Trust) -> Result<Option<Self>> {
@@ -217,6 +245,65 @@ impl Repository {
         })
     }
 
+    /// Which of these files in the top folder look like scripts that were made to try something: they are not in the last
+    /// commit, nothing imports or names them, and the project has its Python files in folders.
+    pub fn unused_scripts(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let top = &self.places.top;
+        let git = || git::command(top, Trust::Untrusted);
+        let listed = git::output(git().args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]))
+            .context("could not list the files of the last commit")?;
+        let tracked: Vec<String> = git::names(&listed)
+            .filter(|name| is_script(Path::new(name)))
+            .collect();
+        let is_usual = |path: &Path| {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            USUAL_AT_TOP.contains(&&*name.to_ascii_lowercase())
+        };
+        let keeps_scripts = tracked
+            .iter()
+            .any(|name| !name.contains('/') && !is_usual(Path::new(name)));
+        if keeps_scripts || tracked.is_empty() || tracked.iter().all(|name| !name.contains('/')) {
+            return Ok(Vec::new());
+        }
+        let is_new = |path: &&PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            is_script(path) && !is_usual(path) && !tracked.iter().any(|known| *known == *name)
+        };
+        let new: Vec<_> = files.iter().filter(is_new).collect();
+        // That one of them uses another says nothing.
+        let others = new.iter().map(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            format!(":(exclude,literal){name}")
+        });
+        let others: Vec<String> = others.collect();
+        let mut unused = Vec::new();
+        for path in new {
+            let Some(pattern) = path
+                .file_stem()
+                .and_then(|name| use_of(&name.to_string_lossy()))
+            else {
+                continue;
+            };
+            let status = git()
+                .args([
+                    "grep",
+                    "--untracked",
+                    "--no-recurse-submodules",
+                    "-qIE",
+                    "-e",
+                ])
+                .args([&pattern, "--", "."])
+                .args(&others)
+                .stderr(Stdio::null())
+                .status()
+                .context("could not run git")?;
+            if status.code() == Some(1) {
+                unused.push(path.clone());
+            }
+        }
+        Ok(unused)
+    }
+
     /// Remembers one file, which had this [`content`].
     pub fn remember(&self, path: &Path, content: u64) -> Result<()> {
         let path = path.canonicalize()?;
@@ -261,6 +348,23 @@ impl Changes {
         }
         write(&mut self.record, &self.now)
     }
+}
+
+fn is_script(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| kind == "py")
+}
+
+/// A pattern for what uses the module with this name: an import, `python -m`, its file, an entry point, or its name
+/// alone in quotes. The word alone would find `debug` or `example` in any text. `None` for a name that can't be imported,
+/// apart from dashes.
+fn use_of(module: &str) -> Option<String> {
+    let is_plain = |letter: char| letter.is_alphanumeric() || letter == '_' || letter == '-';
+    module.chars().all(is_plain).then(|| {
+        let (start, end) = ("(^|[^[:alnum:]_])", "([^[:alnum:]_]|$)");
+        format!(
+            "{start}((import|from|-m)[[:space:]]+{module}{end}|{module}(\\.py{end}|:)|[\"']{module}[\"'])"
+        )
+    })
 }
 
 /// Whether git ignores this file or folder.

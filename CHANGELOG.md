@@ -102,6 +102,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   whole advice too. A finding that comes back after it was gone is marked, and the agent is asked to try another way.
 - **`guardlint hook` asks an agent that wants to stop about the findings that it was told about and that are still there,** once. An older
   setup needs `guardlint setup claude` again for this, which adds the hook at `Stop` and `SubagentStop`. Until then, `--check` shows it as "not set up", and still passes.
+- **At the end of a turn, `guardlint hook` names new scripts that the agent left in the top folder of the project,** such as `repro.py`, if nothing uses
+  them and the project keeps no scripts there. It says so once for each file, and it is no finding.
 
 ### Fixed
 

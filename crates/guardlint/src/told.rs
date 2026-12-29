@@ -43,6 +43,8 @@ struct Heard {
     files: BTreeMap<String, InFile>,
     /// When each advice was given in full, by [`advice`].
     advice: BTreeMap<u64, Time>,
+    /// The scripts that the agent made in the top folder of a repository, until it wants to stop.
+    scripts: BTreeSet<PathBuf>,
 }
 
 /// The findings in one file that the agent has heard of, each by its [`Finding::id`].
@@ -134,6 +136,16 @@ impl Told {
         heard.gone.remove(&finding.id());
         heard.asked.remove(&finding.id());
         heard.open.insert(finding.id());
+    }
+
+    /// Notes a script that the agent made in the top folder of a repository.
+    pub(crate) fn made(&mut self, script: PathBuf) {
+        self.heard.scripts.insert(script);
+    }
+
+    /// The scripts that the agent made, each once.
+    pub(crate) fn take_scripts(&mut self) -> BTreeSet<PathBuf> {
+        std::mem::take(&mut self.heard.scripts)
     }
 
     /// The findings that were there when the hook last looked, by file, without those that this gave before and that the

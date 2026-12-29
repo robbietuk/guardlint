@@ -922,6 +922,15 @@ why they stay. A hook that was set up before this existed lacks these events; `g
   those at the other events.
 - A guardlint without this check, such as 0.4.0, does nothing at these events.
 
+It also names scripts that the agent made in the top folder of the repository, such as `repro.py` or `test_edge_cases.py`, and asks it to delete what it made only to try something.
+It does so once for each file. This is no finding, so nothing fails, and `guardlint check` doesn't say it. It leaves these alone:
+
+- Files that something else in the repository imports, runs or names, for example `pyproject.toml`: as `repro.py`, `repro:main` or `"repro"`.
+- All files if the last commit already has such a script in the top folder, or has no Python file in any other folder.
+- `setup.py`, `conftest.py`, `noxfile.py`, `manage.py`, `main.py`, `app.py` and other names that tools or hosts look for there.
+- Files that are committed by then, that git ignores, or that the agent didn't make with the tool `Write`. After a shell command, no one can tell
+  whether a new file is the agent's or yours.
+
 ### What holds for all changes
 
 

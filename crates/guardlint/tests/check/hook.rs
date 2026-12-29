@@ -743,7 +743,7 @@ fn a_hook_reminds_an_agent_that_wants_to_stop_once() {
     write("a.py", "getattr(1, 'c')\n\ngetattr(1, 'b')\n");
     let text = at_end(here, MAIN, &[]);
     assert!(
-        text.starts_with("Before you stop: ") && text.contains("\n1 problem in 1 file\n"),
+        text.starts_with("Before you stop, ") && text.contains("\n1 problem in 1 file\n"),
         "{text}"
     );
     assert!(
@@ -797,6 +797,126 @@ fn a_hook_lets_an_agent_stop_that_left_nothing_behind() {
     // A commit alone makes nothing better, unless the hook looks only at what is newer.
     assert_ne!(after(&commit, &[]), "");
     assert_eq!(after(&commit, &["--since", "HEAD"]), "");
+}
+
+/// What Claude Code says after its tool `Write` made a file.
+fn made(path: &Path) -> String {
+    serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Write",
+        "tool_input": { "file_path": path },
+        "tool_response": { "type": "create" },
+    })
+    .to_string()
+}
+
+/// What an agent hears at the end that made these files with its tool.
+fn after_making(before: &[(&str, &str)], files: &[(&str, &str)]) -> String {
+    let folder = repository(before);
+    make(folder.path(), files);
+    at_end(folder.path(), MAIN, &[])
+}
+
+fn make(here: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        fs::write(here.join(name), text).unwrap();
+        let input = from_agent(MAIN, &made(&here.join(name)));
+        assert_eq!(heard(here, &input, &[]), NOTHING);
+    }
+}
+
+const PACKAGE: [(&str, &str); 3] = [
+    ("guardlint.toml", BAN),
+    ("shop/cart.py", "x = 1\n"),
+    ("setup.py", ""),
+];
+
+#[test]
+fn a_hook_names_scripts_that_an_agent_leaves_in_the_top_folder() {
+    let folder = repository(&PACKAGE);
+    let here = folder.path();
+    // One that uses the other is no reason to keep it.
+    let files = [
+        ("repro.py", "x = 1\n"),
+        ("test-edge.py", "import repro\n"),
+        ("gone.py", ""),
+        ("shop/new.py", ""),
+    ];
+    make(here, &files);
+    fs::remove_file(here.join("gone.py")).unwrap();
+    git(here, &["add", "repro.py"]);
+    assert_eq!(at_end(here, SUBAGENT, &[]), "");
+    let text = at_end(here, MAIN, &[]);
+    assert!(
+        text.contains("nothing imports or names them: repro.py, test-edge.py. Delete"),
+        "{text}"
+    );
+    assert!(!text.contains("problem"), "{text}");
+    // Once, also when the agent changes the file.
+    let input = from_agent(MAIN, &edit(&here.join("repro.py")));
+    assert_eq!(heard(here, &input, &[]), NOTHING);
+    assert_eq!(at_end(here, MAIN, &[]), "");
+
+    // Next to findings.
+    make(here, &[("other.py", "")]);
+    fs::write(here.join("repro.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(heard(here, &input, &[]).0, 2);
+    let text = at_end(here, MAIN, &[]);
+    assert!(
+        text.contains("repro.py:1:1: ") && text.contains("names them: other.py."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_hook_leaves_scripts_alone_that_may_belong_in_the_top_folder() {
+    let repro = [("repro.py", "")];
+    assert_ne!(after_making(&PACKAGE, &repro), "");
+    let with = |file| [&PACKAGE[..], &[file]].concat();
+    // Something uses it.
+    for (name, text) in [
+        ("pyproject.toml", "[project.scripts]\nx = \"repro:main\"\n"),
+        ("setup.cfg", "py_modules = ['repro']\n"),
+        ("Makefile", "x:\n\tpython repro.py\n"),
+        ("README.md", "Run `python -m repro`.\n"),
+        ("shop/a.py", "from repro import x\n"),
+    ] {
+        assert_eq!(after_making(&with((name, text)), &repro), "", "{name}");
+    }
+    // Another word, or only the word, is no use.
+    for text in ["import repro_all\n", "x.repro.pyc\n", "# a repro of it\n"] {
+        assert_ne!(
+            after_making(&with(("shop/a.py", text)), &repro),
+            "",
+            "{text}"
+        );
+    }
+    // The project keeps scripts there, or has nothing in folders yet, or no commit.
+    assert_eq!(after_making(&with(("run.py", "")), &repro), "");
+    assert_eq!(after_making(&[("guardlint.toml", BAN)], &repro), "");
+    let folder = project(&PACKAGE);
+    git(folder.path(), &["init", "-q"]);
+    make(folder.path(), &repro);
+    assert_eq!(at_end(folder.path(), MAIN, &[]), "");
+    // Names that a tool looks for, and what git ignores.
+    let usual = [("conftest.py", ""), ("noxfile.py", ""), ("manage.py", "")];
+    assert_eq!(after_making(&PACKAGE, &usual), "");
+    assert_eq!(
+        after_making(&with((".gitignore", "repro.py\n")), &repro),
+        ""
+    );
+
+    // One that it committed, or did not make with this tool, since that may be the person's.
+    let folder = repository(&PACKAGE);
+    let here = folder.path();
+    make(here, &repro);
+    commit(here);
+    fs::write(here.join("own.py"), "").unwrap();
+    let edited = edit(&here.join("own.py"));
+    for input in [COMMAND, &edited, &edited.replace("Edit", "Write")] {
+        assert_eq!(heard(here, &from_agent(MAIN, input), &[]), NOTHING);
+    }
+    assert_eq!(at_end(here, MAIN, &[]), "");
 }
 
 #[test]

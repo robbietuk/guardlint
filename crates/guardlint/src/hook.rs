@@ -30,9 +30,9 @@ const TELL_AGENT: u8 = 2;
 pub(crate) const TELL_PERSON: u8 = 1;
 
 /// What an agent hears that wants to stop, before the findings.
-const AT_END: &str = "Before you stop: guardlint told you about these problems, and they are still there. Fix them now. For one that is right \
-                      as it is, add the exception comment with the reason, or tell the person why it stays. You hear this once, \
-                      and can stop after that.\n";
+const AT_END: &str = "Before you stop, look at this. You hear it once, and can stop after that.";
+const STILL_THERE: &str = "guardlint told you about these problems, and they are still there. Fix them now. For one that is right \
+                           as it is, add the exception comment with the reason, or tell the person why it stays.\n";
 
 /// How the hook was started. As text, this tells hooks apart that report different things.
 #[derive(Debug)]
@@ -48,6 +48,10 @@ pub(crate) struct Options {
 struct Input {
     #[serde(default, rename = "tool_input")]
     tool: ToolInput,
+    #[serde(default)]
+    tool_name: Value,
+    #[serde(default)]
+    tool_response: Value,
     #[serde(default)]
     hook_event_name: Value,
     /// Whether the agent wanted to stop before in this turn, and a hook kept it going.
@@ -94,6 +98,8 @@ fn check(here: &Path, options: Options) -> Result<bool> {
     std::io::stdin().lock().read_to_end(&mut input)?;
     let Input {
         tool,
+        tool_name,
+        tool_response,
         hook_event_name: event,
         stop_hook_active,
     } = serde_json::from_slice(&input)
@@ -122,7 +128,9 @@ fn check(here: &Path, options: Options) -> Result<bool> {
         return Ok(true);
     }
     let outcome = if let Some(edited) = tool.file_path.or(tool.notebook_path) {
-        engines.check_edited(here.join(edited))?
+        // As Claude Code says it when there was no such file before.
+        let is_new = tool_name == "Write" && tool_response["type"] == "create";
+        engines.check_edited(here.join(edited), is_new)?
     } else if tool.command.is_some() {
         let now = serde_json::from_slice(&input).map(|Now { cwd }| here.join(cwd));
         let now = now.ok().filter(|folder| folder.is_dir());
@@ -135,11 +143,11 @@ fn check(here: &Path, options: Options) -> Result<bool> {
     } else {
         Outcome::default()
     };
-    outcome.tell(
-        &engines.project,
-        Told::open(record.as_deref(), &input, &hook),
-        &event,
-    )
+    let mut told = Told::open(record.as_deref(), &input, &hook);
+    if let Some(script) = &outcome.script {
+        told.made(script.clone());
+    }
+    outcome.tell(&engines.project, told, &event)
 }
 
 struct Engines {
@@ -221,7 +229,7 @@ fn own_roots(started_in: Option<&Path>, is_chosen: bool) -> Vec<PathBuf> {
 }
 
 impl Engines {
-    fn check_edited(&self, mut edited: PathBuf) -> Result<Outcome> {
+    fn check_edited(&self, mut edited: PathBuf, is_new: bool) -> Result<Outcome> {
         let is_notebook = edited.extension().is_some_and(|kind| kind == "ipynb");
         if !edited.is_file() || !(is_notebook || is_python(&edited)) {
             return Ok(Outcome::default());
@@ -242,7 +250,7 @@ impl Engines {
         };
         let repository = around.as_ref().ok().and_then(Option::as_ref);
         let top = repository.map(Repository::top);
-        let outcome = self.check(
+        let mut outcome = self.check(
             &project,
             top.as_deref(),
             std::slice::from_ref(&edited),
@@ -253,6 +261,9 @@ impl Engines {
             // same problem is an error.
             if let Some(repository) = repository {
                 let _ = repository.remember(&edited, had);
+            }
+            if is_new && !is_notebook && edited.parent() == top.as_deref() {
+                outcome.script = Some(edited);
             }
         }
         Ok(outcome)
@@ -300,10 +311,30 @@ impl Engines {
     /// file.
     fn check_at_end(&self, mut told: Told, is_kept_going: bool) -> Result<()> {
         let open = told.ask();
-        if is_kept_going || open.is_empty() {
+        if is_kept_going {
             told.save();
             return Ok(());
         }
+        let scripts = told.take_scripts();
+        let findings = self.still_there(open, &mut told)?;
+        let texts = [findings, about_scripts(&scripts)];
+        let texts: Vec<_> = texts.into_iter().flatten().collect();
+        told.save();
+        if !texts.is_empty() {
+            let text = format!("{AT_END}\n{}", texts.join("\n"));
+            // With exit code 2, Claude Code would take a line of code with `No such file` for a hook that is missing.
+            let answer = json!({ "decision": "block", "reason": text });
+            writeln!(std::io::stdout().lock(), "{answer}")?;
+        }
+        Ok(())
+    }
+
+    /// Lists those of the findings in these files that are still there.
+    fn still_there(
+        &self,
+        open: Vec<(PathBuf, BTreeSet<u64>)>,
+        told: &mut Told,
+    ) -> Result<Option<String>> {
         // One file can have been named with a link in its path, and without.
         let mut files: BTreeMap<PathBuf, BTreeSet<u64>> = BTreeMap::new();
         for (file, findings) in open {
@@ -345,19 +376,14 @@ impl Engines {
         }
         outcome.found.retain(|found| !found.compared.new.is_empty());
         if outcome.found.is_empty() {
-            if let Some(problem) = outcome.problem {
-                return Err(problem);
-            }
-            told.save();
-            return Ok(());
+            return match outcome.problem {
+                Some(problem) => Err(problem),
+                None => Ok(None),
+            };
         }
-        let text = outcome.text(&project, &mut told, Some(AT_END))?;
+        let text = outcome.text(&project, told, Some(STILL_THERE))?;
         told.ask();
-        told.save();
-        // With exit code 2, Claude Code would take a line of code with `No such file` for a hook that is missing.
-        let answer = json!({ "decision": "block", "reason": text });
-        writeln!(std::io::stdout().lock(), "{answer}")?;
-        Ok(())
+        Ok(Some(text))
     }
 
     fn check_repository(&self, repository: &Repository, outcome: &mut Outcome) -> Result<()> {
@@ -771,6 +797,32 @@ impl Found {
     }
 }
 
+/// Asks about those of the scripts that nothing uses. This is no finding: only the agent knows what they are for.
+fn about_scripts(scripts: &BTreeSet<PathBuf>) -> Option<String> {
+    let mut unused = Vec::new();
+    // Whatever goes wrong, the agent can do without this.
+    let folders: BTreeSet<_> = scripts.iter().filter_map(|it| it.parent()).collect();
+    for folder in folders {
+        if let Ok(Some(repository)) = Repository::around(folder, Trust::Untrusted) {
+            let here = scripts.iter().filter(|it| it.parent() == Some(folder));
+            let here: Vec<_> = here.filter(|it| it.is_file()).cloned().collect();
+            unused.extend(repository.unused_scripts(&here).unwrap_or_default());
+        }
+    }
+    let names: Vec<_> = unused
+        .iter()
+        .filter_map(|script| Some(script.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "You made new Python files in the top folder of the project, where it keeps no scripts, and nothing imports or names \
+             them: {}. Delete what you made only to try something, and put a test that is worth keeping with the other \
+             tests. Leave what you were asked for.\n",
+            some_of(&names)
+        )
+    })
+}
+
 #[derive(Default)]
 struct Outcome {
     /// One for each project, also when nothing is wrong in it.
@@ -779,6 +831,8 @@ struct Outcome {
     unchecked: Vec<PathBuf>,
     /// The last one. A problem with some files must not hide what is wrong in others.
     problem: Option<Error>,
+    /// The file that was checked, if the agent has just made it in the top folder of its repository.
+    script: Option<PathBuf>,
 }
 
 impl Outcome {
