@@ -1976,14 +1976,9 @@ impl<'a, 'db> Walk<'a, 'db> {
             let Some(candidates) = self.checker.names.symbols.get(method) else {
                 continue;
             };
-            // The forms of `typing` are objects of classes of their own.
-            let is_of_form = |&id: &usize| {
-                let name = &self.checker.names.all[id];
-                name.contains("._SpecialForm.") || name.contains("._Alias.")
-            };
             // That would be a method of the class of the class.
             if method == "__getitem__"
-                && !candidates.iter().any(is_of_form)
+                && !candidates.iter().any(|&id| self.resolver.is_of_form(id))
                 && self.open.surely_names_type(object)
                 || self.open.is_class(object)
             {

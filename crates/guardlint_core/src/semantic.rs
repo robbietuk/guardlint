@@ -2345,6 +2345,19 @@ impl<'db> Resolver<'db> {
         !self.classes_of(target).is_empty()
     }
 
+    /// Whether a target is a method of a class whose objects are the forms of `typing`, such as `Union`
+    /// and `List`.
+    pub(crate) fn is_of_form(&self, target: usize) -> bool {
+        let definitions = self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition);
+        definitions.into_iter().any(|definition| {
+            let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
+            let class = definition.scope(self.db).name(self.db, &module);
+            matches!(class, "_SpecialForm" | "_Alias")
+        })
+    }
+
     /// The classes that a target names. After `Old = New`, that is `New` for `Old`. There are several
     /// when its module chooses between them.
     fn classes_of(&self, target: usize) -> Rc<[Definition<'db>]> {

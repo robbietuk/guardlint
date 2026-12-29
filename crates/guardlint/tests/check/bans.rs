@@ -2479,17 +2479,46 @@ fn every_operator_leads_to_its_method() {
 
 #[test]
 fn a_ban_on_the_brackets_of_typing_finds_them() {
-    let source = "from typing import List, Union
+    // `Union` is a class of its own from Python 3.14 on.
+    for (version, forms) in [
+        ("3.13", &["3 local/ban0", "4 local/ban0"][..]),
+        ("3.14", &["4 local/ban0"]),
+    ] {
+        let python = if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        };
+        let packages = if cfg!(windows) {
+            ".venv/Lib/site-packages/some.py".to_string()
+        } else {
+            format!(".venv/lib/python{version}/site-packages/some.py")
+        };
+        let environment = format!("home = .\nversion = {version}.0\n");
+        for (banned, expected) in [
+            ("typing._SpecialForm.__getitem__", forms),
+            ("compat.Form.__getitem__", forms),
+            ("typing._Alias.__getitem__", &["5 local/ban0"]),
+        ] {
+            let found = findings(&[
+                ("guardlint.toml", &bans(&[banned])),
+                (".venv/pyvenv.cfg", &environment),
+                (python, ""),
+                (&packages, ""),
+                ("compat.py", "from typing import _SpecialForm as Form\n"),
+                (
+                    "a.py",
+                    "from typing import List, Union
 import typing
-Union[int, str]  # bad
-typing.Optional[int]  # bad
-";
-    check_marks("typing._SpecialForm.__getitem__", "", source);
-    let source = "from typing import List, Union
-List[int]  # bad
 Union[int, str]
-";
-    check_marks("typing._Alias.__getitem__", "", source);
+typing.Optional[int]
+List[int]
+",
+                ),
+            ]);
+            assert_eq!(found, expected, "{banned} with Python {version}");
+        }
+    }
 }
 
 #[test]
