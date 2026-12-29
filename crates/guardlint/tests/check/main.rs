@@ -15,6 +15,7 @@ mod patterns;
 mod python_plugins;
 mod quoted_types;
 mod real_projects;
+mod setup;
 mod since;
 mod systems;
 
