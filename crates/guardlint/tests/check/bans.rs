@@ -816,6 +816,14 @@ fn a_name_that_python_removed_is_not_said_to_be_there() {
         ),
         ("ssl.wrap_socket", "import ssl\nssl.wrap_socket(s)\n"),
         (
+            "collections.Mapping.get",
+            "import collections\ncollections.Mapping.get({}, 1)\n",
+        ),
+        (
+            "inspect.ArgSpec.args",
+            "import inspect\ninspect.ArgSpec.args\n",
+        ),
+        (
             "unittest.makeSuite",
             "import unittest\nunittest.makeSuite(C)\n",
         ),
@@ -842,6 +850,10 @@ fn a_ban_finds_a_builtin_that_python_removed() {
             &["2:26", "3:1"][..],
         ),
         ("import builtins\nbuiltins.unicode('a')\n", &["2:1"]),
+        (
+            "a: \"unicode\" = 1\ndef f(b: 'list[unicode]'): ...\nc = 'unicode'\n",
+            &["1:5", "2:16"],
+        ),
         ("def f(unicode):\n    return unicode\n", &[]),
         (
             "try:\n    unicode\nexcept NameError:\n    unicode = str\nunicode('a')\n",
@@ -861,6 +873,21 @@ fn a_ban_finds_a_builtin_that_python_removed() {
         for (found, line) in found.iter().zip(lines) {
             assert!(found.starts_with(&format!("a.py:{line}:")), "{found}");
         }
+    }
+}
+
+#[test]
+fn a_removed_method_of_a_builtin_is_found_by_the_name_of_the_class() {
+    let source = "dict.has_key({}, 1)\nmap(dict.has_key, [])\nx: 'dict' = {}\nx.has_key(1)\n\
+                  def f(dict): dict.has_key(1)\n";
+    let outcome = check_removed("builtins.dict.has_key", "removed = true", source);
+    assert!(
+        outcome.err.contains("its class is still there"),
+        "{}",
+        outcome.err
+    );
+    for line in ["a.py:1:1", "a.py:2:5", "2 problems in"] {
+        assert!(outcome.out.contains(line), "{line}: {}", outcome.out);
     }
 }
 

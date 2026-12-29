@@ -537,9 +537,11 @@ impl Project {
                     removed.push(index);
                     if let Some(&owner) = owners.get(&index)
                         && let Some(stmt) = module.syntax().body[owner].as_expr_stmt()
-                        && !definitions(&probe, &stmt.value).is_empty()
                     {
-                        gone_methods.push(name.to_string());
+                        let owner = definitions(&probe, &stmt.value);
+                        if !owner.is_empty() && !is_for_other_python(&probe, &stmt.value, &owner) {
+                            gone_methods.push(name.to_string());
+                        }
                     }
                     continue;
                 }
@@ -1066,24 +1068,17 @@ impl<'db> Resolver<'db> {
         })
     }
 
-    /// Whether the stubs of the standard library have a target only for other versions of Python than the one here.
-    /// Its definitions are found all the same.
+    /// See [`is_for_other_python`].
     pub(crate) fn is_for_other_python(&self, target: usize) -> bool {
         let TargetKind::Symbol { statement, .. } = self.kinds[target] else {
             return false;
         };
-        let mut definitions = self.targets[target]
-            .iter()
-            .filter_map(ResolvedDefinition::definition);
-        let is_standard = definitions
-            .any(|definition| standard_module(self.db, definition.program_file(self.db)).is_some());
         let module = parsed_module(self.db, self.probe.python_file()).load(self.db);
-        let named = module.syntax().body[statement]
+        module.syntax().body[statement]
             .as_expr_stmt()
-            .and_then(|stmt| stmt.value.as_attribute_expr());
-        is_standard
-            && named
-                .is_some_and(|named| static_member_type_for_attribute(&self.probe, named).is_none())
+            .is_some_and(|stmt| {
+                is_for_other_python(&self.probe, &stmt.value, &self.targets[target])
+            })
     }
 
     /// How to import a target and what to call it with, in one short line. `name` is its full name.
@@ -4032,6 +4027,24 @@ fn standard_module<'db>(db: &'db dyn SemanticDb, file: ProgramFile<'db>) -> Opti
     }
     let module = file_to_module(db, file.resolver_file(db))?;
     Some(module.name(db).as_str())
+}
+
+/// Whether the stubs of the standard library have a name such as `collections.Mapping` only for other versions of
+/// Python than the one here. Its definitions, `found`, are there all the same.
+fn is_for_other_python<'db>(
+    model: &SemanticModel<'db>,
+    named: &Expr,
+    found: &[ResolvedDefinition<'db>],
+) -> bool {
+    let db = model.db();
+    let is_standard = found
+        .iter()
+        .filter_map(ResolvedDefinition::definition)
+        .any(|definition| standard_module(db, definition.program_file(db)).is_some());
+    is_standard
+        && named
+            .as_attribute_expr()
+            .is_some_and(|named| static_member_type_for_attribute(model, named).is_none())
 }
 
 /// Which one of the two a module of the standard library has.

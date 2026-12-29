@@ -2226,12 +2226,12 @@ impl<'a, 'db> Walk<'a, 'db> {
                 .collect();
             found.sort_unstable();
             found.dedup();
-            // A builtin that Python removed needs no import.
-            if let Expr::Name(name) = expr
-                && let Some(&id) = names.by_import.get(&format!("builtins.{}", name.id))
+            // A builtin that Python removed, or a method of one, needs no import.
+            let builtin = format!("builtins.{}{}", dotted.name(), dotted.rest);
+            if let Some(&id) = names.by_import.get(&builtin)
                 && !self.imports.contains_key("*")
                 && matches!(self.bindings(&dotted), Bindings::Unknown)
-                && !(self.open.is_unreachable(expr) && self.may_bind(name))
+                && !(self.open.is_unreachable(expr) && self.may_bind(dotted.root))
             {
                 found.push(id);
             }
@@ -2546,7 +2546,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                 names.symbols.contains_key(word)
                     || names.submodules.contains_key(word)
                     || self.aliases.contains_key(word)
-                    || (!names.by_import.is_empty() && self.imports.contains_key(word))
+                    || (!names.by_import.is_empty()
+                        && (self.imports.contains_key(word)
+                            || names.by_import.contains_key(&format!("builtins.{word}"))))
                     || (has_star && names.by_import.keys().any(|name| last_part(name) == word))
             })
     }
