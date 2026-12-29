@@ -1984,13 +1984,23 @@ impl<'a, 'db> Walk<'a, 'db> {
             };
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
-            let mut is_class = self.open.is_class(object);
-            let mut found = AttributeUse::default();
-            if is_class {
-                found = self
-                    .resolver
-                    .metaclass_attribute_is(self.open, &question, candidates);
-            }
+            // `list[int]` would be a method of the class of the class. Working out its type can take long.
+            let by_name = (method == "__getitem__"
+                && !candidates.iter().any(|&id| self.resolver.is_of_form(id)))
+            .then(|| {
+                self.resolver
+                    .metaclass_attribute_by_name(self.open, &question, candidates)
+            })
+            .flatten();
+            let mut is_class = by_name.is_some() || self.open.is_class(object);
+            let mut found = by_name.unwrap_or_else(|| {
+                if is_class {
+                    self.resolver
+                        .metaclass_attribute_is(self.open, &question, candidates)
+                } else {
+                    AttributeUse::default()
+                }
+            });
             if found.targets.is_empty()
                 && let Some((resolver, open)) =
                     self.resolver.for_any_version(self.open, object, candidates)

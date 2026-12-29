@@ -305,6 +305,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the whole project, also when only some files are checked, so pre-commit and `guardlint hook` take longer with them. They are off by default:
   - **`structure/no-copied-function` bans functions that repeat the body of another one,** in any file, also with other names and texts.
   - **`structure/no-copied-fields` bans data classes with the same fields as another one,** and the same for `NamedTuple`, `TypedDict` and pydantic models.
+- **A ban on `builtins.list.__getitem__` and the like no longer hangs on type aliases that refer to each other**, as in
+  `Rows = List["Tree"]` and `Tree = Union[Rows, Table]`. It no longer asks for the types around the brackets when the name before them can only be
+  one class or one form from `typing`. With other names, and with any rule that asks for the type of a value in the same scope,
+  such aliases can still hang. These bans also no longer report the brackets of such names as possible in code that a type checker skips, as in
+  the `else` of `if TYPE_CHECKING:`.
 
 ## 0.4.0 (2026-12-27)
 
