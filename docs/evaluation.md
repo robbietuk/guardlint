@@ -430,6 +430,13 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   import names the module.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
+- Type aliases that lead back to each other through `Union` or `Optional` can still make guardlint hang when a rule asks for the type of a
+  value in the same scope, because ty then works out the whole scope and hangs on them. With a ban on `builtins.dict.__getitem__`,
+  `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that is not surely one class or one form from `typing`:
+  one that an assignment or a star import gives, as after `L = list`, one that means something else in another place of the same file, such as
+  a parameter called `List`, one that `isinstance` or the like tests, one from a package that isn't installed, such as `NDArray["Tree"]`,
+  and a class named through a module of the project, as in `models.Page["Tree"]`. So is `__all__ += ["Tree"]` beside them, with a ban on
+  `builtins.list.__getitem__` or `builtins.list.__add__`. See [issue 314](https://github.com/robbietuk/guardlint/issues/314).
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.
