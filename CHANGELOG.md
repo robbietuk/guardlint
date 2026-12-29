@@ -283,6 +283,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint setup claude` puts the hook into `.claude/settings.json`** and leaves the rest of the file as it is. It also adds what an
   older hook lacks for shell commands. `--check` shows whether the hook is set up, whether its program is found, which settings it uses and when it last ran.
   [How to use it](docs/configuration.md#telling-an-agent-after-each-edit).
+- **`[[layer]]` says which part of a project may import which,** as between the model, view model and view in MVVM. Name the folders of each part and
+  the parts that it may import. A folder that does not exist is an error. See
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#layers-which-part-may-import-which).
 
 ## 0.4.0 (2026-12-27)
 
