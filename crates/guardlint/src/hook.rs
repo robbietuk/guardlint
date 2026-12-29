@@ -561,7 +561,7 @@ fn is_left_out(
 
 /// What is wrong in one project.
 struct Found {
-    /// About which settings were used.
+    /// About which settings were used, and what could not be compared.
     notes: BTreeSet<String>,
     compared: Compared,
     files: usize,
@@ -575,7 +575,7 @@ impl Found {
     fn of(
         config: Config,
         is_chosen: IsChosen,
-        notes: BTreeSet<String>,
+        mut notes: BTreeSet<String>,
         paths: &[PathBuf],
     ) -> Result<Self> {
         let file = config.file.as_ref().filter(|_| is_chosen);
@@ -584,8 +584,10 @@ impl Found {
             .map(|name| name.to_string_lossy().into_owned());
         let no_python_plugins = config.no_python_plugins.is_some();
         let engine = Shared::default().engine_for(config, Format::Text)?;
-        // For single files, its notes only say that `include` leaves some out. Nobody named them here.
         let report = engine.check(paths)?;
+        // Its other notes say that `include` leaves some files out, which nobody named here, or are about
+        // the rest of the project.
+        notes.extend(report.missed.values().flatten().cloned());
         Ok(Self {
             notes,
             files: report.paths.len(),

@@ -137,8 +137,9 @@ installed.
   it adds the tag. A step in the release here would need a stored token for another repository.
 - **The hook's version is separate** from the guardlint that runs in CI, so the two can disagree until both are
   upgraded. The README says so, and the hook with `uv run` avoids it.
-- **An environment outside `.venv` is not found.** pre-commit puts its own in place of the active one. guardlint
-  then warns that the packages are not installed, and [pre-commit](configuration.md#pre-commit) has the ways around it.
+- **An environment outside `.venv` is not found,** except an active conda environment (decision 80). pre-commit puts its own in
+  place of the active one. guardlint then warns that the packages are not installed, and
+  [pre-commit](configuration.md#pre-commit) has the ways around it.
 
 **To change:** easy, but people's settings name that repository, so it has to stay.
 
@@ -414,12 +415,13 @@ the helpers are shared. Unit tests stay in the file they test until they get in 
 reading it: those of `pattern.rs` were a third of the file, so they are in `pattern/tests.rs`.
 **To change:** easy.
 
-## 39. Each wheel is built and run on the kind of machine it is for
+## 39. Each wheel is run on the kind of machine it is for
 
 **Why:** `pip install` failed where there was no wheel, because there was no source package until
 decision 56. There are now wheels for Linux and Alpine on x86-64 and ARM, macOS on Intel and ARM, and
 Windows on x86-64. GitHub has a machine of each kind for public repositories, so every wheel is
-built and tested on the processor it is for. The Alpine wheels are built and tested in containers.
+tested on the processor it is for, and all but the one for Intel Macs are built there too (decision 71).
+The Alpine wheels are built and tested in containers.
 The trial release does not install those from TestPyPI.
 **On Alpine, memory comes from `mimalloc`:** with the allocator of its C library, checking 327 files
 took 1.9 s instead of 0.45 s. With `mimalloc` it takes 0.4 s. All systems use it now (decision 49).
@@ -691,6 +693,8 @@ as recorded violations are.
 - **Only files with findings are read again,** so a clean run takes no longer. On a project of 78
   files with about 120 findings, `--since` took 0.4 s instead of 0.15 s.
 - **A commit that is missing is an error** that says what to fetch, since CI often clones only the latest one.
+- **`exceptions --since` compares what the exceptions silence** in the same way. The lines around a comment would not do: an exception
+  for a whole file would be new whenever the first import changes. Another reason for the same code is not new.
 
 **Checked:** for 24 pairs of commits of that project, with every rule on, the result was the same as
 recording the old version's violations and checking the new version against them.
@@ -913,8 +917,8 @@ code in a comment about a variable of that name, as in `# todo: list[str] = []` 
 
 ## 68. Releases on GitHub carry the programs from the wheels
 
-**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system, built and
-tested there, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
+**Why:** machines without pip, and tools such as mise, need a plain download. The wheels already hold a program for each system,
+tested on it, so the last job of a release takes it out of each instead of compiling again. `.github/pack_programs.py` does that, and CI
 runs it on every package that it builds.
 
 - **It comes after everything else,** so a failure there leaves PyPI and the release's notes as they are. Running the job again replaces the files with the same ones.
@@ -957,6 +961,18 @@ which could disagree with the tag.
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
 
+## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
+
+**Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
+with a release's settings and no cache, an ARM Mac built the same wheel in 7 minutes and an Intel one tested it in half a minute.
+Both ways, the wheel is for macOS 10.12 and newer.
+
+- **The test is a job of its own,** which gets the wheel that was built and does what the other jobs do with theirs. Nothing is published unless it passes.
+- **It waits for all wheels,** although it needs only one, because one list of systems is easier to follow. That costs up to a minute or two.
+
+**What is slowest now:** Windows, and sometimes the ARM Macs.
+**To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
+
 ## 73. A rule that compares files reads all of them, and reports where it is asked to
 
 **Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
@@ -965,9 +981,28 @@ one half did not change, and would call an exception for it unused.
 - **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
 - **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
   out of the comparison too, use `exclude`, or leave them out of `include`.
-- **When a file can't be read, none of its exceptions are called unused,** because the other half may be in there.
+- **When a file can't be read, none of its exceptions are called unused, and no recorded violation gone,** because
+  the other half may be in there.
 - **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** easy while no built-in rule does it.
+
+## 80. In a hook, an active conda environment adds to pre-commit's own
+
+**Why:** pre-commit points `VIRTUAL_ENV` at the environment that it made for the hook, so a ban on a method of an installed package found
+nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` still reaches the hook.
+
+- **It is looked in second, and does not replace pre-commit's.** So `additional_dependencies` keep working, and rules in Python keep the
+  Python and the packages that they had. `python` in the settings and the project's `.venv` come before both, and then conda is not used.
+- **Only in an environment that pre-commit or prek made,** known by its name or a file in it. A hook with `language: system` or `uv run` has
+  the environment that somebody chose.
+- **Not conda's `base`,** which is often active by chance.
+- **No setting to turn on.** Only those who read the warning would find it, and for the others the hook would go on missing what it
+  promises to find. It changes nothing for a project with `.venv` or `python`, or without conda.
+
+**What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
+avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
+not found, and if one is active on top of conda's, the hook looks in conda's.
+**To change:** easy.

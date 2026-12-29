@@ -3,14 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
 use guardlint_core::ast::Stmt;
 use guardlint_core::{
-    Commit, Compared, Config, Decision, Deferred, Engine, FileContext, Plugin, PluginConfig,
-    Report, Reporter, Rule, RuleInfo, Trust,
+    Baseline, Commit, Compared, Config, Decision, Deferred, Engine, FileContext, Plugin,
+    PluginConfig, Report, Reporter, Rule, RuleInfo, TokenKind, Trust,
 };
 use serde::Deserialize;
 use tempfile::TempDir;
@@ -177,6 +177,31 @@ fn a_run_on_one_file_finds_there_what_a_run_on_the_project_does() {
 }
 
 #[test]
+fn the_rule_gets_files_in_the_same_order_whichever_are_checked() {
+    let folder = project(&[("a.py", F), ("b.py", F), ("c.py", F)]);
+    let whole = check(folder.path(), "", &[]);
+    let some = check(folder.path(), "", &["b.py", "c.py"]);
+    let others: Vec<_> = whole.findings().filter(|it| it.path != "a.py").collect();
+    assert_eq!(some.findings().collect::<Vec<_>>(), others);
+}
+
+#[test]
+fn a_folder_that_is_not_there_does_not_stop_a_run_on_others() {
+    let folder = project(&[("src/a.py", F), ("src/b.py", F), ("src/c.py", EXCEPTED)]);
+    let settings = "include = ['src', 'gone']";
+    let report = check(folder.path(), settings, &["src/b.py"]);
+    assert_eq!(found(&report), ["src/b.py copies/same-body"]);
+    assert_eq!(report.notes.len(), 1);
+    assert!(report.notes[0].contains("could not read `gone`"));
+    fs::remove_file(folder.path().join("src/a.py")).unwrap();
+    fs::remove_file(folder.path().join("src/b.py")).unwrap();
+    assert_eq!(
+        found(&check(folder.path(), settings, &["src/c.py"])),
+        [""; 0]
+    );
+}
+
+#[test]
 fn an_exception_is_used_when_only_its_file_is_checked() {
     let folder = project(&[("a.py", F), ("b.py", EXCEPTED)]);
     let one = check(folder.path(), "", &["b.py"]);
@@ -235,6 +260,107 @@ fn a_rule_can_say_that_it_could_not_check_a_file() {
     }
 }
 
+/// How many recorded violations are gone, and how the record can shrink.
+fn gone(folder: &Path, settings: &str, record: &Baseline, paths: &[&str]) -> (usize, &'static str) {
+    let report = check(folder, settings, paths);
+    let compared = record.compare(&engine(folder, settings), report);
+    (compared.gone, compared.how_to_shrink)
+}
+
+#[test]
+fn a_recorded_violation_is_not_gone_when_the_other_half_can_not_be_read() {
+    let folder = project(&[("a.py", F), ("b.py", F), ("c.py", F)]);
+    let record = Baseline::of(check(folder.path(), "", &[]).findings());
+    assert_eq!(record.total(), 3);
+    write(folder.path(), &[("a.py", "def f(:\n"), ("c.py", "x = 1\n")]);
+    for paths in [&["b.py"][..], &["b.py", "c.py"], &[]] {
+        let (gone, how) = gone(folder.path(), "", &record, paths);
+        assert_eq!(gone, 0, "{paths:?}");
+        assert!(how.contains("once every file can be checked"), "{how}");
+    }
+    // What was in a file that is gone is gone too.
+    fs::remove_file(folder.path().join("c.py")).unwrap();
+    assert_eq!(gone(folder.path(), "", &record, &["b.py"]).0, 1);
+    // The rule may not report where it could not check, so no finding says so.
+    let unclear = format!("def f():\n    {UNCLEAR}\n");
+    write(folder.path(), &[("a.py", &unclear), ("c.py", "x = 1\n")]);
+    let settings = "[rules.'copies/same-body']\nallow-in = ['a.py']";
+    let whole = check(folder.path(), settings, &[]);
+    assert_eq!(whole.unreadable().count(), 0);
+    assert!(whole.missed.contains_key("copies/same-body"));
+    assert_eq!(gone(folder.path(), settings, &record, &["b.py"]).0, 0);
+    // With all of them read, it is gone.
+    write(folder.path(), &[("a.py", "x = 1\n")]);
+    assert_eq!(gone(folder.path(), "", &record, &["b.py"]).0, 1);
+}
+
+/// Reports each comment that is in another file too, without the exceptions in it.
+struct SameComment(RuleInfo);
+
+impl Rule for SameComment {
+    fn info(&self) -> &RuleInfo {
+        &self.0
+    }
+
+    fn compares_files(&self) -> bool {
+        true
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        let tokens = file.tokens().iter();
+        for comment in tokens.filter(|token| token.kind() == TokenKind::Comment) {
+            let text = file.without_exception(file.text(comment)).trim_end();
+            let checked = file.is_checked_by("copies/same-comment");
+            report.defer(comment, format!("{checked} {text}").into());
+        }
+    }
+
+    fn finish(&self, deferred: &[Deferred]) -> Result<Vec<Decision>> {
+        let is_twice = |item: &usize| {
+            let this = &deferred[*item];
+            let mut others = deferred.iter().filter(|other| other.path != this.path);
+            others.any(|other| other.payload == this.payload)
+        };
+        let decision = |item| Decision {
+            item,
+            span: None,
+            message: "in another file too".into(),
+            certain: true,
+            not_checked: false,
+        };
+        let items = 0..deferred.len();
+        Ok(items.filter(is_twice).map(decision).collect())
+    }
+}
+
+struct Comments;
+
+impl Plugin for Comments {
+    fn name(&self) -> &'static str {
+        "copies"
+    }
+
+    fn rules(&self, _: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
+        Ok(vec![Box::new(SameComment(RuleInfo {
+            name: "same-comment".into(),
+            default: true,
+            ..RuleInfo::default()
+        }))])
+    }
+}
+
+#[test]
+fn a_file_looks_the_same_to_a_rule_when_it_is_only_compared() {
+    let except =
+        |reason| format!("x = 1  # the total # guardlint: ignore[copies/same-comment] {reason}\n");
+    let folder = project(&[("a.py", &except("generated")), ("b.py", &except("copied"))]);
+    let config = Config::from_table(toml::Table::new(), folder.path(), &[]).unwrap();
+    let engine = Engine::new(config, &[Box::new(Comments)], &[]).unwrap();
+    for paths in [vec![], vec![folder.path().join("a.py")]] {
+        assert_eq!(found(&engine.check(&paths).unwrap()), [""; 0], "{paths:?}");
+    }
+}
+
 #[test]
 fn a_file_named_through_a_link_is_not_its_own_copy() {
     let folder = project(&[("a.py", F)]);
@@ -247,6 +373,17 @@ fn a_file_named_through_a_link_is_not_its_own_copy() {
     let report = check(folder.path(), "", &["link.py"]);
     assert_eq!(report.paths, ["link.py"]);
     assert!(found(&report).is_empty());
+    let both = check(folder.path(), "", &["a.py", "link.py"]);
+    assert_eq!(both.paths, ["a.py", "link.py"]);
+    assert!(found(&both).is_empty());
+    // It is reported under its own name, and an exception is needed under both.
+    write(folder.path(), &[("a.py", EXCEPTED), ("0.py", F)]);
+    let both = check(folder.path(), "", &["0.py", "a.py", "link.py"]);
+    assert_eq!(found(&both), ["0.py copies/same-body"]);
+    assert_eq!(
+        both.findings().next().unwrap().message,
+        "the same as in a.py"
+    );
 }
 
 #[test]
@@ -409,4 +546,31 @@ fn old_code_is_compared_with_all_the_old_code() {
     );
     let settings = "[rules.'copies/same-body']\nallow-in = ['d.py', 'a.py']";
     assert!(new_in(folder.path(), settings, &["b.py"]).is_empty());
+}
+
+#[test]
+fn old_code_that_can_not_be_read_makes_only_what_was_missed_new() {
+    let folder = project(&[("a.py", F), ("b.py", F), ("broken.py", "def f(:\n")]);
+    git(folder.path(), &["init", "--quiet"]);
+    git(folder.path(), &["add", "."]);
+    git(folder.path(), &["commit", "--quiet", "-m", "x"]);
+    let engine = engine(folder.path(), "");
+    let compared = Compared {
+        new: engine
+            .check(&[PathBuf::from("a.py")])
+            .unwrap()
+            .into_findings(),
+        ..Compared::default()
+    };
+    let commit = Commit::find(engine.root(), "HEAD", Trust::Trusted).unwrap();
+    let compared = compared.since(&engine, &commit).unwrap();
+    assert!(compared.new.is_empty());
+    let older = compared.older.unwrap();
+    assert_eq!((older.count, older.notes.len()), (1, 1));
+    let note = &older.notes[0];
+    assert!(note.contains("could not read `broken.py`"), "{note}");
+    assert!(
+        note.ends_with("What it missed there is reported as new."),
+        "{note}"
+    );
 }
