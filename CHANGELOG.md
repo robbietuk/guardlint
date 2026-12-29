@@ -18,7 +18,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   before, such as tests in there. Start the name of what is not a rule with `_`.
 - **`guardlint hook` works in a git worktree inside the project,** such as those that Claude Code makes. It uses the settings and the record of
   the worktree. Before, it used those of the folder that the agent was started in, and could miss everything. In a worktree of the
-  agent's own repository, rules in Python run too, also when it is outside the project's folder.
+  agent's own repository, rules in Python run too, also when it is outside the project's folder. After a shell command, it also looks in
+  the folder that `cwd` in its input names, since hooks run in the main checkout in a worktree session of Claude's desktop app.
 - **`guardlint hook` leaves out files that git ignores, and hidden ones that git does not track,** as a run on the project does.
 - **Bans on methods find more.** These were missed without a word:
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
