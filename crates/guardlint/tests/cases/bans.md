@@ -355,6 +355,28 @@ if not t.TYPE_CHECKING:
     Plain = List[int]
 ```
 
+The same goes for code for another version of Python. A decorated class has no known type there, so brackets
+after it are reported as possible.
+
+```python old.py
+import sys
+import typing as t
+from dataclasses import dataclass
+from typing import Dict, List, Union
+
+if sys.version_info < (3, 0):
+    @dataclass
+    class Node(t.Generic[t.TypeVar("T")]): ...
+
+    Nodes = Node["Json"]  #! local/no-item
+    Rows = List["Json"]
+    Pairs = Dict[str, "Json"]
+    Json = Union[Nodes, Rows, Pairs, None]
+
+    def last(rows: list) -> object:
+        return rows[-1]  #! local/no-item
+```
+
 ## Brackets of values that look like a type
 
 A name counts as a type only when everything that gives it something gives it the same class or form of `typing`.

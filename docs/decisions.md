@@ -1112,12 +1112,14 @@ second look comes only for an object with no known type, or with a type that ty 
 **Code that ty hides for another reason gets no second look,** also in a file that names `version_info`: below `if not TYPE_CHECKING:` or
 `if False:`, and after a `return`. Such code may well run on this Python, and other versions say nothing about it. An object
 in it that ty gives no type is reported as possible, as before, and `unknown = "ignore"` leaves it out. The same goes for code behind a
-condition that names both `TYPE_CHECKING` and the version.
+condition that names both `TYPE_CHECKING` and the version. Brackets after a name that is no variable of a function, as in `Nodes["Tree"]`,
+get none for bans such as `builtins.list.__getitem__`: the name may well be a type, and ty can hang on types that refer to each other.
 
 **What this misses:** a constant such as `six.PY2` from an installed package, and notebooks. Code after a `return` still has no types.
 A name that is imported from one place for old versions and from another for new ones can be either in the second look. So where the first
 look knows no type, a method that only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
-That is so too after `if TYPE_CHECKING and sys.version_info >= (3, 11): return`. A class that inherits from such a name has the methods
+That is so too after `if TYPE_CHECKING and sys.version_info >= (3, 11): return`, and where a condition gives `TYPE_CHECKING` another
+name, or combines the two in a constant, an `assert`, a `while` or a `match`. A class that inherits from such a name has the methods
 of both, and if both have the method, only that of the first counts, as in code that runs. So a banned one of the other is missed.
 **To change:** easy.
 

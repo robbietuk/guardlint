@@ -2338,7 +2338,7 @@ impl<'db> Resolver<'db> {
 
     /// Whether the class of a class may have this target. `false` for a method of a class such as `list`,
     /// which does not inherit from `type`.
-    fn is_of_metaclass(&self, target: usize) -> bool {
+    pub(crate) fn is_of_metaclass(&self, target: usize) -> bool {
         let type_itself = self.type_itself().map(Ancestor::Known);
         self.targets[target].iter().any(|found| {
             let class = found.definition().and_then(|definition| {
@@ -4018,7 +4018,7 @@ impl<'db> OpenFile<'db> {
 
     /// Whether ty may know less about `object` than it could, only because the code is for another version of
     /// Python.
-    fn may_be_for_another_version(&self, object: &Expr) -> bool {
+    pub(crate) fn may_be_for_another_version(&self, object: &Expr) -> bool {
         // In a function inside such code, ty gives types. They may lack what comes from around the function.
         let is_in_doubt = self.is_on_condition(object, 1)
             || self.is_on_condition(object, 0) && self.is_unreachable(object);
@@ -4138,6 +4138,28 @@ impl<'db> OpenFile<'db> {
             // Before the file binds a name of the builtins, or after `del`, it is still theirs.
             (types.all(|other| other == Some(first)) && builtin().is_none()).then_some(first)
         })
+    }
+
+    /// Whether `expr` is not a name, or starts with one that a function around it gives a value.
+    pub(crate) fn is_of_function(&self, expr: &Expr) -> bool {
+        let mut first = expr;
+        while let Expr::Attribute(attribute) = first {
+            first = &attribute.value;
+        }
+        let Expr::Name(name) = first else {
+            return true;
+        };
+        let index = semantic_index(self.model.db(), self.model.program_file());
+        let Some(start) = self.model.scope(first.into()) else {
+            return true;
+        };
+        let mut scopes = index.visible_ancestor_scopes(start);
+        scopes
+            .find(|&(id, _)| {
+                let symbol = index.place_table(id).symbol_by_name(&name.id);
+                symbol.is_some_and(|symbol| symbol.is_bound())
+            })
+            .is_some_and(|(_, scope)| scope.kind().is_function_like())
     }
 
     fn may_be_narrowed(&self, expr: &Expr) -> bool {
