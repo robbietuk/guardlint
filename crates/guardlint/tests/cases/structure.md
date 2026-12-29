@@ -849,3 +849,64 @@ class Section:  #! structure/no-copied-fields "`IndexedSection` in a.py"
     heading: str = ""
     level: int = 0
 ```
+
+## A helper that stayed when its work moved
+
+`cli.py` once called all of these. Those that still have a use are found by import, by attribute, by a text, or by a text that is
+put together.
+
+```toml
+select = ["structure/no-unused-private-function"]
+```
+
+```python app/cli.py
+"""Runs commands. `_describe` and `_run_stop` are mentioned here, which counts as a use."""
+import sys
+
+
+def _seconds(value):  #! structure/no-unused-private-function "nothing in the project uses `_seconds`"
+    return value * 60
+
+
+def _run_start(): ...
+def _run_stop(): ...
+def _describe(): ...
+def _print(): ...
+def _load(): ...
+
+
+if sys.platform == "win32":
+    def _width():  #! structure/no-unused-private-function
+        return 80
+else:
+    def _width():  #! structure/no-unused-private-function
+        return 100
+
+
+def main(name):
+    def _seconds_left():
+        return 1
+
+    return globals()[f"_run_{name}"]()
+```
+
+```python app/clock.py
+from .cli import (
+    main,
+    _load as load,
+)
+
+
+def _seconds(value):
+    return value * 60
+
+
+def wait():
+    # `_width` was used here.
+    return _seconds(1)
+```
+
+```python tests/test_cli.py
+def test_print(monkeypatch):
+    monkeypatch.setattr("app.cli._print", None)
+```

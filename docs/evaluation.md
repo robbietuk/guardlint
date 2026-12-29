@@ -375,6 +375,21 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
   optimization on a busy computer with 4 cores, so take only the proportion from it.
 
+## Private functions that nothing uses
+
+On December 29, 2026, `structure/no-unused-private-function` ran on 15 projects with their tests: the source packages of basic-memory 1.1.0, Black 26.12.0, click
+8.5.1, fastmcp 4.2.12, Flask 3.1.3, google-auth 2.63.7, httpx 0.29.0, mcp-agent 0.2.6, Nox 2026.12.24, openai-agents 0.30.0, Poetry 2.5.4, Scrapy 2.20.0, Sphinx
+9.2.0 and Werkzeug 3.1.9, and the repository of hermes-agent 0.19.0, whose package leaves out most tests. That is about 10,100 files.
+
+- **96 findings:** 55 in hermes-agent, 10 in Black, 9 in fastmcp, 8 in mcp-agent, 5 in openai-agents, 3 each in basic-memory and Flask, 2 in Sphinx, 1 in Werkzeug, and none
+  in the other six.
+- **Claude read 61,** all outside hermes-agent and 20 of its 55, picked at random. 51 should go: nothing uses them. Among them are two that Sphinx meant to
+  remove in 9.0, one of Flask that had moved to another file, and six copies of one helper in the tests of fastmcp. The other 10 are
+  files that Black's tests format, which a project keeps in `exclude`.
+- **It needs the tests.** With the package of hermes-agent instead of the repository, there were 69, because tests that are not in it use some of them.
+- **Time:** checking one file of openai-agents took 5.1 s, because all 1,067 are read, instead of 0.4 s with the rules of `exceptions`. This was a build without
+  optimization on a busy computer with 4 cores, so take only the proportion from it.
+
 ## Known gaps
 
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
@@ -387,6 +402,10 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   that are checked under the name of a symbolic link.
   It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:
   with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
+- `no-unused-private-function` misses functions that only other unused ones call until those are gone, that a string, a docstring or an attribute of the same name
+  mentions, or that share their name with one that another file imports. It misses methods, classes and variables. It reports a function that only something other than a checked Python
+  file names, such as an entry point in `pyproject.toml`, and one whose name is put together from its end, as in `f"_{kind}_page"`. When a file
+  can't be read, it reports what only that file uses.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,
