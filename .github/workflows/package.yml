@@ -21,7 +21,8 @@ env:
 jobs:
   wheel:
     name: ${{ matrix.name }}
-    # Each wheel is built and run on the kind of machine it is for.
+    # Each wheel is built and run on the kind of machine it is for, except the one for Intel Macs.
+    # Those are slow at compiling, so an ARM Mac builds it, and `macos-intel` below runs it.
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +37,7 @@ jobs:
             {"name": "alpine-x86_64", "os": "ubuntu-latest", "libc": "musllinux_1_2", "target": "x86_64-unknown-linux-musl"},
             {"name": "alpine-aarch64", "os": "ubuntu-24.04-arm", "libc": "musllinux_1_2", "target": "aarch64-unknown-linux-musl"},
             {"name": "macos-aarch64", "os": "macos-latest"},
-            {"name": "macos-x86_64", "os": "macos-15-intel"},
+            {"name": "macos-x86_64", "os": "macos-latest", "target": "x86_64-apple-darwin"},
             {"name": "windows-x86_64", "os": "windows-latest"}
           ]') }}
     runs-on: ${{ matrix.os }}
@@ -82,16 +83,18 @@ jobs:
             /tmp/env/bin/python -m guardlint --version
             /tmp/env/bin/guardlint test
             /tmp/env/bin/guardlint check'
-      - name: Install with pip
-        if: ${{ !startsWith(matrix.name, 'alpine') }}
+      - &pip
+        name: Install with pip
+        if: ${{ !startsWith(matrix.name, 'alpine') && matrix.name != 'macos-x86_64' }}
         run: |
           python3 -m venv pip-env
           if [ -d pip-env/Scripts ]; then bin=pip-env/Scripts; else bin=pip-env/bin; fi
           "$bin/python" -m pip install dist/*.whl
           "$bin/guardlint" --version
           "$bin/python" -m guardlint --version
-      - name: Install with uv, then check this repository
-        if: ${{ !startsWith(matrix.name, 'alpine') }}
+      - &uv
+        name: Install with uv, then check this repository
+        if: ${{ !startsWith(matrix.name, 'alpine') && matrix.name != 'macos-x86_64' }}
         run: |
           uv tool install dist/*.whl
           export PATH="$(uv tool dir --bin):$PATH"
@@ -101,8 +104,9 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: .github/try_package.sh dist/*.whl
       # A release does this after the upload to PyPI, which a mistake in it must not stop.
-      - name: Pack the program for a release on GitHub, and run it from the archive
-        if: github.ref_type != 'tag'
+      - &pack
+        name: Pack the program for a release on GitHub, and run it from the archive
+        if: github.ref_type != 'tag' && matrix.name != 'macos-x86_64'
         run: |
           python3 .github/pack_programs.py dist programs
           cat programs/SHA256SUMS
@@ -114,6 +118,27 @@ jobs:
         with:
           name: package-${{ matrix.name }}
           path: dist
+
+  # Nothing is published unless this passes too. Here `matrix.name` is empty, so the steps it shares
+  # with the job above all run.
+  macos-intel:
+    name: macos-x86_64 on Intel
+    needs: wheel
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos-x86_64
+          path: dist
+      - *pip
+      - *uv
+      - *pack
 
   source:
     name: source

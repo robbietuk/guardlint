@@ -1,7 +1,7 @@
 //! `guardlint hook`, which coding agents run after an edit.
 
 use std::fs::{self, TryLockError};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -48,12 +48,11 @@ fn start_hook(folder: &Path, project: Option<&Path>, input: &str, options: &[&st
         command.env("CLAUDE_PROJECT_DIR", project);
     }
     let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let written = child.stdin.take().unwrap().write_all(input.as_bytes());
+    // With a mistake in its options, the hook may end before it reads anything.
+    if let Err(error) = written {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe, "{error}");
+    }
     child
 }
 
