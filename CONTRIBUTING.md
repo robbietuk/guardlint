@@ -44,9 +44,10 @@ On the third of each month, the *Upgrade Ruff and ty* workflow looks for newer v
 can also be started by hand on the Actions page. Nothing is merged by itself.
 
 - **If guardlint builds with them,** it opens a pull request with the new versions, `Cargo.lock` and the licences, and starts CI
-  on its branch, on every system. If tests fail, the pull request says which.
-- **If it does not build,** it opens an issue labelled `library-upgrade` with the errors. Later failures update that issue, so
-  close it after upgrading by hand.
+  on its branch, on every system. If tests fail, the pull request says which. Read its changes before merging: the new libraries ran
+  in the job that made them. Its own CI run, only on Linux, waits until someone presses *Approve workflows to run*.
+- **If it does not build,** it opens an issue labelled `library-upgrade` with the errors. Later failures update that issue, and
+  merging a later pull request from the workflow closes it. Close it yourself after upgrading by hand.
 - **One setting:** *Allow GitHub Actions to create and approve pull requests* must be on in Settings › Actions › General.
   Otherwise an issue links to the branch. It needs no secret.
 - GitHub switches scheduled workflows off in a public repository after 60 days without activity. The Actions page then has a
@@ -58,7 +59,8 @@ By hand, on a branch:
 python3 .github/upgrade_libraries.py
 ```
 
-It changes the same files, then builds and tests. These versions belong together:
+It changes the same files, then builds and tests. Ruff's and ty's crates come without a licence file, so it saves the one from their
+commit of Ruff's repository in `.github/licenses/`, in place of the old one: commit that too. These versions belong together:
 
 - All `ruff_*` and `ty_*` libraries have the same version, because each release needs the others at exactly its own.
 - `salsa` has the version that `ruff_db` asks for. With another one, the program would contain two that don't fit together.

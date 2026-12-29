@@ -5,8 +5,9 @@
     python3 .github/upgrade_libraries.py --propose folder  # opens a pull request or issue
 
 upgrade-libraries.yml runs the last two in separate jobs. The new libraries run code while they are
-built and tested, so the job that does that can only read. The other one can write, and only
-applies the changes.
+built and tested, so the job that does that can only read. The other one can write, but only
+applies the changes and never runs that code. The code could have altered them, though, so changes
+to any other file are refused, and a person has to read the rest before merging.
 """
 
 from __future__ import annotations
@@ -21,11 +22,15 @@ from pathlib import Path
 from typing import Any
 
 from main_failure import fenced, harmless, run, shorten
+from third_party_licenses import COPIES, saved_copy, shipped_crates
 
 LABEL = "library-upgrade"
 MANIFEST = Path("Cargo.toml")
 # All that an upgrade changes by itself.
-CHANGED = ["Cargo.toml", "Cargo.lock", "THIRD-PARTY-LICENSES.txt"]
+CHANGED = re.compile(
+    r"Cargo\.(toml|lock)|THIRD-PARTY-LICENSES\.txt|\.github/licenses/[0-9a-f]{40}\.txt"
+)
+BRANCHES = "upgrade-libraries/"
 PINNED = re.compile(r'^((?:ruff|ty)_\w+|salsa)( = (?:\{ version = )?"=)([\d.]+)"', re.MULTILINE)
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 BY_HAND = "CONTRIBUTING.md, under *Upgrading Ruff's and ty's libraries*, says how to go on by hand."
@@ -103,6 +108,27 @@ def problem(what: str, output: str) -> str:
     return f"**{what}**\n\n{fenced(shorten(output), 'text')}"
 
 
+def ruffs_license() -> Path:
+    return saved_copy(next(crate for crate in shipped_crates() if crate["name"] == "ruff_db"))
+
+
+def replace_license(old: Path) -> None:
+    """Saves the licence of the new versions, because Ruff's and ty's crates come without one."""
+    new = ruffs_license()
+    if new == old:
+        return
+    address = f"https://raw.githubusercontent.com/astral-sh/ruff/{new.stem}/LICENSE"
+    with urllib.request.urlopen(address, timeout=60) as response:
+        new.write_bytes(response.read())
+    old.unlink(missing_ok=True)
+
+
+def save_patch(report: Path) -> None:
+    # Git leaves new files out until they are added. That stages removed ones, hence HEAD.
+    run("git", "add", "--intent-to-add", str(COPIES))
+    run("git", "diff", "HEAD", f"--output={(report / 'upgrade.patch').resolve()}")
+
+
 def upgrade(report: Path | None) -> dict[str, Any] | None:
     """Changes the files and tries them. Returns None if there is nothing newer."""
     manifest = MANIFEST.read_text(encoding="utf-8")
@@ -113,6 +139,7 @@ def upgrade(report: Path | None) -> dict[str, Any] | None:
         return {"version": None, "moved": "", "builds": False, "problems": [str(error)]}
     if new == old:
         return None
+    old_license = ruffs_license()
     MANIFEST.write_text(with_pins(manifest, new), encoding="utf-8", newline="\n")
     result: dict[str, Any] = {
         "version": new["ruff_db"],
@@ -127,12 +154,15 @@ def upgrade(report: Path | None) -> dict[str, Any] | None:
     if not worked:
         result["problems"].append(problem("Cargo finds no versions that fit together.", output))
         return result
+    try:
+        replace_license(old_license)
+    except OSError as error:
+        print(error, flush=True)  # The next command says which licence is missing.
     worked, output = attempt(sys.executable, ".github/third_party_licenses.py")
     if not worked:
         result["problems"].append(problem("The licences could not be updated.", output))
     if report:
-        # Before any of the new code runs, so that it can't change what gets proposed.
-        run("git", "diff", f"--output={(report / 'upgrade.patch').resolve()}", "--", *CHANGED)
+        save_patch(report)
     test = ("cargo", "test", "--workspace", "--locked", "--quiet")
     worked, output = attempt(*test, "--no-run", "--message-format", "short")
     if not worked:
@@ -145,10 +175,14 @@ def upgrade(report: Path | None) -> dict[str, Any] | None:
     return result
 
 
+def find_issues() -> list[dict[str, Any]]:
+    find = ("gh", "issue", "list", "--label", LABEL, "--state", "open", "--json", "number,title")
+    return json.loads(run(*find))
+
+
 def open_issue(title: str, body: str) -> None:
     """Opens an issue, or updates the one that is open, so that there is never more than one."""
-    find = ("gh", "issue", "list", "--label", LABEL, "--state", "open", "--json", "number,title")
-    if existing := json.loads(run(*find)):
+    if existing := find_issues():
         number = str(existing[0]["number"])
         # The same version again has nothing new to say.
         if existing[0]["title"] != title:
@@ -166,9 +200,10 @@ def open_issue(title: str, body: str) -> None:
 def push(patch: Path, branch: str, title: str) -> None:
     run("git", "switch", "--create", branch)
     run("git", "apply", "--index", str(patch.resolve()))
-    changed = run("git", "diff", "--cached", "--name-only").splitlines()
-    if unexpected := set(changed) - set(CHANGED):
-        sys.exit(f"The patch changes more than an upgrade does: {sorted(unexpected)}")
+    # A rename would show only the new name.
+    changed = run("git", "diff", "--cached", "--name-only", "--no-renames").splitlines()
+    if unexpected := [name for name in changed if not CHANGED.fullmatch(name)]:
+        sys.exit(f"The patch changes more than an upgrade does: {unexpected}")
     bot = "github-actions[bot]"
     run("git", "config", "user.name", bot)
     run("git", "config", "user.email", f"41898282+{bot}@users.noreply.github.com")
@@ -177,25 +212,32 @@ def push(patch: Path, branch: str, title: str) -> None:
 
 
 def open_pull_request(patch: Path, version: str, title: str, text: str) -> None:
-    branch = f"upgrade-libraries/{version}"
+    branch = BRANCHES + version
+    find = ("gh", "pr", "list", "--json", "number,headRefName", "--limit", "100", "--state")
+    # A closed one was turned down.
+    if json.loads(run(*find, "all", "--head", branch)):
+        return
     # Someone may have gone on from an earlier run's branch, so that is left alone.
     if not run("git", "ls-remote", "--heads", "origin", branch):
         push(patch, branch, title)
-        # GitHub starts nothing by itself for what a workflow pushes, except when asked like this.
-        run("gh", "workflow", "run", "ci.yml", "--ref", branch)
-    find = ("gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number")
-    if json.loads(run(*find)):
-        return
+    # The pull request's own CI waits for someone's approval, and covers only Linux.
+    run("gh", "workflow", "run", "ci.yml", "--ref", branch)
     body = (
         f"{text}\n\n"
         "Before merging, compare findings and speed with main, as CONTRIBUTING.md describes under "
         "*Upgrading Ruff's and ty's libraries*. The tests don't show new findings in real code.\n\n"
         f"CI was started on `{branch}`, on every system. After another push to it, start it again "
-        "on the Actions page, under CI, *Run workflow*."
+        "on the Actions page, under CI, *Run workflow*. The pull request's own run covers only "
+        "Linux, and starts once someone presses **Approve workflows to run**."
     )
+    for earlier in json.loads(run(*find, "open")):
+        if earlier["headRefName"].startswith(BRANCHES):
+            body += f"\n\nThis replaces #{earlier['number']}, which can be closed."
+    # Merging then closes the issue about an upgrade that failed.
+    closes = "".join(f"\n\nCloses #{issue['number']}" for issue in find_issues())
     create = ("gh", "pr", "create", "--base", "main", "--head", branch, "--title", title)
     try:
-        run(*create, "--body", body, "--assignee", os.environ["GITHUB_REPOSITORY_OWNER"])
+        run(*create, "--body", body + closes, "--assignee", os.environ["GITHUB_REPOSITORY_OWNER"])
     except subprocess.CalledProcessError:
         # A setting of the repository decides whether workflows may open pull requests.
         repository = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"

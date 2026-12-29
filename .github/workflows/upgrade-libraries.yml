@@ -5,7 +5,8 @@ name: Upgrade Ruff and ty
 # has the errors. When there is nothing newer, nothing happens.
 #
 # The new libraries run code while they are built and tested, so the first job can only read. The
-# second job can write, but only applies the changes. The script can also be run without GitHub.
+# second job can write, but only applies the changes, and only to the files that an upgrade changes. The
+# script can also be run without GitHub.
 on:
   schedule:
     - cron: "23 5 3 * *"
@@ -52,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: write # To start CI on the branch, which GitHub doesn't do for a workflow's push.
+      actions: write # To start CI on the branch, on every system and without waiting for approval.
       contents: write # To push the branch. Rules on main keep it from going there.
       issues: write
       pull-requests: write

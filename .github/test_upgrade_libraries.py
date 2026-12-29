@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from typing import Any
 from unittest import mock
 
 import upgrade_libraries
-from upgrade_libraries import CannotUpgrade, newest, order, pinned, propose, with_pins
+from upgrade_libraries import CannotUpgrade, newest, order, pinned, propose, save_patch, with_pins
 
 MANIFEST = """\
 [workspace.package]
@@ -70,6 +71,21 @@ class Versions(unittest.TestCase):
         with self.assertRaisesRegex(CannotUpgrade, "asks for salsa"):
             self.newest(ruff_db=versions, ty_vendored=versions)
 
+    def test_the_licence_is_replaced_by_that_of_the_new_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            old, new = Path(folder, "a" * 40 + ".txt"), Path(folder, "b" * 40 + ".txt")
+            old.write_text("old")
+            with (
+                mock.patch.object(upgrade_libraries, "ruffs_license", return_value=new),
+                mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"new")) as fetch,
+            ):
+                upgrade_libraries.replace_license(old)
+                upgrade_libraries.replace_license(new)
+            fetch.assert_called_once()
+            self.assertIn(f"/astral-sh/ruff/{'b' * 40}/LICENSE", fetch.call_args.args[0])
+            self.assertEqual([path.name for path in Path(folder).iterdir()], [new.name])
+            self.assertEqual(new.read_text(), "new")
+
     def test_versions_are_compared_as_numbers(self) -> None:
         self.assertGreater(order("0.0.10"), order("0.0.9"))
 
@@ -88,8 +104,11 @@ class Propose(unittest.TestCase):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(work)
         self.git("remote", "add", "origin", str(Path(temporary.name, "remote")))
-        for name in ("Cargo.toml", "build.rs"):
-            Path(name).write_text("old\n")
+        self.licenses = Path(".github/licenses")
+        self.licenses.mkdir(parents=True)
+        self.old_license = self.licenses / f"{'a' * 40}.txt"
+        for file in (Path("Cargo.toml"), Path("build.rs"), self.old_license):
+            file.write_text("old\n")
         self.git("add", ".")
         self.git("-c", "user.name=a", "-c", "user.email=a", "commit", "--quiet", "-m", "Start")
         self.asked: list[tuple[str, ...]] = []
@@ -120,13 +139,16 @@ class Propose(unittest.TestCase):
         what = " ".join(command[1:3])
         if what == self.refused:
             raise subprocess.CalledProcessError(1, command)
+        if what == "pr list" and "open" in command:
+            return self.answers.get("pr list open", "[]")
         return self.answers.get(what, "")
 
     def propose(self, *, builds: bool, problems: list[str], file: str = "Cargo.toml") -> list[str]:
         """Returns the `gh` commands that changed something."""
         Path(file).write_text("new\n")
-        self.git("diff", f"--output={self.report / 'upgrade.patch'}")
-        self.git("checkout", "--quiet", ".")
+        save_patch(self.report)
+        self.git("add", ".")
+        self.git("reset", "--quiet", "--hard")
         result = {"version": "0.0.10", "moved": "Moved.", "builds": builds, "problems": problems}
         (self.report / "result.json").write_text(json.dumps(result))
         self.asked.clear()
@@ -148,8 +170,34 @@ class Propose(unittest.TestCase):
     def test_the_next_run_leaves_it_alone(self) -> None:
         self.propose(builds=True, problems=[])
         self.git("switch", "--quiet", "main")
-        self.answers["pr list"] = '[{"number": 1}]'
+        self.answers["pr list"] = '[{"number": 1, "headRefName": "upgrade-libraries/0.0.10"}]'
         self.assertEqual(self.propose(builds=True, problems=[]), [])
+
+    def test_a_closed_pull_request_without_its_branch_stays_closed(self) -> None:
+        self.answers["pr list"] = '[{"number": 1, "headRefName": "upgrade-libraries/0.0.10"}]'
+        self.assertEqual(self.propose(builds=True, problems=[]), [])
+        self.assertEqual(self.git("ls-remote", "origin"), "")
+
+    def test_ci_that_could_not_be_started_is_started_by_the_next_run(self) -> None:
+        self.refused = "workflow run"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.propose(builds=True, problems=[])
+        self.git("switch", "--quiet", "main")
+        self.refused = ""
+        self.assertEqual(self.propose(builds=True, problems=[]), ["workflow run", "pr create"])
+
+    def test_it_names_what_it_replaces_and_closes(self) -> None:
+        self.answers["issue list"] = '[{"number": 5, "title": "An older version"}]'
+        self.answers["pr list open"] = json.dumps(
+            [
+                {"number": 7, "headRefName": "upgrade-libraries/0.0.9"},
+                {"number": 8, "headRefName": "something-else"},
+            ]
+        )
+        self.propose(builds=True, problems=[])
+        self.assertIn("This replaces #7,", self.body())
+        self.assertNotIn("#8", self.body())
+        self.assertIn("\nCloses #5", self.body())
 
     def test_an_issue_links_to_the_branch_when_pull_requests_are_not_allowed(self) -> None:
         self.refused = "pr create"
@@ -172,6 +220,21 @@ class Propose(unittest.TestCase):
         title = "Ruff's and ty's libraries can't be upgraded to 0.0.10"
         self.answers["issue list"] = json.dumps([{"number": 5, "title": title}])
         self.assertEqual(self.propose(builds=False, problems=["error"]), [])
+
+    def test_the_new_licence_is_pushed_and_the_old_one_removed(self) -> None:
+        self.old_license.unlink()
+        file = f".github/licenses/{'b' * 40}.txt"
+        self.propose(builds=True, problems=[], file=file)
+        branch = "origin/upgrade-libraries/0.0.10"
+        pushed = self.git("ls-tree", "-r", "--name-only", branch, ".github/licenses")
+        self.assertEqual(pushed, file)
+        self.assertEqual(self.git("show", f"{branch}:{file}"), "new")
+
+    def test_a_renamed_file_is_never_pushed(self) -> None:
+        Path("build.rs").rename(self.licenses / f"{'b' * 40}.txt")
+        with self.assertRaisesRegex(SystemExit, "build.rs"):
+            self.propose(builds=True, problems=[])
+        self.assertEqual(self.git("ls-remote", "origin"), "")
 
     def test_other_files_are_never_pushed(self) -> None:
         with self.assertRaisesRegex(SystemExit, "build.rs"):
