@@ -1939,6 +1939,45 @@ def f(own: Own, db: Db):
 }
 
 #[test]
+fn a_module_called_version_info_is_found_in_code_for_another_python() {
+    let own = [
+        ("own/__init__.py", "from .version_info import A as Known\n"),
+        (
+            "own/version_info.py",
+            "class A:\n    def act(self, n): ...\ndef run(): ...\n",
+        ),
+    ];
+    let source = "import sys
+import own
+import own.version_info as ovi
+from own import version_info as vi
+from own.version_info import A
+class Other:
+    def act(self, n): ...
+    def run(self): ...
+if sys.version_info < (3,):
+    vi.run()  # run
+    ovi.run()  # run
+    own.version_info.run()  # run
+    A.act(1)  # act
+    own.Known.act(1)  # maybe
+    A().act(1)  # maybe
+    Other().act(1)
+    Other().run()
+";
+    for (target, word) in [
+        ("own.version_info.run", "run"),
+        ("own.version_info.A.act", "act"),
+    ] {
+        let maybe = if word == "act" { "possible" } else { "none" };
+        let source = source
+            .replace(&format!("# {word}"), "# bad")
+            .replace("# maybe", &format!("# {maybe}"));
+        check_marks_among(target, &own, &source);
+    }
+}
+
+#[test]
 fn a_ban_covers_code_for_another_python_with_unknown_ignored() {
     let config = "select = []
 [[ban]]

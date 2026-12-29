@@ -960,6 +960,18 @@ which could disagree with the tag.
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
 
+## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
+
+**Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
+with a release's settings and no cache, an ARM Mac built the same wheel in 7 minutes and an Intel one tested it in half a minute.
+Both ways, the wheel is for macOS 10.12 and newer.
+
+- **The test is a job of its own,** which gets the wheel that was built and does what the other jobs do with theirs. Nothing is published unless it passes.
+- **It waits for all wheels,** although it needs only one, because one list of systems is easier to follow. That costs up to a minute or two.
+
+**What is slowest now:** Windows, and sometimes the ARM Macs.
+**To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
+
 ## 79. Bans look at code for another version of Python a second time
 
 **Why:** ty needs one version, and gives code for others no type. A ban on a method missed that code with `unknown = "ignore"`,
@@ -972,17 +984,7 @@ ty then can't tell which version a condition is about, so it gives the code for 
 others, a ban on 3 methods took about 11% more processor time, and one on 10 of the most common methods, such as `list.append`, about 20%.
 
 **What this misses:** a constant such as `six.PY2` from an installed package. Code after a `return` still has no types.
-## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
-
-**Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
-with a release's settings and no cache, an ARM Mac built the same wheel in 7 minutes and an Intel one tested it in half a minute.
-Both ways, the wheel is for macOS 10.12 and newer.
-
-- **The test is a job of its own,** which gets the wheel that was built and does what the other jobs do with theirs. Nothing is published unless it passes.
-- **It waits for all wheels,** although it needs only one, because one list of systems is easier to follow. That costs up to a minute or two.
-
-**What is slowest now:** Windows, and sometimes the ARM Macs.
-**To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
+**To change:** easy.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 

@@ -1870,6 +1870,11 @@ impl<'db> OpenFile<'db> {
             .then_some(false)
     }
 
+    /// Whether an attribute of `object` may still be something else than what was `found`.
+    pub(crate) fn may_have_more(&self, object: &Expr, found: &AttributeUse) -> bool {
+        found.may_be_inherited || self.is_unknown(object) || self.is_known_by_hasattr(object)
+    }
+
     /// Whether all that is known about an object is that `hasattr` found something in it, as for one
     /// with the type `object`.
     pub(crate) fn is_known_by_hasattr(&self, expr: &Expr) -> bool {

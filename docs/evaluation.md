@@ -293,7 +293,8 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
 - A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
   import names the module.
 - In code that only runs when a constant from an installed package says that Python is another version, such as `if six.PY2:`, types are not
-  known, so a ban on a method reports only possible uses there, and none with `unknown = "ignore"`.
+  known, so a ban on a method reports only possible uses there, and none with `unknown = "ignore"`. The same goes for code for
+  another version in a project whose own path has a folder called `site-packages` or `dist-packages`.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - The comment rules match wording in English, and will have false alarms.

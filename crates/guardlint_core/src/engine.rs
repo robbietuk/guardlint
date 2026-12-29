@@ -2104,28 +2104,17 @@ impl<'a, 'db> Walk<'a, 'db> {
         call: Option<&'a ExprCall>,
     ) {
         let object = &attribute.value;
-        let again = (!self.in_string)
-            .then(|| self.resolver.for_any_version(self.open, object, candidates))
-            .flatten();
-        let (resolver, open) = again.unwrap_or((self.resolver, self.open));
-        let found = resolver.attribute_is(open, attribute, candidates);
+        let found = self.resolver.attribute_is(self.open, attribute, candidates);
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        if !found.targets.is_empty() {
-            return;
-        }
-        let unreachable = open.is_unreachable(&attribute.value);
-        if !unreachable
-            && !found.may_be_inherited
-            && !open.is_unknown(&attribute.value)
-            && !open.is_known_by_hasattr(&attribute.value)
-        {
+        let unreachable = self.open.is_unreachable(object);
+        if !found.targets.is_empty() || !unreachable && !self.open.may_have_more(object, &found) {
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means. The same
         // goes for `unittest.mock.patch` when this file only imports `unittest`.
-        let dotted = if unreachable || self.may_be_in_module(&attribute.value) {
+        let dotted = if unreachable || self.may_be_in_module(object) {
             Dotted::read(expr)
         } else {
             None
@@ -2139,7 +2128,21 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        self.send_unknown(&unknown, &attribute.value, expr.range(), call);
+        // This comes last, so that it can't take away what is certain.
+        if !unknown.is_empty()
+            && !self.in_string
+            && let Some((resolver, open)) =
+                self.resolver.for_any_version(self.open, object, &unknown)
+        {
+            let found = resolver.attribute_is(open, attribute, &unknown);
+            for &id in &found.targets {
+                self.send(id, expr.range(), Resolution::Definition, call);
+            }
+            if !found.targets.is_empty() || !open.may_have_more(object, &found) {
+                return;
+            }
+        }
+        self.send_unknown(&unknown, object, expr.range(), call);
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
