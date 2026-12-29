@@ -51,6 +51,8 @@ impl HiddenGlobal {
                     "a = None\ndef f(x):\n    a = None\n    for b in x:\n        a = b\n    print(a)\ndef g():\n    return a",
                     "a = None\ndef f(x):\n    a: int = x\n    print(a)\ndef g():\n    return a",
                     "a = None\ndef f(x):\n    a = x\n    return a, 1\ndef g():\n    return a",
+                    "a = None\ndef f(x):\n    a = x\n    yield a\ndef g():\n    return a",
+                    "a = None\ndef f(x, a=None):\n    if a is None:\n        a = 30\n    x.get(a)\ndef g():\n    return a",
                     // No assignment.
                     "a = None\ndef f(x):\n    for a in x:\n        print(a)\ndef g():\n    return a",
                     "_a = None\ndef f(x):\n    _a = x\n    globals()['_a'] = _a\ndef g():\n    return _a",
@@ -97,8 +99,7 @@ impl Rule for HiddenGlobal {
             }
         }
         for function in &scopes.functions {
-            let mut seen: HashSet<&str> =
-                function.own.iter().map(|name| name.id.as_str()).collect();
+            let mut seen = function.meant_to_be_local();
             for target in &function.assigned {
                 let name = target.id.as_str();
                 let Some(reader) = readers.get(name) else {
@@ -145,13 +146,29 @@ struct Function<'a> {
     name: &'a str,
     /// The function around it, as an index. A class in between doesn't count, as for Python.
     outer: Option<usize>,
-    /// Every name that belongs to it, however it got its value.
-    local: HashSet<&'a str>,
-    /// Those that an assignment sets to something.
+    /// Every name that belongs to it, and how many places set it, in whatever way.
+    local: HashMap<&'a str, usize>,
+    /// Those that a plain assignment sets to something.
     assigned: Vec<&'a ExprName>,
-    /// Those that are surely meant to be its own: it starts them with `None` or a type, or returns them.
-    own: Vec<&'a ExprName>,
+    /// Those that it returns or yields.
+    returned: Vec<&'a ExprName>,
     reads: HashSet<&'a str>,
+}
+
+impl<'a> Function<'a> {
+    /// The names that are surely not missing a `global`: those that it returns, and those that something else than a plain
+    /// assignment sets too, such as a parameter, a loop, a type or `= None`.
+    fn meant_to_be_local(&self) -> HashSet<&'a str> {
+        let mut others = self.local.clone();
+        for target in &self.assigned {
+            if let Some(count) = others.get_mut(target.id.as_str()) {
+                *count -= 1;
+            }
+        }
+        others.retain(|_, count| *count > 0);
+        let returned = self.returned.iter().map(|name| name.id.as_str());
+        others.into_keys().chain(returned).collect()
+    }
 }
 
 /// Where a name gets its value.
@@ -182,7 +199,8 @@ impl<'a> Scopes<'a> {
     /// Whether a name in a function is a variable of it or of a function around it.
     fn is_local(&self, function: &Function, name: &str) -> bool {
         let next = |function: &&Function| function.outer.map(|outer| &self.functions[outer]);
-        std::iter::successors(Some(function), next).any(|function| function.local.contains(name))
+        std::iter::successors(Some(function), next)
+            .any(|function| function.local.contains_key(name))
     }
 
     fn set(&mut self, name: &'a str) {
@@ -190,7 +208,7 @@ impl<'a> Scopes<'a> {
             Scope::Module => *self.set_by_module.entry(name).or_default() += 1,
             Scope::Class => {}
             Scope::Function(index) => {
-                self.functions[index].local.insert(name);
+                *self.functions[index].local.entry(name).or_default() += 1;
             }
         }
     }
@@ -261,21 +279,14 @@ impl<'a> Visitor<'a> for Scopes<'a> {
                 if let Scope::Function(index) = self.scope {
                     let function = &mut self.functions[index];
                     match stmt {
-                        Stmt::Assign(assign) => {
-                            let names = if assign.value.is_none_literal_expr() {
-                                &mut function.own
-                            } else {
-                                &mut function.assigned
-                            };
+                        Stmt::Assign(assign) if !assign.value.is_none_literal_expr() => {
                             for target in &assign.targets {
-                                add_names(target, names);
+                                add_names(target, &mut function.assigned);
                             }
                         }
-                        // Python refuses this for a name in a `global` statement.
-                        Stmt::AnnAssign(assign) => add_names(&assign.target, &mut function.own),
                         Stmt::Return(end) => {
                             if let Some(value) = &end.value {
-                                add_names(value, &mut function.own);
+                                add_names(value, &mut function.returned);
                             }
                         }
                         _ => {}
@@ -293,6 +304,12 @@ impl<'a> Visitor<'a> for Scopes<'a> {
             } else if let Scope::Function(index) = self.scope {
                 self.functions[index].reads.insert(&name.id);
             }
+        }
+        if let Expr::Yield(given) = expr
+            && let Some(value) = &given.value
+            && let Scope::Function(index) = self.scope
+        {
+            add_names(value, &mut self.functions[index].returned);
         }
         walk_expr(self, expr);
     }

@@ -564,6 +564,50 @@ def newest(pages: list[str]) -> str | None:
     return page
 
 
+def show(name: str, page: str | None = None, *cache: str, _err: int = 0, **limit: int) -> None:
+    if page is None:
+        page = name
+    cache = cache[1:]
+    limit = {**limit, "a": 1}
+    _err = _err + 1
+    print(page, cache, limit, _err)
+
+
+def other_ways(items: list[str]) -> None:
+    for page in items:
+        page = page.strip()
+        print(page)
+    with open("a") as cache:
+        cache = cache.read()
+    try:
+        import limit
+
+        limit = limit.LIMIT
+    except ImportError as _err:
+        _err = str(_err)
+        print(_err)
+    print(cache, limit)
+
+
+def more_ways(items: list[str]) -> None:
+    match items:
+        case [page, *limit]:
+            page = page.strip()
+            limit = limit[1:]
+            print(page, limit)
+
+    def _err() -> None: ...
+
+    _err = str(_err)
+    cache = open("a")
+    print(cache, _err)
+    del cache
+
+
+def limits() -> object:
+    return limit, cache
+
+
 def last_two(pages: list[str]) -> tuple[str, int]:
     page = pages[-1]
     return page, 2

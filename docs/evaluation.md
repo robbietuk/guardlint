@@ -453,9 +453,11 @@ pytest 9.2.0, redis 8.2.1, SQLAlchemy 2.1.10, SymPy 1.14.0 and Twisted 26.10.0.
 
 - `no-hidden-global` misses a module's variable that starts with anything but `None`, as in `retries = 3` and then `retries = value` in a function: Ruff's `F841` finds
   that one, unless the name starts with `_` or the function reads it. It misses a variable that only other files read, one that a loop, a `with` or `:=` sets, and every
-  file with `globals()` in it. It takes a variable for the function's own when the function also sets it to `None`, gives it a type or returns it. It skips files with `from shop import *`.
+  file with `globals()` in it. It takes a variable for the function's own when it is a parameter, when the
+  function returns or yields it, and when the function also sets it to `None`, gives it a type, or sets it in another way, such as with a loop, `with` or `+=`. It reports a variable that is
+  only returned as part of something, as in `return client.session` or `return wrap(client)`. It skips files with `from shop import *`.
   It can't see that
-  another file sets the variable, as in `shop.timeout = 5`, nor `setattr(sys.modules[__name__], "timeout", 5)`, and then reports a local `timeout` that has nothing to do with it.
+  another file sets the variable, as in `shop.timeout = 5`, nor `setattr(sys.modules[__name__], "timeout", 5)` or `this = sys.modules[__name__]` with `this.timeout = 5`, and then reports a local `timeout` that has nothing to do with it.
   The same goes for a constant such as `limit = None`, meant to stay so, beside a function with a `limit` of its own.
 - `no-empty-function` looks only at functions at the top of a file. It misses methods, functions with a decorator, inside another one, or in an `if` or `try`, one that the
   file also uses without calling it, as in `HANDLERS = {"refund": refund}`, and bodies such as `return None`. It reports a function that a framework calls by its
