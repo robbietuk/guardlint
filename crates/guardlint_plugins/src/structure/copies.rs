@@ -414,6 +414,8 @@ impl CopiedFields {
                     &two(fields, "    name: str\n    email: str\n"),
                     &two(fields, &fields.replace("country: str", "country: Country")),
                     &two(fields, &format!("{fields}    vat: str\n")),
+                    // A stub describes the module beside it.
+                    &two(fields, fields).replace("invoice.py", "customer.pyi"),
                     // Only two.
                     &two("    x: int\n    y: int\n", "    x: int\n    y: int\n"),
                     // Neither makes attributes of the names in the class.
