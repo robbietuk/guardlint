@@ -598,6 +598,142 @@ fn a_misspelt_name_in_a_package_that_src_has_gets_no_advice_about_src() {
     assert!(!err.contains("to `src`"), "{err}");
 }
 
+/// The advice of a ban that names `replacement` in `use`, or the error.
+fn advice_with(replacement: &str) -> String {
+    let settings = format!(
+        "select = []\n[[ban]]\nid = 'no-print'\nnames = ['builtins.print']\nuse = '{replacement}'\n\
+         message = 'Write to the log.'\n"
+    );
+    let library = r#"
+from typing import Callable, overload
+def write(text: str, *, level: int = 3) -> None: ...
+def first[T](item: T, others: list[T]) -> T: ...
+def many(first_name, second_name: dict[str, int], third_name: int = 3, /, *, fourth_name: str = ")", fifth_name=None, sixth_name=6, seventh_name=7): ...
+def long(first_name: str, second_name: str = "x", /, *, third_name: dict[str, int], fourth_name: str = "a longer text"): ...
+@overload
+def either(a: int) -> int: ...
+@overload
+def either(a: str, b: int) -> str: ...
+def either(a, b=1): ...
+class Log:
+    def __init__(self, path: str) -> None: ...
+    def write(self, text: str) -> None: ...
+class FileLog(Log): ...
+NAME = "app"
+def hides(function): return unknown(function)
+@hides
+def hidden(text): ...
+"#;
+    let folder = project(&[
+        ("guardlint.toml", &settings),
+        ("shop/__init__.py", ""),
+        ("shop/log.py", library),
+        ("a.py", "print(1)\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    let mut lines = outcome.out.lines().chain(outcome.err.lines());
+    let line = lines.find_map(|line| {
+        line.trim()
+            .strip_prefix("The replacement: ")
+            .or_else(|| line.strip_prefix("error: "))
+    });
+    line.unwrap_or_default().to_string()
+}
+
+#[test]
+fn a_ban_shows_where_the_replacement_is_and_what_it_takes() {
+    for (name, expected) in [
+        (
+            "shop.log.write",
+            "`from shop.log import write`, then `write(text: str, *, level: int = 3)`",
+        ),
+        (
+            "shop.log.first",
+            "`from shop.log import first`, then `first(item: T, others: list[T])`",
+        ),
+        (
+            "shop.log.FileLog",
+            "`from shop.log import FileLog`, then `FileLog(path: str)`",
+        ),
+        (
+            "shop.log.Log.write",
+            "`from shop.log import Log`, then `Log.write(self, text: str)`",
+        ),
+        // The first way to call it stands for all.
+        (
+            "shop.log.either",
+            "`from shop.log import either`, then `either(a: int)`",
+        ),
+        // Long ones have only names, and very long ones not all of them.
+        (
+            "shop.log.long",
+            "`from shop.log import long`, then `long(first_name, second_name=…, /, *, third_name, fourth_name=…)`",
+        ),
+        (
+            "shop.log.many",
+            "`from shop.log import many`, then `many(first_name, second_name, third_name=…, /, *, \
+             fourth_name=…, fifth_name=…, sixth_name=…, …)`",
+        ),
+        ("shop.log.NAME", "`from shop.log import NAME`"),
+        ("shop.log", "`import shop.log`"),
+        ("builtins.input", "`input(prompt: object = \"\", /)`"),
+    ] {
+        assert_eq!(advice_with(name), expected, "{name}");
+    }
+    // Nothing says what a decorator without types gives.
+    let hidden = advice_with("shop.log.hidden");
+    assert!(
+        hidden.starts_with("`from shop.log import hidden`") && !hidden.contains("text"),
+        "{hidden}"
+    );
+}
+
+#[test]
+fn a_replacement_that_does_not_exist_is_an_error() {
+    for name in ["shop.log.wirte", "shop.log.Log.wirte", "shop.lgo.write"] {
+        let error = advice_with(name);
+        assert!(
+            error.starts_with(&format!("`{name}`, which `use` names, does not exist")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_replacement_in_a_package_that_is_not_installed_gives_a_warning() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = []\n[[ban]]\nid = 'a'\nnames = ['builtins.print']\nuse = 'nosuchpkg.log'\nmessage = 'No.'\n\
+             [rules.'local/a']\nmessage = 'Log it.'\ninline-exceptions = false\n",
+        ),
+        ("a.py", "import nosuchpkg\nprint(nosuchpkg.log)\n"),
+    ]);
+    let outcome = run(folder.path(), &["check"]);
+    assert_eq!(
+        outcome.err.matches("warning:").count(),
+        1,
+        "{}",
+        outcome.err
+    );
+    assert!(
+        outcome
+            .err
+            .contains("`nosuchpkg.log`, which `local/a` has in `use`, was not found"),
+        "{}",
+        outcome.err
+    );
+    // It stays with a message from the settings.
+    assert!(
+        outcome.out.contains(
+            "local/a: Log it.\n    The replacement: `nosuchpkg.log`\n    This rule takes no exceptions"
+        ),
+        "{}",
+        outcome.out
+    );
+    assert!(outcome.out.contains("1 problem in"), "{}", outcome.out);
+}
+
 #[test]
 fn a_ban_on_a_package_in_the_project_environment_follows_types() {
     let config =

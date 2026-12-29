@@ -181,6 +181,12 @@ pub trait Rule: Send + Sync {
         &[]
     }
 
+    /// The full name of what to use instead, if the project named it. The advice then shows how to import and
+    /// call it.
+    fn replacement(&self) -> Option<&str> {
+        None
+    }
+
     /// Full names of classes that the rule asks [`FileContext::may_be`] about.
     fn classes(&self) -> &[String] {
         &[]

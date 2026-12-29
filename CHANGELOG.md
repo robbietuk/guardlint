@@ -92,6 +92,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **A ban can name its replacement, as in `use = "our_app.http.fetch"`.** The advice then shows how to import it and what it takes, read from
+  the code. A name that does not exist is an error.
+
 ### Fixed
 
 - **`src` can name a folder of the project by an absolute path that goes through a link,** such as `/var` on macOS. It was taken for a

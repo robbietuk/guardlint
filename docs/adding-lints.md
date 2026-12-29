@@ -113,6 +113,9 @@ good = ["class Fan:\n    def system(self) -> None: ...\nFan().system()"]
 Use the full name of what you ban: `builtins.print`, `requests.Session.get`. A name that does not
 exist is an error.
 
+If the replacement is a function or class of your project, name it too, as in `use = "our_app.http.fetch"`. The
+advice then shows how to import it and what it takes, so an agent need not look it up.
+
 When a method's name is common, such as `get`, `close` or `execute`, and the project has few type
 hints, the lint reports many calls that "may be" it. If most of them are not, add `unknown = "ignore"`
 to the ban. Then only certain uses are reported, so say in your summary that others can be missed.
@@ -453,6 +456,7 @@ have the reason in a comment beside them. In `reason=`, pytest prints it.
 | `this bad example was not flagged` | The lint is too narrow, or the snippet does not show the code you mean. Include its imports, as in a real file |
 | `has no bad example` | Add a `bad` snippet. This is a warning, so `guardlint test` still exits with 0 |
 | `does not exist, so a rule about it would never match` | Correct the spelling, and write the full name, such as `os.system` |
+| `which `use` names, does not exist` | The replacement was renamed or moved. Write its new name |
 | `there is a folder ..., but nothing in it is called ...` | The same, or correct the spelling |
 | `needs its module` | Write `builtins.getattr`, not `getattr` |
 | `the package ... is not installed` | Install the project's dependencies, or set `python` to its environment. If the package is part of the project, add its folder to `src`. Until then, bans on methods of that package do not work |

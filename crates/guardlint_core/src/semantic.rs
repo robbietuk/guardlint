@@ -40,7 +40,9 @@ use ty_python_core::{
 };
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
-use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
+use ty_python_semantic::types::ide_support::{
+    CallSignatureDetails, call_signature_details, static_member_type_for_attribute,
+};
 use ty_python_semantic::types::list_members::all_members;
 use ty_python_semantic::types::{
     IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind, UnionType,
@@ -260,6 +262,9 @@ pub(crate) fn find_environment(config: &Config) -> Result<(Environment, Packages
 /// What Python calls on the result of a call for `await`, `async with` and `async for`.
 pub(crate) const WAITED_FOR: [&str; 3] = ["__await__", "__aenter__", "__aiter__"];
 
+/// How long a call may be that an advice shows, in bytes.
+const LONGEST_CALL: usize = 100;
+
 /// What a target name turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetKind {
@@ -274,6 +279,15 @@ pub(crate) enum TargetKind {
     Module,
     /// The package is not installed, so compare import names.
     ImportName,
+}
+
+/// What a name in the settings or in a rule is for. If it has several purposes, the last of them counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NamedFor {
+    /// The advice of a rule shows it.
+    Advice,
+    /// A rule looks for it.
+    Rule,
 }
 
 /// An open project, ready to be shared between threads by cloning the database.
@@ -307,7 +321,7 @@ impl Project {
     pub(crate) fn open(
         config: &Config,
         packages: Packages,
-        names: &[&str],
+        names: &[(&str, NamedFor)],
         before: Option<Arc<Before>>,
     ) -> Result<Self> {
         let is_old = before.is_some();
@@ -339,7 +353,7 @@ impl Project {
         let package = root.join("src");
         if config.src.is_empty()
             && (package.join("__init__.py").as_std_path().is_file()
-                || names.iter().any(|name| name.starts_with("src.")))
+                || names.iter().any(|(name, _)| name.starts_with("src.")))
         {
             roots.sort_by_key(|path| *path == package);
         }
@@ -407,7 +421,7 @@ impl Project {
         Ok(project)
     }
 
-    fn write_probe(&mut self, names: &[&str], is_old: bool) -> Result<()> {
+    fn write_probe(&mut self, names: &[(&str, NamedFor)], is_old: bool) -> Result<()> {
         // An empty file is enough to ask which part of each name is a module.
         let empty = utf8(&self.probe_folder.path().canonicalize()?)?.join("guardlint_modules.py");
         std::fs::write(empty.as_std_path(), "")?;
@@ -419,7 +433,7 @@ impl Project {
         // Names without a module. Python finds builtins that way, but a target needs a module.
         let mut bare: Vec<(&str, usize)> = Vec::new();
         let mut kinds = Vec::with_capacity(names.len());
-        for name in names {
+        for (name, _) in names {
             let parts: Vec<&str> = name.split('.').collect();
             if parts.iter().any(|part| !is_identifier(part)) {
                 bail!("`{name}` is not a dotted Python name");
@@ -479,7 +493,7 @@ impl Project {
         let mut hidden = Vec::new();
         let mut only_folders = Vec::new();
         let mut on_demand = Vec::new();
-        for (index, (name, (kind, definitions))) in names
+        for (index, (&(name, purpose), (kind, definitions))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
             .enumerate()
@@ -497,6 +511,12 @@ impl Project {
                     on_demand.push(index);
                     continue;
                 }
+                if purpose == NamedFor::Advice {
+                    bail!(
+                        "`{name}`, which `use` names, does not exist. Check the spelling, and use the full \
+                         name, such as `shop.http.fetch`."
+                    );
+                }
                 bail!(
                     "`{name}` does not exist, so a rule about it would never match. \
                      Check the spelling, and use the full name, such as `builtins.getattr`."
@@ -505,15 +525,15 @@ impl Project {
         }
         for index in hidden {
             self.kinds[index] = TargetKind::ImportName;
-            self.hidden.push(names[index].to_string());
+            self.hidden.push(names[index].0.to_string());
         }
         for index in only_folders {
             self.kinds[index] = TargetKind::ImportName;
-            self.only_folders.push(names[index].to_string());
+            self.only_folders.push(names[index].0.to_string());
         }
         for index in on_demand {
             self.kinds[index] = TargetKind::ImportName;
-            self.on_demand.push(names[index].to_string());
+            self.on_demand.push(names[index].0.to_string());
         }
         Ok(())
     }
@@ -1000,6 +1020,44 @@ impl<'db> Resolver<'db> {
             known: Rc::default(),
             model,
         })
+    }
+
+    /// How to import a target and what to call it with, in one short line. `name` is its full name.
+    pub(crate) fn how_to_use(&self, target: usize, name: &str) -> String {
+        match self.kinds[target] {
+            TargetKind::ImportName => format!("`{name}`"),
+            TargetKind::Module => format!("`import {name}`"),
+            TargetKind::Symbol { .. } => {
+                let parsed = parsed_module(self.db, self.calls.python_file()).load(self.db);
+                let function = parsed.syntax().body[target].as_function_def_stmt();
+                let mut lines = function.into_iter().flat_map(|function| &*function.body);
+                let module = lines
+                    .find_map(|line| Some(line.as_import_stmt()?.names.first()?.name.as_str()))
+                    .unwrap_or_default();
+                let call = lines.find_map(|line| {
+                    let asked = line.as_expr_stmt()?.value.as_attribute_expr()?;
+                    asked.value.as_call_expr()
+                });
+                let inside = name
+                    .strip_prefix(module)
+                    .map_or(name, |rest| rest.trim_start_matches('.'));
+                let shown = call
+                    .and_then(|call| {
+                        let ways = call_signature_details(&self.calls, call);
+                        with_parameters(inside, ways.first()?)
+                    })
+                    .unwrap_or_else(|| inside.to_string());
+                if module == "builtins" {
+                    return format!("`{shown}`");
+                }
+                let first = inside.split('.').next().unwrap_or(inside);
+                let import = format!("`from {module} import {first}`");
+                if shown == first {
+                    return import;
+                }
+                format!("{import}, then `{shown}`")
+            }
+        }
     }
 
     /// Whether what a call to a target gives is known, and does not have `method`, which is one of
@@ -4655,6 +4713,49 @@ fn add_definitions_of_value<'db>(
         ),
         _ => {}
     }
+}
+
+/// A call with its parameters, such as `fetch(url: str, *, retries: int = 3)`. If that is long, it has only their
+/// names, and if that is long too, only the first of them. `None` when nothing says what the parameters are.
+fn with_parameters(name: &str, way: &CallSignatureDetails) -> Option<String> {
+    // Type parameters come first, as in `[T](item: T) -> T`.
+    let start = match way.parameters.first() {
+        Some(first) => way.label[..way.label.find(&first.label)?].rfind('(')?,
+        None => way.label.find("()")?,
+    };
+    let mut rest = &way.label[start..];
+    let mut whole = String::new();
+    let mut names = String::new();
+    let mut is_cut = false;
+    for parameter in &way.parameters {
+        // What comes before it can hold the `*` or `/` between two parameters.
+        let (before, after) = rest.split_once(parameter.label.as_str())?;
+        rest = after;
+        whole += before;
+        whole += &parameter.label;
+        let optional = if parameter.label.contains('=') {
+            "=…"
+        } else {
+            ""
+        };
+        let next = format!("{before}{}{optional}", parameter.name);
+        is_cut |= name.len() + names.len() + next.len() > LONGEST_CALL;
+        if !is_cut {
+            names += &next;
+        }
+    }
+    // After the last one, only a `/` can follow.
+    let end = &rest[..=rest.find(')')?];
+    whole += end;
+    names += if is_cut { ", …)" } else { end };
+    let shown = if name.len() + whole.len() > LONGEST_CALL {
+        names
+    } else {
+        whole
+    };
+    // A default can be any text.
+    let shown = shown.replace(|letter: char| letter.is_control() || letter == '`', " ");
+    Some(format!("{name}{shown}"))
 }
 
 fn utf8(path: &Path) -> Result<SystemPathBuf> {

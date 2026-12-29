@@ -344,7 +344,8 @@ rule is `local/` and its id.
 id = "no-direct-http"
 names = ["requests.get", "requests.Session.get"]
 unknown = "ignore"        # `get` is a common name; see below
-message = "Call `our_app.http.fetch`, which sets timeouts and retries."
+message = "Call `fetch`, which sets timeouts and retries."
+use = "our_app.http.fetch"  # optional: the advice shows how to import and call it
 bad = ["import requests as rq\nrq.get('https://example.com')"]
 good = ["{}.get('key')"]
 ```
@@ -355,6 +356,16 @@ both. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
+- **`use` names the replacement.** The advice then ends with a line that guardlint reads from your code each time:
+
+  ```text
+  The replacement: `from our_app.http import fetch`, then `fetch(url: str, *, timeout: float = 10)`
+  ```
+
+  A name that does not exist there is an error, so the line can't go out of date. If its package is not installed, that is a warning, and
+  the advice gives only the name. For a class, the line has what is needed to make an object, and for a module only the import. A method
+  called on its class shows `self`, so it needs an object. A long list of parameters is cut down to their names, and a very long one to the first of them. When there are several ways to call
+  it, only the first is shown, and a decorator without types can hide the parameters.
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. So is `self.commit()`, also with `cls` and `super()`, in a class that has no `commit`: in a mixin, a class that
