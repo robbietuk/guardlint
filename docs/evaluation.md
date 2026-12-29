@@ -425,8 +425,8 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
   never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
   a sentence such as "a ValueError is raised", or one with "must propagate" or "must be raised" after a word such as "except", "else" or "not". Of those it reads only "any other error, such as
-  KeyError, must propagate". Of errors with commas between them in a sentence, as in "Must raise KeyError, ValueError or OSError", it reads one. It misses a promise that the change deletes.
-- `no-broken-promise` sees a later raise in only two places: as the last statement of the function, and at the end of the `else` of the loop around the `try`. In
+  KeyError, must propagate". Of errors with commas between them in a sentence, as in "Must raise KeyError, ValueError or OSError", it reads one. Before "must propagate", it reads only names that end in `Error` or `Exception`. It misses a promise that the change deletes.
+- `no-broken-promise` sees a later raise in only two places: as the last statement of the function, and at the end of the `else` of the innermost loop around the `try`. In
   both, the handler must not have a `return` or set a name that a later `return` reads. [Decision 87](decisions.md) says why.
   - **It reports these, although they are fine:**
     - errors that are collected, and raised after the loop with `if errors: raise`
@@ -436,9 +436,12 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
     - a second attempt after the first, with or without a `try` that raises
     - a last `raise` inside a `with`, a `try`, an `if` or a `match`, or behind a function that never returns
     - another loop after the first, with the `raise` in its `else`
+  - **A handler that ends in `break`** skips the `else` of its loop, so a `raise` there doesn't count. One at the end of the function does.
   - **It misses these:**
-    - a loop that a `break` before the `try` ends, so that its `else` doesn't run
+    - a loop that a `break` before the `try` ends, so that its `else` doesn't run, and a `break` inside an `if` in the handler
     - a made-up value that is returned under another name, or by a `return` before the handler in the loop
+    - a made-up value that the handler doesn't give a name, when the function ends in a `raise`: `number = 0` before the `try` and `return number` after it, also with
+      `suppress`; `found.append(0)`, `found["a"] = 0` or `x.a = 0` in the handler; `yield 0`; or bad items that are skipped before `if found: return found`
     - `return None` after some attempts, when the function ends in a `raise`
     - any handler with a `raise` in it, even if that seldom runs, and one that ends in `sys.exit(0)`
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at

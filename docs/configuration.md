@@ -267,7 +267,7 @@ must propagate". It compares errors by type, so `except LookupError` breaks a pr
 
 A retry loop is fine when the function ends in a `raise`, or the loop has one in its `else`. The rule still reports code that collects errors and raises
 them after the loop, sets a flag that a later `if` checks, or tries a second way after the first. If that is what the code does, say so in
-[an exception](#exceptions). The [known gaps](evaluation.md#known-gaps) list all such shapes, and those that it misses.
+[an exception](#exceptions). The [known gaps](evaluation.md#known-gaps) list the known ones, and those that it misses.
 
 **Check only changes with it.** In finished code, nearly all of its findings are fine, because the `try` is about something else. In a study where agents
 had to get rid of a warning, [all of them were right](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error). So leave it out of the settings, and

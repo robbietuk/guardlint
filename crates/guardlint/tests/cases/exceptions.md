@@ -329,6 +329,40 @@ def nested_else(url):
         else:
             raise ConnectionError(mirror)
 
+def breaks_to_raise(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:
+            break
+    else:
+        return None
+    raise ConnectionError(url)
+
+def cleans_up(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:
+        try:
+            url.close()
+        except ConnectionError:
+            pass
+        raise
+
+def makes_loaders(urls):
+    for url in urls:
+        def once():
+            """Load. Must raise ConnectionError if there is no answer."""
+            try:
+                return load(url)
+            except ConnectionError:  #! exceptions/no-broken-promise
+                log.warning(url)
+        use(once)
+    else:
+        raise ConnectionError(urls)
+
 def breaks_in_handler(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     for mirror in url:
@@ -616,6 +650,7 @@ select = ["exceptions/no-broken-promise"]
 
 ```python
 import sys
+from contextlib import suppress
 
 def gives_up_quietly(url):
     """Load. Must raise ConnectionError if no attempt worked."""
@@ -653,6 +688,97 @@ def last_round(url):
         except ConnectionError:
             page = ""
     raise ConnectionError(url)
+
+def set_before(kind, text):
+    """Read. Must raise ValueError if it is no number."""
+    if kind == "int":
+        number = 0
+        try:
+            number = int(text)
+        except ValueError:
+            log.warning(text)
+        return number
+    raise ValueError(kind)
+
+def set_before_suppress(kind, text):
+    """Read. Must raise ValueError if it is no number."""
+    if kind == "int":
+        number = 0
+        with suppress(ValueError):
+            number = int(text)
+        return number
+    raise ValueError(kind)
+
+def appends(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    found = []
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            found.append("")
+    if found:
+        return found
+    raise ConnectionError(url)
+
+def sets_item(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    found = {}
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            found[mirror] = ""
+    if found:
+        return found
+    raise ConnectionError(url)
+
+def sets_attribute(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            url.page = ""
+    if url.page is not None:
+        return url
+    raise ConnectionError(url)
+
+def yields(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            yield ""
+    raise ConnectionError(url)
+
+def skips(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    found = []
+    for mirror in url:
+        try:
+            found.append(load(mirror))
+        except ConnectionError:
+            continue
+    if found:
+        return found
+    raise ConnectionError(url)
+
+def breaks_sometimes(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:
+            if mirror.is_last:
+                break
+    else:
+        raise ConnectionError(url)
 
 def tired(url):
     """Load. Must raise ConnectionError if no attempt worked."""
@@ -711,6 +837,11 @@ def read_quietly(text, lock):
         ValueError: If a text is no number.
     """
     with lock, quiet(KeyError, Exception):  #! exceptions/no-broken-promise "`KeyError, Exception` is caught"
+        return int(text)
+
+def read_twice_quietly(text):
+    """Read. Must raise ValueError if it is no number."""
+    with quiet(Exception), quiet(ValueError):  #! exceptions/no-broken-promise "`ValueError` is caught"
         return int(text)
 
 def read_strictly(text):
@@ -839,6 +970,13 @@ def find_with_commas(text):
     try:
         return find(text)
     except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
+        return None
+
+def find_missing(text):
+    """Find. Missing and ValueError must propagate."""
+    try:
+        return find(text)
+    except places.Missing:
         return None
 
 def find_ignored(text):
