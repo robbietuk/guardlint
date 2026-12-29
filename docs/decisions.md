@@ -988,6 +988,22 @@ these where they are not normal.
 **What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
 **To change:** easy. It is one pattern.
 
+## 73. A rule that compares files reads all of them, and reports where it is asked to
+
+**Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
+one half did not change, and would call an exception for it unused.
+
+- **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
+- **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
+  out of the comparison too, use `exclude`, or leave them out of `include`.
+- **When a file can't be read, none of its exceptions are called unused, and no recorded violation gone,** because
+  the other half may be in there.
+- **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
+- **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
+
+**What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
+**To change:** easy while no built-in rule does it.
+
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
 **Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in
