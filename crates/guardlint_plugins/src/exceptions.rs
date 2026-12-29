@@ -253,10 +253,12 @@ impl SilentFallback {
         let mut info = describe(
             "no-silent-fallback",
             "Bans catching an error and carrying on with a made-up value.",
-            "Let the error propagate. For a missing value, use a call that takes a default, such \
-             as `d.get(key)` or `next(items, None)`. If the fallback is right, record the error \
-             where someone will see it, and say in the function's documentation when it is used. \
-             Hiding the error in another way, such as in a helper, is no fix.",
+            "Let the error reach the caller. For a missing value, use a call that takes a default, \
+             such as `d.get(key)` or `next(items, None)`. A fallback is right only when the \
+             function's documentation promises that value and its callers expect it. Then record \
+             the error too, where someone will see it. Catching fewer errors, logging or printing is \
+             no fix while the caller still gets a made-up value, and neither is a helper that hides \
+             the error.",
             &[
                 "def f():\n    try:\n        return a()\n    except Exception:\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError:\n        return",

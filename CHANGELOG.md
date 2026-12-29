@@ -256,6 +256,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
 - **`exceptions/no-swallowed-errors` leaves out a named error that only starts the next attempt,** when the loop is followed by a `raise`. It
   still reports a loop that gives up with `return None`, and `except Exception` in any loop. Exceptions for the loops that it leaves out can go.
+- **The help of `exceptions/no-silent-fallback` puts the caller first:** a fallback is right only when the function's documentation promises that
+  value. Before, it could be read as asking for a log line, which ends the finding while the caller still gets a made-up value.
 - **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
   a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
   `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.

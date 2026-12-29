@@ -297,6 +297,13 @@ PyPI, 1,773 files, that takes away 10 of its 325 findings. Claude read all 10, a
 study it takes away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`.
 Only the docstring says that this is meant.
 
+**A `print` in the handler.** `no-silent-fallback` takes any call that is a statement of its own as a record of the error, also `print("bad")`. In the
+study, the rules that are on by default report 91 of the wrong repairs and 6 of the right ones. If a `print` that does not mention the error
+didn't count, that would be 122 and 7. In real code it would seldom be right: 15 packages from PyPI have 4 such handlers, and the library of Python
+3.13 with the packages installed beside it has 37. Claude read the 4 and 18 of the 37, picked at random, and 5 of these 22 should change.
+Most of the others are command-line programs that tell their user what failed. So a `print` still counts, and the help now says that it is no fix
+while the caller gets a made-up value.
+
 ## Known gaps
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
@@ -341,6 +348,8 @@ Only the docstring says that this is meant.
   or `x = []` and then `if not x`. It also reports `if strict or failed: raise`, where the flag is not first, `if None is x`,
   a raise that is inside another `if`, `exit(1)` and `sys.exit(-1)` in place of `sys.exit(1)`, and a handler that does more than set names,
   such as `count += 1`. It misses a raise that ends things quietly in a way of its own, such as a subclass of `StopIteration`.
+- `no-silent-fallback` leaves out a handler that logs or prints anything, even if the caller gets a made-up value and the text doesn't say what
+  went wrong. See [above](#what-agents-do-with-a-handler-that-swallows-an-error).
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error.
