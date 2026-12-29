@@ -961,23 +961,6 @@ which could disagree with the tag.
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
 
-## 75. Layers say which part of a project may import which
-
-**Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
-a table for each layer, which name each folder again as a module. A misspelt folder in `only-in` then goes unnoticed when only
-some files are checked, as in pre-commit. `[[layer]]` names each folder once, and one that does not exist is always an error.
-
-- **Any layers, not only MVVM.** The project that the issue names has five. A `[mvvm]` table would have fitted three of them, and would need as
-  much explaining.
-- **Each layer lists what it may import,** and there is no order from top to bottom. In MVVM the view may not reach past the view model, which an
-  order would allow.
-- **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
-- **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
-- **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
-  have to prove themselves in that project first.
-
-**What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
-**To change:** hard once projects use it, because it is a setting.
 ## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
 
 **Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
@@ -989,6 +972,26 @@ Both ways, the wheel is for macOS 10.12 and newer.
 
 **What is slowest now:** Windows, and sometimes the ARM Macs.
 **To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
+
+## 75. Layers say which part of a project may import which
+
+**Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
+a table for each layer, which name each folder again as a module. A misspelt folder in `only-in` then goes unnoticed when only
+some files are checked, as in pre-commit. `[[layer]]` names each folder once, and one that does not exist is always an error.
+
+- **Any layers, not only MVVM.** The project that the issue names has five. A `[mvvm]` table would have fitted three of them, and would need as
+  much explaining.
+- **Each layer lists what it may import,** and there is no order from top to bottom. In MVVM the view may not reach past the view model, which an
+  order would allow.
+- **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
+- **Imports are compared with every name that a layer's folder can have, and relative ones with the folder.** One name was not enough: it
+  missed `from ..model import page` in a project that is itself the package, without a word.
+- **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
+- **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
+  have to prove themselves in that project first.
+
+**What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
+**To change:** hard once projects use it, because it is a setting.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 

@@ -726,6 +726,167 @@ fn a_layer_imports_only_the_layers_it_names() {
     );
 }
 
+/// A model and a view that may not import each other.
+fn two_layers(first: &str, model: &str, view: &str) -> String {
+    format!(
+        "{first}\nselect = []\n[[layer]]\nid = 'model'\npaths = {model}\nmay-import = []\n\
+         [[layer]]\nid = 'view'\npaths = {view}\nmay-import = []\n"
+    )
+}
+
+#[test]
+fn a_layer_is_found_by_every_name_that_its_folder_can_have() {
+    // The project is the package itself, with and without an `__init__.py`.
+    let itself = [
+        "from ..model import page",
+        "from .. import model",
+        "from ..model.page import Page",
+        "import model.page",
+    ];
+    let named = ["import {root}.model.page", "from {root} import model"];
+    for package in ["__init__.py", "notes.txt"] {
+        let folder = project(&[
+            ("guardlint.toml", &two_layers("", "['model']", "['view']")),
+            (package, ""),
+            ("model/page.py", "class Page: ...\n"),
+            ("view/window.py", ""),
+        ]);
+        let root = folder.path().join("shop");
+        fs::create_dir(&root).unwrap();
+        for name in ["guardlint.toml", package, "model", "view"] {
+            fs::rename(folder.path().join(name), root.join(name)).unwrap();
+        }
+        let by_name = named.iter().map(|line| line.replace("{root}", "shop"));
+        let mut lines: Vec<String> = itself.iter().map(ToString::to_string).collect();
+        lines.extend(by_name.filter(|_| package == "__init__.py"));
+        for line in lines {
+            fs::write(root.join("view/window.py"), format!("{line}\n")).unwrap();
+            let outcome = run(&root, &["check"]);
+            assert!(
+                outcome.out.contains("view/window.py:1:") && outcome.out.contains("1 problem in"),
+                "{package}, {line}: {}{}",
+                outcome.out,
+                outcome.err
+            );
+        }
+    }
+
+    // `src` is a package, or has the package as a folder of its own, or imports start in both.
+    for (first, start, line) in [
+        ("", "src", "from ..model import page"),
+        ("", "src", "import src.model.page"),
+        ("", "src/app", "import src.app.model.page"),
+        (
+            "src = ['src/app', 'src']",
+            "src/app",
+            "from ..model import page",
+        ),
+        (
+            "src = ['src/app', 'src']",
+            "src/app",
+            "import app.model.page",
+        ),
+        (
+            "src = ['src/app', 'src']",
+            "src/app",
+            "from app import model",
+        ),
+        ("src = ['src/app', 'src']", "src/app", "import model.page"),
+    ] {
+        let config = two_layers(
+            first,
+            &format!("['{start}/model']"),
+            &format!("['{start}/view']"),
+        );
+        let folder = project(&[
+            ("guardlint.toml", &config),
+            (&format!("{start}/model/page.py"), ""),
+            (&format!("{start}/view/window.py"), &format!("{line}\n")),
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        assert!(
+            outcome.out.contains("view/window.py:1:") && outcome.out.contains("1 problem in"),
+            "{first}, {start}, {line}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+}
+
+#[test]
+fn a_layer_in_a_folder_that_src_lacks_is_found_with_advice() {
+    let config = two_layers("", "['libs/core/src/core/model']", "['apps/ui/src/ui']");
+    let mut files = vec![
+        ("guardlint.toml", config.as_str()),
+        ("libs/core/src/core/__init__.py", ""),
+        ("libs/core/src/core/model/__init__.py", ""),
+        ("libs/core/src/core/model/page.py", ""),
+        ("libs/core/src/core/other.py", ""),
+        ("apps/ui/src/ui/__init__.py", ""),
+        (
+            "apps/ui/src/ui/window.py",
+            "import core.model.page\nfrom core import model\nfrom core import other\n",
+        ),
+    ];
+    let outcome = run(project(&files).path(), &["check"]);
+    for expected in [
+        "window.py:1:8: local/view",
+        "window.py:2:18: local/view",
+        "2 problems in",
+    ] {
+        assert!(outcome.out.contains(expected), "{}", outcome.out);
+    }
+    assert!(
+        outcome.err.contains("add \"libs/core/src\" to `src`"),
+        "{}",
+        outcome.err
+    );
+    let config = format!("src = ['libs/core/src', 'apps/ui/src']\n{config}");
+    files[0].1 = &config;
+    let outcome = run(project(&files).path(), &["check"]);
+    assert!(outcome.out.contains("2 problems in"), "{}", outcome.out);
+    assert_eq!(outcome.err, "");
+}
+
+#[test]
+fn the_paths_of_a_layer_can_be_written_in_several_ways() {
+    let folder = layered("", "import app.model.page\n", "");
+    let absolute = folder.path().join("src/app/view");
+    for view in [
+        "'src/app/../app/view'".to_string(),
+        "'./src/app/view/'".to_string(),
+        format!("'{}'", absolute.display()),
+        // One import is one finding.
+        "'src/app/view', 'src/app/view/window.py'".to_string(),
+    ] {
+        let model = "['src/app/model', 'src/app/model/page.py']";
+        let config = two_layers("", model, &format!("[{view}]"));
+        fs::write(folder.path().join("guardlint.toml"), config).unwrap();
+        let outcome = run(folder.path(), &["check"]);
+        assert!(
+            outcome.out.contains("1 problem in"),
+            "{view}: {}{}",
+            outcome.out,
+            outcome.err
+        );
+    }
+}
+
+#[test]
+fn a_layer_that_is_not_checked_is_an_error_about_its_paths() {
+    let config = LAYERS.replace("select = []", "select = []\nexclude = ['src/app/view']");
+    let outcome = run(layered(&config, "", "").path(), &["check"]);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(
+        outcome
+            .err
+            .contains("`local/view` would never run: `paths` of the layer and `allow-in`")
+            && !outcome.err.contains("only-in"),
+        "{}",
+        outcome.err
+    );
+}
+
 #[test]
 fn the_layers_in_the_guide_work() {
     let guide = include_str!("../../../../docs/configuration.md").replace("\r\n", "\n");

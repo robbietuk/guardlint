@@ -82,10 +82,24 @@ pub struct Layer {
 }
 
 impl Layer {
+    pub(crate) fn rule_id(&self) -> String {
+        format!("local/{}", self.id)
+    }
+
     /// Whether this layer may not import `other`.
     pub fn refuses(&self, other: &Self) -> bool {
         self.id != other.id && !self.may_import.contains(&other.id)
     }
+}
+
+/// A file or folder of the project, as the code can import it.
+#[derive(Debug, Clone)]
+pub struct Importable {
+    /// Relative to the root, with forward slashes, and without the `.py` of a file.
+    pub path: String,
+    /// The full names that it can have, the shortest first. There are several when imports can start in
+    /// several folders, as in `app.view` and `src.app.view`.
+    pub names: Vec<String>,
 }
 
 /// Where the project's Python lives. Plugins that run Python need it.
@@ -281,9 +295,9 @@ impl Config {
         }
         let mut config: Self = table.try_into()?;
         config.sections = sections;
-        config.limit_layers()?;
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
+        config.limit_layers()?;
         if config.target_version.is_none()
             && let Some(required) = required_python(&config.root)
         {
@@ -301,14 +315,19 @@ impl Config {
             if !self.layer.iter().any(|other| layer.refuses(other)) {
                 continue;
             }
-            let id = format!("local/{}", layer.id);
+            let id = layer.rule_id();
             let options = self.rules.entry(id.clone()).or_default();
             if !options.only_in.is_empty() {
                 bail!(
                     "[rules.\"{id}\"] has `only-in`, but `paths` of the layer says where it runs"
                 );
             }
-            options.only_in.clone_from(&layer.paths);
+            // Written like the paths of the files, also when it was `src/../lib` or an absolute path.
+            let paths = layer.paths.iter().map(|path| {
+                let full = crate::files::absolute(&self.root, Path::new(path));
+                crate::files::display_path(&self.root, &full)
+            });
+            options.only_in = paths.collect();
         }
         Ok(())
     }
@@ -377,6 +396,19 @@ impl Config {
             })
             .collect()
     }
+}
+
+/// The folder where imports of `path` seem to start, whatever `src` says: the one around the outermost
+/// package that it is in, or else the nearest one called `src`.
+fn start_of_imports(path: &Path) -> Option<PathBuf> {
+    let around = || path.ancestors().skip(1);
+    let in_package = path.parent()?.join("__init__.py").is_file();
+    let start = if in_package {
+        around().find(|folder| !folder.join("__init__.py").is_file())
+    } else {
+        around().find(|folder| folder.ends_with("src"))
+    };
+    start.map(Path::to_path_buf)
 }
 
 /// The plugin for rules in Python.
@@ -622,37 +654,25 @@ impl PluginConfig<'_> {
         &self.config.layer
     }
 
-    /// The full name that a file or folder of the project is imported by, such as `app.view` for `src/app/view`.
-    pub fn module_of(&self, path: &str) -> Result<String> {
-        let full = crate::files::absolute(&self.config.root, Path::new(path));
+    /// How the code can import a file or folder of the project, such as `src/app/view`.
+    pub fn importable(&self, path: &str) -> Result<Importable> {
+        let config = self.config;
+        let full = crate::files::absolute(&config.root, Path::new(path));
         if !full.exists() {
             bail!("`{path}` does not exist. Write files and folders, not patterns.");
         }
-        let roots = self.config.source_roots(Path::is_dir)?;
-        let inside = roots
-            .iter()
-            .filter_map(|root| full.strip_prefix(root).ok())
-            .min_by_key(|inside| inside.components().count())
-            .with_context(|| {
-                format!(
-                    "`{path}` is outside `src`. Add the folder where its imports start to `src`."
-                )
-            })?;
         let is_file = full.is_file();
         let module = if is_file {
-            inside.with_extension("")
+            full.with_extension("")
         } else {
-            inside.to_path_buf()
+            full.clone()
         };
-        let parts: Vec<String> = module
-            .iter()
-            .map(|part| part.to_string_lossy().into_owned())
-            .collect();
-        let is_name = |part: &String| {
-            !part.starts_with(|c: char| c.is_ascii_digit())
-                && part.chars().all(|c| c.is_alphanumeric() || c == '_')
-        };
-        if parts.is_empty() {
+        let mut starts = config.source_roots(Path::is_dir)?;
+        starts.retain(|start| full.starts_with(start));
+        if starts.is_empty() {
+            bail!("`{path}` is outside `src`. Add the folder where its imports start to `src`.");
+        }
+        if starts.contains(&full) {
             bail!(
                 "imports start in `{path}`, so it has no name of its own. Name what is inside it."
             );
@@ -660,13 +680,32 @@ impl PluginConfig<'_> {
         if is_file && (!crate::files::is_python(&full) || module.ends_with("__init__")) {
             bail!("`{path}` is not a module of its own. Name a folder or another Python file.");
         }
-        if !parts.iter().all(is_name) {
-            bail!(
-                "`{path}` can't be imported, because `{}` is not a name in Python.",
-                parts.join(".")
-            );
+        starts.extend(start_of_imports(&full));
+        let mut names: Vec<String> = starts
+            .iter()
+            .filter_map(|start| module.strip_prefix(start).ok())
+            .map(|inside| {
+                let parts = inside.iter().map(|part| part.to_string_lossy());
+                parts.collect::<Vec<_>>().join(".")
+            })
+            .collect();
+        names.sort_by_key(|name| name.split('.').count());
+        names.dedup();
+        let shortest = names.first().cloned().unwrap_or_default();
+        names.retain(|name| {
+            name.split('.').all(|part| {
+                !part.starts_with(|c: char| c.is_ascii_digit())
+                    && !part.is_empty()
+                    && part.chars().all(|c| c.is_alphanumeric() || c == '_')
+            })
+        });
+        if names.is_empty() {
+            bail!("`{path}` can't be imported, because `{shortest}` is not a name in Python.");
         }
-        Ok(parts.join("."))
+        Ok(Importable {
+            path: crate::files::display_path(&config.root, &module),
+            names,
+        })
     }
 
     /// A top-level section, such as every `[[ban]]`.

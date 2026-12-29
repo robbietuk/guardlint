@@ -1,10 +1,11 @@
 //! Rules written in the configuration file: `[[ban]]`, `[[pattern]]`, `[[text]]` and `[[layer]]`.
 
 use anyhow::{Context, Result, bail};
+use guardlint_core::ast::Stmt;
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::{
-    FileContext, Layer, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution, Rule,
-    RuleInfo, Target, TextRange, UnknownObject, Use,
+    FileContext, Importable, Layer, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution,
+    Rule, RuleInfo, Target, TextRange, UnknownObject, Use,
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -369,7 +370,7 @@ impl Rule for TextRule {
 /// The rule of each layer that may not import all the others.
 fn layer_rules(config: &PluginConfig) -> Result<Vec<LayerRule>> {
     let layers = config.layers();
-    let mut modules: Vec<Vec<String>> = Vec::new();
+    let mut modules: Vec<Vec<Importable>> = Vec::new();
     for (index, layer) in layers.iter().enumerate() {
         check_id(&layer.id)?;
         if layers[..index].iter().any(|other| other.id == layer.id) {
@@ -386,17 +387,23 @@ fn layer_rules(config: &PluginConfig) -> Result<Vec<LayerRule>> {
                 );
             }
         }
-        let own = layer
-            .paths
-            .iter()
-            .map(|path| config.module_of(path))
-            .collect::<Result<Vec<_>>>()
-            .with_context(|| format!("in the layer `{}`", layer.id))?;
+        let mut own: Vec<Importable> = Vec::new();
+        for path in &layer.paths {
+            let part = config
+                .importable(path)
+                .with_context(|| format!("in the layer `{}`", layer.id))?;
+            // A folder says enough about what is in it.
+            if !own.iter().any(|it| is_inside(&part.path, &it.path, '/')) {
+                own.retain(|it| !is_inside(&it.path, &part.path, '/'));
+                own.push(part);
+            }
+        }
         for (other, theirs) in layers.iter().zip(&modules) {
-            let shared = own.iter().find(|mine| {
+            let theirs: Vec<&String> = theirs.iter().flat_map(|it| &it.names).collect();
+            let shared = own.iter().flat_map(|it| &it.names).find(|mine| {
                 theirs
                     .iter()
-                    .any(|it| is_inside(it, mine) || is_inside(mine, it))
+                    .any(|it| is_inside(it, mine, '.') || is_inside(mine, it, '.'))
             });
             if let Some(module) = shared {
                 bail!(
@@ -425,34 +432,50 @@ fn layer_rules(config: &PluginConfig) -> Result<Vec<LayerRule>> {
     Ok(rules)
 }
 
-/// Whether `module` is `package` or in it.
-fn is_inside(module: &str, package: &str) -> bool {
-    module
-        .strip_prefix(package)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+/// Whether `inner` is `outer` or in it, for modules with a dot between their parts, or paths with a slash.
+fn is_inside(inner: &str, outer: &str, between: char) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(between))
 }
+
+/// Where `from ..model import page` in the file `path` looks: `src/app/model` for `src/app/view/window.py`.
+fn folder_of_import(path: &str, level: u32, module: Option<&str>) -> Option<String> {
+    let mut folder: Vec<&str> = path.split('/').collect();
+    for _ in 0..level {
+        folder.pop()?;
+    }
+    folder.extend(module.iter().flat_map(|module| module.split('.')));
+    Some(folder.join("/"))
+}
+
+/// A layer, and what is in it.
+type Members<'a> = (&'a Layer, &'a Vec<Importable>);
 
 struct LayerRule {
     info: RuleInfo,
-    /// The modules of the layers that this one may not import.
+    /// What the layers have that this one may not import.
+    refused: Vec<Refused>,
+    /// The shortest name of each of them.
     targets: Vec<Target>,
-    /// The layer of each target.
-    owners: Vec<String>,
+}
+
+struct Refused {
+    layer: String,
+    part: Importable,
 }
 
 impl LayerRule {
-    fn new(
-        layer: &Layer,
-        refused: &[(&Layer, &Vec<String>)],
-        allowed: &[(&Layer, &Vec<String>)],
-    ) -> Result<Self> {
-        let names = |layers: &[(&Layer, &Vec<String>)]| {
+    fn new(layer: &Layer, refused: &[Members], allowed: &[Members]) -> Result<Self> {
+        let names = |layers: &[Members]| {
             let names: Vec<&str> = layers.iter().map(|(it, _)| it.id.as_str()).collect();
             format!("`{}`", names.join("`, `"))
         };
-        let imports = |layers: &[(&Layer, &Vec<String>)]| {
-            let modules = layers.iter().flat_map(|(_, modules)| modules.iter());
-            modules.map(|module| format!("import {module}")).collect()
+        let imports = |layers: &[Members]| {
+            let parts = layers.iter().flat_map(|(_, parts)| parts.iter());
+            parts
+                .map(|part| format!("import {}", part.names[0]))
+                .collect()
         };
         let summary = format!("Keeps `{}` from importing {}.", layer.id, names(refused));
         let may = if allowed.is_empty() {
@@ -465,25 +488,54 @@ impl LayerRule {
              pass in what this needs.",
             layer.id
         );
-        let (owners, targets) = refused
+        let info = info(
+            layer.id.clone(),
+            summary,
+            help,
+            imports(refused),
+            imports(allowed),
+        )?;
+        let refused: Vec<Refused> = refused
             .iter()
-            .flat_map(|(other, modules)| {
-                modules
-                    .iter()
-                    .map(|module| (other.id.clone(), Target::new(module)))
+            .flat_map(|(other, parts)| {
+                parts.iter().map(|part| Refused {
+                    layer: other.id.clone(),
+                    part: part.clone(),
+                })
             })
-            .unzip();
+            .collect();
         Ok(Self {
-            info: info(
-                layer.id.clone(),
-                summary,
-                help,
-                imports(refused),
-                imports(allowed),
-            )?,
-            targets,
-            owners,
+            info,
+            targets: refused
+                .iter()
+                .map(|it| Target::new(&it.part.names[0]))
+                .collect(),
+            refused,
         })
+    }
+
+    /// What a module with this full name belongs to.
+    fn by_name(&self, module: &str) -> Option<&Refused> {
+        self.refused.iter().find(|it| {
+            let mut names = it.part.names.iter();
+            names.any(|name| is_inside(module, name, '.'))
+        })
+    }
+
+    fn by_path(&self, path: &str) -> Option<&Refused> {
+        self.refused
+            .iter()
+            .find(|it| is_inside(path, &it.part.path, '/'))
+    }
+
+    fn report(&self, at: impl Ranged, refused: &Refused, report: &mut Reporter) {
+        report.report(
+            at,
+            format!(
+                "`{}` is in the layer `{}`, which `{}` may not import",
+                refused.part.names[0], refused.layer, self.info.name
+            ),
+        );
     }
 }
 
@@ -497,19 +549,62 @@ impl Rule for LayerRule {
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
-        let owner = self
-            .targets
+        let refused = self
+            .refused
             .iter()
-            .zip(&self.owners)
-            .find(|(target, _)| *target == found.target);
-        if let Some((target, owner)) = owner {
-            report.report(
-                found.range,
-                format!(
-                    "`{}` is in the layer `{owner}`, which `{}` may not import",
-                    target.name, self.info.name
-                ),
-            );
+            .find(|it| it.part.names[0] == found.target.name);
+        if let Some(refused) = refused {
+            self.report(found.range, refused, report);
+        }
+    }
+
+    fn wants_stmts(&self) -> bool {
+        true
+    }
+
+    /// Finds the imports that lead to no target: by another name that the module can have, and relative ones
+    /// that go above the folders in `src`, which have no full name.
+    fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let mut found = Vec::new();
+        match stmt {
+            Stmt::Import(import) => found.extend(
+                import
+                    .names
+                    .iter()
+                    .filter_map(|alias| Some((alias.range(), self.by_name(&alias.name)?))),
+            ),
+            Stmt::ImportFrom(import) => {
+                let module = import.module.as_deref();
+                let (from, between) = if import.level == 0 {
+                    (module.map(ToString::to_string), '.')
+                } else {
+                    (folder_of_import(file.path(), import.level, module), '/')
+                };
+                let Some(from) = from else { return };
+                let owner = |name: &str| match between {
+                    '.' => self.by_name(name),
+                    _ => self.by_path(name),
+                };
+                if let Some(refused) = owner(&from) {
+                    found.push((import.range(), refused));
+                } else {
+                    // From the root itself, there is nothing before the name.
+                    let before = if from.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{from}{between}")
+                    };
+                    found.extend(import.names.iter().filter_map(|alias| {
+                        Some((alias.range(), owner(&format!("{before}{}", alias.name))?))
+                    }));
+                }
+            }
+            _ => {}
+        }
+        for (range, refused) in found {
+            if !report.has_reported(range) {
+                self.report(range, refused, report);
+            }
         }
     }
 }

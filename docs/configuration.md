@@ -388,6 +388,9 @@ like any other. A layer that may import all the others has no rule. `guardlint t
 
 - **`paths`** takes files and folders, not patterns. One that does not exist is an error, also when only some files are checked, so
   renaming a folder can't switch the rule off. Layers can't overlap.
+- **A part can have several names,** such as `app.view` and `src.app.view`. Imports by each of them are found, and relative ones go by the
+  folders. If imports start in another folder than `src` or the root, as in `libs/core/src`, add that to `src`. guardlint finds it by itself
+  where the part is in a package with an `__init__.py` or in a folder called `src`, and then gives a warning.
 - **Code in no layer**, such as the file that starts the program, may import everything and be imported everywhere. Something that
   every layer may use, such as shared enums, can stay out of them too. What it imports is not looked at, so a layer can still reach another through it.
 - **Only imports count.** Objects that arrive in another way are not seen, such as `self.vm.image` where the view model keeps an object of the model.

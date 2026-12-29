@@ -230,6 +230,11 @@ impl Reporter {
         }
     }
 
+    /// Whether the rule reported something in exactly this place already.
+    pub fn has_reported(&self, at: impl Ranged) -> bool {
+        self.findings.iter().any(|found| found.range == at.range())
+    }
+
     /// Sets something aside for [`crate::Rule::finish`].
     pub fn defer(&mut self, at: impl Ranged, payload: serde_json::Value) {
         self.deferred.push((at.range(), payload));
