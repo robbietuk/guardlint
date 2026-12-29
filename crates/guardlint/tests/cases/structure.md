@@ -367,3 +367,204 @@ class Maker:
         kind.start = start
         self.made = 1
 ```
+
+## A helper that was copied to a second file and renamed
+
+The texts may differ. The copy inside a class is found too, and a function inside a copy is not reported again.
+
+```toml
+select = ["structure/no-copied-function"]
+```
+
+```python
+def read_names(path):  #! structure/no-copied-function "the same body as `Users.load` in shop/users.py and one other"
+    with open(path) as file:
+        rows = [line.strip() for line in file]
+    rows.sort()
+    if not rows:
+        raise ValueError(f"{path} has no names")
+    return rows
+
+
+def count(path):
+    with open(path) as file:
+        rows = [line.strip() for line in file]
+    rows.sort()
+    if rows:
+        raise ValueError(f"{path} has no names")
+    return rows
+
+
+def timed(run):  #! structure/no-copied-function "`logged` in this file"
+    def wrapper(*args, **options):
+        start = clock.now()
+        result = run(*args, **options)
+        log.info(f"{run.__name__} took {clock.now() - start}")
+        return result
+
+    return wrapper
+
+
+def logged(call):  #! structure/no-copied-function "`timed` in this file"
+    def inner(*args, **options):
+        before = clock.now()
+        value = call(*args, **options)
+        log.info(f"called {call.__name__}: {clock.now() - before}")
+        return value
+
+    return inner
+```
+
+```python shop/users.py
+class Users:
+    def load(self, where):  #! structure/no-copied-function "`read_names` in a.py and one other"
+        """Reads the users."""
+        with open(where) as source:
+            users = [user.strip() for user in source]
+        users.sort()
+        if not users:
+            raise ValueError("no " "users" f" in {where}")
+        return users
+
+    def load_old(self, where):  #! structure/no-copied-function
+        with open(where) as source:
+            old = [user.strip() for user in source]
+        old.sort()
+        if not old:
+            raise ValueError(f"{where}")
+        return old
+```
+
+## Alike, but not a copy
+
+What is called on an object, the operators and the numbers have to be the same. So have the places where a name comes back.
+
+```toml
+select = ["structure/no-copied-function"]
+```
+
+```python
+def first(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[:size], len(found) + 1
+
+
+def other_method(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.reverse()
+    return found[:size], len(found) + 1
+
+
+def other_number(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 20]
+    found.sort()
+    return found[:size], len(found) + 1
+
+
+def other_end(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[size:], len(found) + 1
+
+
+def other_name(items, key, size=10):
+    found = [item for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[:size], len(items) + 1
+
+
+async def waits(items, key, size=10):
+    found = [item async for item in items if item.key == key and item.size > 10]
+    found.sort()
+    return found[:size], len(found) + 1
+```
+
+## The same record under two names
+
+```toml
+select = ["structure/no-copied-fields"]
+```
+
+```python
+import attrs
+from dataclasses import dataclass
+from typing import ClassVar, TypedDict
+
+
+@dataclass
+class IndexedSection:  #! structure/no-copied-fields "the same fields as `Section` in store.py"
+    heading: str
+    level: int
+    lines: "list[ str ]"
+    kind: ClassVar[str] = "section"
+
+
+@dataclass
+class Plain:
+    x: int
+    y: int
+    z = 3
+
+
+class Shape(TypedDict):
+    heading: str
+    level: int
+    lines: list[str]
+```
+
+```python store.py
+import attrs
+
+
+@attrs.frozen
+class Section:  #! structure/no-copied-fields "`IndexedSection` in a.py"
+    lines: list[str] = attrs.field(factory=list)
+    heading: str = ""
+    level: int = 0
+```
+
+## State that lives as long as the program
+
+It is reported once, where the name gets its value, so one exception with a reason covers a registry.
+
+```toml
+select = ["structure/no-module-state"]
+```
+
+```python
+import weakref
+from collections import Counter
+
+_hits = Counter()  #! structure/no-module-state "`_hits` is shared by all code, and `count` changes it"
+_users, _ = {}, 0
+_plugins: "dict[str, type]" = {}  # guardlint: ignore[structure/no-module-state] filled by decorators on import
+if __debug__:
+    _open = weakref.WeakSet()  #! structure/no-module-state "a lambda changes it"
+LIMITS = {"a": 1}
+rows = []
+NAMES = ("a", "b")
+
+
+def count(name):
+    _hits[name] += 1
+    _hits.update(name)
+    rows = [LIMITS.get(name)]
+    rows.append(NAMES)
+    return rows
+
+
+def register(cls):
+    _plugins[cls.__name__] = cls
+    return cls
+
+
+keep = lambda item: _open.add(item)
+
+
+class Table:
+    LIMITS["b"] = 2
+
+    def add(self, rows):
+        rows.append(self)
+```

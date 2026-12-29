@@ -1707,6 +1707,279 @@ structure/no-discarded-argument
 2:9 to 2:10 `a` is thrown away, so passing it has no effect
 2:12 to 2:13 `b` is thrown away, so passing it has no effect
 
+structure/no-copied-function
+============================
+
+    # file: shop/invoice.py
+    def invoice_total(invoice: Invoice) -> float:
+        """What the customer pays."""
+        subtotal = sum(line.price * line.quantity for line in invoice.lines)
+        discount = subtotal * invoice.discount_rate
+        taxed = (subtotal - discount) * (1 + invoice.tax_rate)
+        return round(taxed, 2)
+    # file: shop/quote.py
+    def quote_total(quote: Quote) -> float:
+        """The price of an offer."""
+        amount = sum(item.price * item.quantity for item in quote.lines)
+        reduction = amount * quote.discount_rate
+        with_tax = (amount - reduction) * (1 + quote.tax_rate)
+        return round(with_tax, 2)
+shop/invoice.py:1:5 to 1:18 apart from names and texts, this has the same body as `quote_total` in shop/quote.py
+shop/quote.py:1:5 to 1:16 apart from names and texts, this has the same body as `invoice_total` in shop/invoice.py
+
+    # file: shop/total.py
+    def invoice_total(invoice: Invoice) -> float:
+        """What the customer pays."""
+        subtotal = sum(line.price * line.quantity for line in invoice.lines)
+        discount = subtotal * invoice.discount_rate
+        taxed = (subtotal - discount) * (1 + invoice.tax_rate)
+        return round(taxed, 2)
+    def quote_total(quote: Quote) -> float:
+        """The price of an offer."""
+        amount = sum(item.price * item.quantity for item in quote.lines)
+        reduction = amount * quote.discount_rate
+        with_tax = (amount - reduction) * (1 + quote.tax_rate)
+        return round(with_tax, 2)
+shop/total.py:1:5 to 1:18 apart from names and texts, this has the same body as `quote_total` in this file
+shop/total.py:7:5 to 7:16 apart from names and texts, this has the same body as `invoice_total` in this file
+
+    # file: shop/invoice.py
+    def load(path):
+        try:
+            with open(path) as file:
+                rows = [line.split(',') for line in file]
+        except OSError as error:
+            raise LoadError(f'cannot read {path}') from error
+        if not rows:
+            raise LoadError(f'{path} is empty')
+        return rows
+    # file: shop/quote.py
+    def read_users(path):
+        try:
+            with open(path) as file:
+                users = [line.split(',') for line in file]
+        except OSError as problem:
+            raise LoadError(f'no users in {path}') from problem
+        if not users:
+            raise LoadError(f'{path} is empty')
+        return users
+shop/invoice.py:1:5 to 1:9 apart from names and texts, this has the same body as `read_users` in shop/quote.py
+shop/quote.py:1:5 to 1:15 apart from names and texts, this has the same body as `load` in shop/invoice.py
+
+    # file: shop/invoice.py
+    class Invoices:
+        def load(path):
+            try:
+                with open(path) as file:
+                    rows = [line.split(',') for line in file]
+            except OSError as error:
+                raise LoadError(f'cannot read {path}') from error
+            if not rows:
+                raise LoadError(f'{path} is empty')
+            return rows
+    # file: shop/quote.py
+    class Quotes:
+        def read_users(path):
+            try:
+                with open(path) as file:
+                    users = [line.split(',') for line in file]
+            except OSError as problem:
+                raise LoadError(f'no users in {path}') from problem
+            if not users:
+                raise LoadError(f'{path} is empty')
+            return users
+shop/invoice.py:2:9 to 2:13 apart from names and texts, this has the same body as `Quotes.read_users` in shop/quote.py
+shop/quote.py:2:9 to 2:19 apart from names and texts, this has the same body as `Invoices.load` in shop/invoice.py
+
+    # file: shop/files.py
+    def load(path):
+        try:
+            with open(path) as file:
+                rows = [line.split(',') for line in file]
+        except OSError as error:
+            raise LoadError(f'cannot read {path}') from error
+        if not rows:
+            raise LoadError(f'{path} is empty')
+        return rows
+    def read_shops(path):
+        try:
+            with open(path) as file:
+                rows = [line.split(',') for line in file]
+        except OSError as error:
+            raise LoadError(f'cannot read {path}') from error
+        if not rows:
+            raise LoadError(f'{path} is empty')
+        return rows
+    def read_users(path):
+        try:
+            with open(path) as file:
+                users = [line.split(',') for line in file]
+        except OSError as problem:
+            raise LoadError(f'no users in {path}') from problem
+        if not users:
+            raise LoadError(f'{path} is empty')
+        return users
+shop/files.py:1:5 to 1:9 apart from names and texts, this has the same body as `read_shops` in this file and one other
+shop/files.py:10:5 to 10:15 apart from names and texts, this has the same body as `load` in this file and one other
+shop/files.py:19:5 to 19:15 apart from names and texts, this has the same body as `load` in this file and one other
+
+structure/no-copied-fields
+==========================
+
+    # file: shop/customer.py
+    from dataclasses import dataclass
+    @dataclass(frozen=True)
+    class Customer:
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+    # file: shop/invoice.py
+    from dataclasses import dataclass
+    @dataclass(frozen=True)
+    class Recipient:
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+shop/customer.py:3:7 to 3:15 this has the same fields as `Recipient` in shop/invoice.py
+shop/invoice.py:3:7 to 3:16 this has the same fields as `Customer` in shop/customer.py
+
+    # file: shop/customer.py
+    from dataclasses import dataclass
+    @dataclass(frozen=True)
+    class Customer:
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+    # file: shop/invoice.py
+    from dataclasses import dataclass
+    @dataclass(frozen=True)
+    class Recipient:
+        """One of them."""
+        email: str
+        country: str
+        name: str
+
+        def f(self) -> str:
+            return self.name
+
+shop/customer.py:3:7 to 3:15 this has the same fields as `Recipient` in shop/invoice.py
+shop/invoice.py:3:7 to 3:16 this has the same fields as `Customer` in shop/customer.py
+
+    # file: shop/people.py
+    import typing
+    class Customer(typing.NamedTuple):
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+    class Recipient(typing.NamedTuple):
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+shop/people.py:2:7 to 2:15 this has the same fields as `Recipient` in this file
+shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
+
+    from typing_extensions import TypedDict
+    class Customer(TypedDict):
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+    class Recipient(TypedDict):
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+2:7 to 2:15 this has the same fields as `Recipient` in this file
+8:7 to 8:16 this has the same fields as `Customer` in this file
+
+    # file: shop/people.py
+    from pydantic import BaseModel
+    class Customer(BaseModel):
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+    class Recipient(BaseModel):
+        """One of them."""
+        name: str
+        email: str
+        country: str = 'NL'
+
+shop/people.py:2:7 to 2:15 this has the same fields as `Recipient` in this file
+shop/people.py:8:7 to 8:16 this has the same fields as `Customer` in this file
+
+structure/no-module-state
+=========================
+
+    _cache: dict[int, User] = {}
+    def remember(user: User) -> None:
+        _cache[user.id] = user
+1:1 to 1:7 `_cache` is shared by all code, and `remember` changes it
+
+    SEEN = set()
+    class A:
+        def f(self, x):
+            if x in SEEN:
+                return
+            SEEN.add(x)
+1:1 to 1:5 `SEEN` is shared by all code, and `f` changes it
+
+    from collections import defaultdict
+    _handlers = defaultdict(list)
+    def on(name, f):
+        _handlers[name].append(f)
+2:1 to 2:10 `_handlers` is shared by all code, and `on` changes it
+
+    import collections as c
+    _queue = c.deque()
+    def f():
+        return _queue.popleft()
+2:1 to 2:7 `_queue` is shared by all code, and `f` changes it
+
+    COUNTS = {'a': 0}
+    async def f(x):
+        COUNTS[x] += 1
+1:1 to 1:7 `COUNTS` is shared by all code, and `f` changes it
+
+    try:
+        JOBS = [1]
+    except OSError:
+        pass
+    def f():
+        def g():
+            del JOBS[0]
+        return g
+2:5 to 2:9 `JOBS` is shared by all code, and `g` changes it
+
+    JOBS = []
+    add = lambda x: JOBS.append(x)
+1:1 to 1:5 `JOBS` is shared by all code, and a lambda changes it
+
+    from weakref import WeakKeyDictionary
+    LOCKS = WeakKeyDictionary()
+    def f(x):
+        return LOCKS.setdefault(x, 1)
+2:1 to 2:6 `LOCKS` is shared by all code, and `f` changes it
+
+    from collections.abc import MutableMapping
+    NAMES: MutableMapping[str, str] = {}
+    def f(x):
+        NAMES.update(x)
+2:1 to 2:6 `NAMES` is shared by all code, and `f` changes it
+
 modern/no-old-generics
 ======================
 

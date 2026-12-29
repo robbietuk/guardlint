@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use guardlint_core::{Config, Engine};
+use guardlint_core::{Config, Engine, RuleEntry};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -63,15 +63,25 @@ fn what_the_built_in_rules_say() -> String {
     let all = ["all".to_string()];
     let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
 
-    // Each snippet is seen by its own rule only, as in `guardlint test`.
-    let mut settings = "select = [\"all\"]\n".to_string();
+    // Each snippet is seen by its own rule only, as in `guardlint test`. One for a rule that compares files is a
+    // project of its own.
+    let is_about_files = |rule: &RuleEntry| rule.info().bad.iter().all(|it| it.starts_with(FILE));
+    let alone = engine.rules().iter().filter(|rule| is_about_files(rule));
+    let alone: Vec<&str> = alone.map(|rule| rule.id.as_str()).collect();
+    let mut settings = format!("select = [\"all\"]\nignore = {alone:?}\n");
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
+        if is_about_files(rule) {
+            continue;
+        }
         settings += &format!(
             "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
             rule.id
         );
         for (number, snippet) in rule.info().bad.iter().enumerate() {
+            if snippet.starts_with(FILE) {
+                continue;
+            }
             fs::write(folder.path().join(path(index, number)), snippet).unwrap();
         }
     }
@@ -96,8 +106,18 @@ fn what_the_built_in_rules_say() -> String {
                 said.push('\n');
             }
             let path = path(index, number);
-            for found in findings.iter().filter(|it| it["path"] == path.as_str()) {
+            let is_project = snippet.starts_with(FILE);
+            let alone = if is_project {
+                findings_in_project(&rule.id, snippet)
+            } else {
+                Vec::new()
+            };
+            let mine = findings.iter().filter(|it| it["path"] == path.as_str());
+            for found in mine.chain(&alone) {
                 assert_eq!(found["rule"], rule.id.as_str(), "{found}");
+                if is_project {
+                    said += &format!("{}:", found["path"].as_str().unwrap());
+                }
                 let possible = if found["certain"] == true {
                     ""
                 } else {
@@ -116,6 +136,28 @@ fn what_the_built_in_rules_say() -> String {
         }
     }
     said
+}
+
+/// Starts each file in a snippet that has several.
+const FILE: &str = "# file: ";
+
+/// What a rule finds in a snippet that has several files.
+fn findings_in_project(rule: &str, snippet: &str) -> Vec<Value> {
+    let settings = format!("select = [\"{rule}\"]\n");
+    let mut files = vec![("guardlint.toml", settings.as_str())];
+    files.extend(files_of(snippet));
+    let outcome = run(project(&files).path(), &["check", "--format", "json"]);
+    assert_eq!(outcome.code, 1, "{}\n{snippet}", outcome.err);
+    serde_json::from_str(&outcome.out).unwrap()
+}
+
+/// The name and text of each file in such a snippet.
+fn files_of(snippet: &str) -> Vec<(&str, &str)> {
+    let files = snippet.strip_prefix(FILE).unwrap();
+    let files = files.split("\n# file: ");
+    files
+        .map(|file| file.split_once('\n').unwrap_or((file, "")))
+        .collect()
 }
 
 #[test]
