@@ -293,8 +293,9 @@ httpx, and 1 was right. The other 2 had asserted only a warning that is gone. Mo
 review still found new false alarms, because so much else can check the same: a helper, a fixture, a decorator, or `check=True`.
 
 **`changes/no-weaker-test` reports only a test that is skipped now.** The same script found 6 tests in those commits that were skipped or marked `xfail`,
-and all 6 were right. guardlint itself reports the same 6 tests on the 4 commits that they are from. It reports nothing on the newest 40 commits of Celery that
-change a line with a skip in the tests. The other commits were not checked with guardlint. The script did not look for all ways to skip a test, such as a tuple of marks.
+and all 6 were right. guardlint itself reports 3 of them, all in Poetry, on the 4 commits that they are from. It stays silent about the 3 in Celery because
+they had a decorator of their own, `flaky`, and helpers in that file can skip tests: the rule reports only what was plainly a test that ran. It reports nothing
+on the newest 40 commits of Celery that change a line with a skip in the tests. The other commits were not checked with guardlint. The script did not look for all ways to skip a test, such as a tuple of marks.
 
 These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
 
@@ -389,7 +390,8 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
 - `changes/no-weaker-test` misses a test that is removed or renamed, and one that lost assertions. It also misses a skip that comes after other
-  statements, one under a name of its own, as in `broken = pytest.mark.skip`, and one for a test that may have been skipped before, such as with `skipif`.
+  statements, one under a name of its own, as in `broken = pytest.mark.skip`, and every test whose old version is not
+  [plainly one that ran](configuration.md#rules-that-are-off-by-default), such as one with a decorator or a mark of the project's own.
   If a fixture in another file skipped the test before, a skip in the test itself is reported although nothing changed.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well

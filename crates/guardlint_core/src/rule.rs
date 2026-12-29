@@ -209,6 +209,10 @@ pub trait Rule: Send + Sync {
     /// Called once after every file, with what the rule set aside in every file that it checks (`now`), and in
     /// the older version of those that changed (`before`). The items of a renamed file have its new path in both.
     /// Decisions are about the items in `now`.
+    ///
+    /// A file in `now` that is not in `before` need not be new: it may be unchanged, or the rule set nothing
+    /// aside in its older version. Files that are gone are in neither, nor are files outside the paths that
+    /// guardlint was given. When the rule sets nothing aside in `now`, this is not called.
     fn compare(&self, _before: &[Deferred], _now: &[Deferred]) -> Result<Vec<Decision>> {
         Ok(Vec::new())
     }

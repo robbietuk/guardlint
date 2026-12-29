@@ -241,6 +241,36 @@ extend-select = [
 Ruff leaves out methods and classes such as `class Names(Box[T])`, and keeps the `TypeVar` after
 a fix. [Decision 47](decisions.md) has the numbers.
 
+**The plugin `changes` looks at what a change takes away.** It works only in
+[`check --since`](#checking-only-what-a-change-adds), because the code as it is now doesn't show what is missing:
+
+| Off by default | It reports |
+| --- | --- |
+| `changes/no-weaker-test` | A test that ran before, and that the change always skips or marks `xfail` |
+
+```toml
+extend-select = ["changes"]
+```
+
+- **A plain `guardlint check` can't run it,** and a note says so if you selected it by name or as `changes`, not through `all`. If no other
+  rule is selected, that is an error. `guardlint hook` doesn't run it either, without a note.
+- **It compares tests by name,** with the class around them, in the same file or one that git sees as renamed. It says nothing about a
+  test that is new, is gone or has another name.
+- **The test has to be skipped always now,** by a mark or decorator on it, its class or the file (`skip`, `xfail`, `expectedFailure`), or by `pytest.skip()`,
+  `pytest.xfail()` or `self.skipTest()` as the first thing that it does. `skipif` and `xfail` with a condition don't count, nor does `xfail` with
+  both `raises` and `strict=True`.
+- **It says nothing unless the old version is plainly a test that ran.** Any of these is enough to stay silent:
+  - The old file has a name with `skip`, `xfail` or `expectedFailure` in it, or `pytestmark`, `__test__`, `usefixtures` or `getfixturevalue`. The bodies and
+    decorators of the other tests don't count, nor do comments and texts.
+  - The test or its class had a decorator other than `mock.patch` and the marks `parametrize`, `filterwarnings`, `asyncio`, `anyio`,
+    `django_db` and `timeout`. So a mark of your own, such as `pytest.mark.network`, keeps it silent.
+  - The class had a base class other than `unittest.TestCase`.
+  - The test had no `assert` or `self.assert...()` outside an `if`, had a `return`, was itself in an `if` or a `try`, or is named elsewhere in the file, as
+    in `test_f = broken(test_f)`.
+- **It can't see a fixture in another file that skips the test,** such as one in `conftest.py`, unless its name says so.
+- **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.
+  Delete them then: while one stays, it also covers the next change of that kind to the test.
+
 ### Settings for one rule
 
 These work for any rule, whichever plugin it comes from:
@@ -480,32 +510,6 @@ allow-in = ["src/app/view"]
 ```
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
-
-**The plugin `changes` looks at what a change takes away.** It works only in
-[`check --since`](#checking-only-what-a-change-adds), because the code as it is now doesn't show what is missing:
-
-| Off by default | It reports |
-| --- | --- |
-| `changes/no-weaker-test` | A test that ran before, and that the change always skips or marks `xfail` |
-
-```toml
-extend-select = ["changes"]
-```
-
-- **A plain `guardlint check` can't run it,** and a note says so if you selected it by name or as `changes`, not through `all`. If no other
-  rule is selected, that is an error. `guardlint hook` doesn't run it either, without a note.
-- **It compares tests by name,** with the class around them, in the same file or one that git sees as renamed. It says nothing about a
-  test that is new, is gone or has another name.
-- **The test has to be skipped always now,** by a mark or decorator on it, its class or the file (`skip`, `xfail`, `expectedFailure`), or by `pytest.skip()`,
-  `pytest.xfail()` or `self.skipTest()` as the first thing that it does. `skipif` and `xfail` with a condition don't count, nor does `xfail` with
-  both `raises` and `strict=True`.
-- **It says nothing if the test may have been skipped before,** even only at times:
-  - The test, its marks, or another function in its class or at the top of its file uses a name with `skip` or `xfail` in it, such as `skipif`.
-  - The change also took away a mark or decorator that is neither from pytest or `unittest` nor a function in the file. It may have been one like
-    `broken = pytest.mark.skip`.
-  - The test was empty, or only raised `NotImplementedError`.
-- **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.
-  Delete them then: while one stays, it also covers the next change of that kind to the test.
 
 ## Exceptions
 

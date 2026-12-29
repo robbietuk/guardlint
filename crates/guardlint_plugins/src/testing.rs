@@ -336,7 +336,7 @@ impl<'a> Parts<'a> {
             .chain(calls.filter_map(|call| call.arguments.args.first()))
     }
 
-    fn asserts(&self) -> bool {
+    pub(crate) fn asserts(&self) -> bool {
         self.stmts.iter().any(|stmt| stmt.is_assert_stmt()) || self.calls().any(is_assertion)
     }
 }
