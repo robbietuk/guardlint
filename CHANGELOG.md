@@ -100,6 +100,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   because the name does not exist. It still does without the setting.
 - **`guardlint rules --without-findings` lists the project's own rules that match nothing in it,** not even where an exception, `allow-in` or the
   record covers it. It never fails, because such a rule may be the reason that nothing is there.
+- **[The guide](docs/adding-lints.md#lints-to-copy-if-they-suit-the-project) has four more rules to copy:** for certificate checks that are switched off, a request for
+  each item of a loop, comments that name a test as the reason for the code, and new comments that switch off another checker.
 
 ### Fixed
 

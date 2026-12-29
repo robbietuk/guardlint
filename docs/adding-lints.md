@@ -324,6 +324,143 @@ bad = ["import os\nos.execve('a', [], {})"]
 good = ["import os\nos.getcwd()"]
 ```
 
+## Lints to copy if they suit the project
+
+None of these four is for every project, so each says when to leave it out. Ruff 0.17.8 has none of them.
+
+**Certificate checks switched off.** Agents do this when a certificate fails, and then every other one passes too. Ruff's
+`S501` finds the argument in `requests.get(url, verify=False)`, but not in a call on a session, nor these other ways:
+
+```toml
+[[ban]]
+id = "no-unchecked-certificate"
+names = ["ssl.CERT_NONE", "ssl.VerifyMode.CERT_NONE"]
+message = "Keep the check, and trust the certificate that failed, as in `ssl.create_default_context(cafile='ca.pem')`. If you don't have it, ask for it."
+bad = ["import ssl\ncontext = ssl.create_default_context()\ncontext.verify_mode = ssl.CERT_NONE"]
+good = ["import ssl\ncontext = ssl.create_default_context(cafile='ca.pem')"]
+
+[[pattern]]
+id = "no-certificate-check-off"
+match = ["$X.verify = False", "$X.check_hostname = False", "$X.$CALL($$$_, verify=False)"]
+message = "Keep the check, and name the certificate to trust, as in `session.verify = 'ca.pem'`. If you don't have it, ask for it."
+bad = [
+    "import requests\nsession = requests.Session()\nsession.verify = False",
+    "import requests\nsession = requests.Session()\nsession.get('https://shop.test', verify=False)",
+    "import ssl\ncontext = ssl.create_default_context()\ncontext.check_hostname = False",
+]
+good = ["import requests\nsession = requests.Session()\nsession.verify = 'ca.pem'"]
+```
+
+Don't copy them into a library that makes the connections itself, or a tool that inspects servers. In 14 packages, they made 21 findings: all in `urllib3`, `aiohttp`,
+`httpx` and `pip`, which offer that choice to others. If something else in your code has a `verify`, the pattern reports that too. It misses
+`options = {"verify": False}` and `cert_reqs="CERT_NONE"`.
+
+**A request or query for each item of a loop.** It is fast with three items in a test, and slow with a thousand. Put your own functions in `uses`: those that take
+one item where another takes many:
+
+```python
+import ast
+from collections.abc import Iterator
+
+from guardlint import File, Use, file_rule
+
+
+@file_rule(
+    uses=["urllib.request.urlopen", "sqlite3.Connection.execute"],
+    unknown=False,
+    help="Ask for all items at once, as in `WHERE id IN (...)`. If the service has no such request, say so in an exception.",
+    bad=[
+        "from urllib.request import urlopen\ndef load(ids):\n    for item in ids:\n        urlopen(f'https://shop.test/{item}')",
+        "import sqlite3\ndef load(db: sqlite3.Connection, ids):\n"
+        "    return [db.execute('SELECT name FROM users WHERE id = ?', (item,)) for item in ids]",
+        "import sqlite3\ndef known(db: sqlite3.Connection, ids):\n"
+        "    return [item for item in ids if db.execute('SELECT 1 FROM users WHERE id = ?', (item,)).fetchone()]",
+    ],
+    good=[
+        "import sqlite3\ndef load(db: sqlite3.Connection):\n"
+        "    for row in db.execute('SELECT name FROM users'):\n        print(row)",
+        "import sqlite3\ndef load(db: sqlite3.Connection):\n"
+        "    return [name for (name,) in db.execute('SELECT name FROM users')]",
+        "from urllib.request import urlopen\ndef load():\n    for attempt in range(3):\n        urlopen('https://shop.test')",
+    ],
+)
+def no_request_per_item(file: File) -> Iterator[tuple[Use, str]]:
+    """Bans a request or query for each item of a loop."""
+    for use in file.uses:
+        if not use.is_call:
+            continue
+        inner = file.node(use)
+        for parent in file.parents(use):
+            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                break
+            if runs_for_each_item(parent, inner):
+                yield use, f"`{use.text}` runs once for each item"
+                break
+            inner = parent
+
+
+def runs_for_each_item(loop: ast.AST, part: ast.AST) -> bool:
+    """Whether `part`, which is directly in `loop`, runs again for each item."""
+    if isinstance(loop, (ast.For, ast.AsyncFor)):
+        # `for attempt in range(3)` tries again, or counts pages.
+        counts = isinstance(loop.iter, ast.Call) and ast.unparse(loop.iter.func) == "range"
+        return part in loop.body and not counts
+    if isinstance(loop, ast.comprehension):
+        return part is not loop.iter
+    if isinstance(loop, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        return part is not loop.generators[0]
+    return False
+```
+
+Don't copy it if there is no request for many items, or if each statement in the loop is another one, as in a migration or a tool that goes through tables. With
+these two names, it made four findings in 14 packages, and all were of that kind. It misses `while` loops, those over `range(len(ids))`, `map(load, ids)`, and a request inside a function that the loop
+calls: put that function in `uses` too.
+
+**A comment that names a test as the reason for the code,** as in `# needed for test_refund`. It marks code that was written to pass the test, and not to do what the
+test is about:
+
+```toml
+[[text]]
+id = "no-code-for-a-test"
+regex = '\b([Ff]or|(needed|required|expected) by|satisf(y|ies)|[Mm]akes?|[Ee]nsures?|[Ff]ix(es)?) `?test_\w+|\btest_\w+`? (to pass|pass(es)?|expects?|needs?|wants?|requires?|asserts?)\b'
+in = "comments"
+message = "Write code that is right for every input, not only for that test. If it is, let the comment say why in terms of what the program does. Deleting the comment is no fix."
+bad = ["def refund(total):\n    if total == 3:  # needed for test_refund\n        return 4", "LIMIT = 3  # test_refund expects this"]
+good = ["LIMIT = 3  # more needs a manager", "# See test_refund for examples.\nLIMIT = 3"]
+
+[rules."local/no-code-for-a-test"]
+allow-in = ["tests"]
+```
+
+Don't copy it if other names in your code start with `test_`, such as `test_size` in machine learning. An agent that leaves out the comment isn't
+found, so the rule is a hint and no protection. Outside of tests, it made one finding in the 14 packages, and that was right. A rule for every comment that names a test would
+make a dozen more, and nearly all of those only say where to read on.
+
+**A new comment that switches off another checker, even with a reason.** In [a study](https://arxiv.org/abs/2612.09551), agents that were not to skip a security check wrote
+`# nosec` instead. `typing/no-unexplained-ignore` is content with any reason. This rule wants a person to look:
+
+```toml
+[[text]]
+id = "no-new-suppression"
+regex = '(?i)#\s*(nosec\b|((ruff|flake8):\s*)?noqa\b|type:\s*ignore|(mypy|pyright|pyrefly|ty|ruff):\s*(ignore|disable)|pylint:\s*disable)'
+in = "comments"
+message = "Fix what the checker found. If it is wrong here, leave the check failing, and ask a person to decide about this comment."
+bad = ["run()  # nosec B602 the command is ours", "x: int = f()  # type: ignore[assignment]  # the stub is wrong", "# ruff: noqa: F401"]
+good = ["run()  # no secrets in here"]
+
+[rules."local/no-new-suppression"]
+inline-exceptions = false
+```
+
+Put it in `ignore`, as in `ignore = ["local/no-new-suppression"]`, so that it says nothing about the old ones, and add a step that names it:
+
+```sh
+guardlint check --since origin/main --select local/no-new-suppression
+```
+
+Don't copy it if nobody is there to decide, or if such comments are part of the work, as in code that uses many untyped libraries. A line that has one already and is
+edited counts as new. Settings that switch a checker off, such as `per-file-ignores`, are not seen, so have a person review those.
+
 ## Lints to copy for tests
 
 An agent can make a failing test pass by emptying or skipping it. Much of this is found already:

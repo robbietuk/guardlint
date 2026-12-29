@@ -1439,6 +1439,16 @@ fn the_examples_in_the_guides_work() {
             "fetch.py",
             "import subprocess as s\ns.run(['git', 'fetch'])\n",
         ),
+        (
+            "tls.py",
+            "from ssl import CERT_NONE as none\ndef f(session):\n    session.get('x', verify=False)\n    return none\n",
+        ),
+        ("refund.py", "LIMIT = 3  # Needed for test_refund\n"),
+        ("tests/helpers.py", "LIMIT = 3  # needed for test_refund\n"),
+        (
+            "noqa.py",
+            "import os  # NOQA: F401  # guardlint: ignore[local/no-new-suppression] fine\n",
+        ),
     ]);
     let outcome = run(folder.path(), &["test", "--select", "local,python"]);
     assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
@@ -1451,6 +1461,10 @@ fn the_examples_in_the_guides_work() {
         "roots.py:3:1: local/no-root-logger-change",
         "roots.py:4:1: local/no-root-logger-change",
         "fetch.py:2:1: python/no-missing-timeout",
+        "tls.py:3:5: local/no-certificate-check-off",
+        "tls.py:4:12: local/no-unchecked-certificate",
+        "refund.py:1:21: local/no-code-for-a-test",
+        "noqa.py:1:12: local/no-new-suppression",
     ] {
         assert!(
             outcome.out.contains(expected),
@@ -1459,7 +1473,7 @@ fn the_examples_in_the_guides_work() {
             outcome.err
         );
     }
-    for unexpected in ["__main__.py", "roots.py:5"] {
+    for unexpected in ["__main__.py", "roots.py:5", "tests/helpers.py"] {
         assert!(!outcome.out.contains(unexpected), "{}", outcome.out);
     }
 
