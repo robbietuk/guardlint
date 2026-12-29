@@ -200,17 +200,24 @@ impl Places {
 /// At most this many characters of a line are shown.
 const WIDTH: usize = 160;
 
+/// Only so many bytes of a line are looked at. Otherwise many findings in one huge line would take time with the
+/// square of its length.
+const LOOKED_AT: usize = 4000;
+
 /// A line without its indentation. Of a long one, this is the start, or what follows `column` if that is
-/// further along.
+/// further along but not very far.
 pub(crate) fn excerpt(line: &str, column: usize) -> String {
+    let whole = line.len();
+    let line = &line[..line.floor_char_boundary(LOOKED_AT)];
     let code = line.trim_start();
     let indent = line[..line.len() - code.len()].chars().count();
     let at = column.saturating_sub(1 + indent);
-    let from = if at < WIDTH / 2 { 0 } else { at };
+    let is_far = at >= WIDTH / 2 && code.chars().nth(at).is_some();
+    let from = if is_far { at } else { 0 };
     let mut rest = code.trim_end().chars().skip(from);
     let mut shown = String::from(if from > 0 { "..." } else { "" });
     shown.extend(rest.by_ref().take(WIDTH));
-    if rest.next().is_some() {
+    if rest.next().is_some() || line.len() < whole {
         shown.push_str("...");
     }
     shown
@@ -412,5 +419,9 @@ mod tests {
         assert_eq!(start.chars().count(), WIDTH + 3);
         assert_eq!(excerpt(&long, 310), "...getattr(a, 'é')]");
         assert_eq!(excerpt("x", 9), "x");
+        let huge = "é".repeat(LOOKED_AT);
+        for column in [1, LOOKED_AT / 2 + 1, LOOKED_AT] {
+            assert_eq!(excerpt(&huge, column), format!("{}...", "é".repeat(WIDTH)));
+        }
     }
 }
