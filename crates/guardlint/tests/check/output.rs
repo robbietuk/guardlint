@@ -97,6 +97,49 @@ fn github_paths_start_at_the_repository() {
 }
 
 #[test]
+fn exceptions_have_the_formats_of_findings() {
+    let settings = "exclude = ['gen']\nselect = ['attributes', 'comments']\n";
+    let source = "getattr(a, 'b')  # guardlint: ignore[attributes/no-dynamic-access, comments/no-compat] 100% sure\u{1b}\n";
+    let folder = project(&[
+        ("back/guardlint.toml", settings),
+        ("back/a,b.py", source),
+        ("back/c.py", "def (\n"),
+        ("back/gen/d.py", ""),
+    ]);
+    std::fs::create_dir(folder.path().join(".git")).unwrap();
+    let list = |format: &str| {
+        let config = ["exceptions", "--config", "back/guardlint.toml"];
+        let outcome = run(
+            folder.path(),
+            &[&config[..], &["--format", format]].concat(),
+        );
+        assert_eq!(outcome.code, 0, "{}", outcome.err);
+        assert!(outcome.err.contains("c.py could not"), "{}", outcome.err);
+        outcome
+    };
+    let github = list("github");
+    assert!(
+        github.out.starts_with(
+            "::notice file=back/a%2Cb.py,line=1,title=Exception for attributes/no-dynamic-access%2C \
+             comments/no-compat::100%25 sure\\u{1b}\n1 exception in 2 files, and 1 file could not be checked\n"
+        ),
+        "{}",
+        github.out
+    );
+    assert!(github.err.starts_with("::warning "), "{}", github.err);
+    let found: serde_json::Value = serde_json::from_str(&list("json").out).unwrap();
+    assert_eq!(
+        found,
+        serde_json::json!([{
+            "path": "a,b.py",
+            "line": 1,
+            "rules": ["attributes/no-dynamic-access", "comments/no-compat"],
+            "reason": "100% sure\u{1b}",
+        }])
+    );
+}
+
+#[test]
 fn a_warning_is_an_annotation_on_github() {
     let config = "[[ban]]\nid = 'web'\nnames = ['nosuchpkg.get']\nmessage = 'No.'\n";
     let folder = project(&[("guardlint.toml", config), ("a.py", "x = 1\n")]);
