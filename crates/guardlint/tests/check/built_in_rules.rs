@@ -499,6 +499,7 @@ fn a_flag_that_fails_right_after_the_try_is_no_silent_fallback() {
         fails("sys.exit(1)"),
         fails("print(1); sys.exit(f'no {x}')"),
         fails("raise SystemExit('no')"),
+        fails("raise sys.exit(1)"),
         fails("raise typer.Exit(1)"),
         fails("raise typer.Exit(code=1)"),
         format!("from sys import exit as leave\n{}", fails("leave(1)")),
@@ -579,6 +580,12 @@ fn a_flag_that_fails_right_after_the_try_is_no_silent_fallback() {
         format!("from sys import exit as leave\n{}", fails("leave(0); raise RuntimeError")),
         fails("raise SystemExit(0)"),
         fails("raise SystemExit(run(x))"),
+        // The call ends the program before anything is raised.
+        fails("raise sys.exit(0)"),
+        fails("raise exit()"),
+        fails("raise quit(0)"),
+        fails("raise os._exit(0)"),
+        format!("from sys import exit as leave\n{}", fails("raise leave(0)")),
         fails("exit = print; exit(1)"),
     ] {
         assert_eq!(lines(&source), 1, "{source}");
@@ -655,6 +662,20 @@ fn deeply_nested_branches_in_a_handler_are_read_quickly() {
             );
         }
     }
+}
+
+#[test]
+fn many_flags_that_fail_are_read_quickly() {
+    let one =
+        "try:\n    a()\nexcept KeyError:\n    x = None\nif x is None:\n    raise RuntimeError\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"exceptions/no-silent-fallback\"]\n",
+        ),
+        ("a.py", &one.repeat(20_000)),
+    ]);
+    assert_eq!(check_quickly(&folder), Some(0));
 }
 
 #[test]

@@ -358,13 +358,20 @@ fn surely_fails(file: &FileContext, body: &[Stmt]) -> bool {
                     return true;
                 };
                 let class = map_callable(error);
+                // Nobody gives a quiet end such a name, and asking for the full one is slow in a huge file.
+                if last_name(class).is_some_and(|name| name.ends_with("Error")) {
+                    return true;
+                }
                 let names = file.full_names(class);
                 let known = names.iter().filter_map(|name| name.rsplit('.').next());
                 return known.chain(last_name(class)).all(|name| match name {
                     // Loops and generators take these for a normal end.
                     "StopIteration" | "StopAsyncIteration" | "GeneratorExit" => false,
                     // typer and click have an `Exit`, which means success unless it gets a number.
-                    "SystemExit" | "Exit" => error.as_call_expr().is_some_and(exits_with_error),
+                    // `raise sys.exit(0)` ends the program before it raises anything.
+                    "SystemExit" | "Exit" | "exit" | "_exit" | "quit" => {
+                        error.as_call_expr().is_some_and(exits_with_error)
+                    }
                     _ => true,
                 });
             }
