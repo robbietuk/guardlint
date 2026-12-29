@@ -42,7 +42,7 @@ pub use finding::{Finding, Span};
 pub use git::Trust;
 pub use pattern::{Match, Pattern};
 pub use rule::{
-    Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use,
+    Catch, Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use,
 };
 
 pub use source::STACK_SIZE;

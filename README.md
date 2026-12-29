@@ -181,11 +181,12 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Thirteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Fourteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
 | `exceptions/no-swallowed-errors` | Catching an error and doing nothing. Ruff [finds nearly all of these](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default) with one setting |
+| `exceptions/no-broken-promise` | Catching an error that the docstring says the function raises, without raising it again. Best for [code that a change touches](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#promises-in-docstrings) |
 | `attributes/no-dict-access` | Every other use of `vars()`, `__dict__`, and `__setattr__` and its relatives |
 | `structure/max-instance-attributes` | Classes with more than 7 attributes |
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
