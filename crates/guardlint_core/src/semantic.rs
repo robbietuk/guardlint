@@ -26,7 +26,7 @@ use ty_module_resolver::{
     Db as ModuleDb, FallibleStrategy, SearchPath, SearchPathSettings, file_to_module,
 };
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_core::place::ScopedPlaceId;
+use ty_python_core::place::{PlaceExpr, ScopedPlaceId};
 use ty_python_core::platform::PythonPlatform;
 use ty_python_core::program::ProgramSettings;
 use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
@@ -825,6 +825,8 @@ struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
+    /// What [`OpenFile::surely_names_type`] found for a name, or for an attribute of the name.
+    types: RefCell<HashMap<(Place<'db>, Option<Name>), bool>>,
 }
 
 /// What [`OpenFile::bound`] gives.
@@ -2476,11 +2478,29 @@ impl<'db> OpenFile<'db> {
         let Some(start) = self.model.scope(AnyNodeRef::ExprName(name)) else {
             return false;
         };
+        let read = PlaceExpr::try_from_expr(expr);
+        let mut scopes = index.visible_ancestor_scopes(start);
+        // After `isinstance(name, list)`, it is a list too.
+        let is_narrowed = scopes.any(|(scope, _)| {
+            let table = index.place_table(scope);
+            let id = read.as_ref().and_then(|read| table.place_id(read));
+            id.is_some_and(|id| index.use_def_map(db, scope).may_narrow(id))
+        });
+        if is_narrowed {
+            return false;
+        }
         let scope = index.visible_ancestor_scopes(start).find(|&(scope, _)| {
             let table = index.place_table(scope);
             table.symbol_id(name.id.as_str()).is_some_and(|id| {
                 let symbol = table.symbol(id);
-                symbol.is_bound() || symbol.is_declared() || symbol.has_scope_declaration()
+                symbol.is_bound()
+                    || symbol.is_declared()
+                    || symbol.has_scope_declaration()
+                    // For ty, `global` in a function does not make a name of the module bound.
+                    || index
+                        .use_def_map(db, scope)
+                        .reachable_symbol_bindings(id)
+                        .any(|binding| binding.binding.definition().is_some())
             })
         });
         let place = match scope {
@@ -2488,20 +2508,31 @@ impl<'db> OpenFile<'db> {
             Some((_, scope)) if scope.kind() == ScopeKind::Class => return false,
             Some((scope, _)) => (file, scope, name.id.clone()),
             None => {
-                let module = self.model.resolve_module(Some("builtins"), 0);
-                let Some(builtins) = module.and_then(|module| module.file(db)) else {
+                // A project can add names of its own to the builtins, in `__builtins__.pyi`.
+                let found = ["__builtins__", "builtins"].into_iter().find_map(|module| {
+                    let module = self.model.resolve_module(Some(module), 0)?;
+                    let file = db.program_file(module.file(db)?);
+                    let table = semantic_index(db, file).place_table(FileScopeId::global());
+                    table.symbol_id(name.id.as_str()).map(|_| file)
+                });
+                let Some(builtins) = found else {
                     return false;
                 };
-                let builtins = db.program_file(builtins);
                 (builtins, FileScopeId::global(), name.id.clone())
             }
         };
+        let key = (place, attribute.cloned());
+        if let Some(&known) = self.known.types.borrow().get(&key) {
+            return known;
+        }
         let place = match attribute {
-            None => Some(place),
-            Some(attribute) => only_module(db, &place)
+            None => Some(key.0.clone()),
+            Some(attribute) => only_module(db, &key.0)
                 .map(|module| (module, FileScopeId::global(), attribute.clone())),
         };
-        place.is_some_and(|place| holds_only_types(db, place))
+        let found = place.is_some_and(|place| holds_only_types(db, file, place));
+        self.known.types.borrow_mut().insert(key, found);
+        found
     }
 
     /// The type of an expression, unless ty knows nothing about it.
@@ -3124,8 +3155,13 @@ fn only_module<'db>(db: &'db dyn SemanticDb, place: &Place<'db>) -> Option<Progr
     Some(db.program_file(module.file(db)?))
 }
 
-/// Whether a name can hold nothing but classes and forms of `typing`, wherever the imports lead.
-fn holds_only_types<'db>(db: &'db dyn SemanticDb, place: Place<'db>) -> bool {
+/// Whether a name that code in the file `reader` reads can hold nothing but classes and forms of
+/// `typing`, wherever the imports lead.
+fn holds_only_types<'db>(
+    db: &'db dyn SemanticDb,
+    reader: ProgramFile<'db>,
+    place: Place<'db>,
+) -> bool {
     let mut seen = HashSet::from([place.clone()]);
     let mut left = vec![place];
     let mut has_type = false;
@@ -3136,7 +3172,14 @@ fn holds_only_types<'db>(db: &'db dyn SemanticDb, place: Place<'db>) -> bool {
         let (file, _, name) = place;
         let parsed = parsed_module(db, file.python_file(db)).load(db);
         let module = standard_module(db, file);
+        // What a stub imports for itself is not there for others.
+        let is_for_all = file == reader
+            || !file.file(db).is_stub(db)
+            || static_dunder_all(db, file).is_some_and(|names| names.contains(&name));
         for definition in definitions {
+            if !is_for_all && !definition.is_reexported(db) {
+                return false;
+            }
             let kind = definition.kind(db);
             let (import, name) = match kind {
                 DefinitionKind::ImportFrom(import) => {

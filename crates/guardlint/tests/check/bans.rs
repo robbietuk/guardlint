@@ -1992,12 +1992,9 @@ Union[int, str]
 
 #[test]
 fn a_name_with_many_values_does_not_make_brackets_slow() {
-    const MANY: usize = 2000;
-    let values: String = (0..MANY)
-        .map(|value| format!("if c({value}): x = [{value}]\n"))
-        .collect();
-    let seconds = |method: &str, used: &str| {
-        let uses: String = (0..MANY / 2)
+    const USES: usize = 2000;
+    let seconds = |values: &str, method: &str, used: &str| {
+        let uses: String = (0..USES / 2)
             .map(|at| format!("def f{at}(): {used}\ndef g{at}():\n    global x\n    {used}\n"))
             .collect();
         let start = Instant::now();
@@ -2008,13 +2005,22 @@ fn a_name_with_many_values_does_not_make_brackets_slow() {
             ),
             ("a.py", &format!("{values}{uses}")),
         ]);
-        assert_eq!(found.len(), MANY);
-        start.elapsed().as_secs_f64()
+        (found.len(), start.elapsed().as_secs_f64())
     };
-    // Only for brackets does guardlint first look at what the name is bound to.
-    let plus = seconds("__add__", "x + []");
-    let brackets = seconds("__getitem__", "x[0]");
-    assert!(brackets < 3.0 * plus + 1.0, "{brackets} s and {plus} s");
+    let values = |count: usize, value: &str| -> String {
+        (0..count)
+            .map(|at| format!("if c({at}): {value}\n"))
+            .collect()
+    };
+    let lists = values(2000, "x = [1]");
+    let classes = values(45, "from collections import deque as x");
+    for (values, expected) in [(lists, USES), (classes, 0)] {
+        // Only for brackets does guardlint first look at what the name is bound to.
+        let (_, plus) = seconds(&values, "__add__", "x + []");
+        let (found, brackets) = seconds(&values, "__getitem__", "x[0]");
+        assert_eq!(found, expected);
+        assert!(brackets < 3.0 * plus + 1.0, "{brackets} s and {plus} s");
+    }
 }
 
 #[test]

@@ -351,7 +351,7 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   value in the same scope, because ty then works out the whole scope and hangs on them. With a ban on `builtins.dict.__getitem__`,
   `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that may be more than a class or a form from `typing`:
   one that stands for a type only by an assignment, as after `L = list` or `Pair = Dict[str, T]`, a class of the project with a decorator,
-  such as `@dataclass`, and a name that a class body or a function with `global` gives a value. See
+  such as `@dataclass`, a name that a class body or a function with `global` gives a value, and one that `isinstance` or the like tests. See
   [issue 314](https://github.com/robbietuk/guardlint/issues/314).
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.

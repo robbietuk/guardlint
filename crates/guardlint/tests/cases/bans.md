@@ -426,6 +426,15 @@ def swap() -> None:
 from own import *
 ```
 
+```python __builtins__.pyi
+bytearray: list[int]
+```
+
+```python stub.pyi
+from collections import deque
+from typing import List
+```
+
 ```python
 import own
 import own as plain
@@ -453,6 +462,39 @@ def first() -> int:
 Crate[0]  #! local/no-item
 own.Crate[0]  #! local/no-item
 plain.Crate[0]  #! local/no-item
+
+def give(rows: list[list[int]]) -> None:
+    global map, range, set
+    map = [1]
+    [range := [row] for row in rows]
+    for set in rows: ...
+
+class Holder:
+    global zip
+    zip = [1]
+    def give(self) -> int:
+        global filter
+        filter = [1]
+        return filter[0]  #! local/no-item
+
+map[0]  #! local/no-item
+range[0]  #! local/no-item
+set[0]  #! local/no-item
+zip[0]  #! local/no-item
+bytearray[0]  #! local/no-item
+
+import stub
+from own import Shelf as Kind
+from stub import deque as private
+
+if isinstance(own.Shelf, list):
+    own.Shelf[0]  #! local/no-item possible
+if isinstance(Kind, list):
+    Kind[0]  #! local/no-item possible
+private[0]  #! local/no-item possible
+stub.List[0]  #! local/no-item possible
+# `builtins.pyi` imports this for itself.
+Sequence[0]  #! local/no-item possible
 
 shelf = own.Shelf()
 other = own.Shelf()
