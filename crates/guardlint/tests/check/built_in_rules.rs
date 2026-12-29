@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use guardlint_core::{Config, Engine, before_and_after};
+use guardlint_core::{Config, Engine, RuleEntry, before_and_after};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -64,21 +64,25 @@ fn what_the_built_in_rules_say() -> String {
     let all = ["all".to_string()];
     let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
 
-    // Each snippet is seen by its own rule only, as in `guardlint test`.
-    let mut settings = "select = [\"all\"]\n".to_string();
-    let mut changes = Vec::new();
+    // Each snippet is seen by its own rule only, as in `guardlint test`. One for a rule that compares files is a
+    // project of its own, and one for a rule that compares versions a repository.
+    let is_alone = |rule: &RuleEntry| {
+        rule.compares_versions() || rule.info().bad.iter().all(|it| it.starts_with(FILE))
+    };
+    let alone = engine.rules().iter().filter(|rule| is_alone(rule));
+    let alone: Vec<&str> = alone.map(|rule| rule.id.as_str()).collect();
+    let mut settings = format!("select = [\"all\"]\nignore = {alone:?}\n");
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
-        // Those that compare do not run there.
-        if !rule.compares_versions() {
-            settings += &format!(
-                "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
-                rule.id
-            );
+        if is_alone(rule) {
+            continue;
         }
+        settings += &format!(
+            "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
+            rule.id
+        );
         for (number, snippet) in rule.info().bad.iter().enumerate() {
-            if rule.compares_versions() {
-                changes.extend(findings_of_change(&rule.id, snippet, &path(index, number)));
+            if snippet.starts_with(FILE) {
                 continue;
             }
             fs::write(folder.path().join(path(index, number)), snippet).unwrap();
@@ -87,8 +91,7 @@ fn what_the_built_in_rules_say() -> String {
     fs::write(folder.path().join("guardlint.toml"), settings).unwrap();
     let outcome = run(folder.path(), &["check", "--format", "json"]);
     assert_eq!(outcome.code, 1, "{}", outcome.err);
-    let mut findings: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
-    findings.extend(changes);
+    let findings: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
 
     let mut said =
         "What each built-in rule says about its own bad snippets. A test writes this file: see \
@@ -106,8 +109,20 @@ fn what_the_built_in_rules_say() -> String {
                 said.push('\n');
             }
             let path = path(index, number);
-            for found in findings.iter().filter(|it| it["path"] == path.as_str()) {
+            let is_project = snippet.starts_with(FILE);
+            let alone = if is_project {
+                findings_in_project(&rule.id, snippet)
+            } else if rule.compares_versions() {
+                findings_of_change(&rule.id, snippet)
+            } else {
+                Vec::new()
+            };
+            let mine = findings.iter().filter(|it| it["path"] == path.as_str());
+            for found in mine.chain(&alone) {
                 assert_eq!(found["rule"], rule.id.as_str(), "{found}");
+                if is_project {
+                    said += &format!("{}:", found["path"].as_str().unwrap());
+                }
                 let possible = if found["certain"] == true {
                     ""
                 } else {
@@ -129,14 +144,36 @@ fn what_the_built_in_rules_say() -> String {
 }
 
 /// What a rule that compares says about a snippet with both versions of a file.
-fn findings_of_change(rule: &str, snippet: &str, path: &str) -> Vec<Value> {
+fn findings_of_change(rule: &str, snippet: &str) -> Vec<Value> {
     let (before, after) = before_and_after(snippet).unwrap();
-    let folder = repository(&[("guardlint.toml", ""), (path, before)]);
-    fs::write(folder.path().join(path), after).unwrap();
+    let folder = repository(&[("guardlint.toml", ""), ("a.py", before)]);
+    fs::write(folder.path().join("a.py"), after).unwrap();
     let options = ["--select", rule, "--since", "HEAD", "--format", "json"];
     let outcome = run(folder.path(), &[&["check"], &options[..]].concat());
     assert_eq!(outcome.code, 1, "{}", outcome.err);
     serde_json::from_str(&outcome.out).unwrap()
+}
+
+/// Starts each file in a snippet that has several.
+const FILE: &str = "# file: ";
+
+/// What a rule finds in a snippet that has several files.
+fn findings_in_project(rule: &str, snippet: &str) -> Vec<Value> {
+    let settings = format!("select = [\"{rule}\"]\n");
+    let mut files = vec![("guardlint.toml", settings.as_str())];
+    files.extend(files_of(snippet));
+    let outcome = run(project(&files).path(), &["check", "--format", "json"]);
+    assert_eq!(outcome.code, 1, "{}\n{snippet}", outcome.err);
+    serde_json::from_str(&outcome.out).unwrap()
+}
+
+/// The name and text of each file in such a snippet.
+fn files_of(snippet: &str) -> Vec<(&str, &str)> {
+    let files = snippet.strip_prefix(FILE).unwrap();
+    let files = files.split("\n# file: ");
+    files
+        .map(|file| file.split_once('\n').unwrap_or((file, "")))
+        .collect()
 }
 
 #[test]
@@ -890,6 +927,40 @@ fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
         ]),
         ["2 typing/no-any"]
     );
+}
+
+/// Files `m0.py` to `m<count>.py`, each of which imports the next, and the last one the first.
+fn ring(count: usize) -> TempDir {
+    let folder = project(&[(
+        "guardlint.toml",
+        "select = [\"structure/no-import-cycles\"]\n",
+    )]);
+    for number in 0..count {
+        let text = format!("import m{}\n", (number + 1) % count);
+        fs::write(folder.path().join(format!("m{number}.py")), text).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn a_long_cycle_is_shortened_and_the_same_for_one_file() {
+    let folder = ring(12);
+    let whole = run(folder.path(), &["check", "--format", "json"]);
+    let whole: Vec<Value> = serde_json::from_str(&whole.out).unwrap();
+    assert_eq!(whole.len(), 12);
+    let one = run(folder.path(), &["check", "--format", "json", "m3.py"]);
+    let one: Vec<Value> = serde_json::from_str(&one.out).unwrap();
+    assert_eq!(
+        one[0]["message"],
+        "this import is part of a cycle: m3.py -> m4.py -> m5.py -> m6.py -> 5 more files -> m0.py -> m1.py -> m2.py -> m3.py"
+    );
+    assert_eq!(one.len(), 1);
+    assert!(whole.contains(&one[0]));
+}
+
+#[test]
+fn a_huge_cycle_is_read_quickly() {
+    assert_eq!(check_quickly(&ring(3000)), Some(1));
 }
 
 #[test]

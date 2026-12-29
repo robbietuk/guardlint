@@ -206,18 +206,10 @@ pub trait Rule: Send + Sync {
         false
     }
 
-    /// Called once after every file, with what the rule set aside in every file that it checks, before
-    /// and after the change. The items of a renamed file have its new path in both. A file that is gone has
-    /// none, nor does one that could not be read. Decisions are about the items in `now`.
-    ///
-    /// When it reports something, it is called once more, also with what it sets aside in the files that it
-    /// does not check: as they are now in `elsewhere`, and as they were in `before`. What it says then counts.
-    fn compare(
-        &self,
-        _before: &[Deferred],
-        _now: &[Deferred],
-        _elsewhere: &[Deferred],
-    ) -> Result<Vec<Decision>> {
+    /// Called once after every file, with what the rule set aside in every file that it checks (`now`), and in
+    /// the older version of those that changed (`before`). The items of a renamed file have its new path in both.
+    /// Decisions are about the items in `now`.
+    fn compare(&self, _before: &[Deferred], _now: &[Deferred]) -> Result<Vec<Decision>> {
         Ok(Vec::new())
     }
 

@@ -292,7 +292,7 @@ pub(crate) struct Parts<'a> {
     /// Each block in it: the test itself, the body of an `if` and so on.
     blocks: Vec<&'a [Stmt]>,
     pub(crate) stmts: Vec<&'a Stmt>,
-    exprs: Vec<&'a Expr>,
+    pub(crate) exprs: Vec<&'a Expr>,
 }
 
 impl<'a> Parts<'a> {
@@ -1278,7 +1278,7 @@ impl Rule for SkipOnError {
 }
 
 /// `pytest.skip`, `pytest.skip.Exception`, `self.skipTest` and `unittest.SkipTest`.
-fn is_skip(file: &FileContext, expr: &Expr) -> bool {
+pub(crate) fn is_skip(file: &FileContext, expr: &Expr) -> bool {
     match last_name(expr) {
         Some("Exception") => expr
             .as_attribute_expr()
@@ -1331,7 +1331,7 @@ impl Rule for ExistenceTest {
 }
 
 /// Whether a function may check something, going by its name.
-pub(crate) fn may_check(name: &str) -> bool {
+fn may_check(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
         "assert", "check", "verify", "expect", "raises", "warns", "fail", "validate", "compare",
@@ -1418,7 +1418,7 @@ fn is_text(expr: &Expr, any_of: &[&str]) -> bool {
 }
 
 /// `tests/helpers.py`, `test_app.py`, `app_test.py` and `conftest.py`.
-pub(crate) fn is_for_tests(path: &str) -> bool {
+fn is_for_tests(path: &str) -> bool {
     path.split('/').any(|part| {
         let name = part.strip_suffix(".py").unwrap_or(part);
         matches!(name, "test" | "tests" | "testing" | "conftest")

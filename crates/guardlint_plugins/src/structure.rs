@@ -1,5 +1,7 @@
 //! How files, classes and functions are put together.
 
+mod cycles;
+
 use std::collections::BTreeSet;
 
 use anyhow::Result;
@@ -33,6 +35,7 @@ impl Plugin for Structure {
             Box::new(MaxFileLines::new(lines, count.unwrap_or_default())),
             Box::new(MaxInstanceAttributes::new(attributes)),
             Box::new(DiscardedArgument::new()),
+            Box::new(cycles::ImportCycles::new()),
         ])
     }
 }

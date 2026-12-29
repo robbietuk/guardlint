@@ -209,6 +209,33 @@ fn a_finding_that_a_change_elsewhere_causes_is_new() {
 }
 
 #[test]
+fn an_import_that_closes_a_cycle_makes_all_of_it_new() {
+    let text = |name: &str, import: &str| format!("{import}{}", format!("{name} = 1\n").repeat(20));
+    let folder = repository(&[
+        (
+            "guardlint.toml",
+            "select = [\"structure/no-import-cycles\"]\n",
+        ),
+        ("shop/a.py", &text("a", "from . import b\n")),
+        ("shop/b.py", &text("b", "from . import a\n")),
+        ("shop/c.py", &text("c", "from . import d\n")),
+        ("shop/d.py", &text("d", "")),
+    ]);
+    // The cycle that was there is not new when one of its files changes or all of them move.
+    write(
+        folder.path(),
+        "shop/a.py",
+        &text("a", "import os\nfrom . import b\n"),
+    );
+    assert_new(folder.path(), &[]);
+    fs::rename(folder.path().join("shop"), folder.path().join("store")).unwrap();
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "store/d.py", &text("d", "import store.c\n"));
+    assert_new(folder.path(), &["store/c.py:1", "store/d.py:1"]);
+}
+
+#[test]
 fn old_code_is_read_with_the_modules_it_had() {
     let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
     let use_it = "import sqlite3\nfrom PACKAGE.db import connect\nconnect().commit()\n";
@@ -271,17 +298,17 @@ fn an_exception_that_was_unused_before_is_not_new() {
 
 const CHANGES: &str = "extend-select = [\"changes\"]\n";
 const TESTED: &str = "from a import load\n\ndef test_load():\n    assert load(1) == 2\n";
-const UNTESTED: &str = "from a import load\n\ndef test_load():\n    load(1)\n";
+const SKIPPED: &str = "from a import load\nimport pytest\n\ndef test_load():\n    pytest.skip()\n    assert load(1) == 2\n";
 
 #[test]
 fn a_rule_can_compare_two_versions() {
     let folder = repository(&[("guardlint.toml", CHANGES), ("tests/test_a.py", TESTED)]);
     assert_new(folder.path(), &[]);
-    write(folder.path(), "tests/test_a.py", UNTESTED);
-    assert_new(folder.path(), &["tests/test_a.py:3"]);
+    write(folder.path(), "tests/test_a.py", SKIPPED);
+    assert_new(folder.path(), &["tests/test_a.py:4"]);
     // Nothing is known about a test that is new.
-    write(folder.path(), "tests/test_b.py", UNTESTED);
-    assert_new(folder.path(), &["tests/test_a.py:3"]);
+    write(folder.path(), "tests/test_b.py", SKIPPED);
+    assert_new(folder.path(), &["tests/test_a.py:4"]);
 
     // Without another version there is nothing to compare, and guardlint says so.
     let plain = run(folder.path(), &["check"]);
@@ -307,174 +334,16 @@ fn a_rule_can_compare_a_renamed_file() {
     let folder = repository(&[("guardlint.toml", CHANGES), ("test_a.py", &before)]);
     git(folder.path(), &["mv", "test_a.py", "test_b.py"]);
     assert_new(folder.path(), &[]);
-    write(folder.path(), "test_b.py", &format!("{UNTESTED}{rest}"));
-    assert_new(folder.path(), &["test_b.py:3"]);
-}
-
-#[test]
-fn an_assertion_can_move_to_a_helper_in_a_file_that_did_not_change() {
-    let helper = "def same(x):\n    assert x == 2\n";
-    let folder = repository(&[
-        ("guardlint.toml", CHANGES),
-        ("tests/helpers.py", helper),
-        ("tests/test_a.py", TESTED),
-    ]);
-    let moved =
-        "from a import load\nfrom helpers import same\n\ndef test_load():\n    same(load(1))\n";
-    write(folder.path(), "tests/test_a.py", moved);
-    assert_new(folder.path(), &[]);
-}
-
-/// As pre-commit does it, which names only the files that changed.
-#[test]
-fn a_helper_counts_in_a_file_that_is_not_checked() {
-    let excluded = "exclude = [\"tests/helpers.py\"]\n";
-    let allowed = "[rules.\"changes/no-weaker-test\"]\nallow-in = [\"tests/helpers.py\"]\n";
-    let moved = "from helpers import same\n\ndef test_load():\n    same(load(1))\n";
-    let before = format!("{moved}    assert load(1) == 2\n");
-    for settings in ["", excluded, allowed] {
-        let folder = repository(&[
-            ("guardlint.toml", &format!("{CHANGES}{settings}")),
-            ("tests/helpers.py", "def same(x):\n    assert x == 2\n"),
-            ("tests/test_a.py", &before),
-        ]);
-        let folder = folder.path();
-        write(folder, "tests/test_a.py", moved);
-        for paths in [&[][..], &["tests/test_a.py"]] {
-            let outcome = run(folder, &[&["check", "--since", "HEAD"], paths].concat());
-            assert_eq!(outcome.code, 0, "{settings}{}{}", outcome.out, outcome.err);
-        }
-        // Without an assertion there, it is no help. What is in that file is not reported.
-        write(folder, "tests/helpers.py", "def same(x):\n    print(x)\n");
-        let named = ["check", "--since", "HEAD", "tests/test_a.py"];
-        let outcome = run(folder, &named);
-        assert_eq!(outcome.code, 1, "{settings}{}{}", outcome.out, outcome.err);
-        write(folder, "tests/helpers.py", "def same(\n");
-        let outcome = run(folder, &named);
-        assert_eq!(outcome.code, 1, "{settings}{}{}", outcome.out, outcome.err);
-        assert!(!outcome.out.contains("helpers.py"), "{}", outcome.out);
-    }
-}
-
-#[test]
-fn a_new_fixture_for_a_folder_may_check_its_tests() {
-    let fixture = "import pytest\n\n@pytest.fixture(autouse=True)\ndef quiet(capsys):\n    yield\n";
-    let asserts = format!("{fixture}    assert not capsys.readouterr().err\n");
-    let folder = repository(&[
-        ("guardlint.toml", CHANGES),
-        ("tests/conftest.py", fixture),
-        ("tests/test_a.py", TESTED),
-        ("more/test_b.py", TESTED),
-    ]);
-    let folder = folder.path();
-    write(folder, "tests/test_a.py", UNTESTED);
-    write(folder, "more/test_b.py", UNTESTED);
-    assert_new(folder, &["more/test_b.py:3", "tests/test_a.py:3"]);
-    write(folder, "tests/conftest.py", &asserts);
-    assert_new(folder, &["more/test_b.py:3"]);
-    // One that did so before takes the place of nothing.
-    write(folder, "tests/test_a.py", TESTED);
-    commit(folder);
-    write(folder, "tests/test_a.py", UNTESTED);
-    let outcome = run(folder, &["check", "--since", "HEAD"]);
-    assert!(outcome.out.contains("test_a.py:3"), "{}", outcome.out);
-}
-
-/// Nothing new is in the test itself, nor in its file.
-#[test]
-fn something_new_in_another_file_that_a_test_uses_may_check_it() {
-    let test = "from tests.helpers import run\n\ndef test_load(client):\n    r = run(client)\n    assert r == 2\n";
-    let untested = test.replace(
-        "    r = run(client)\n    assert r == 2\n",
-        "    run(client)\n",
-    );
-    let helper = "from tests import net\n\ndef run(x):\n    return net.send(x)\n";
-    let net = "def send(x):\n    return x.send()\n";
-    let fixture = "import pytest\n\n@pytest.fixture\ndef client():\n    c = C()\n    yield c\n";
-    let plugin = "import pytest\n\n@pytest.fixture(autouse=True)\ndef log():\n    yield Log()\n";
-    let fixtures = format!("pytest_plugins = [\"tests.plugin\"]\n{fixture}");
-    let excluded = "exclude = [\"tests/net.py\", \"tests/helpers.py\", \"tests/plugin.py\"]\n";
-    // As pre-commit does it, which names only the files that changed, and as a person may.
-    for (settings, paths) in [("", &[][..]), (excluded, &["tests/test_a.py"])] {
-        let folder = repository(&[
-            ("guardlint.toml", &format!("{CHANGES}{settings}")),
-            ("tests/test_a.py", test),
-            ("tests/helpers.py", helper),
-            ("tests/net.py", net),
-            ("tests/conftest.py", &fixtures),
-            ("tests/plugin.py", plugin),
-            ("tests/other.py", "def other(x):\n    return x\n"),
-        ]);
-        let folder = folder.path();
-        write(folder, "tests/test_a.py", &untested);
-        let is_reported = || {
-            let outcome = run(folder, &[&["check", "--since", "HEAD"], paths].concat());
-            assert_ne!(outcome.code, 2, "{}", outcome.err);
-            outcome.code == 1
-        };
-        assert!(is_reported());
-        // Nothing uses this.
-        write(
-            folder,
-            "tests/other.py",
-            "def other(x):\n    x.strict()\n    return x\n",
-        );
-        assert!(is_reported());
-        for (path, before, after) in [
-            (
-                "tests/helpers.py",
-                helper,
-                helper.replace(
-                    "return net.send(x)",
-                    "r = net.send(x)\n    r.raise_for_status()",
-                ),
-            ),
-            (
-                "tests/net.py",
-                net,
-                net.replace("x.send()", "x.send(strict=True)"),
-            ),
-            (
-                "tests/conftest.py",
-                &fixtures,
-                fixtures.replace("    c = C()\n", "    c = C(strict=True)\n"),
-            ),
-            (
-                "tests/conftest.py",
-                &fixtures,
-                format!("{fixtures}    c.raise_errors()\n"),
-            ),
-            (
-                "tests/plugin.py",
-                plugin,
-                plugin.replace("Log()", "Log(strict=True)"),
-            ),
-        ] {
-            write(folder, path, &after);
-            assert!(!is_reported(), "{settings}{path}");
-            write(folder, path, before);
-        }
-    }
-}
-
-#[test]
-fn an_assertion_in_the_code_that_is_tested_does_not_count() {
-    let code = "def load(x):\n    assert x > 0\n    return x * 2\n";
-    let folder = repository(&[
-        ("guardlint.toml", CHANGES),
-        ("a.py", code),
-        ("test_a.py", TESTED),
-    ]);
-    write(folder.path(), "test_a.py", UNTESTED);
-    assert_new(folder.path(), &["test_a.py:3"]);
+    write(folder.path(), "test_b.py", &format!("{SKIPPED}{rest}"));
+    assert_new(folder.path(), &["test_b.py:4"]);
 }
 
 #[test]
 fn an_exception_for_what_a_change_did_stays_quiet_later() {
     let folder = repository(&[("guardlint.toml", CHANGES), ("test_a.py", TESTED)]);
-    let excepted = UNTESTED.replace(
+    let excepted = SKIPPED.replace(
         "test_load():",
-        "test_load():  # guardlint: ignore[changes/no-weaker-test] it only has to finish",
+        "test_load():  # guardlint: ignore[changes/no-weaker-test] the server is gone",
     );
     write(folder.path(), "test_a.py", &excepted);
     assert_new(folder.path(), &[]);

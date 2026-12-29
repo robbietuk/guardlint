@@ -181,7 +181,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Ten more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Twelve more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -191,8 +191,10 @@ Ten more are [off by default](https://github.com/robbietuk/guardlint/blob/main/d
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |
 | `guesses/no-default-encoding` | Reading or writing text without `encoding=`, which then depends on the system |
+| `structure/no-import-cycles` | Files that import each other, directly or through others |
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
+| `changes/no-weaker-test` | Skipping a test that ran before, or marking it `xfail`. It works only in `guardlint check --since` |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-object` | `object` as a type, as in `x: object`, `dict[str, object]` and `cast(object, x)` |
 

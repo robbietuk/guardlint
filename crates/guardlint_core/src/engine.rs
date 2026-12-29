@@ -15,7 +15,7 @@ use crate::ast::{
     Expr, ExprAttribute, ExprBinOp, ExprCall, ExprName, ExprStringLiteral, ExprSubscript, Operator,
     PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom, TypeParam,
 };
-use crate::before::{Before, Commit, Old};
+use crate::before::{Before, Commit};
 use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
 use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
@@ -97,14 +97,9 @@ pub(crate) struct Job {
     pub purpose: Purpose,
 }
 
-/// What rules that compare set aside in the older version.
-#[derive(Default)]
-pub(crate) struct Older<'a> {
-    /// For each file that is not the same now, by its path now: the rule, and its item.
-    items: HashMap<String, Vec<(usize, Deferred)>>,
-    /// For the rest of the project. A snippet has none.
-    commit: Option<&'a Commit>,
-}
+/// What rules that compare versions set aside in the older version of the files that changed, each with its
+/// rule. The paths are those of today.
+type Older = Vec<(usize, Deferred)>;
 
 /// Why a file is read. This matters for the rules that [compare files](Rule::compares_files).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -217,15 +212,6 @@ pub struct Engine {
     notes: Vec<String>,
     /// What the settings or `--select` select.
     selectors: Vec<String>,
-}
-
-/// See [`Engine::read_elsewhere`].
-type ReadElsewhere<'a> = &'a dyn Fn(usize, &[FileResult], &Commit) -> Result<Elsewhere>;
-
-/// What a rule sets aside in the files that it does not check.
-struct Elsewhere {
-    before: Vec<Deferred>,
-    now: Vec<Deferred>,
 }
 
 /// The part of the engine that every thread shares.
@@ -807,123 +793,39 @@ impl Engine {
         self.run_on(&self.project, &self.checker, jobs, older, false)
     }
 
-    /// What rules that compare need to know about the code before a change.
-    fn read_before<'a>(&self, commit: &'a Commit, now: &[Job]) -> Result<Older<'a>> {
+    /// What rules that compare versions need to know about the code before a change.
+    fn read_before(&self, commit: &Commit, now: &[Job]) -> Result<Older> {
         let paths: Vec<&Path> = now.iter().map(|job| job.path.as_path()).collect();
         let before = Before::read(commit, &paths)?;
-        let compares = self.checker.rules.iter().enumerate();
-        let compares = compares.filter(|(_, rule)| rule.compares_versions());
-        let compares: Vec<usize> = compares.map(|(rule, _)| rule).collect();
-        let mut changed = Vec::new();
-        for path in paths {
-            let old = before.old_path(path, &self.config, &self.exclude);
-            if old.as_deref() != Some(path) || !before.is_same(path) {
-                changed.push((path, old));
-            }
-        }
-        Ok(Older {
-            items: self.read_changed(before, changed, &compares)?,
-            commit: Some(commit),
-        })
-    }
-
-    /// What `rules` set aside in the older version of files, by their paths now. Each comes with its path then.
-    fn read_changed(
-        &self,
-        before: Before,
-        changed: Vec<(&Path, Option<PathBuf>)>,
-        rules: &[usize],
-    ) -> Result<HashMap<String, Vec<(usize, Deferred)>>> {
-        let mut items = HashMap::new();
+        let rules = self.checker.rules.iter().enumerate();
+        let rules = rules.filter(|(_, rule)| rule.compares_versions());
+        let rules: Vec<usize> = rules.map(|(rule, _)| rule).collect();
         let mut shown = Vec::new();
         let mut jobs = Vec::new();
-        for (now, old) in changed {
-            let now = files::display_path(&self.config.root, now);
-            items.insert(now.clone(), Vec::new());
-            if let Some(path) = old {
-                shown.push(now);
-                jobs.push(Job::alone(path, rules.to_vec()));
+        for path in paths {
+            let old = before.old_path(path, &self.config, &self.exclude);
+            if let Some(old) = old.filter(|old| old != path || !before.is_same(path)) {
+                shown.push(files::display_path(&self.config.root, path));
+                jobs.push(Job::alone(old, rules.clone()));
             }
         }
-        if !jobs.is_empty() {
-            let (project, checker) = self.open_other(&self.config, None, Some(Arc::new(before)))?;
-            for (now, result) in shown
-                .into_iter()
-                .zip(Self::read_all(&project, &checker, &jobs)?)
-            {
-                let found = set_aside(&now, result.deferred);
-                items.insert(now, found);
-            }
+        if jobs.is_empty() {
+            return Ok(Older::new());
         }
-        Ok(items)
+        let (project, checker) = self.open_other(&self.config, None, Some(Arc::new(before)))?;
+        let read = Self::read_all(&project, &checker, &jobs)?;
+        let read = shown.iter().zip(read);
+        Ok(read.flat_map(|(now, old)| set_aside(now, old)).collect())
     }
 
     /// What a rule sets aside in one snippet of its own, for [`Self::run`] on another one at `path`.
-    pub(crate) fn read_older(&self, job: Job, path: &Path) -> Result<Older<'static>> {
+    pub(crate) fn read_older(&self, job: Job, path: &Path) -> Result<Older> {
         let now = files::display_path(&self.config.root, path);
         let read = Self::read_all(&self.project, &self.checker, &[job])?;
-        let items = read
+        Ok(read
             .into_iter()
-            .flat_map(|result| set_aside(&now, result.deferred));
-        let items = items.collect();
-        Ok(Older {
-            items: HashMap::from([(now, items)]),
-            commit: None,
-        })
-    }
-
-    /// What a rule sets aside in the files that it did not check in `results`: those that were not named, and
-    /// those that `exclude` or `allow-in` leaves out.
-    fn read_elsewhere(
-        &self,
-        rule: usize,
-        results: &[FileResult],
-        commit: &Commit,
-    ) -> Result<Elsewhere> {
-        let config = &self.config;
-        let folders: Vec<PathBuf> = std::iter::once(config.root.clone())
-            .chain(config.include.iter().cloned())
-            .collect();
-        // A folder that can't be read may be excluded for that.
-        let found = files::find(&config.root, &folders, &[], &PathMatcher::default())
-            .or_else(|_| files::find(&config.root, &folders, &[], &self.exclude))?;
-        let checked = results
-            .iter()
-            .filter(|result| result.active.contains(&rule));
-        let checked: HashSet<&str> = checked.map(|result| result.path.as_str()).collect();
-        let is_checked = |path: &Path| {
-            let shown = files::display_path(&config.root, path);
-            checked.contains(shown.as_str())
-        };
-        let others = found.files.into_iter().filter(|path| !is_checked(path));
-        let others: Vec<PathBuf> = others.collect();
-        let paths: Vec<&Path> = others.iter().map(PathBuf::as_path).collect();
-        let before = Before::read(commit, &paths)?;
-        // Nobody asks where a file was before it was renamed: all of it counts as new.
-        let changed = paths.iter().filter(|path| !before.is_same(path));
-        let changed = changed.map(|path| {
-            let is_edited = matches!(before.at(path), Old::Text(_));
-            (*path, is_edited.then(|| path.to_path_buf()))
-        });
-        let changed = changed.collect();
-        let older = self.read_changed(before, changed, &[rule])?;
-
-        let jobs = others
-            .iter()
-            .map(|path| Job::alone(path.clone(), vec![rule]));
-        let jobs: Vec<Job> = jobs.collect();
-        let read = Self::read_all(&self.project, &self.checker, &jobs)?;
-        let now = read
-            .into_iter()
-            .flat_map(|result| set_aside(&result.path, result.deferred));
-        let now: Vec<Deferred> = now.map(|(_, item)| item).collect();
-        let same = now.iter().filter(|item| !older.contains_key(&item.path));
-        let same = same.cloned();
-        let before = older.values().flatten().map(|(_, item)| item.clone());
-        Ok(Elsewhere {
-            before: before.chain(same).collect(),
-            now,
-        })
+            .flat_map(|old| set_aside(&now, old))
+            .collect())
     }
 
     /// When `goes_on`, a rule that fails is a note and not an error.
@@ -936,10 +838,7 @@ impl Engine {
         goes_on: bool,
     ) -> Result<Report> {
         let mut results = Self::read_all(project, checker, jobs)?;
-        let elsewhere = |rule, results: &[FileResult], commit: &Commit| {
-            self.read_elsewhere(rule, results, commit)
-        };
-        let (mut notes, missed) = checker.finish(&mut results, older, &elsewhere, goes_on)?;
+        let (mut notes, missed) = checker.finish(&mut results, older, goes_on)?;
         notes.extend(missed.values().flatten().cloned());
         results.retain(|result| result.purpose != Purpose::Compare);
         let known: BTreeSet<&str> = checker
@@ -1276,6 +1175,7 @@ impl Checker {
         let active_ids = may_report.iter().map(|&rule| self.rules[rule].id.as_str());
         let may_be = |expr: &Expr, class: &str| self.may_be(resolver, &open, expr, class);
         let file = FileContext::new(
+            &self.root,
             &result.path,
             source,
             parsed.syntax(),
@@ -1411,7 +1311,6 @@ impl Checker {
         &self,
         results: &mut [FileResult],
         older: Option<&Older>,
-        elsewhere: ReadElsewhere,
         goes_on: bool,
     ) -> Result<(Vec<String>, Missed)> {
         let mut notes = Vec::new();
@@ -1439,25 +1338,9 @@ impl Checker {
             let found = if !entry.compares_versions() {
                 entry.rule.finish(&items)
             } else if let Some(older) = older {
-                let is_same = |item: &&Deferred| !older.items.contains_key(&item.path);
-                let same = items.iter().filter(is_same);
-                let changed = results
-                    .iter()
-                    .filter_map(|result| older.items.get(&result.path));
-                let changed = changed.flatten().filter(|(of, _)| *of == rule);
-                let before = changed.map(|(_, item)| item).chain(same);
-                let mut before: Vec<Deferred> = before.cloned().collect();
-                let found = entry.rule.compare(&before, &items, &[]);
-                // Reading the rest of the project takes a while, and mostly there is nothing to report.
-                match older.commit {
-                    Some(commit) if found.as_ref().is_ok_and(|found| !found.is_empty()) => {
-                        elsewhere(rule, results, commit).and_then(|elsewhere| {
-                            before.extend(elsewhere.before);
-                            entry.rule.compare(&before, &items, &elsewhere.now)
-                        })
-                    }
-                    _ => found,
-                }
+                let before = older.iter().filter(|(of, _)| *of == rule);
+                let before: Vec<Deferred> = before.map(|(_, item)| item.clone()).collect();
+                entry.rule.compare(&before, &items)
             } else {
                 continue;
             };
@@ -1737,8 +1620,10 @@ impl Checker {
     }
 }
 
-fn set_aside(path: &str, items: Vec<(usize, Span, serde_json::Value)>) -> Vec<(usize, Deferred)> {
-    let item = |(rule, span, payload)| {
+/// What rules set aside in a file, as if it were at `path`.
+fn set_aside(path: &str, result: FileResult) -> Older {
+    let items = result.deferred.into_iter();
+    let items = items.map(|(rule, span, payload)| {
         let path = path.to_string();
         (
             rule,
@@ -1748,8 +1633,8 @@ fn set_aside(path: &str, items: Vec<(usize, Span, serde_json::Value)>) -> Vec<(u
                 payload,
             },
         )
-    };
-    items.into_iter().map(item).collect()
+    });
+    items.collect()
 }
 
 /// The place of a finding about the file and none of its lines.
@@ -2321,6 +2206,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             let may_be =
                 |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
             let file = FileContext::new(
+                &self.checker.root,
                 self.file.path(),
                 self.file.source(),
                 self.file.module(),

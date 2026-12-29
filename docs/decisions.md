@@ -1017,31 +1017,29 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** easy while no built-in rule does it.
+**To change:** `structure/no-import-cycles` depends on it.
 
 ## 74. A rule can compare two versions, only in `check --since`
 
-**Why:** a rule that sees only today's code can't tell that a test lost its assertions. `check --since` can already read the older version, without
-checking it out. Each file sets aside what a rule needs to know about it, in both versions, and the rule compares the two when all files are read.
+**Why:** a rule that sees only today's code can't tell a test that a change switched off from one that never ran. `check --since` can already
+read the older version, without checking it out. Each file sets aside what a rule needs to know about it, in both versions, and the rule compares
+the two when all files are read.
 
 - **A plain check says that it can't run such a rule,** unless only `all` selected it, and fails if there is no other. To pass
   without a word would look as if nothing had been taken away. Comparing with the last commit by itself would give another answer after each commit.
-- **Function by function, by name.** Going by file, as AgentLint does, misses a test that loses its assertions beside others that keep theirs.
-- **Before it reports something, it reads the project's other files too.** pre-commit names only the files that changed, and the assertion may
-  have moved to a helper in another one. Most runs have nothing to report and don't pay for this.
-- **An exception goes on the line of the `def` that is left, and is never unused.** The next check has nothing to compare it with, so it would
+- **Test by test, by name.** Going by file, as AgentLint does, misses a test that is skipped beside others that still run.
+- **An exception goes on the line of the `def`, and is never unused.** The next check has nothing to compare it with, so it would
   otherwise fail as soon as the change is merged. The price is that an old one stays until someone deletes it.
-- **Only a test's last assertion, and tests that are skipped now.** Removed error handling, fewer assertions and removed tests were tried too, and most
-  findings were wrong: see [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time.
-- **Anything new in the test, or around it, counts as a replacement.** There is no end to the ways to assert: a fixture, a decorator, `check=True`, a helper
-  that now raises. A rule that lists them reports the ones it doesn't know. So it asks only whether something was added to the test, the rest of its
-  file, or the helpers, fixtures and `conftest.py` that it uses. This misses many, but false alarms weigh more.
+- **Only tests that are skipped now.** Removed error handling, removed tests and removed assertions were tried too, and left out: see
+  [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time, and there is no end to the
+  ways in which something else can check the same.
+- **Whatever may have skipped the test before stops the finding.** A change from `skipif` to `skip` is missed that way, but false alarms weigh more.
 - **Off by default,** in a plugin of its own, so that `select = ["tests"]` stays as it is.
-- **Not for rules in Python yet,** and not in the hook, which sees one edit at a time: a test may be without assertions halfway through.
+- **Not for rules in Python yet,** and not in the hook, which sees one edit at a time.
 
-**What this misses:** a removed or renamed test, and an assertion that was replaced by a weaker one, and one that was
-removed while anything new came into the test or what it uses.
-**To change:** easy, except the name of the rule.
+**What this misses:** a test that is removed or renamed, or that checks less than before.
+**To change:** easy, except the name of the rule. It says "weaker" and not "skipped" so that other ways to weaken a test can be added.
+
 ## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
 
 **Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs
@@ -1099,4 +1097,25 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 **What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
+**To change:** easy.
+
+## 84. An import cycle is what runs in a circle when a file is imported
+
+**Why:** Ruff can't find cycles, because it looks at one file at a time. Agents import whatever they need where they are, so files
+soon depend on each other. `structure/no-import-cycles` is the first built-in rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to).
+
+- **Imports in functions and for types don't count.** Those are the two usual ways out of a cycle, and the program starts whatever the order.
+  Pylint counts the ones in functions, and so reported 106 cycles in five packages where nothing runs in a circle:
+  [the comparison](evaluation.md#import-cycles). The help still says not to move an import into a function for this, because it hides the problem.
+- **One finding for each import, not for each cycle.** The number of cycles can grow without limit, and a finding needs a place where someone can
+  fix it, except it or record it. Each names only its shortest cycle.
+- **`from shop import cart` leads to the submodule alone.** Python does look at `shop/__init__.py` too, but that has started already, and it
+  is how modules of a package are meant to import each other. If their own package doesn't define the name and there is no such file, it
+  is probably compiled or generated, and leads nowhere.
+- **The `__init__.py` of another package counts** when something inside that package is imported, because Python runs it first. That is so
+  even if what is asked for is not found.
+- **Off by default.** Many cycles work, and it makes a check of one file as slow as one of the whole project.
+- **It is in `structure`,** because a new plugin could have the name of one that a project wrote itself.
+
+**What this misses:** `importlib.import_module`, and files behind a symbolic link.
 **To change:** easy.

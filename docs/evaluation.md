@@ -288,12 +288,13 @@ On December 28, 2026, Claude compared commits of public projects with the commit
 Most of the others were refactoring: the check had moved, or the old behaviour was dropped on purpose. One of the right ones was a check in
 pip's copy of distlib that a file name can't lead outside a package.
 
-**`changes/no-weaker-test` reports only a test that lost its last assertion or is skipped now.** A script with the logic of an earlier draft found 9 of these in
-3,549 commits of Celery, Poetry, Black and httpx. 7 were right: 6 tests that were skipped or marked `xfail`, and one that no longer looked
-at the result. The other 2 had asserted only a warning that is gone. Since then, a removed assertion counts only if nothing new is
-in the test, its file, or what it uses. On December 29, guardlint itself reported the 6 skipped tests on those commits, one of which is among the
-newest 60 of Celery, and nothing else there or on the newest 60 of httpx. So it no longer finds the lost result: the same commit edited more of the
-test's file and its helpers. The other commits were not checked with guardlint, and the script did not look for all ways to skip a test, such as a tuple of marks.
+**A test that lost its last assertion was tried next, and left out too.** A script found 3 of these in 3,549 commits of Celery, Poetry, Black and
+httpx, and 1 was right. The other 2 had asserted only a warning that is gone. More conditions made it quieter, until it found none of the 3. Yet each
+review still found new false alarms, because so much else can check the same: a helper, a fixture, a decorator, or `check=True`.
+
+**`changes/no-weaker-test` reports only a test that is skipped now.** The same script found 6 tests in those commits that were skipped or marked `xfail`,
+and all 6 were right. guardlint itself reports the same 6 tests on the 4 commits that they are from. It reports nothing on the newest 40 commits of Celery that
+change a line with a skip in the tests. The other commits were not checked with guardlint. The script did not look for all ways to skip a test, such as a tuple of marks.
 
 These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
 
@@ -308,7 +309,40 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
 
+## Import cycles
+
+On December 29, 2026, `structure/no-import-cycles` ran on 14 packages, 1,591 files, next to Pylint 4.2.1's `cyclic-import`: aiohttp, click, Flask,
+httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, pydantic, Rich and Sphinx.
+
+| Package | guardlint, imports | Pylint, cycles |
+| --- | --- | --- |
+| networkx | 838 | 265 |
+| aiohttp | 31 | 14 |
+| poetry-core | 10 | 1 |
+| Nox | 7 | 2 |
+| Sphinx | 6 | 5 |
+| click | 2 | 5 |
+| pydantic | 2 | 35 |
+| Rich, Jinja2, pip-tools, Flask, huggingface_hub | 0 | 106 |
+| httpx, MkDocs | 0 | 0 |
+
+- **A separate script found the same,** with Python's own parser and without ty, except for 8 more findings of guardlint in networkx. These
+  come through a name that `networkx/utils/__init__.py` has from a star import, which the script did not follow.
+- **What only Pylint has goes through an import in a function.** The script finds cycles there too when it counts such imports.
+- **What only guardlint has is right:** a cycle in poetry-core, which has no `__init__.py` in its outer folder, and one in Sphinx where importing
+  `sphinx.builders.latex.nodes` first runs `sphinx/builders/latex/__init__.py`.
+- **Claude read all 58 outside networkx, and 12 there.** All are cycles, in packages that work, because the order happens to be right. In click and
+  Sphinx, an import stands at the end of a file for that reason. Few imports cause most of them: without one
+  `from . import __version__`, aiohttp has none left, and without `import networkx as nx` in its own modules, networkx has 71.
+- **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
+  optimization on a busy computer with 4 cores, so take only the proportion from it.
+
 ## Known gaps
+
+- `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
+  that are checked under the name of a symbolic link.
+  It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:
+  with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,
@@ -324,13 +358,9 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
-- `changes/no-weaker-test` misses a test that is removed or renamed, assertions that go one by one, and an assertion that was replaced by a weaker one.
-  A removed assertion is not reported if anything new came with it into the test, the rest of its file, or a helper or fixture that it uses, such as a `try` or an import.
-  If a check moved to a helper in a file that is neither for tests nor has any, it is reported although the test may still check it.
-  It doesn't look into calls with a word such as `check` in their name: a test that still has one is not reported, and neither is one that lost it.
-  Helpers go by their name alone, so a test that uses something with the name of a helper that asserts is not reported either.
-  A mark under a name of its own, as in `mark = pytest.mark` and `@mark.skip`, is not seen as a skip.
-  An automatic fixture in a `conftest.py` that asserted before does not stop a finding.
+- `changes/no-weaker-test` misses a test that is removed or renamed, and one that lost assertions. It also misses a skip that comes after other
+  statements, one under a name of its own, as in `broken = pytest.mark.skip`, and one for a test that may have been skipped before, such as with `skipif`.
+  If a fixture in another file skipped the test before, a skip in the test itself is reported although nothing changed.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
@@ -383,6 +413,10 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - Patterns do not look inside quotes.
 - Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
 - A target reached through an attribute that renames it is missed. See decision 9.
+- What another module assigns is followed only for a line that gives a name the value of another name or of a function in an imported
+  module, as in `fetch = files.open`. A value in brackets, with a condition or on several lines is missed, and so are
+  `a, b = open, print`, a method such as `wait = Popen.wait`, and a module that was itself assigned, as in `files = io`. It is
+  also missed when it isn't clear what the name on the right held there, such as in a loop that changes it.
 - A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
 - With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.
   A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.

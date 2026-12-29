@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-eight built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
+**Nine have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -60,6 +60,7 @@ are not checked.
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
 | `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
+| `structure/no-import-cycles` | Code whose files should depend on each other in one direction only. It [reads the whole project](#import-cycles) each time |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
@@ -86,6 +87,29 @@ possible, and so is a mode that is not written in the call. Two things to know:
   loop or are made with `/`, and `subprocess`, `gzip` and `logging`. On eight packages it found 72 of the 112 findings.
 - **Python 3.15 uses UTF-8 everywhere,** unless it is started with `PYTHONUTF8=0`. So the rule does not run when the oldest Python that
   the project supports is 3.15 or newer, by `target-version` or `requires-python`, and guardlint says so.
+
+#### Import cycles
+
+`structure/no-import-cycles` reports every import that leads back to its own file, and names the shortest way there:
+
+```text
+shop/cart.py:1:1: structure/no-import-cycles: this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+```
+
+- **Each import of a cycle is a finding,** in every file that has a part in it. Often one import causes many of them, such as
+  `from . import __version__` in a module that the package's `__init__.py` imports. When that one is gone, so are the others.
+- **Only imports that run when the file is imported count.** Those in a function, under `if TYPE_CHECKING:` or
+  `if __name__ == "__main__":`, in a stub, or with `lazy` do not. Pylint's `cyclic-import` also counts imports in functions.
+- **`from shop import cart` leads to `shop/cart.py`** if there is such a file, and not to `shop/__init__.py`. So the modules of a package
+  can import each other like that, also when its `__init__.py` imports them all.
+- **A file that imports itself** is left to Ruff's `PLW0406`.
+- **It always reads the whole project,** also when it checks one file. So with this rule on, pre-commit and `guardlint hook` take about as long as
+  `guardlint check` without paths, for every commit and every edit. Try that command first. On a project with 583 files, checking one took 3 seconds
+  instead of 0.3. If that is too long, leave the rule out of the settings, and run it only in CI:
+
+```sh
+guardlint check --select structure/no-import-cycles
+```
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
@@ -266,7 +290,8 @@ good = ["{}.get('key')"]
 ```
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
-other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
+other things with the same name are not. `io.open` is the same function as `builtins.open`, so a ban on `builtins.open` covers
+both. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
@@ -384,7 +409,7 @@ For anything these can't express, [write a rule in Python](python-plugins.md).
 
 | Off by default | It reports |
 | --- | --- |
-| `changes/no-weaker-test` | A test whose last assertion the change removed without anything new in its place, or that it skips or marks `xfail` |
+| `changes/no-weaker-test` | A test that ran before, and that the change always skips or marks `xfail` |
 
 ```toml
 extend-select = ["changes"]
@@ -394,16 +419,14 @@ extend-select = ["changes"]
   rule is selected, that is an error. `guardlint hook` doesn't run it either, without a note.
 - **It compares tests by name,** with the class around them, in the same file or one that git sees as renamed. It says nothing about a
   test that is new, is gone or has another name.
-- **A removed assertion counts only if nothing new may have taken its place.** The rule says nothing if the test has a name, call, argument,
-  literal or kind of statement that it did not have before, or not as often. It also says nothing if something like that came into the rest of the test's file, a
-  `conftest.py` for its folder, or a helper, fixture or file that it uses, also through others. A docstring, `print("...")`, a type and the
-  `x` in `x = ...` don't count as new.
-- **A test that still uses a helper, fixture or class that asserts something is left out too.** A call counts also if it has a word such as
-  `check` or `assert` in its name.
-- **Helpers go by name, and count if they are in a file with tests or for them,** such as `tests/helpers.py`. guardlint reads such files also
-  when they are not checked, because they are in `exclude` or were not named. A change to the code that is tested doesn't count.
-- **It also leaves out** a test with fewer assertions than before, `skipif`, `xfail` with a condition or with both `raises` and `strict=True`, and a test
-  that skips itself only after it checked something or could have ended.
+- **The test has to be skipped always now,** by a mark or decorator on it, its class or the file (`skip`, `xfail`, `expectedFailure`), or by `pytest.skip()`,
+  `pytest.xfail()` or `self.skipTest()` as the first thing that it does. `skipif` and `xfail` with a condition don't count, nor does `xfail` with
+  both `raises` and `strict=True`.
+- **It says nothing if the test may have been skipped before,** even only at times:
+  - The test, its marks, or another function in its class or at the top of its file uses a name with `skip` or `xfail` in it, such as `skipif`.
+  - The change also took away a mark or decorator that is neither from pytest or `unittest` nor a function in the file. It may have been one like
+    `broken = pytest.mark.skip`.
+  - The test was empty, or only raised `NotImplementedError`.
 - **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.
   Delete them then: while one stays, it also covers the next change of that kind to the test.
 
@@ -605,7 +628,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 - Settings in a file that git ignores are taken to be unchanged.
-- [`changes/no-weaker-test`](#rules-that-are-off-by-default) works only here. It reports what the change took away.
+- [`changes/no-weaker-test`](#rules-that-are-off-by-default) works only here. It reports tests that the change skips.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.
