@@ -346,6 +346,10 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - Patterns do not look inside quotes.
 - Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
 - A target reached through an attribute that renames it is missed. See decision 9.
+- What another module assigns is followed only for a line that gives a name the value of another name or of a function in an imported
+  module, as in `fetch = files.open`. A value in brackets, with a condition or on several lines is missed, and so are
+  `a, b = open, print`, a method such as `wait = Popen.wait`, and a module that was itself assigned, as in `files = io`. It is
+  also missed when it isn't clear what the name on the right held there, such as in a loop that changes it.
 - A script in a folder with an `__init__.py` that imports the file beside it is not followed there, unless `src` has the folder.
 - With a stub beside a module, a ban can't name what only the module has. guardlint says that it does not exist.
   A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.

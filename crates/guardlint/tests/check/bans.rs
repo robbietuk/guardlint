@@ -171,6 +171,89 @@ io.open = compat.open
 }
 
 #[test]
+fn the_module_that_a_function_was_assigned_from_is_the_one_imported_there() {
+    let compat = r"import sys
+if sys.version_info[0] < 3:
+    import json
+else:
+    import simple as json
+loads = json.loads
+del json
+
+import json as replaced
+class replaced:
+    loads = print
+taken = replaced.loads
+
+import json as made
+made = object()
+other = made.loads
+
+import json as again
+import simple as again
+second = again.loads
+
+try:
+    import nothere as js
+except ImportError:
+    import json as js
+found = js.loads
+
+import json as early
+before = early.loads
+import simple as early
+
+import package.json, package.other, package.real
+from package import json as own, other as mine, real
+wrong = package.json.loads
+wrong_too = own.loads
+right = package.real.loads
+right_too = real.loads
+
+import json as looped
+for again in range(2):
+    import json as inside
+    first = inside.loads
+    import simple as inside
+    last = looped.loads
+    import simple as looped
+
+if sys.version_info[0] >= 3:
+    from simple import loads as open
+opened = open
+";
+    let library = [
+        ("compat.py", compat),
+        ("simple.py", "def loads(text): ...\n"),
+        (
+            "package/__init__.py",
+            "import simple as json\nfrom . import real\n",
+        ),
+        ("package/json.py", "from json import loads\n"),
+        ("package/real.py", "from json import loads\n"),
+    ];
+    let source = r#"import compat
+from compat import before, first, found, last, loads, other, right, right_too, second, taken, wrong, wrong_too
+loads("x")
+compat.loads("x")
+taken("x")
+other("x")
+second("x")
+last("x")
+first("x")  # bad
+found("x")  # bad
+before("x")  # bad
+wrong("x")
+wrong_too("x")
+right("x")  # bad
+right_too("x")  # bad
+"#;
+    check_marks_among("json.loads", &library, source);
+    let source = "from compat import opened\nopened('x')\n";
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
 fn a_name_that_is_the_banned_function_on_one_system_only_is_not_reported() {
     // For Windows, the type stubs say `TemporaryFile = NamedTemporaryFile`.
     let source = r#"import tempfile
@@ -316,6 +399,9 @@ b('x')  # bad
     }
     let source = "from chain import n2999\nn2999('x')  # bad\n";
     check_marks_among("builtins.open", &[("chain.py", &chain)], source);
+    let same = "same = open\n".to_string() + &"same = same\n".repeat(6000);
+    let source = "from same import same\nsame('x')  # bad\n";
+    check_marks_among("builtins.open", &[("same.py", &same)], source);
 }
 
 #[test]

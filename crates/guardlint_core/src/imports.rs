@@ -197,17 +197,28 @@ pub(crate) fn names_assigned_names(source: &str) -> impl Iterator<Item = (&str, 
             || !byte.is_ascii()
             || matches!(byte, b'_' | b'.' | b' ' | b'\t')
     };
+    // Where the comment ends that was seen last. Nothing up to there is code.
+    let mut comment_ends = 0;
     // Going from one `=` to the next is much quicker than looking at each line.
     source
         .match_indices('=')
         .filter_map(move |(at, _)| {
+            if at < comment_ends {
+                return None;
+            }
             // A line can be very long, so read no further than the name.
             let mut end = at + 1;
             while end < bytes.len() && may_be_in_name(bytes[end]) {
                 end += 1;
             }
-            if end < bytes.len() && !matches!(bytes[end], b'\n' | b'\r' | b'#') {
-                return None;
+            match bytes.get(end) {
+                None | Some(b'\n' | b'\r') => {}
+                Some(b'#') => {
+                    comment_ends = source[end..]
+                        .find(['\n', '\r'])
+                        .map_or(source.len(), |line| end + line);
+                }
+                Some(_) => return None,
             }
             let value = source[at + 1..end].trim();
             let is_name =
@@ -215,7 +226,7 @@ pub(crate) fn names_assigned_names(source: &str) -> impl Iterator<Item = (&str, 
             if !is_name {
                 return None;
             }
-            let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
+            let start = source[..at].rfind(['\n', '\r']).map_or(0, |end| end + 1);
             let names = &source[start..at];
             (!names.contains('#')).then(|| words(names).map(move |name| (name, value)))
         })
@@ -311,6 +322,13 @@ mod tests {
         );
         let source = "a = 1\nb = True\nc = d()\ne = 'f'\ng = 1.5\nh =\ni\n# j = k\n";
         assert_eq!(names_assigned_names(source).count(), 0);
+        let source = "a = b  # c = d\re = f#g=h\ni = j";
+        let found: Vec<_> = names_assigned_names(source).collect();
+        assert_eq!(found, [("a", "b"), ("e", "f"), ("i", "j")]);
+        // Looking at the whole line for each `=` would take minutes.
+        for line in ["=a#", "a=b=", "#=a#", "x="] {
+            assert!(names_assigned_names(&line.repeat(1_000_000)).count() < 2);
+        }
     }
 
     #[test]
