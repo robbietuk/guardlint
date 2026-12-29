@@ -57,8 +57,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   also matches an `elif` with the branches after it. Name the `as` in the pattern to match only those that have one.
 - **Code that fits several patterns of one rule is one finding.** It could be two that were the same. If your record has both,
   run `guardlint baseline`, or `check --exact-baseline` fails.
-- **If `include` has an absolute path that goes through a link to the project, run `guardlint baseline` again.** The record named the files there
-  by that path, and now they go by their path in the project, so the recorded violations count as new until then.
+- **If `include` has an absolute path that goes through a link to the project, run `guardlint baseline --allow-more` once.** The record named
+  the files there by that path, and now they go by their path in the project, so the recorded violations count as new until then.
 - **A `[[text]]` rule reports where the text starts,** not the empty line above it, for a regex such as `^\s*print`. Violations of
   such a rule that are in your record may then count as new. If so, record them again.
 - **A `*` or `/` among the parameters of a pattern counts.** `def $F($$$_, *, $X=True, **$$$_): $$$_` now finds only flags that must be given by
