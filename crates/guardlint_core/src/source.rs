@@ -13,8 +13,10 @@ use ruff_db::system::{
     SystemPathBuf, SystemVirtualPath, WhichResult, WritableSystem,
 };
 use ruff_notebook::{Notebook, NotebookError};
+use ruff_python_ast::token::Token;
+use ruff_python_ast::{Mod, PythonVersion, StringFlags};
 use ruff_python_parser::lexer::lex;
-use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
+use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_unchecked};
 
 use crate::before::{Before, FileKind, Old};
 use crate::{Ranged, TextRange, TextSize, TokenKind};
@@ -592,46 +594,31 @@ fn not_too_deep(
 ///
 /// What is only long, such as a list or `a or b or c`, is not deep.
 pub(crate) fn too_deep(source: &str, mode: Mode) -> Option<usize> {
-    // Most files are too short, which is quick to see. Each block takes a line.
-    if source.len() <= MAX_OPEN
-        || (!may_be_deep(source)
-            && source
-                .bytes()
-                .filter(|byte| matches!(byte, b'\n' | b'\r'))
-                .count()
-                <= MAX_OPEN)
-    {
+    // Most files hold too little for that, which is far quicker to see than to read their tokens.
+    if source.len() <= MAX_OPEN || !may_be_deep(source) {
         return None;
     }
     let mut lexer = lex(source, mode);
-    // After an error, the parser can go back and read some of the code differently: as text or not
-    // around an f-string, and as a command or not in a notebook.
-    let (mut blocks, mut many_blocks) = (0, false);
-    let mut unsure = (mode == Mode::Ipython).then_some(0);
+    let mut doubt = Doubt::default();
     let tokens = std::iter::from_fn(|| {
         let kind = lexer.next_token();
-        let range = lexer.current_range();
-        if matches!(kind, TokenKind::FStringStart | TokenKind::TStringStart) {
-            unsure.get_or_insert(usize::from(range.start()));
-        } else if kind == TokenKind::Newline {
-            blocks = 0;
-        } else if starts_block(kind) {
-            // In a bracket that is never closed, only the parser finds the blocks.
-            blocks += 1;
-            many_blocks |= blocks > MAX_OPEN;
-        }
-        (kind != TokenKind::EndOfFile).then_some((kind, range))
+        let token = Token::new(kind, lexer.current_range(), lexer.current_flags());
+        doubt.see(source, token);
+        (kind != TokenKind::EndOfFile).then_some(token)
     });
-    if let Some(at) = first_too_deep(source, tokens) {
+    if let Some(at) = first_too_deep(source, tokens, mode) {
         return Some(at);
     }
-    if !may_be_deep(&source[unsure.unwrap_or(source.len())..]) && !many_blocks {
+    let unsure = match mode {
+        Mode::Ipython => Some(0),
+        _ => doubt.from,
+    };
+    if !may_be_deep(&source[unsure.unwrap_or(source.len())..]) && !doubt.many_blocks {
         return None;
     }
     // So look at what the parser really read. It gets more stack when it needs that.
-    let (syntax, tokens) = parse_unchecked(source, ParseOptions::from(mode)).into_parts();
-    let tokens = tokens.iter().map(|token| (token.kind(), token.range()));
-    let found = first_too_deep(source, tokens);
+    let (syntax, tokens) = parse(source, mode).into_parts();
+    let found = first_too_deep(source, tokens.iter().copied(), mode);
     if found.is_some() {
         // Freeing the tree can run out of stack too.
         std::mem::forget(syntax);
@@ -639,22 +626,115 @@ pub(crate) fn too_deep(source: &str, mode: Mode) -> Option<usize> {
     found
 }
 
+/// Parses this, also if it has errors, only to see which tokens and errors there are.
+fn parse(source: &str, mode: Mode) -> Parsed<Mod> {
+    // For older versions, the parser searches each f-string for what they don't allow, which takes
+    // very long when many are inside each other.
+    let options = ParseOptions::from(mode).with_target_version(PythonVersion::latest());
+    parse_unchecked(source, options)
+}
+
+/// Finds out whether the parser may read these tokens in another way. After an error, it can go
+/// back and take text for code or code for text, around an f-string or a t-string.
+#[derive(Default)]
+struct Doubt {
+    /// Where the first such string starts that is not plainly right.
+    from: Option<usize>,
+    /// How many of these strings are open, and where the outermost starts and how it is quoted.
+    open: usize,
+    start: usize,
+    quote: char,
+    /// The blocks in this line of code. In a bracket that is never closed, only the parser finds
+    /// where they start.
+    blocks: usize,
+    many_blocks: bool,
+}
+
+impl Doubt {
+    fn see(&mut self, source: &str, token: Token) {
+        let kind = token.kind();
+        let odd = match kind {
+            TokenKind::FStringStart | TokenKind::TStringStart => {
+                self.open += 1;
+                if self.open == 1 {
+                    self.start = token.start().into();
+                    self.quote = source[token.range()]
+                        .chars()
+                        .next_back()
+                        .unwrap_or_default();
+                }
+                self.open > 1
+            }
+            TokenKind::FStringEnd | TokenKind::TStringEnd => {
+                self.open = self.open.saturating_sub(1);
+                false
+            }
+            // Read as text or as code, the outermost string ends at the same place without these.
+            TokenKind::String if self.open > 0 => {
+                source[token.range()].contains([self.quote, '{', '}', '\\'])
+            }
+            TokenKind::Unknown
+            | TokenKind::Comment
+            | TokenKind::NonLogicalNewline
+            | TokenKind::Newline
+            | TokenKind::EndOfFile => true,
+            _ => false,
+        };
+        if odd && self.open > 0 {
+            self.from.get_or_insert(self.start);
+        }
+        if kind == TokenKind::Newline {
+            self.blocks = 0;
+        } else if starts_block(kind) {
+            self.blocks += 1;
+            self.many_blocks |= self.blocks > MAX_OPEN;
+        }
+    }
+}
+
 /// Whether there is enough in this text to nest too deeply, however it is read.
 fn may_be_deep(text: &str) -> bool {
-    let (mut brackets, mut operators) = (0, 0);
-    let mut in_word = false;
-    for byte in text.bytes() {
-        let word = byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
-        brackets += usize::from(matches!(byte, b'(' | b'[' | b'{'));
-        // An operator is a word or a symbol.
-        operators += usize::from(if word {
-            !in_word
-        } else {
-            byte.is_ascii_punctuation()
-        });
-        in_word = word;
+    // Indentation alone needs this many spaces to get too deep, because each block has more than
+    // the one around it.
+    if text.len() > MAX_OPEN * MAX_OPEN / 2 {
+        return true;
     }
-    brackets > MAX_OPEN || operators > MAX_DEPTH
+    let bytes = text.as_bytes();
+    let (mut brackets, mut blocks, mut operators) = (0, 0, 0);
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let start = at;
+        at += 1;
+        match byte {
+            b'(' | b'[' | b'{' => brackets += 1,
+            b'.' | b'+' | b'-' | b'*' | b'/' | b'%' | b'@' | b'|' | b'^' | b'&' | b'~' | b'<'
+            | b'>' | b'!' => operators += 1,
+            b'=' if start > 0 && matches!(bytes[start - 1], b'=' | b':') => operators += 1,
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'0'..=b'9' | 0x80.. => {
+                while bytes.get(at).is_some_and(|&byte| {
+                    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
+                }) {
+                    at += 1;
+                }
+                match &bytes[start..at] {
+                    b"and" | b"await" | b"in" | b"is" | b"lambda" | b"not" | b"or" | b"yield" => {
+                        operators += 1;
+                    }
+                    b"case" | b"class" | b"def" | b"elif" | b"except" | b"finally" | b"match"
+                    | b"try" | b"while" | b"with" => blocks += 1,
+                    // `1if a else b` is valid.
+                    b"else" | b"for" | b"if" | [b'0'..=b'9', .., b'a'..=b'z'] => {
+                        operators += 1;
+                        blocks += 1;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    // Half, because an `if` without its `else` can count twice.
+    brackets > MAX_OPEN || blocks > MAX_OPEN || operators > MAX_DEPTH / 2
 }
 
 /// Whether this can start a block.
@@ -685,23 +765,37 @@ fn starts_statement(before: TokenKind) -> bool {
     )
 }
 
-/// Whether this string holds code that nests too deeply. ty reads types in quotes as code. Most
-/// other long strings are text, which is not valid code.
-fn is_deep_type(string: &str) -> bool {
-    let string = string.trim_start_matches(|letter: char| letter.is_ascii_alphabetic());
-    let quote = if string.starts_with(r#"""""#) || string.starts_with("'''") {
-        3
-    } else {
-        1
-    };
-    let Some(text) = string.get(quote..string.len().saturating_sub(quote)) else {
+/// Whether a string after this can be a type, and not only a value or a docstring.
+fn may_be_type(before: TokenKind, typed: bool) -> bool {
+    match before {
+        TokenKind::Equal => typed,
+        _ => matches!(
+            before,
+            TokenKind::Colon
+                | TokenKind::Rarrow
+                | TokenKind::Lpar
+                | TokenKind::Lsqb
+                | TokenKind::Comma
+                | TokenKind::Vbar
+                | TokenKind::Star
+                | TokenKind::String
+        ),
+    }
+}
+
+/// Whether this string holds code that nests too deeply. ty reads types in quotes as code, also
+/// where the closing quote is missing. Most other long strings are text, which is not valid code.
+fn is_deep_type(source: &str, string: Token) -> bool {
+    let Some(flags) = string.string_flags() else {
         return false;
     };
+    let inside = string.range().add_start(flags.opener_len());
+    let text = &source[inside.sub_end(flags.closer_len())];
     let mode = Mode::ParenthesizedExpression;
     if too_deep(text, mode).is_none() {
         return false;
     }
-    let parsed = parse_unchecked(text, ParseOptions::from(mode));
+    let parsed = parse(text, mode);
     let valid = parsed.errors().is_empty();
     std::mem::forget(parsed);
     valid
@@ -710,10 +804,7 @@ fn is_deep_type(string: &str) -> bool {
 /// Where the first of these tokens is that nests more deeply than the limits.
 ///
 /// This reads tokens instead of the syntax tree, because walking that is what may fail.
-fn first_too_deep(
-    source: &str,
-    tokens: impl Iterator<Item = (TokenKind, TextRange)>,
-) -> Option<usize> {
+fn first_too_deep(source: &str, tokens: impl Iterator<Item = Token>, mode: Mode) -> Option<usize> {
     let mut heights = Heights::default();
     let mut blocks = 0_usize;
     let mut before = TokenKind::Newline;
@@ -721,7 +812,8 @@ fn first_too_deep(
     let mut no_block = false;
     // Whether a colon or `type` before this makes it possible that a type follows `=`.
     let mut typed = false;
-    for (mut kind, range) in tokens {
+    for token in tokens {
+        let mut kind = token.kind();
         if kind.is_trivia() {
             continue;
         }
@@ -768,14 +860,16 @@ fn first_too_deep(
             TokenKind::Rpar => heights.close(TokenKind::Lpar),
             TokenKind::Rsqb => heights.close(TokenKind::Lsqb),
             TokenKind::Rbrace => heights.close(TokenKind::Lbrace),
-            // A type can be in quotes, but a docstring or what is plainly a value is not one.
             TokenKind::String
-                if usize::from(range.len()) > MAX_OPEN
-                    && !starts_statement(before)
-                    && (typed || before != TokenKind::Equal || !heights.outside.is_empty())
-                    && is_deep_type(&source[range]) =>
+                if usize::from(token.range().len()) > MAX_OPEN
+                    && may_be_type(before, typed || !heights.outside.is_empty())
+                    // With a string that is never closed, what is in quotes is not valid code.
+                    // Looking into each of those would take very long.
+                    && !(mode == Mode::ParenthesizedExpression
+                        && token.string_flags().is_some_and(StringFlags::is_unclosed))
+                    && is_deep_type(source, token) =>
             {
-                return Some(range.start().into());
+                return Some(token.start().into());
             }
             value if ends_value(value) => {}
             TokenKind::Dot => heights.here.height += 1,
@@ -846,7 +940,7 @@ fn first_too_deep(
         no_block = kind == TokenKind::Newline && before == TokenKind::Colon;
         before = kind;
         if heights.depth() > MAX_DEPTH || heights.outside.len() + blocks > MAX_OPEN {
-            return Some(range.start().into());
+            return Some(token.start().into());
         }
     }
     None
@@ -854,6 +948,8 @@ fn first_too_deep(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -1092,6 +1188,80 @@ mod tests {
             too_deep(&third, Mode::Module),
             third.find('-').map(|at| at + MAX_DEPTH)
         );
+    }
+
+    #[test]
+    fn only_strings_where_a_type_can_be_are_code() {
+        let deep = "-".repeat(MAX_DEPTH + 1) + "a";
+        for code in [
+            format!("a: '{deep}'"),
+            format!("def f(a: b | '{deep}'): ..."),
+            format!("def f() -> '{deep}': ..."),
+            format!("a: b = '{deep}'"),
+            format!("type a = '{deep}'"),
+            format!("a = b[c, '{deep}']"),
+            // ty reads these as types too.
+            format!("a: '{deep}"),
+            format!("a: '''{deep}"),
+        ] {
+            assert!(too_deep(&code, Mode::Module).is_some(), "{}", &code[..20]);
+        }
+        for text in [
+            format!("'{deep}'"),
+            format!("a = '{deep}'"),
+            format!("return '{deep}'"),
+            format!("assert a == '{deep}'"),
+        ] {
+            assert_eq!(too_deep(&text, Mode::Module), None, "{}", &text[..20]);
+        }
+    }
+
+    #[test]
+    fn code_is_parsed_only_where_the_parser_may_read_it_differently() {
+        let in_doubt = |source: &str| {
+            let mut lexer = lex(source, Mode::Module);
+            let mut doubt = Doubt::default();
+            loop {
+                let kind = lexer.next_token();
+                let token = Token::new(kind, lexer.current_range(), lexer.current_flags());
+                doubt.see(source, token);
+                if kind == TokenKind::EndOfFile {
+                    return doubt.from;
+                }
+            }
+        };
+        for plain in [
+            "a = '{' + f(\n b, # c\n)",
+            "f'{a[\"b\"]:>{c}}' t'''{a!r}\n'''",
+            "f(\n f'{a}'\n f'{b=}',\n)",
+        ] {
+            assert_eq!(in_doubt(plain), None, "{plain}");
+        }
+        for odd in [
+            "f'{a;a '''\n",
+            "f'{a",
+            "f'a\n",
+            "f'{a[\"{\"]}'",
+            "f'{f\"{a}\"}'",
+            "f'{a['b']}'",
+            "f'''{\na}'''",
+        ] {
+            assert_eq!(in_doubt(&format!("b\n{odd}")), Some(2), "{odd}");
+        }
+    }
+
+    #[test]
+    fn broken_code_does_not_take_long() {
+        for broken in [
+            // Each quote could start a string that has all the others in it.
+            "a: '''".to_string() + &"\\'''".repeat(20_000),
+            "f'{a;a '''\n".to_string() + &"a( f'{\n".repeat(20_000) + "\na = '''\n",
+        ] {
+            let start = Instant::now();
+            too_deep(&broken, Mode::Module);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(5), "{took:?}");
+        }
     }
 
     #[test]

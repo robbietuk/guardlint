@@ -363,14 +363,22 @@ body of a function or class would hide findings that nobody looked at.
 it runs out, so one such file stopped the whole run. Operators and brackets inside each other are
 now counted first, and beyond 10,000 or 1,000 the file is reported. Python 3.13 can't compile such
 code either, and 3.14 gives up at a few times more. What is only long, such as `a or b or c`, does
-not count. Threads get 64 MB of stack, which is only used when needed. Counting adds 2 to 4% to
-a run.
-After an error, the parser can go back and read code as text or text as code, mostly around an f-string that is never closed, and
-in a notebook it can find a command. Only the parser knows where, so when a file has enough after its first f-string to nest
-too deeply, it is parsed once more and what the parser read is counted. For that, the parser gets more stack when it needs
-it (its option `stacker`, as in Ruff). A long string that can be a type is counted as code too, if it is valid code.
-**What this still misses:** a long string that stands where a type goes and is not valid code. A few kinds of broken code nest more
-deeply for the parser than is counted. No common mistake does that thousands of times.
+not count. Threads get 64 MB of stack, which is only used when needed. The check takes 6 to 8% of
+the processor time of a run. It is only this little because most files hold too few brackets,
+blocks and operators, which a quick look shows.
+After an error, the parser can go back and read code as text or text as code, mostly around an
+f-string that is never closed, and in a notebook it can find a command. Only the parser knows where,
+so a file with enough code after such a place is parsed once more, and what the parser read is
+counted. That is slow, so it is not done for f-strings that are plainly right. Those have no
+line breaks, other f-strings or quotes of their own kind in their braces, and no strings with
+braces or backslashes there. The parser gets more stack when it needs it (its option `stacker`, as in Ruff).
+A long string that can be a type is counted as code too, if it is valid code. ty reads such a string
+even where its closing quote is missing.
+**What this still misses:** a long string that stands where a type goes and is not valid code. A few
+kinds of broken code nest more deeply for the parser than is counted. No common mistake does that
+thousands of times.
+**What this gets wrong:** a value in quotes can look like a type in a call, in a list or after
+`x: str =`. If it holds a formula that is over the limits, the file is not read.
 **To change:** easy.
 
 ## 34. What is left out is kept as narrow as possible
