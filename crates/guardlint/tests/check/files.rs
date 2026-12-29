@@ -286,6 +286,7 @@ fn an_error_does_not_hide_code_that_is_nested_too_deeply() {
         "f'{f\"{a;a \"\"\" '\n",
         "f'{a:{b;b '''\n",
         "f'{{1: a;a '''\n",
+        "f'{a b \"\"\"\n",
         "x = (\n",
         "x = [\n",
         "x = {\n",

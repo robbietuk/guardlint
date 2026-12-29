@@ -402,6 +402,8 @@ struct Level {
 struct Heights {
     /// The operators around the current place, in all open brackets.
     pending: Vec<Pending>,
+    /// How many of these are a lambda whose parameters are being read.
+    lambdas: usize,
     outside: Vec<Level>,
     here: Level,
 }
@@ -417,6 +419,9 @@ impl Heights {
         while self.pending.len() > self.here.start
             && let Some(last) = self.pending.pop_if(|last| last.binds >= binds)
         {
+            if last.kind == Kind::Lambda {
+                self.lambdas -= 1;
+            }
             let right = self.here.height;
             self.here.height = match last.kind {
                 Kind::Flat => last.left.max(right + 1),
@@ -435,6 +440,11 @@ impl Heights {
         self.finish(LOOSEST + 1);
         self.push(Kind::Operator, LOOSEST, self.here.height);
         self.here.needs_else = false;
+    }
+
+    fn lambda(&mut self) {
+        self.push(Kind::Lambda, BARRIER, 0);
+        self.lambdas += 1;
     }
 
     fn before_value(&mut self, binds: u8) {
@@ -463,7 +473,7 @@ impl Heights {
     /// that something else closed, and the parameters of a lambda.
     fn end_statement(&mut self) {
         self.separate();
-        if self.outside.is_empty() && self.pending.iter().all(|last| last.kind != Kind::Lambda) {
+        if self.outside.is_empty() && self.lambdas == 0 {
             *self = Self::default();
         }
     }
@@ -671,7 +681,7 @@ impl Doubt {
             }
             // Read as text or as code, the outermost string ends at the same place without these.
             TokenKind::String if self.open > 0 => {
-                source[token.range()].contains([self.quote, '{', '}', '\\'])
+                source[token.range()].contains([self.quote, '{', '}', '\\', '\n', '\r'])
             }
             TokenKind::Unknown
             | TokenKind::Comment
@@ -834,7 +844,8 @@ fn first_too_deep(source: &str, tokens: impl Iterator<Item = Token>, mode: Mode)
             kind = TokenKind::Identifier;
         }
         let after_value = ends_value(before);
-        wants_value = needs_value(kind);
+        // After a value, `not` can only be the start of `not in`.
+        wants_value = needs_value(kind) && !(kind == TokenKind::Not && after_value);
         if heights.outside.is_empty() {
             match kind {
                 TokenKind::Newline | TokenKind::Semi => typed = false,
@@ -874,7 +885,7 @@ fn first_too_deep(source: &str, tokens: impl Iterator<Item = Token>, mode: Mode)
             value if ends_value(value) => {}
             TokenKind::Dot => heights.here.height += 1,
             TokenKind::Yield => heights.before_value(BARRIER),
-            TokenKind::Lambda => heights.push(Kind::Lambda, BARRIER, 0),
+            TokenKind::Lambda => heights.lambda(),
             TokenKind::Colon => {
                 heights.separate();
                 if let Some(last) = heights.pending[heights.here.start..].last_mut()
@@ -882,6 +893,7 @@ fn first_too_deep(source: &str, tokens: impl Iterator<Item = Token>, mode: Mode)
                 {
                     last.kind = Kind::Operator;
                     last.binds = LOOSEST;
+                    heights.lambdas -= 1;
                     wants_value = true;
                 }
             }
@@ -1136,6 +1148,9 @@ mod tests {
             "yield a, ".repeat(many),
             "a < not ".repeat(many),
             "a not in *".repeat(many),
+            // Here the first `in` is a name, and `not in` after it is an operator.
+            "x = ".to_string() + &"not in ".repeat(2 * many) + "1",
+            "x = a ".to_string() + &"in not in not ".repeat(many) + "1",
             "[; ".repeat(MAX_OPEN + 1),
             "[) ".repeat(MAX_OPEN + 1),
             format!("x = [{}", "lambda a, b=1: ".repeat(many)),
@@ -1149,6 +1164,8 @@ mod tests {
             // Only the parser finds these blocks and this code.
             "f(\nclass A: pass\n".to_string() + &"match a:\n case b:\n  ".repeat(MAX_OPEN + 1),
             format!("f'{{a;a '''\n{}", "-".repeat(many)),
+            format!("f'{{a b \"\"\"\n{}1\n\"\"\"}}'\n", "-".repeat(many)),
+            format!("f'{{a b \"\"\"\r{}1\r\"\"\"}}'\r", "-".repeat(many)),
         ] {
             assert!(too_deep(&deep, Mode::Module).is_some(), "{}", &deep[..20]);
         }
@@ -1242,6 +1259,7 @@ mod tests {
             "f'{a",
             "f'a\n",
             "f'{a[\"{\"]}'",
+            "f'{a \"\"\"\n\"\"\"}'",
             "f'{f\"{a}\"}'",
             "f'{a['b']}'",
             "f'''{\na}'''",
@@ -1256,6 +1274,7 @@ mod tests {
             // Each quote could start a string that has all the others in it.
             "a: '''".to_string() + &"\\'''".repeat(20_000),
             "f'{a;a '''\n".to_string() + &"a( f'{\n".repeat(20_000) + "\na = '''\n",
+            "yield ".repeat(9_000) + "lambda a" + &";".repeat(200_000),
         ] {
             let start = Instant::now();
             too_deep(&broken, Mode::Module);
