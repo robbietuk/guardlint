@@ -47,6 +47,8 @@ impl HiddenGlobal {
                     "a = None\ndef f(x):\n    a = x\n    return a\ndef g(x):\n    return [a for a in x]",
                     "from b import *\na = None\ndef f(x):\n    a = x\n    return a\ndef g():\n    return a",
                     "a = None\ndef f(x):\n    a = x\n    return a\ndef g(x=a):\n    return x",
+                    "a = None\ndef f(x):\n    a = None\n    for a in x:\n        pass\n    return a\ndef g():\n    return a",
+                    "a = None\ndef f():\n    a: int | None = None\n    return a\ndef g():\n    return a",
                     // No assignment.
                     "a = None\ndef f(x):\n    for a in x:\n        print(a)\ndef g():\n    return a",
                     "_a = None\ndef f(x):\n    _a = x\n    globals()['_a'] = _a\ndef g():\n    return _a",
@@ -253,8 +255,16 @@ impl<'a> Visitor<'a> for Scopes<'a> {
             _ => {
                 if let Scope::Function(index) = self.scope {
                     let targets = match stmt {
-                        Stmt::Assign(assign) => &*assign.targets,
-                        Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                        // Nothing is lost when the module has `None` too.
+                        Stmt::Assign(assign) if !assign.value.is_none_literal_expr() => {
+                            &*assign.targets
+                        }
+                        Stmt::AnnAssign(assign)
+                            if assign
+                                .value
+                                .as_ref()
+                                .is_some_and(|value| !value.is_none_literal_expr()) =>
+                        {
                             std::slice::from_ref(&*assign.target)
                         }
                         _ => &[],

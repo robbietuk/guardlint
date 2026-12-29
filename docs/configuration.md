@@ -818,7 +818,7 @@ without `.py` in its name that starts with `uv run --script`, so only the run on
 
 `guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
 files that the agent has just changed, and shows the agent what it found. `guardlint check` can't do that,
-because Claude Code passes on only what is on standard error, and only with exit code 2. Set it up in the folder where you
+because Claude Code passes on plain text only from standard error, and only with exit code 2. Set it up in the folder where you
 start Claude Code:
 
 ```sh
@@ -894,6 +894,8 @@ does. A command doesn't say what it changed, so guardlint asks git:
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
 - What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. The time of that file says when the hook last
   ran. You can delete it.
+- What it told each agent in the last 24 hours is in `guardlint-hook-told.json` beside that file, as numbers and paths of files, without code. It is
+  only there to keep the output short, so you can delete it too. Outside a git repository, nothing is remembered.
 
 For all changes:
 
@@ -905,12 +907,22 @@ For all changes:
   below the 10,000 characters after which Claude Code cuts most output of hooks. It spreads them over the files, says how many are left
   out and in which files, and gives the `guardlint check` command that lists them all. When there are too many files to name, the command has their folder. It then leaves out
   hidden files that git does not track.
+- Under each finding is its line of code, after `    | `. Of a line with more than 160 characters, that is only a part, and of a huge one the start. Characters that can't be seen are
+  spelled out, as in `\u{200b}`, so that the code can't hide something or pass for a line of guardlint's.
 - If CI runs `guardlint check --config tools/guardlint.toml`, use `guardlint hook --config tools/guardlint.toml`. The path is
   relative to the folder in `CLAUDE_PROJECT_DIR`, and paths in that file to its own folder, as always. It holds for the project that
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
   place in that worktree, and has to have it, unless you name a file outside the repository. Other
   projects, and other repositories inside this one, keep their own settings.
-- It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
+- An agent gets the whole advice of a rule once in 30 minutes. In between, it gets the first sentence and the command that prints the rest, so
+  start the `message` of a ban with what to do. Each subagent counts as an agent of its own. The advice is repeated because it can be gone from
+  the conversation, when Claude Code shortens a long one or after `/rewind`, and the hook can't see that.
+- A finding that comes back after it was gone, in the same code and function of a file, is marked `(back)`. The agent is then asked to try another way or to ask
+  the person. When the code is a little different, it counts as a new finding. An
+  exception that is added and taken out again, or a rule that is switched off and on, also makes a finding go and come back.
+- Two hooks with different options each keep to what they reported themselves.
+- When nothing is left of what it told the agent about a file, and nothing new is wrong there, it says once that it no longer finds
+  those problems. It says nothing about other files that are clean, or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
   that folder, which Claude Code names in `CLAUDE_PROJECT_DIR`. When that folder
@@ -921,8 +933,13 @@ For all changes:
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
   With `--config`, they run only if that file is in the project and in the same repository. There, a link counts as the file that it
   leads to, unless the project uses that file without `--config` too.
-- On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
-  the agent hears about every old one in each file that it touches.
+- On old code, the agent hears about every old violation in each file that it touches. To avoid that,
+  [record them](#starting-on-code-that-already-has-violations) first, or use `guardlint hook --since HEAD`. That leaves out what the last
+  commit had too, as [`check --since`](#checking-only-what-a-change-adds) does, and says how many findings these are. `setup` doesn't add the option, so
+  write it into `.claude/settings.json` at both events, or into `args` if the hook has them. What the agent commits
+  counts as old from then on; `--since origin/main` compares with where the branch began. When the files can't be compared, as outside git or before the
+  first commit, a note says why and everything is listed. A guardlint that doesn't know the option can't run the hook, so everyone who shares
+  the settings needs a version that does.
 - The agent also hears about code that is only half finished. That costs it some attention.
 - When guardlint can't run, for example because of a mistake in the settings or the options, it exits with 1. Claude
   Code then tells you, and the agent carries on. It does the same for a file outside `include` when something

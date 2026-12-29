@@ -429,7 +429,9 @@ pytest 9.2.0, redis 8.2.1, SQLAlchemy 2.1.10, SymPy 1.14.0 and Twisted 26.10.0.
 - `no-hidden-global` misses a module's variable that starts with anything but `None`, as in `retries = 3` and then `retries = value` in a function: Ruff's `F841` finds
   that one, unless the name starts with `_` or the function reads it. It misses a variable that only other files read, one that a loop, a `with` or `:=` sets, and every
   file with `globals()` in it. It skips files with `from shop import *`.
-  It can't see that another file sets the variable, as in `shop.timeout = 5`, and then reports a local `timeout` that has nothing to do with it.
+  It can't see that
+  another file sets the variable, as in `shop.timeout = 5`, nor `setattr(sys.modules[__name__], "timeout", 5)`, and then reports a local `timeout` that has nothing to do with it.
+  The same goes for a constant such as `limit = None`, meant to stay so, beside a function with a `limit` of its own.
 - `no-empty-function` looks only at functions at the top of a file. It misses methods, functions with a decorator, inside another one, or in an `if` or `try`, one that the
   file also uses without calling it, as in `HANDLERS = {"refund": refund}`, and bodies such as `return None`. It reports a function that a framework calls by its
   name and that may do nothing, except for names that pytest, Alembic

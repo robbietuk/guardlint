@@ -134,6 +134,12 @@ impl Places {
         }
     }
 
+    /// See [`Finding::code`](crate::Finding::code).
+    pub(crate) fn first_line(&self, span: &Span) -> String {
+        let line = self.lines.get(span.line.saturating_sub(1));
+        line.map_or_else(String::new, |line| excerpt(&line.text, span.column))
+    }
+
     fn is_in_comment(&self, span: &Span) -> bool {
         let Some(line) = self.lines.get(span.line.saturating_sub(1)) else {
             return false;
@@ -189,6 +195,33 @@ impl Places {
         }
         code
     }
+}
+
+/// At most this many characters of a line are shown.
+const WIDTH: usize = 160;
+
+/// Only so many bytes of a line are looked at. Otherwise many findings in one huge line would take time with the
+/// square of its length.
+const LOOKED_AT: usize = 4000;
+
+/// A line without its indentation. Of a long one, this is the start, or what follows `column` if that is
+/// further along but not very far.
+pub(crate) fn excerpt(line: &str, column: usize) -> String {
+    let whole = line.len();
+    let line = &line[..line.floor_char_boundary(LOOKED_AT)];
+    let code = line.trim_start();
+    let is_long = line.len() < whole || code.trim_end().chars().nth(WIDTH).is_some();
+    let indent = line[..line.len() - code.len()].chars().count();
+    let at = column.saturating_sub(1 + indent);
+    let is_far = is_long && at >= WIDTH / 2 && code.chars().nth(at).is_some();
+    let from = if is_far { at } else { 0 };
+    let mut rest = code.trim_end().chars().skip(from);
+    let mut shown = String::from(if from > 0 { "..." } else { "" });
+    shown.extend(rest.by_ref().take(WIDTH));
+    if rest.next().is_some() || line.len() < whole {
+        shown.push_str("...");
+    }
+    shown
 }
 
 /// What two places have in common when only a formatter has been at work between them. The record
@@ -371,5 +404,30 @@ impl<'a> Visitor<'a> for Finder<'a> {
         });
         // The type it catches is part of that already.
         self.visit_body(&inner.body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_excerpt_of_a_long_line_has_the_finding_in_it() {
+        assert_eq!(excerpt("\t  x = 1  ", 4), "x = 1");
+        // One that fits is whole, wherever the finding is.
+        let fits = format!("{}f(x)", "1, ".repeat(52));
+        assert_eq!(fits.chars().count(), WIDTH);
+        assert_eq!(excerpt(&format!("  {fits}  "), 159), fits);
+        assert_eq!(excerpt(&format!("{fits}y"), 157), "...f(x)y");
+        let long = format!("    x = [{}getattr(a, 'é')]", "1, ".repeat(100));
+        let start = excerpt(&long, 5);
+        assert!(start.starts_with("x = [1, 1") && start.ends_with("..."));
+        assert_eq!(start.chars().count(), WIDTH + 3);
+        assert_eq!(excerpt(&long, 310), "...getattr(a, 'é')]");
+        assert_eq!(excerpt("x", 9), "x");
+        let huge = "é".repeat(LOOKED_AT);
+        for column in [1, LOOKED_AT / 2 + 1, LOOKED_AT] {
+            assert_eq!(excerpt(&huge, column), format!("{}...", "é".repeat(WIDTH)));
+        }
     }
 }
