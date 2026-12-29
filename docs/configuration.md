@@ -398,6 +398,8 @@ from where it surely replaces the import. Some details:
   - `"report"` leaves out nothing.
 
   `check` prints the first 20 of these for each rule, and how many more there are.
+- **Objects typed as a Protocol.** With `def save(db: Store)`, where `Store` is a Protocol, `db.commit()` is reported as
+  possible when the class with the banned method fits all of `Store`. `unknown` counts for these too.
 - **Names that a package imports only when needed**, with a `__getattr__` in the module. guardlint warns, and matches
   by import name only. To find every use, ban both names, such as `shop.Box` and `shop.box.Box`, where it is defined.
 - **Packages that are not installed.** guardlint warns, and matches by import name only. It follows
@@ -411,7 +413,8 @@ from where it surely replaces the import. Some details:
   `unknown = "ignore"`, because `a % b` may be about numbers. Other methods that Python calls by itself,
   such as `__len__` for `len(x)`, are only found where they are named, and guardlint warns about the usual
   ones. `x != y` counts as `__ne__`, also where a class only has `__eq__`. Ban both if the class or a parent defines
-  `__ne__`. If not, its `__ne__` is that of `object`, and a ban on it reports `!=` on almost every class.
+  `__ne__`. If not, its `__ne__` is that of `object`, and a ban on it reports `!=` on almost every class. The same goes for
+  `__eq__`, unless `@dataclass` writes it: then a ban is about that class and those that inherit it.
 - **Modules.** The import is reported. A use is reported only when no import names the module,
   as in `import os` and then `os.path.join(...)`. For a package that is not
   installed, its uses are reported too, but `from package import module` alone is not.

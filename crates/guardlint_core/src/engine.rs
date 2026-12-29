@@ -2109,16 +2109,34 @@ impl<'a, 'db> Walk<'a, 'db> {
             let Some(candidates) = self.checker.names.symbols.get(method) else {
                 continue;
             };
-            // That would be a method of the class of the class.
-            if method == "__getitem__"
-                && !candidates.iter().any(|&id| self.resolver.is_of_form(id))
-                && self.open.surely_names_type(object)
-                || self.open.is_class(object)
-            {
-                continue;
-            }
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
+            // `list[int]` would be a method of the class of the class. Working out its type can take long.
+            let by_name = (method == "__getitem__"
+                && !candidates.iter().any(|&id| self.resolver.is_of_form(id)))
+            .then(|| {
+                self.resolver
+                    .metaclass_attribute_by_name(self.open, &question, candidates)
+            })
+            .flatten();
+            let is_class = by_name.is_some() || self.open.is_class(object);
+            let found = by_name.unwrap_or_else(|| {
+                if is_class {
+                    self.resolver
+                        .metaclass_attribute_is(self.open, &question, candidates)
+                } else {
+                    AttributeUse::default()
+                }
+            });
+            if is_class {
+                for &id in &found.targets {
+                    self.send(id, at.range(), Resolution::Definition, None);
+                }
+                let possible = found.in_some_types(candidates);
+                let doubt = Resolution::SomeTypes;
+                self.send_possible(&possible, doubt, object, &found, at.range(), None);
+                continue;
+            }
             self.look_up_attribute(at, &question, candidates, None, true);
         }
     }
@@ -2537,6 +2555,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         call: Option<&'a ExprCall>,
         by_operator: bool,
     ) {
+        let object = &attribute.value;
         let found = self
             .resolver
             .attribute_is(self.open, attribute, candidates, by_operator);
@@ -2546,52 +2565,33 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !found.targets.is_empty() && found.in_types.is_empty() {
             return;
         }
-        let unreachable = self.open.is_unreachable(&attribute.value);
-        let is_unknown = unreachable
-            || found.may_be_inherited
-            || self.open.is_unknown(&attribute.value)
-            || self.open.is_known_by_hasattr(&attribute.value);
-        let may_be_any = is_unknown || found.may_be_mixed_in;
-        let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
-        let candidates: Vec<usize> = candidates
-            .iter()
-            .copied()
-            .filter(|&id| may_be_any || is_in_types(id))
-            .collect();
-        if candidates.is_empty() {
+        let (mut possible, doubt) = self
+            .resolver
+            .may_also_be(self.open, attribute, &found, candidates);
+        if possible.is_empty() {
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means. The same
         // goes for `unittest.mock.patch` when this file only imports `unittest`.
-        let dotted = if unreachable || self.may_be_in_module(&attribute.value) {
+        let dotted = if self.open.is_unreachable(object) || self.may_be_in_module(object) {
             Dotted::read(expr)
         } else {
             None
         };
-        let (imported, unknown): (Vec<usize>, Vec<usize>) = candidates.iter().partition(|&&id| {
-            let name = &self.checker.names.all[id];
-            dotted
-                .as_ref()
-                .is_some_and(|dotted| self.is_imported(dotted, name))
-        });
+        let imported: Vec<usize> = possible
+            .extract_if(.., |id| {
+                let name = &self.checker.names.all[*id];
+                dotted
+                    .as_ref()
+                    .is_some_and(|dotted| self.is_imported(dotted, name))
+            })
+            .collect();
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        let doubt = if found.may_be_mixed_in && !found.may_be_inherited {
-            Resolution::MixedIn
-        } else if is_unknown {
-            Resolution::Unknown
-        } else {
-            Resolution::SomeTypes
-        };
-        self.send_possible(
-            &unknown,
-            doubt,
-            &attribute.value,
-            &found,
-            expr.range(),
-            call,
-        );
+        if !possible.is_empty() {
+            self.send_possible(&possible, doubt, object, &found, expr.range(), call);
+        }
     }
 
     /// Looks for targets that a module has under another name, as in `socket.error` for `OSError`.
