@@ -1977,18 +1977,16 @@ impl<'a, 'db> Walk<'a, 'db> {
             };
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
-            if self.open.is_class(object) {
-                let found = self
-                    .resolver
-                    .metaclass_attribute_is(self.open, &question, candidates);
+            let again = self.resolver.for_any_version(self.open, object, candidates);
+            let (resolver, open) = again.unwrap_or((self.resolver, self.open));
+            if open.is_class(object) {
+                let found = resolver.metaclass_attribute_is(open, &question, candidates);
                 for &id in &found.targets {
                     self.send(id, at.range(), Resolution::Definition, None);
                 }
-                let mut in_types: Vec<usize> = found.in_types.iter().flatten().copied().collect();
-                in_types.sort_unstable();
-                in_types.dedup();
+                let possible = found.in_some_types(candidates);
                 let doubt = Resolution::SomeTypes;
-                self.send_possible(&in_types, doubt, object, &found, at.range(), None);
+                self.send_possible(&possible, doubt, object, &found, at.range(), None);
                 continue;
             }
             self.look_up_attribute(at, &question, candidates, None, true);
@@ -2378,7 +2376,8 @@ impl<'a, 'db> Walk<'a, 'db> {
         call: Option<&'a ExprCall>,
         by_operator: bool,
     ) {
-        let found = self
+        let object = &attribute.value;
+        let mut found = self
             .resolver
             .attribute_is(self.open, attribute, candidates, by_operator);
         for &id in &found.targets {
@@ -2387,52 +2386,46 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !found.targets.is_empty() && found.in_types.is_empty() {
             return;
         }
-        let unreachable = self.open.is_unreachable(&attribute.value);
-        let is_unknown = unreachable
-            || found.may_be_inherited
-            || self.open.is_unknown(&attribute.value)
-            || self.open.is_known_by_hasattr(&attribute.value);
-        let may_be_any = is_unknown || found.may_be_mixed_in;
-        let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
-        let candidates: Vec<usize> = candidates
-            .iter()
-            .copied()
-            .filter(|&id| may_be_any || is_in_types(id))
-            .collect();
-        if candidates.is_empty() {
+        let (possible, mut doubt) = self
+            .resolver
+            .may_also_be(self.open, attribute, &found, candidates);
+        if possible.is_empty() {
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means. The same
         // goes for `unittest.mock.patch` when this file only imports `unittest`.
-        let dotted = if unreachable || self.may_be_in_module(&attribute.value) {
+        let dotted = if self.open.is_unreachable(object) || self.may_be_in_module(object) {
             Dotted::read(expr)
         } else {
             None
         };
-        let (imported, unknown): (Vec<usize>, Vec<usize>) = candidates.iter().partition(|&&id| {
-            let name = &self.checker.names.all[id];
-            dotted
-                .as_ref()
-                .is_some_and(|dotted| self.is_imported(dotted, name))
-        });
+        let (imported, mut possible): (Vec<usize>, Vec<usize>) =
+            possible.iter().partition(|&&id| {
+                let name = &self.checker.names.all[id];
+                dotted
+                    .as_ref()
+                    .is_some_and(|dotted| self.is_imported(dotted, name))
+            });
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        let doubt = if found.may_be_mixed_in && !found.may_be_inherited {
-            Resolution::MixedIn
-        } else if is_unknown {
-            Resolution::Unknown
-        } else {
-            Resolution::SomeTypes
-        };
-        self.send_possible(
-            &unknown,
-            doubt,
-            &attribute.value,
-            &found,
-            expr.range(),
-            call,
-        );
+        // This comes last, so that it can't take away what is certain.
+        if !possible.is_empty()
+            && found.targets.is_empty()
+            && !self.in_string
+            && let Some((resolver, open)) =
+                self.resolver.for_any_version(self.open, object, &possible)
+        {
+            found = resolver.attribute_is(open, attribute, &possible, by_operator);
+            for &id in &found.targets {
+                self.send(id, expr.range(), Resolution::Definition, call);
+            }
+            if !found.targets.is_empty() && found.in_types.is_empty() {
+                return;
+            }
+            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &possible);
+        }
+        self.send_possible(&possible, doubt, object, &found, expr.range(), call);
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be

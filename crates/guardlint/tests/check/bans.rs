@@ -2055,6 +2055,199 @@ if sys.platform == 'win32':
 }
 
 #[test]
+fn a_ban_on_a_method_covers_code_for_every_python() {
+    let source = "import sqlite3
+import sys
+from sys import version_info
+from compat import OLD
+class Repo:
+    def commit(self): ...
+def save(db: sqlite3.Connection, repo: Repo, thing):
+    if sys.version_info < (3, 0):
+        db.commit()  # bad
+        repo.commit()
+        thing.commit()  # possible
+        with sqlite3.connect('a') as made:
+            made.commit()  # bad
+    elif version_info >= (3, 99):
+        db.commit()  # bad
+    elif OLD:
+        db.commit()  # bad
+    else:
+        db.commit()  # bad
+if sys.version_info[0] == 2:
+    class Old(sqlite3.Connection):
+        def save(self, db: sqlite3.Connection, repo: Repo):
+            self.commit()  # bad
+            db.commit()  # bad
+            repo.commit()
+";
+    let compat = ("compat.py", "import sys\nOLD = sys.version_info < (3, 0)\n");
+    check_marks_among("sqlite3.Connection.commit", &[compat], source);
+    // The target is in the same file, and the file is the start of a package.
+    let library = "import sys
+from .db import Db
+class Own:
+    def save(self): ...
+def f(own: Own, db: Db):
+    if sys.version_info < (3, 0):
+        own.save()  # mark
+        db.save()  # other
+";
+    for (target, mark, other) in [
+        ("lib.Own.save", "bad", "none"),
+        ("lib.db.Db.save", "none", "bad"),
+    ] {
+        let library = library.replace("mark", mark).replace("other", other);
+        let db = ("lib/db.py", "class Db:\n    def save(self): ...\n");
+        let folder = project(&[
+            ("guardlint.toml", &bans(&[target])),
+            ("lib/__init__.py", &library),
+            db,
+        ]);
+        let outcome = run(folder.path(), &["check"]);
+        let line = if mark == "bad" { 7 } else { 8 };
+        assert!(
+            outcome.out.contains(&format!("__init__.py:{line}:")),
+            "{}",
+            outcome.out
+        );
+        assert!(
+            outcome.out.ends_with("1 problem in 2 files\n"),
+            "{}",
+            outcome.out
+        );
+        assert!(!outcome.out.contains("this may be"), "{}", outcome.out);
+    }
+}
+
+#[test]
+fn a_type_variable_in_code_for_another_python_stands_for_the_same_types() {
+    let app = "import enum
+import sqlite3
+from dataclasses import dataclass
+class Cloud:
+    def commit(self): ...
+class Child(sqlite3.Connection): ...
+class Color(enum.Enum):
+    RED = 1
+class Box:
+    def __class_getitem__(cls, item): ...
+@dataclass
+class Money: ...
+@dataclass
+class Other: ...
+";
+    for (target, source) in [
+        (
+            "sqlite3.Connection.commit",
+            "def some[T: (sqlite3.Connection, Cloud)](db: T):
+    if sys.version_info < (3, 0):
+        db.commit()  # possible
+        if isinstance(db, sqlite3.Connection):
+            db.commit()  # bad
+        else:
+            db.commit()
+def every[T: (sqlite3.Connection, Child)](db: T):
+    if sys.version_info < (3, 0):
+        db.commit()  # bad
+class Mixin:
+    def save(self):
+        if sys.version_info < (3, 0):
+            self.commit()  # possible
+",
+        ),
+        (
+            "enum.EnumMeta.__getitem__",
+            "def f[T: (Color, Box)](kind: type[T], one: type[Color]):
+    if sys.version_info < (3, 0):
+        Color['RED']  # bad
+        Box['RED']
+        one['RED']  # bad
+        kind['RED']  # possible
+",
+        ),
+        (
+            "app.Money.__eq__",
+            "def f[T: (Money, Other)](a: T, money: Money, other: Other):
+    if sys.version_info < (3, 0):
+        money == 1  # bad
+        other == 1
+        a == 1  # possible
+",
+        ),
+    ] {
+        let source = format!("import sqlite3\nimport sys\nfrom app import *\n{source}");
+        check_marks_among(target, &[("app.py", app)], &source);
+    }
+}
+
+#[test]
+fn a_module_called_version_info_is_found_in_code_for_another_python() {
+    let own = [
+        ("own/__init__.py", "from .version_info import A as Known\n"),
+        (
+            "own/version_info.py",
+            "class A:\n    def act(self, n): ...\ndef run(): ...\n",
+        ),
+    ];
+    let source = "import sys
+import own
+import own.version_info as ovi
+from own import version_info as vi
+from own.version_info import A
+class Other:
+    def act(self, n): ...
+    def run(self): ...
+if sys.version_info < (3,):
+    vi.run()  # run
+    ovi.run()  # run
+    own.version_info.run()  # run
+    A.act(1)  # act
+    own.Known.act(1)  # maybe
+    A().act(1)  # maybe
+    Other().act(1)
+    Other().run()
+";
+    for (target, word) in [
+        ("own.version_info.run", "run"),
+        ("own.version_info.A.act", "act"),
+    ] {
+        let maybe = if word == "act" { "possible" } else { "none" };
+        let source = source
+            .replace(&format!("# {word}"), "# bad")
+            .replace("# maybe", &format!("# {maybe}"));
+        check_marks_among(target, &own, &source);
+    }
+}
+
+#[test]
+fn a_ban_covers_code_for_another_python_with_unknown_ignored() {
+    let config = "select = []
+[[ban]]
+id = 'no-direct-commit'
+names = ['sqlite3.Connection.commit', 'sys.version_info.count', 'builtins.str.__mod__']
+message = 'Use `with db:`.'
+unknown = 'ignore'
+";
+    let source = "import sqlite3
+import sys
+def save(db: sqlite3.Connection, thing, text: str, number: int):
+    if sys.version_info < (3, 0):
+        db.commit()
+        thing.commit()
+        text % 1
+        number % 1
+    return
+    db.commit()
+";
+    assert_eq!(
+        findings(&[("guardlint.toml", config), ("a.py", source)]),
+        ["5 local/no-direct-commit", "7 local/no-direct-commit"]
+    );
+}
+
+#[test]
 fn a_ban_on_an_operator_method_finds_the_operator() {
     let source = "from pathlib import Path
 class Text(str): ...

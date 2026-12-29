@@ -356,6 +356,9 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - A ban on a comparison knows those that `@dataclass` and attrs' `@define`, `@frozen` and `@mutable` write. For any other class without its
   own `__eq__` in the code, such as one with `@attr.s`, the name means `object.__eq__`, so `==` on almost everything is reported.
   A ban on a comparison that `@total_ordering` or `@attr.s` writes is refused, because guardlint finds no such method.
+- In code that only runs when a constant from an installed package says that Python is another version, such as `if six.PY2:`, types are not
+  known, so a ban on a method reports only possible uses there, and none with `unknown = "ignore"`. The same goes for code for
+  another version in a notebook, and in a project whose own path has a folder called `site-packages` or `dist-packages`.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is

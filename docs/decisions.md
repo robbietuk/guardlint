@@ -653,8 +653,7 @@ a category of the project's own.
 
 **Why:** ty gave code for other systems no type. A ban on a method missed it with `unknown = "ignore"`,
 and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
-**What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
-still has no types, and what it finds is only possible.
+The same for `sys.version_info` takes a second look: see [decision 79](#79-bans-look-at-code-for-another-version-of-python-a-second-time).
 **To change:** easy.
 
 ## 53. A rule can refuse exceptions, and rules in Python can be left out
@@ -1018,6 +1017,24 @@ eight packages, and nothing that guardlint missed. See [how well it works](evalu
 - **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
 
 **What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
+
+## 79. Bans look at code for another version of Python a second time
+
+**Why:** ty needs one version, and gives code for others no type. A ban on a method missed that code with `unknown = "ignore"`,
+without a word. ty has no "any version", as it has for systems.
+**How:** only when a banned name comes up in such code, guardlint opens the project once more and hides the name `version_info` from ty.
+ty then can't tell which version a condition is about, so it gives the code for each of them types.
+**Instead of** asking again with an older or newer version: there may be several to try, and for Python 2 ty has no standard library.
+
+**What it costs:** next to nothing for a run that does not need it. One that does works out types twice, for the files with such code and what
+they import. In a debug build, one small file took 0.56 seconds of processor time and not 0.30. On 966 files of SQLAlchemy, pip and others, a
+ban on 3 methods that no such code uses cost nothing that could be measured, and one on `dict.items`, `dict.get` and `str.join`, which 9 of the
+files use in code that ty says never runs, about 7%.
+
+**What this misses:** a constant such as `six.PY2` from an installed package, and notebooks. Code after a `return` still has no types.
+A name that is imported from one place for old versions and from another for new ones can be either in the second look. So a method that
+only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
+**To change:** easy.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
