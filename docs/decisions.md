@@ -759,7 +759,9 @@ scripts.
   agent. A new agent would then hear about everything that nobody committed yet, or start from what others were told and still miss its own first change.
   After that, each agent would hear about the unfinished work of all the others, and might "fix" it. Agents that were
   each started in a worktree of their own don't have the problem, because each worktree has its own record. A subagent in a worktree, or an agent that moved
-  into one, can still take what changed in the folder where the session started, because the hook looks there too.
+  into one, or is in a worktree session of the desktop app, can still take what changed in the folder that `CLAUDE_PROJECT_DIR` names, because the hook looks there too.
+- **It also looks in the folder that `cwd` in its input names.** In a worktree session of Claude's desktop app, the hook runs in the main
+  checkout and only `cwd` names the worktree. That folder is no more trusted than any other where the agent may be now. If it makes no sense, it is left out.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
   another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
   repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
