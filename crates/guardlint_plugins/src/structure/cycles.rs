@@ -22,8 +22,8 @@ impl ImportCycles {
             info: off_by_default(describe(
                 "no-import-cycles",
                 "Bans imports that lead back to the file they are in.",
-                "Remove one import of the cycle. Move what both sides need into a file that imports none of \
-                 them, or pass it in as an argument. Inside a package, import from the file that defines the name \
+                "Remove one import of each cycle. If many are reported, look for the one that most of them share. \
+                 Move what both sides need into a file that imports none of them, or pass it in as an argument. Inside a package, import from the file that defines the name \
                  and not from the package, whose `__init__.py` imports the others. An import that only types \
                  need belongs under `if TYPE_CHECKING:`. Don't move the import into a function to get rid of this: \
                  the files then still depend on each other, and nothing shows it.",

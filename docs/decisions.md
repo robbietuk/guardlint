@@ -1002,7 +1002,7 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** easy while no built-in rule does it.
+**To change:** `structure/no-import-cycles` depends on it.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
@@ -1033,4 +1033,24 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 **What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
+**To change:** easy.
+
+## 84. An import cycle is what runs in a circle when a file is imported
+
+**Why:** Ruff can't find cycles, because it looks at one file at a time. Agents import whatever they need where they are, so files
+soon depend on each other. `structure/no-import-cycles` is the first built-in rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to).
+
+- **Imports in functions and for types don't count.** Those are the two usual ways out of a cycle, and the program starts whatever the order.
+  Pylint counts the ones in functions, and so reported 106 cycles in five packages where nothing runs in a circle:
+  [the comparison](evaluation.md#import-cycles). The help still says not to move an import into a function for this, because it hides the problem.
+- **One finding for each import, not for each cycle.** The number of cycles can grow without limit, and a finding needs a place where someone can
+  fix it, except it or record it. Each names only its shortest cycle.
+- **`from shop import cart` leads to the submodule alone.** Python does look at `shop/__init__.py` too, but that has started already, and it
+  is how modules of a package are meant to import each other. If the package doesn't define the name and there is no such file, it is
+  probably compiled or generated, and leads nowhere.
+- **The `__init__.py` of another package counts** when something inside that package is imported, because Python runs it first.
+- **Off by default.** Many cycles work, and it makes a check of one file as slow as one of the whole project.
+- **It is in `structure`,** because a new plugin could have the name of one that a project wrote itself.
+
+**What this misses:** `importlib.import_module`, and files behind a symbolic link.
 **To change:** easy.

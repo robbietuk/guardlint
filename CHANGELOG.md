@@ -69,6 +69,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   [the configuration page](docs/configuration.md#rules-that-are-off-by-default) has the settings to copy. If they are in the record, a
   warning says so until you run `guardlint baseline`.
 - **`select = ["typing"]` and `"all"` now include the new `typing/no-object`,** so expect its findings, or put it in `ignore`.
+- **`select = ["structure"]` and `"all"` now include the new `structure/no-import-cycles`,** so expect its findings, or put it in `ignore`. It
+  reads the whole project, also when only some files are checked, so pre-commit and `guardlint hook` take longer with it.
+- **`structure/no-import-cycles`, off by default, bans imports that lead back to the file they are in,** as when `cart.py` imports `order.py` and
+  that imports `cart.py`. The message names the files of the cycle. Imports in functions and under `if TYPE_CHECKING:` do not count.
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
