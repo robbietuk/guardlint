@@ -76,7 +76,18 @@ impl Plugin for Comments {
             r"(?i)\b(?:todos?|fixme|xxx|hack|for now|temporar(?:y|ily)|placeholder|work-?around|stubbed|not (?:yet )?implemented(?: yet)?|in (?:a )?(?:real|production) (?:app\w*|implementation|system|code|environment)|simplified (?:version|implementation)|dummy (?:data|value|implementation))\b",
         )?);
         let mut change_notes = Phrases::new(
-            r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
+            // `docs/evaluation.md` has the numbers for the wording of the last four lines.
+            concat!(
+                r"(?i)(?:^#\s*(?:changed|updated|removed|renamed|moved|refactored|replaced|added)\b[:\s]|^#\s*now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b|\b(?:no longer|previously|used to be|was (?:changed|renamed|moved|replaced|removed)|instead of the old)\b)",
+                // In lower case, "new:" and "fixed:" are labels, as in "# new: the node ran again".
+                r"|^#\s*((?-i:Fixed|FIXED)):",
+                // "New: /items" is the new one of two paths. (`anywhere` can't hold a `^` in brackets.)
+                r"|^#\s*((?-i:New|NEW)):\s*(?:[\S--/]|$)",
+                r"|^#\s*(formerly)[:,\s]",
+                // "Originally contributed by" and the like say where the code is from.
+                r"|^#\s*(originally)(?:,|\s(?:i|there|this|we)\b)",
+                r"|\bthis now (?:uses|returns|calls|supports|handles|accepts|raises|takes)\b",
+            ),
             "may describe a change, not the code",
             describe(
                 "no-change-notes",
@@ -90,16 +101,29 @@ impl Plugin for Comments {
                     "x = 1  # previously 2",
                     "# This is no longer needed\nx = 1",
                     "# .. versionchanged:: 2.0 no longer sorts\nx = 1",
+                    "# Fixed: handle empty input\nx = 1",
+                    "# NEW: validated\nx = 1",
+                    "# Formerly 2\nx = 1",
+                    "# Originally, this was a list\nx = 1",
+                    "def f():\n    \"\"\"Sort. This now returns a tuple.\"\"\"",
                 ],
                 &[
                     "def f():\n    \"\"\"Sort.\n\n    .. versionchanged:: 2.0\n        No longer in place.\n    \"\"\"",
                     "# The cache holds the last ten slices\nx = 1",
                     "# new rows go last\nx = 1",
                     "# Now remove the edges\nx = 1",
+                    "# Fixed width of a column\nx = 1",
+                    "# Originally contributed by Ann\nx = 1",
+                    "# We now use the sum from above\nx = 1",
                 ],
             ),
         );
         change_notes.skips_versions = true;
+        // Allowing "now returns" is enough for "This now returns", and the words that count only in
+        // some forms can be allowed by themselves.
+        change_notes.formerly = Some(Regex::new(
+            r"(?i)\bnow\s+\w+$|^(?:# )?(?:(?:fixed|new)(?::|\s*$)|originally(?:,|\s*$))",
+        )?);
         [compat, unfinished, change_notes]
             .into_iter()
             .map(|mut rule| {
@@ -120,7 +144,8 @@ struct Phrases {
     /// the wording, so this saves looking for their comments.
     anywhere: Regex,
     problem: &'static str,
-    /// What an earlier version reported. Settings may still allow it, which does no harm.
+    /// What an earlier version reported, and shorter names for what is reported now. Settings may
+    /// allow these too, and what consists of them is then allowed.
     formerly: Option<Regex>,
     /// Wording that the project allows.
     allowed: Vec<Regex>,
@@ -283,11 +308,16 @@ fn version_notes(docstring: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// What a pattern finds: the group that matched, if it has groups.
+/// What a pattern finds: the group that matched, if it has groups. What stood around the group can be
+/// the start of the next one, as in "New: no longer sorts".
 fn matches<'t>(regex: &Regex, text: &'t str) -> impl Iterator<Item = regex::Match<'t>> {
-    regex.captures_iter(text).filter_map(|found| {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let found = regex.captures_at(text, at)?;
         let group = found.iter().skip(1).flatten().next();
-        group.or_else(|| found.get(0))
+        let wording = group.or_else(|| found.get(0))?;
+        at = wording.end();
+        Some(wording)
     })
 }
 

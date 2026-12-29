@@ -241,6 +241,65 @@ column = "Added-by"
 rows.pop()
 ```
 
+## A label for an edit
+
+With a colon and a capital letter, "Fixed" and "New" announce one. In lower case, they mostly label a value.
+
+```python
+# Fixed: an empty order is free  #! comments/no-change-notes "“Fixed” may"
+price = 0
+# NEW: tea  #! comments/no-change-notes "“NEW” may"
+kinds = ["tea"]
+shelves = 3  # FIXED: was one too few  #! comments/no-change-notes "“FIXED” may"
+# Fixed width of a column
+width = 12
+# New: a customer who has not ordered yet  #! comments/no-change-notes "“New” may"
+# Old: /tea
+# New: /drinks/tea
+# new: the till counted again
+# fixed: nothing changes
+# New customers pay first
+state = "new"  # A state: New: or Fixed:
+```
+
+## What the code did at first
+
+At the start of a comment, "formerly" is about the past. So is "originally" with a comma, "I", "this", "there" or "we" behind it.
+Without those, it often says where the code is from.
+
+```python
+size = 3  # formerly shelf_size  #! comments/no-change-notes "“formerly” may"
+# Formerly, tea was free  #! comments/no-change-notes "“Formerly” may"
+# Originally, this was a list  #! comments/no-change-notes "“Originally” may"
+shelves = {}
+# Originally we sorted by price  #! comments/no-change-notes "“Originally” may"
+# Originally written by Ann
+# Originally from the first shop
+# Formerly-rented rooms
+# The shop that was originally here
+rooms = []
+```
+
+## What this now does
+
+"This now returns" compares with an earlier version, wherever it stands. "We now use" is as often a step of a calculation.
+
+```python
+def order(tea):
+    """Order tea.
+
+    This now returns a number.  #! comments/no-change-notes "“This now returns”"
+    Of all the shops, this now  #! comments/no-change-notes "“this now accepts”"
+    accepts milk. This now
+    and then closes.
+    """
+    # An order, but this now handles milk too  #! comments/no-change-notes "“this now handles”"
+    # We now use the sum from above
+    # The row that it now takes
+    # This now is the last row
+    return tea
+```
+
 ## Notes on versions in the middle of a docstring
 
 Sphinx puts them below a parameter or in a list. Only what is indented below the note belongs to it.

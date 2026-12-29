@@ -801,6 +801,9 @@ pub(crate) struct AttributeUse {
     pub targets: Vec<usize>,
     /// Nothing known defines it, but a base class with no known type may.
     pub may_be_inherited: bool,
+    /// Code reads it from `self`, `cls` or `super()`, but the class doesn't have it. In a mixin, a
+    /// class that inherits from it and from another one brings it.
+    pub may_be_mixed_in: bool,
 }
 
 /// A comparison such as `__eq__` that the objects of a class have.
@@ -942,9 +945,7 @@ impl<'db> Resolver<'db> {
             let is_known = given != Type::Never && !may_be_dynamic(self.db, given);
             // A base class that is not known may have it, and so may whatever an `object` is.
             let is_missing = static_member_type_for_attribute(&self.calls, asked).is_none();
-            let environment = self.calls.program_environment();
-            let is_object = given.display(self.db, &environment).to_string() == "object";
-            Some(is_known && is_missing && !is_object)
+            Some(is_known && is_missing && !is_object(&self.calls, given))
         };
         *self
             .lacks
@@ -1436,6 +1437,8 @@ impl<'db> Resolver<'db> {
                 _ => AttributeUse {
                     targets: Vec::new(),
                     may_be_inherited,
+                    may_be_mixed_in: receiver
+                        .is_some_and(|held| file.may_be_mixed_in(attribute, held)),
                 },
             };
         }
@@ -1452,7 +1455,7 @@ impl<'db> Resolver<'db> {
         }
         AttributeUse {
             targets: self.without_twins(targets_here, || twins_of_attribute(model, attribute)),
-            may_be_inherited: false,
+            ..AttributeUse::default()
         }
     }
 
@@ -1708,6 +1711,18 @@ impl<'db> Resolver<'db> {
                 return found;
             }
             found = self.search(&classes, attribute, targets, false);
+            // ty knows no type for what is missing. A base that is written as `Any` gives `Any`.
+            found.may_be_mixed_in = attribute.ctx.is_load()
+                && attribute
+                    .inferred_type(model)
+                    .is_some_and(|held| held.is_unknown())
+                && file.can_have_subclass(object)
+                && !classes.iter().any(|class| match *class {
+                    Ancestor::Known(class) => {
+                        !own_definitions(self.db, class, attribute.attr.as_str(), false).is_empty()
+                    }
+                    Ancestor::Unknown => false,
+                });
         }
         // `object`, and classes made by a call, are not among those.
         if found.targets.is_empty()
@@ -1719,7 +1734,7 @@ impl<'db> Resolver<'db> {
         {
             return AttributeUse {
                 targets: self.matching(&[ResolvedDefinition::Definition(definition)], targets),
-                may_be_inherited: false,
+                ..AttributeUse::default()
             };
         }
         found
@@ -1745,7 +1760,7 @@ impl<'db> Resolver<'db> {
             if !targets.is_empty() {
                 return AttributeUse {
                     targets,
-                    may_be_inherited: false,
+                    ..AttributeUse::default()
                 };
             }
             let hides = found
@@ -1757,8 +1772,8 @@ impl<'db> Resolver<'db> {
             }
         }
         AttributeUse {
-            targets: Vec::new(),
             may_be_inherited,
+            ..AttributeUse::default()
         }
     }
 
@@ -1986,16 +2001,22 @@ impl<'db> OpenFile<'db> {
     /// with the type `object`.
     pub(crate) fn is_known_by_hasattr(&self, expr: &Expr) -> bool {
         let db = self.model.db();
-        let environment = self.model.program_environment();
-        // A Protocol that someone wrote has a definition.
-        let is_made = |held: Type<'db>| {
-            matches!(held, Type::ProtocolInstance(_)) && held.definition(db, &environment).is_none()
-        };
         match expr.inferred_type(&self.model) {
-            Some(Type::Intersection(both)) => both.iter_positive(db).all(is_made),
-            Some(held) => is_made(held),
+            Some(Type::Intersection(both)) => both
+                .iter_positive(db)
+                .all(|part| self.is_from_hasattr(part)),
+            Some(held) => self.is_from_hasattr(held),
             None => false,
         }
+    }
+
+    /// Whether `held` is what ty makes of `hasattr(thing, "name")`: a Protocol with that name. One that
+    /// someone wrote has a definition.
+    fn is_from_hasattr(&self, held: Type<'db>) -> bool {
+        matches!(held, Type::ProtocolInstance(_))
+            && held
+                .definition(self.model.db(), &self.model.program_environment())
+                .is_none()
     }
 
     /// Whether a plain name holds the module called `module`.
@@ -2221,6 +2242,81 @@ impl<'db> OpenFile<'db> {
             }
             _ => {}
         }
+    }
+
+    /// The class that `held` stands for if it is the type of a `self` or `cls`.
+    fn class_of_any_self(&self, inside: &Expr, held: Type<'db>) -> Option<Definition<'db>> {
+        let db = self.model.db();
+        let variable = match held {
+            Type::TypeVar(variable) => variable,
+            Type::SubclassOf(class) => class.into_type_var()?,
+            // `if self:` adds "and is true" to the type.
+            Type::Intersection(both) => {
+                return both
+                    .iter_positive(db)
+                    .find_map(|part| self.class_of_any_self(inside, part));
+            }
+            // So does each side of `if hasattr(self, "a") or hasattr(self, "b"):`.
+            Type::Union(union) => {
+                return union
+                    .elements(db)
+                    .iter()
+                    .find_map(|&part| self.class_of_any_self(inside, part));
+            }
+            _ => return None,
+        };
+        matches!(
+            variable.typevar(db).kind(db),
+            TypeVarKind::TypingSelf { .. }
+        )
+        .then(|| self.class_of_self(inside, held))
+        .flatten()
+    }
+
+    /// Whether what `attribute` reads from a `self` or `cls` of the type `held` is missing in its
+    /// class, so that only a class that inherits from that one can bring it. Nothing known defines it.
+    fn may_be_mixed_in(&self, attribute: &ExprAttribute, held: Type<'db>) -> bool {
+        // An assignment creates what is missing.
+        if attribute.ctx.is_store() {
+            return false;
+        }
+        let Some(class) = self.class_of_any_self(&attribute.value, held) else {
+            return false;
+        };
+        let is_missing = match static_member_type_for_attribute(&self.model, attribute) {
+            None => true,
+            // After `if hasattr(self, "name")`, ty takes `self.name` for an `object`. For a name that
+            // the class has, the test adds nothing to the type.
+            Some(member) => self.was_tested_by_hasattr(held) && is_object(&self.model, member),
+        };
+        is_missing && self.can_have_subclass(class)
+    }
+
+    fn was_tested_by_hasattr(&self, held: Type<'db>) -> bool {
+        let db = self.model.db();
+        match held {
+            Type::Union(union) => union
+                .elements(db)
+                .iter()
+                .any(|&part| self.was_tested_by_hasattr(part)),
+            Type::Intersection(both) => both
+                .iter_positive(db)
+                .any(|part| self.is_from_hasattr(part)),
+            _ => false,
+        }
+    }
+
+    /// Whether another class can inherit from `class`, which is in this file. None can from one with
+    /// `@final`, or from an enum with members.
+    fn can_have_subclass(&self, class: Definition<'db>) -> bool {
+        let db = self.model.db();
+        let has_members = class.kind(db).as_class().is_some_and(|node| {
+            matches!(
+                node.node(&self.module).inferred_type(&self.model),
+                Some(Type::ClassLiteral(class)) if class.has_known_enum_members(db)
+            )
+        });
+        !has_members && !is_final(db, class)
     }
 
     /// The class whose method holds this code.
@@ -3090,6 +3186,11 @@ fn bound_or_constraints<'db>(db: &'db dyn SemanticDb, variable: Definition<'db>)
     types
         .filter_map(|expr| expr.inferred_type(&model))
         .collect()
+}
+
+fn is_object<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> bool {
+    let environment = model.program_environment();
+    held.display(model.db(), &environment).to_string() == "object"
 }
 
 /// Whether a class has the decorator `@final`.
