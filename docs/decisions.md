@@ -1274,7 +1274,6 @@ with any of this has not been measured.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
 **To change:** easy.
-
 ## 92. A ban on a name that a library removed says so, and goes by names, not by types
 
 **Why:** agents write names from memory that a library has dropped, and guardlint stopped at them as if they were misspelt.
