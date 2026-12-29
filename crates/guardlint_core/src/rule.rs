@@ -12,6 +12,12 @@ pub trait Plugin {
     /// The first half of every rule's id, such as `attributes` in `attributes/no-dynamic-access`.
     fn name(&self) -> &str;
 
+    /// The top-level sections of the settings that belong to it, such as `ban` for `[[ban]]`. It gets them
+    /// from [`PluginConfig::section`].
+    fn sections(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Builds the rules. Options for each rule are read from `config`.
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>>;
 
@@ -39,8 +45,10 @@ pub struct RuleInfo {
     /// The first Python that does by itself what the rule asks for. In a project that supports no
     /// older one, the rule does not run.
     pub until_python: Option<PythonVersion>,
-    /// Snippets the rule must flag. For a rule that [compares](Rule::compares), each has the code before
-    /// and after a change, with the line [`crate::CHANGE`] between them.
+    /// Snippets the rule must flag. For a rule that [compares files](Rule::compares_files), one can hold
+    /// several files, each after a line such as `# file: shop/cart.py`. For one that
+    /// [compares versions](Rule::compares_versions), each has the code before and after a change, with the
+    /// line [`crate::CHANGE`] between them.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.
     pub good: Vec<String>,
@@ -144,6 +152,16 @@ fn yes() -> bool {
 pub trait Rule: Send + Sync {
     fn info(&self) -> &RuleInfo;
 
+    /// Whether what the rule finds in one file depends on others, as with import cycles.
+    ///
+    /// Such a rule reads every file of the project, also when only some are checked, and also those that
+    /// `only-in` and `allow-in` leave out. What it finds in those is dropped. So it should set aside what
+    /// it needs with [`Reporter::defer`], compare in [`Rule::finish`], and report in every file that has a
+    /// part in the problem: a run on one of them shows only what is reported there.
+    fn compares_files(&self) -> bool {
+        false
+    }
+
     /// Names to resolve. Each use is sent to [`Rule::on_use`].
     fn targets(&self) -> &[Target] {
         &[]
@@ -180,7 +198,7 @@ pub trait Rule: Send + Sync {
     /// Whether the rule is about what a change does, and so works only when there is an older version to
     /// compare with. [`Rule::compare`] is then called in place of [`Rule::finish`]. Nothing says later
     /// that the change was made, so its exceptions are never reported as unused.
-    fn compares(&self) -> bool {
+    fn compares_versions(&self) -> bool {
         false
     }
 

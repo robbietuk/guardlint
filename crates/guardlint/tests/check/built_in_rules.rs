@@ -60,7 +60,7 @@ fn what_the_built_in_rules_say_about_their_bad_snippets_is_as_recorded() {
 /// Each bad snippet of each rule, and below it the findings: where one starts and ends, and the message.
 fn what_the_built_in_rules_say() -> String {
     let folder = project(&[("guardlint.toml", "")]);
-    let config = Config::discover(folder.path()).unwrap();
+    let config = Config::discover(folder.path(), &guardlint_plugins::sections()).unwrap();
     let all = ["all".to_string()];
     let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
 
@@ -70,14 +70,14 @@ fn what_the_built_in_rules_say() -> String {
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
         // Those that compare do not run there.
-        if !rule.compares() {
+        if !rule.compares_versions() {
             settings += &format!(
                 "[rules.\"{}\"]\nonly-in = [\"example_{index}_*.py\"]\n",
                 rule.id
             );
         }
         for (number, snippet) in rule.info().bad.iter().enumerate() {
-            if rule.compares() {
+            if rule.compares_versions() {
                 changes.extend(findings_of_change(&rule.id, snippet, &path(index, number)));
                 continue;
             }

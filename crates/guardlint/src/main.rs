@@ -142,9 +142,9 @@ impl Shared {
 
     fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
         let mut config = if let Some(path) = &self.config {
-            Config::from_file(&here.join(path))?
+            Config::from_file(&here.join(path), &guardlint_plugins::sections())?
         } else {
-            let found = Config::discover_for(here, paths)?;
+            let found = Config::discover_for(here, paths, &guardlint_plugins::sections())?;
             for note in found.notes {
                 eprintln!("note: {note}");
             }
@@ -272,6 +272,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     "{path} could not be checked, so nothing was recorded. See `guardlint check`."
                 );
             }
+            if let Some(rule) = report.missed.keys().next() {
+                bail!(
+                    "`{rule}` compares files and could not read all of them, so nothing was recorded. \
+                     Correct the files, or ask a person to list them in `exclude`."
+                );
+            }
             let new = Baseline::of(report.findings());
             new.save(&engine, old.as_ref(), &allow_more)?;
             let count = output::count(new.total(), "violation");
@@ -375,7 +381,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 fn say_what_needs_since(engine: &Engine) -> Result<()> {
     let rules = engine.rules().iter();
     let rules: Vec<&str> = rules
-        .filter(|rule| rule.compares())
+        .filter(|rule| rule.compares_versions())
         .map(|rule| rule.id.as_str())
         .collect();
     if rules.is_empty() {

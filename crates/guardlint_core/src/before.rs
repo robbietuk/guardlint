@@ -485,6 +485,44 @@ impl Before {
         was_checked.then_some(old)
     }
 
+    /// The rest of the project then: every file that a run on all of it checked, without `checked`. `now` has
+    /// the files of today, for those that git does not list, as in a submodule.
+    pub(crate) fn others<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a PathBuf>,
+        now: Vec<PathBuf>,
+        config: &Config,
+        exclude: &PathMatcher,
+    ) -> BTreeSet<PathBuf> {
+        let then = self.settings(config);
+        let old_exclude = then
+            .as_ref()
+            .map(|then| PathMatcher::new(&then.exclude).unwrap_or_default());
+        let then = then.as_ref().unwrap_or(config);
+        let exclude = old_exclude.as_ref().unwrap_or(exclude);
+        let checked: HashSet<PathBuf> = checked.map(|path| self.follow(path)).collect();
+        let existed = self.existed.keys().map(|path| self.places.shown(path));
+        let existed = existed.filter(|path| self.was_python(path));
+        let unchanged = now
+            .into_iter()
+            .filter(|path| matches!(self.at(path), Old::Same(_)));
+        existed
+            .chain(unchanged)
+            .filter(|path| !checked.contains(&self.follow(path)))
+            .filter(|path| {
+                let path = self.within(&then.root, path);
+                self.is_included(&path, then)
+                    && !exclude.matches(&files::display_path(&then.root, &path))
+            })
+            // One that is not on disk was left out on purpose.
+            .filter(|path| match self.at(path) {
+                Old::Text(_) => true,
+                Old::Same(now) => now.is_file(),
+                Old::Folder(_) | Old::Absent => false,
+            })
+            .collect()
+    }
+
     fn was_python(&self, path: &Path) -> bool {
         match self.at(path) {
             Old::Text(text) if files::goes_by_first_line(path) => files::runs_python(text),
@@ -540,7 +578,7 @@ impl Before {
             if is_other {
                 continue;
             }
-            if let Ok(then) = Config::from_document(&file, table) {
+            if let Ok(then) = Config::from_document(&file, table, &config.plugin_sections) {
                 return Some(then);
             }
             had_any = true;
@@ -548,7 +586,7 @@ impl Before {
         if had_any || config.file.is_none() {
             return None;
         }
-        Config::from_table(toml::Table::new(), &config.root).ok()
+        Config::from_table(toml::Table::new(), &config.root, &config.plugin_sections).ok()
     }
 
     /// The path that settings in `root` had for a file: they may be in the folder that a link led to.
@@ -561,6 +599,18 @@ impl Before {
         }
     }
 
+    /// Whether a run on the whole project, with these settings, looked in the folder of this file.
+    fn is_included(&self, path: &Path, config: &Config) -> bool {
+        if config.include.is_empty() {
+            return path.starts_with(&config.root)
+                || self.follow(path).starts_with(self.follow(&config.root));
+        }
+        let path = self.follow(path);
+        let folders = &config.include;
+        let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
+        folders.any(|folder| path.starts_with(self.follow(&folder)))
+    }
+
     /// Whether a file that is checked at `new` was checked at `old`, going by the settings then.
     fn was_checked(
         &self,
@@ -569,20 +619,10 @@ impl Before {
         (then, excluded): (&Config, &PathMatcher),
         now: &Config,
     ) -> bool {
-        let is_included = |path: &Path, config: &Config| {
-            if config.include.is_empty() {
-                return path.starts_with(&config.root)
-                    || self.follow(path).starts_with(self.follow(&config.root));
-            }
-            let path = self.follow(path);
-            let folders = &config.include;
-            let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
-            folders.any(|folder| path.starts_with(self.follow(&folder)))
-        };
         let old = &self.within(&then.root, old);
         // A file that is outside `include` is checked when it is named.
         !excluded.matches(&files::display_path(&then.root, old))
-            && (is_included(old, then) || !is_included(new, now))
+            && (self.is_included(old, then) || !self.is_included(new, now))
     }
 }
 

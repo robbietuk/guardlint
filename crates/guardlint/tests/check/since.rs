@@ -331,11 +331,12 @@ fn a_helper_counts_in_a_file_that_is_not_checked() {
     let excluded = "exclude = [\"tests/helpers.py\"]\n";
     let allowed = "[rules.\"changes/no-weaker-test\"]\nallow-in = [\"tests/helpers.py\"]\n";
     let moved = "from helpers import same\n\ndef test_load():\n    same(load(1))\n";
+    let before = format!("{moved}    assert load(1) == 2\n");
     for settings in ["", excluded, allowed] {
         let folder = repository(&[
             ("guardlint.toml", &format!("{CHANGES}{settings}")),
             ("tests/helpers.py", "def same(x):\n    assert x == 2\n"),
-            ("tests/test_a.py", TESTED),
+            ("tests/test_a.py", &before),
         ]);
         let folder = folder.path();
         write(folder, "tests/test_a.py", moved);
@@ -353,6 +354,30 @@ fn a_helper_counts_in_a_file_that_is_not_checked() {
         assert_eq!(outcome.code, 1, "{settings}{}{}", outcome.out, outcome.err);
         assert!(!outcome.out.contains("helpers.py"), "{}", outcome.out);
     }
+}
+
+#[test]
+fn a_new_fixture_for_a_folder_may_check_its_tests() {
+    let fixture = "import pytest\n\n@pytest.fixture(autouse=True)\ndef quiet(capsys):\n    yield\n";
+    let asserts = format!("{fixture}    assert not capsys.readouterr().err\n");
+    let folder = repository(&[
+        ("guardlint.toml", CHANGES),
+        ("tests/conftest.py", fixture),
+        ("tests/test_a.py", TESTED),
+        ("more/test_b.py", TESTED),
+    ]);
+    let folder = folder.path();
+    write(folder, "tests/test_a.py", UNTESTED);
+    write(folder, "more/test_b.py", UNTESTED);
+    assert_new(folder, &["more/test_b.py:3", "tests/test_a.py:3"]);
+    write(folder, "tests/conftest.py", &asserts);
+    assert_new(folder, &["more/test_b.py:3"]);
+    // One that did so before takes the place of nothing.
+    write(folder, "tests/test_a.py", TESTED);
+    commit(folder);
+    write(folder, "tests/test_a.py", UNTESTED);
+    let outcome = run(folder, &["check", "--since", "HEAD"]);
+    assert!(outcome.out.contains("test_a.py:3"), "{}", outcome.out);
 }
 
 #[test]

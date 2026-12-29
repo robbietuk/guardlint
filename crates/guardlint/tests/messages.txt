@@ -2244,6 +2244,35 @@ changes/no-weaker-test
             self.assertEqual(x, 1)
 2:9 to 2:15 this change skips `test_f`, or expects it to fail
 
+    from unittest import TestCase, skip
+    class TestF(TestCase):
+        def test_f(self):
+            self.assertEqual(f(), 1)
+    # --- after the change ---
+    from unittest import TestCase, skip
+    class TestF(TestCase):
+        @skip('flaky')
+        def test_f(self):
+            self.assertEqual(f(), 1)
+4:9 to 4:15 this change skips `test_f`, or expects it to fail
+
+    import pytest
+    def test_f():
+        assert f() == 1
+    # --- after the change ---
+    from pytest import mark
+    @mark.skip
+    def test_f():
+        assert f() == 1
+3:5 to 3:11 this change skips `test_f`, or expects it to fail
+
+    def test_f():
+        assert f() == 1
+    # --- after the change ---
+    def test_f() -> None:
+        result = f()
+1:5 to 1:11 this change removed the last assertion in `test_f`
+
     import sys
     if sys.platform != 'win32':
         def test_f():
