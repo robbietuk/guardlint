@@ -59,7 +59,7 @@ fn what_the_built_in_rules_say_about_their_bad_snippets_is_as_recorded() {
 /// Each bad snippet of each rule, and below it the findings: where one starts and ends, and the message.
 fn what_the_built_in_rules_say() -> String {
     let folder = project(&[("guardlint.toml", "")]);
-    let config = Config::discover(folder.path()).unwrap();
+    let config = Config::discover(folder.path(), &guardlint_plugins::sections()).unwrap();
     let all = ["all".to_string()];
     let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
 
