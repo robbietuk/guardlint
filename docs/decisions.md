@@ -1280,7 +1280,7 @@ read outside of test data should go.
 ## 98. A change that loosens the settings gives a warning, and no finding
 
 **Why:** the easiest way for an agent to pass is to add the rule to `ignore`. In [one study](https://arxiv.org/abs/2612.09551), agents weakened a CI check in 45 of 60 runs,
-although a rule in the chat forbade it. That it goes the same way with guardlint's settings is a guess.
+although a rule in the chat forbade it. That study was not about guardlint: that agents loosen its settings in the same way is an inference, and was not measured.
 
 - **A warning,** because loosening is often right, and a finding needs a way to except it. There is no good place for that: an agent could write a comment in the settings as
   easily as the change, and it would stay there after the merge. Who may approve is up to `CODEOWNERS`, as [decision 53](#53-a-rule-can-refuse-exceptions-and-rules-in-python-can-be-left-out)
@@ -1302,8 +1302,8 @@ although a rule in the chat forbade it. That it goes the same way with guardlint
 **Why:** agents were seen to leave old classes behind that the people's patches deleted. But a rule for this would rarely find anything, and would mostly be wrong when it did. In the
 last 599 changes of seven projects, [14 functions and classes](evaluation.md#code-that-lost-its-last-use-in-a-change) lost their last use and stayed. Four of them look like leftovers.
 
-- **Most of the others are for people outside the project,** and nothing in the code tells those from leftovers. A setting that says "this is an application" would not have helped much:
-  two of the three that are no public names were found by accident or on purpose.
+- **Most of the others are for people outside the project,** and nothing in the code tells those from leftovers. A setting that says "this is an application" would not have helped enough:
+  a command of Poetry, which is one, is loaded by a name that is put together from parts.
 - **For private functions, the rule is there already.** `check --since` with [`structure/no-unused-private-function`](#95-an-unused-private-function-is-one-that-no-file-mentions-and-the-rule-is-off-by-default)
   reports one that this change left without a use, and leaves out older ones.
 

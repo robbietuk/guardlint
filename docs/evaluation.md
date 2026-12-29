@@ -449,7 +449,7 @@ looked for functions and classes of a module whose name something mentioned befo
 in `structure/no-unused-private-function`, and names that are defined twice are left out.
 
 - **People delete them right away.** 418 functions and classes went in the change that took their last use, and 14 stayed: 7 in Sphinx, 3 in HTTPie, 2 in mitmproxy, and 1 each in
-  pip and Poetry. openai-agents deleted 172 and left none, and aider, which is largely written with an agent, deleted 1 and left none.
+  pip and Poetry. openai-agents deleted 172 and left none, and aider deleted 1 and left none.
 - **Claude read the 14.** Four look like leftovers, such as `humanize_bytes` in HTTPie and `_has_option` in pip. Seven are public names that may be there for others, such as
   `XMLWriter` in Sphinx and an old name that calls the new function. The other three are a command that Poetry loads by a text put together from its name, a hook
   that a packaging tool calls, and a class of a test that is switched off.
