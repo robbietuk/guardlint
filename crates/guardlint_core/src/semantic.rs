@@ -33,7 +33,7 @@ use ty_python_core::program::ProgramSettings;
 use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
 use ty_python_core::scope::{NodeWithScopeKind, NodeWithScopeRef, ScopeKind};
 use ty_python_core::static_dunder_all::static_dunder_all;
-use ty_python_core::symbol::ScopedSymbolId;
+use ty_python_core::symbol::{ScopedSymbolId, Symbol};
 use ty_python_core::{
     BindingWithConstraintsIterator, Db as CoreDb, EnclosingSnapshotResult, FileScopeId, Program,
     ProgramFile, SemanticIndex, receiver_attribute_places, semantic_index,
