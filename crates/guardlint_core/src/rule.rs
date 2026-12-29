@@ -93,11 +93,15 @@ pub enum Resolution {
     /// The object is `self`, `cls` or `super()` in a class that doesn't have this, but a class that
     /// inherits from it may. This also follows [`Target::unknown`].
     MixedIn,
+    /// Only some of the types that the object may have, going by a type variable, have the target.
+    /// This also follows [`Target::unknown`].
+    SomeTypes,
 }
 
 impl Resolution {
     /// Whether the use surely refers to the target, as far as the code says.
-    pub fn is_certain(self) -> bool {
+    #[must_use]
+    pub const fn is_certain(self) -> bool {
         matches!(self, Self::Definition | Self::ImportName)
     }
 }

@@ -329,6 +329,12 @@ from where it surely replaces the import. Some details:
   `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
   `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
   covers both.
+- **Values that may be of several types.** With `db: sqlite3.Connection | Cloud`, a ban on `sqlite3.Connection.commit` reports
+  `db.commit()`. For a type variable with several types, such as `AnyStr`, `TypeVar("Db", sqlite3.Connection, Cloud)` or
+  `[T: sqlite3.Connection | None]`, guardlint can't always tell which of them a check leaves, such as `if db.kind == "cloud"`. If only
+  some of the types have the banned method, the use is reported as possible, and `unknown` decides as above. The same goes for a class
+  that it stands for, such as `kind: type[T]` or `type(db)`. After a check such as `isinstance(db, Cloud)`, only the types that are left
+  count.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
@@ -451,6 +457,23 @@ written only once:
   except Exception:  # noqa: BLE001
       return "grey"
   ```
+
+### Comments that switch off nothing
+
+`typing/no-unexplained-ignore` reports a `noqa` or `type: ignore` without a reason, needed or not. A reason on one that does
+nothing makes it look needed, so delete those first. guardlint does not work out which they are, but the checkers do:
+
+| Comment | What finds the unneeded ones |
+| --- | --- |
+| `noqa` | Ruff's `RUF100`. Add it to the project's rules, or use `--extend-select RUF100`: after `--select RUF100`, Ruff runs no other rule, and calls needed ones unused too |
+| `type: ignore` | mypy's `warn_unused_ignores`, or Pyright's `reportUnnecessaryTypeIgnoreComment` |
+| `pyright: ignore` | Pyright's `reportUnnecessaryTypeIgnoreComment` |
+
+If the project also runs Flake8, `RUF100` can call a `noqa` unused that Flake8 needs. List those codes in Ruff's `lint.external`.
+If the project runs both mypy and Pyright, each can call a `type: ignore` unused that the other needs. Delete only what both call
+unused.
+
+When many lines ignore the same code, one setting for the folder, such as Ruff's `per-file-ignores`, is better than a reason on each.
 
 ### Rules that take no exceptions
 
@@ -711,10 +734,12 @@ does. A command doesn't say what it changed, so guardlint asks git:
 - After each command, it checks the Python files that are new or differ from the last commit. It looks at each
   file again only after another change, so the agent hears about a file once after each change, and nothing after a
   command that changed no Python file. Findings that it left out of a long list are not listed later either. New settings alone don't make it look again.
+- It looks in the project that the agent was started in, and in the repository that the agent is in now, such as a worktree. In a worktree
+  session of Claude's desktop app, hooks run in the main checkout, so it also goes by the folder that Claude Code names as `cwd` in the hook's input.
 - The first time, that includes what you changed yourself and have not committed.
 - When several agents work in one checkout, including subagents, only the first one whose hook runs after a command changed a file hears about it. That
   may not be the one that made the change. To avoid that, start each agent in its own git worktree, for example with `claude --worktree`. A subagent in a
-  worktree, or an agent that moved into one, also hears what changed in the folder where the session started, so don't let anyone change files there with
+  worktree, an agent that moved into one, or a worktree session of the desktop app also hears what changed in the folder that `CLAUDE_PROJECT_DIR` names, so don't let anyone change files there with
   shell commands meanwhile. An agent always hears about its own edits with the edit tools, and the check in pre-commit or CI finds the rest.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
@@ -775,7 +800,8 @@ With `--no-python-plugins`, git also starts no programs that the repository's ow
 treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
 Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
 
-In JSON, `certain` is false for a finding that may be something else, because a type is not known, or because a class that inherits from this one may bring it.
+In JSON, `certain` is false for a finding that may be something else, because a type is not known or can be one of several, or because a
+class that inherits from this one may bring it.
 
 Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.

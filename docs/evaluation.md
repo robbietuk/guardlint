@@ -346,6 +346,12 @@ Two more ideas of that issue were tried with a script on the same files, and lef
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
+- `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
+  later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
+  Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
+  or `x = []` and then `if not x`. It also reports `if strict or failed: raise`, where the flag is not first, `if None is x`,
+  a raise that is inside another `if`, `exit(1)` and `sys.exit(-1)` in place of `sys.exit(1)`, and a handler that does more than set names,
+  such as `count += 1`. It misses a raise that ends things quietly in a way of its own, such as a subclass of `StopIteration`.
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error.
