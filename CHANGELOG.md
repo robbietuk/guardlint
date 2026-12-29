@@ -26,8 +26,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
   - Functions and classes that a module has under a name it assigned, such as `io.open` for a ban on `builtins.open`, and `error` after
-    `from socket import error` for one on `builtins.OSError`. An attribute with another name than the banned one, such as
-    `socket.error`, is still missed.
+    `from socket import error` for one on `builtins.OSError`.
+  - Attributes of a module that have another name than the banned one: `socket.error` for a ban on `builtins.OSError`, and
+    `compat.fetch(...)` where your `compat.py` says `fetch = getattr`. An exception on that line of `compat.py` does not cover
+    these uses, just as it does not cover those after `from compat import fetch`. What installed packages rename is still missed.
   - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
@@ -102,8 +104,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   whole advice too. A finding that comes back after it was gone is marked, and the agent is asked to try another way.
 - **`guardlint hook` asks an agent that wants to stop about the findings that it was told about and that are still there,** once. An older
   setup needs `guardlint setup claude` again for this, which adds the hook at `Stop` and `SubagentStop`. Until then, `--check` shows it as "not set up", and still passes.
-- **At the end of a turn, `guardlint hook` names new scripts that the agent left in the top folder of the project,** such as `repro.py`, if nothing uses
-  them and the project keeps no scripts there. It says so once for each file, and it is no finding.
+- **At the end of a turn, `guardlint hook` names new scripts that the agent left in the top folder of the project,** such as `repro.py`, if no other file
+  mentions them and the project keeps no scripts there. It says so once for each file, and it is no finding.
+- **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
+  code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
 
 ### Fixed
 
