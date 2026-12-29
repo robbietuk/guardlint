@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use guardlint_core::ast::helpers::{map_callable, map_subscript};
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use guardlint_core::ast::{Expr, ExprName, Stmt, StmtClassDef, StmtFunctionDef};
+use guardlint_core::ast::{Expr, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
     TokenKind,
@@ -159,11 +159,17 @@ impl DiscardedArgument {
                     "def f(a, b, c):\n    \"\"\"Text.\"\"\"\n    _ = (b, c)\n    return a",
                     "class A:\n    async def f(self, *args, **kwargs):\n        del args, kwargs\n        return 1",
                     "def f(a, b):\n    _ = a, b",
+                    "def f(a):\n    _: int = a",
+                    "def f(a, b):\n    _unused_b = b\n    return a",
                 ],
                 &[
                     "def f(a, b):\n    x = g(b)\n    del b\n    return x",
                     "def f(a):\n    x = a\n    del x",
                     "def f(a):\n    _ = g(a)",
+                    "def f(a, b):\n    _unused_b = b\n    return a + _unused_b",
+                    "def f(a):\n    _unused: int = a\n    return _unused + 1",
+                    "def f(a):\n    global _unused_a\n    _unused_a = a",
+                    "def f(a):\n    global _cache\n    _cache = a",
                     "def f(a):\n    del a.b",
                     "def f(a):\n    del a[0]",
                     "def f(a):\n    b = a\n    _ = a",
@@ -200,12 +206,17 @@ impl Rule for DiscardedArgument {
                     names.visit_body(&function.body);
                     names.0
                 });
-                if names
-                    .iter()
-                    .filter(|other| **other == name.id.as_str())
-                    .count()
-                    == 1
-                {
+                let count = |name: &str| names.iter().filter(|other| **other == name).count();
+                // `_unused = x` keeps `x` when something reads `_unused` later.
+                let target = match stmt {
+                    Stmt::Assign(assign) => assign.targets.first(),
+                    Stmt::AnnAssign(assign) => Some(&*assign.target),
+                    _ => None,
+                };
+                let is_kept = target
+                    .and_then(Expr::as_name_expr)
+                    .is_some_and(|target| target.id != "_" && count(&target.id) > 1);
+                if count(&name.id) == 1 && !is_kept {
                     report.report(
                         name,
                         format!("`{}` is thrown away, so passing it has no effect", name.id),
@@ -216,7 +227,7 @@ impl Rule for DiscardedArgument {
     }
 }
 
-/// The names in `del a, b` and `_ = a, b`.
+/// The names in `del a, b`, `_ = a, b`, `_: int = a` and `_unused = a`.
 fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
     fn names<'a>(values: impl IntoIterator<Item = &'a Expr>) -> Vec<&'a ExprName> {
         let values = values.into_iter().flat_map(|value| match value {
@@ -225,11 +236,17 @@ fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
         });
         values.filter_map(Expr::as_name_expr).collect()
     }
+    let is_ignored = |target: &Expr| {
+        target
+            .as_name_expr()
+            .is_some_and(|name| name.id == "_" || name.id.starts_with("_unused"))
+    };
     match stmt {
         Stmt::Delete(delete) => names(&delete.targets),
-        Stmt::Assign(assign) if matches!(&*assign.targets, [Expr::Name(target)] if target.id == "_") => {
+        Stmt::Assign(assign) if matches!(&*assign.targets, [target] if is_ignored(target)) => {
             names([&*assign.value])
         }
+        Stmt::AnnAssign(assign) if is_ignored(&assign.target) => names(assign.value.as_deref()),
         _ => Vec::new(),
     }
 }
@@ -238,6 +255,14 @@ fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
 struct Names<'a>(Vec<&'a str>);
 
 impl<'a> Visitor<'a> for Names<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Global(outer) => self.0.extend(outer.names.iter().map(Identifier::as_str)),
+            Stmt::Nonlocal(outer) => self.0.extend(outer.names.iter().map(Identifier::as_str)),
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.0
             .extend(expr.as_name_expr().map(|name| name.id.as_str()));

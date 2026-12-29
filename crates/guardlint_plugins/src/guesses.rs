@@ -130,6 +130,9 @@ impl Plugin for Guesses {
                         "def f(report):\n    return 'x' in report.error.lower()",
                         "def f(p):\n    return 'x' in clean(p.stderr or '').lower()",
                         "def f(e: OSError):\n    match str(e):\n        case text if 'x' in text:\n            g()",
+                        "def f(p):\n    match (p.returncode, p.stderr):\n        case (1, text) if 'x' in text:\n            g()",
+                        "def f(p):\n    return 'x' in clean((p.stderr or '').strip()).lower()",
+                        "def f(p):\n    return 'x' in clean(text=p.stderr).lower()",
                     ],
                     &[
                         "try:\n    f()\nexcept ImportError as e:\n    if e.name == 'numpy':\n        g()",
@@ -153,6 +156,10 @@ impl Plugin for Guesses {
                         "import ssl\ndef f(e: ssl.SSLError):\n    return e.reason == 'CERTIFICATE_VERIFY_FAILED'",
                         "def test_f(self, e: OSError):\n    self.assertTrue('x' in str(e))\n    self.assertTrue(str(e).startswith('x'))",
                         "def f(e: Exception):\n    if type(e).__name__ == 'Busy':\n        g()",
+                        "import subprocess\nimport sys\ndef f(c):\n    out = subprocess.check_output(c, stderr=sys.stderr).decode().strip()\n    return 'ready' in out",
+                        "def f(self, c):\n    return 'ready' in run(c, stderr=self.stderr).strip()",
+                        "import sys\ndef f(c):\n    return 'ready' in run(c, log=sys.stderr).strip()",
+                        "def f(p):\n    match (p.stdout, p.stderr):\n        case (text, _) if 'x' in text:\n            g()",
                     ],
                 ),
             }),
@@ -956,21 +963,48 @@ impl<'a> ErrorNames<'a> {
     fn is_about_error(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Call(call) => {
-                let mut arguments = call.arguments.args.iter();
+                // `check_output(command, stderr=sys.stderr)` says where a program writes to.
+                let is_stream = |value: &Expr| {
+                    value.as_attribute_expr().is_some_and(|part| {
+                        part.value
+                            .as_name_expr()
+                            .is_some_and(|from| from.id == "sys")
+                    })
+                };
+                let named = call.arguments.keywords.iter();
+                let named = named
+                    .filter(|each| {
+                        each.arg
+                            .as_ref()
+                            .is_none_or(|name| name.as_str() != "stderr")
+                    })
+                    .map(|each| &each.value)
+                    .filter(|value| !is_stream(value));
+                let mut arguments = call.arguments.args.iter().chain(named);
                 let is_known = |value: &Expr| {
                     (value.is_name_expr() || value.is_attribute_expr())
                         && (self.is_error(value) || self.is_text(value))
                 };
-                // One level is enough. Going deeper takes twice as long with each level.
-                arguments.any(|value| match value {
-                    Expr::Call(inner) => inner
-                        .arguments
-                        .args
-                        .iter()
-                        .any(|value| self.is_error(value)),
-                    // `clean(p.stderr or "")`
+                // `clean(p.stderr or "")`
+                let is_either = |value: &Expr| match value {
                     Expr::BoolOp(either) => either.values.iter().any(is_known),
                     _ => is_known(value),
+                };
+                // One level is enough. Going deeper takes twice as long with each level.
+                arguments.any(|value| match value {
+                    Expr::Call(inner) => {
+                        // `clean((p.stderr or "").strip())`
+                        let is_changed = inner.func.as_attribute_expr().is_some_and(|method| {
+                            is_text_change(&method.attr) && is_either(&method.value)
+                        });
+                        is_changed
+                            || inner
+                                .arguments
+                                .args
+                                .iter()
+                                .any(|value| self.is_error(value))
+                    }
+                    _ => is_either(value),
                 })
             }
             Expr::Attribute(attribute) => attribute.attr.as_str() == "error",
@@ -1066,6 +1100,25 @@ impl<'a> Assigned<'a> {
             _ => {}
         }
     }
+
+    /// The names in `case text` and, when the subject is written as a tuple too, in `case (1, text)`.
+    fn add_pattern(&mut self, pattern: &'a Pattern, value: &'a Expr) {
+        match (pattern, value) {
+            (Pattern::MatchAs(named), _) => {
+                let name = named.name.as_ref();
+                self.values.extend(name.map(|name| (name.as_str(), value)));
+            }
+            (Pattern::MatchSequence(all), Expr::Tuple(values))
+                if all.patterns.len() == values.len()
+                    && !all.patterns.iter().any(Pattern::is_match_star) =>
+            {
+                for (pattern, value) in all.patterns.iter().zip(values) {
+                    self.add_pattern(pattern, value);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn is_one(index: &Expr) -> bool {
@@ -1107,11 +1160,7 @@ impl<'a> Visitor<'a> for Assigned<'a> {
             // `case text if "busy" in text:` gives the subject another name.
             Stmt::Match(choice) => {
                 for case in &choice.cases {
-                    if let Pattern::MatchAs(named) = &case.pattern
-                        && let Some(name) = &named.name
-                    {
-                        self.values.push((name.as_str(), &choice.subject));
-                    }
+                    self.add_pattern(&case.pattern, &choice.subject);
                 }
             }
             _ => {}
