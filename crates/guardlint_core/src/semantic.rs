@@ -33,7 +33,7 @@ use ty_python_core::program::ProgramSettings;
 use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
 use ty_python_core::scope::{NodeWithScopeKind, NodeWithScopeRef, ScopeKind};
 use ty_python_core::static_dunder_all::static_dunder_all;
-use ty_python_core::symbol::{ScopedSymbolId, Symbol};
+use ty_python_core::symbol::ScopedSymbolId;
 use ty_python_core::{
     BindingWithConstraintsIterator, Db as CoreDb, EnclosingSnapshotResult, FileScopeId, Program,
     ProgramFile, SemanticIndex, receiver_attribute_places, semantic_index,
@@ -2338,7 +2338,7 @@ impl<'db> Resolver<'db> {
 
     /// Whether the class of a class may have this target. `false` for a method of a class such as `list`,
     /// which does not inherit from `type`.
-    pub(crate) fn is_of_metaclass(&self, target: usize) -> bool {
+    fn is_of_metaclass(&self, target: usize) -> bool {
         let type_itself = self.type_itself().map(Ancestor::Known);
         self.targets[target].iter().any(|found| {
             let class = found.definition().and_then(|definition| {
@@ -4138,28 +4138,6 @@ impl<'db> OpenFile<'db> {
             // Before the file binds a name of the builtins, or after `del`, it is still theirs.
             (types.all(|other| other == Some(first)) && builtin().is_none()).then_some(first)
         })
-    }
-
-    /// Whether `expr` is not a name, or starts with one that a function around it gives a value.
-    pub(crate) fn is_of_function(&self, expr: &Expr) -> bool {
-        let mut first = expr;
-        while let Expr::Attribute(attribute) = first {
-            first = &attribute.value;
-        }
-        let Expr::Name(name) = first else {
-            return true;
-        };
-        let index = semantic_index(self.model.db(), self.model.program_file());
-        let Some(start) = self.model.scope(first.into()) else {
-            return true;
-        };
-        let mut scopes = index.visible_ancestor_scopes(start);
-        scopes
-            .find(|&(id, _)| {
-                let symbol = index.place_table(id).symbol_by_name(&name.id);
-                symbol.is_some_and(Symbol::is_bound)
-            })
-            .is_some_and(|(_, scope)| scope.kind().is_function_like())
     }
 
     fn may_be_narrowed(&self, expr: &Expr) -> bool {

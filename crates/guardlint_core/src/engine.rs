@@ -2081,19 +2081,6 @@ impl<'a, 'db> Walk<'a, 'db> {
             })
     }
 
-    /// Whether a look at the code for any version of Python may say more about `object.method`.
-    ///
-    /// Not for `Name[...]`, unless the name is a variable of a function. It may well be a type, and
-    /// ty can hang on types that refer to each other. Bans on `type.__getitem__` need the look.
-    fn may_look_again(&self, object: &Expr, method: &str, candidates: &[usize]) -> bool {
-        self.open.may_be_for_another_version(object)
-            && (method != "__getitem__"
-                || self.open.is_of_function(object)
-                || candidates
-                    .iter()
-                    .any(|&id| self.resolver.is_of_form(id) || self.resolver.is_of_metaclass(id)))
-    }
-
     /// Looks for targets that an operator calls, such as `str.__mod__` in `text % value`.
     #[inline(never)]
     fn look_up_operators(&mut self, at: &'a Expr, called: Vec<Called<'a>>) {
@@ -2128,9 +2115,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                 // Asking more about a class than its name says can hang too.
                 found.targets.is_empty()
                     && (found.may_be_inherited || !found.in_some_types(candidates).is_empty())
-                    && self.may_look_again(object, method, candidates)
+                    && self.open.may_be_for_another_version(object)
             } else {
-                self.may_look_again(object, method, candidates)
+                self.open.may_be_for_another_version(object)
                     && (self.open.is_unknown(object)
                         || self.open.is_unreachable(object)
                         || self.resolver.is_partly_unknown(self.open, object))
@@ -2609,7 +2596,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         // This comes last, and only for what is in doubt, so that it can't change what is certain. That is not
         // only an object with no known type: of a class with the base `Db`, after `Db = sqlite3.Connection`,
         // ty knows all but that base.
-        let mut asked = if !self.may_look_again(object, attribute.attr.as_str(), candidates) {
+        let mut asked = if !self.open.may_be_for_another_version(object) {
             Vec::new()
         } else if !is_ruled_out {
             possible.clone()

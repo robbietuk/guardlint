@@ -355,8 +355,7 @@ if not t.TYPE_CHECKING:
     Plain = List[int]
 ```
 
-The same goes for code for another version of Python. A decorated class has no known type there, so brackets
-after it are reported as possible.
+The same goes for code for another version of Python, which ty sees only once the version is hidden from it.
 
 ```python old.py
 import sys
@@ -368,12 +367,15 @@ if sys.version_info < (3, 0):
     @dataclass
     class Node(t.Generic[t.TypeVar("T")]): ...
 
-    Nodes = Node["Json"]  #! local/no-item possible
+    Nodes = Node["Json"]
     Rows = List["Json"]
     Pairs = Dict[str, "Json"]
     Json = Union[Nodes, Rows, Pairs, None]
 
-    def last(rows: list) -> object:
+    def last(rows: Rows, node: Nodes, either: Json) -> object:
+        # Of `Node["Json"]`, no more is known once ty doesn't see the name in it.
+        node[0]  #! local/no-item possible
+        either | None
         return rows[-1]  #! local/no-item
 ```
 
