@@ -87,7 +87,7 @@ fn copies(deferred: &[Deferred]) -> Result<Vec<(usize, String)>> {
     Ok(found)
 }
 
-fn decision(item: usize, message: String) -> Decision {
+pub(super) fn decision(item: usize, message: String) -> Decision {
     Decision {
         item,
         span: None,
@@ -99,14 +99,14 @@ fn decision(item: usize, message: String) -> Decision {
 
 /// Every function and class of a file, with the names around it.
 #[derive(Default)]
-struct Definitions<'a> {
+pub(super) struct Definitions<'a> {
     around: Vec<&'a str>,
-    functions: Vec<(String, &'a StmtFunctionDef)>,
+    pub(super) functions: Vec<(String, &'a StmtFunctionDef)>,
     classes: Vec<(String, &'a StmtClassDef)>,
 }
 
 impl<'a> Definitions<'a> {
-    fn of(file: &FileContext<'a>) -> Self {
+    pub(super) fn of(file: &FileContext<'a>) -> Self {
         let mut found = Self::default();
         found.visit_body(&file.module().body);
         found

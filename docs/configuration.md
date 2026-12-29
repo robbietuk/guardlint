@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Thirty-one built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Thirty-two built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Twelve have findings that often are fine as they are.** Turn them on where they suit your code:
+**Thirteen have findings that often are fine as they are, or cost something else.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -65,6 +65,7 @@ are not checked.
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `structure/no-copied-function` | Code that agents add to. Leave out database migrations and tests, which repeat themselves on purpose |
 | `structure/no-copied-fields` | Code that has one class for each thing, not one for each layer |
+| `structure/no-unused-private-function` | Code that agents change. It [reads the whole project](#private-functions-that-nothing-uses) each time |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
@@ -132,6 +133,27 @@ shop/cart.py:1:1: structure/no-import-cycles: this import is part of a cycle: sh
 ```sh
 guardlint check --select structure/no-import-cycles
 ```
+
+#### Private functions that nothing uses
+
+`structure/no-unused-private-function` reports a function of a module whose name starts with `_` when nothing uses it, such as a helper that stayed
+after its work moved. Ruff and Pyrefly don't report these. Nearly all findings are right. It is off by default for two other reasons:
+
+- **It always reads the whole project,** also when it checks one file, so what is said above about time goes for it too.
+- **While an agent works, it reports a helper that is written before the code that calls it.** So the end of a task is a better time than each edit:
+
+```sh
+guardlint check --select structure/no-unused-private-function
+```
+
+- **Any mention in a checked Python file counts as a use,** also in a string, a docstring or `__all__`. A start such as `f"_run_{name}"`
+  counts for every name that begins with `_run_`. A comment does not count, and neither does what the function says about itself. In another file, only an import, an
+  attribute or a string counts, since a bare name there is something else.
+- **Let `include` cover the tests.** Otherwise a function that only they use is reported. So is one in a notebook that only a cell in another
+  language or with a magic such as `%%px` uses, because those cells are not read.
+- **When a file can't be read, this rule reports nothing,** because the use may be in there. The error in that file is reported, or a warning names it.
+- **Functions with a decorator are left out,** and so are names that start with two underscores or end with one, such as `_`, `__helper` and `_repr_`, and those with `jupyter` in them, which Jupyter looks for. For another
+  tool that finds functions by name, use `allow-in` or an exception.
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
@@ -781,6 +803,8 @@ guardlint reads the old version of each file that has findings, and compares the
 - Both versions are checked with today's settings, rules and environment. A rule that the change
   adds is therefore silent about old code, and so is a file that the change takes out of `exclude`.
 - A file that can't be read is always reported. If only its old version can't be, all its findings are new.
+  `structure/no-unused-private-function` still compares the old files that could be read. So a function that only the broken one used counts as unused
+  before the change too, and is not new.
 - A Python rule that fails on the old code gives a warning, and all it finds is reported as new.
 - A finding that was only possible, because a type was not known, is new once it is certain.
 - When a ban names something that the change moves or renames, as from `old.db.load` to `new.db.load`, uses

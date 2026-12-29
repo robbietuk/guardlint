@@ -1331,6 +1331,12 @@ impl Checker {
         }
         for (rule, (files, items)) in waiting {
             let entry = &self.rules[rule];
+            // In old code that `--since` compares with, what is not reported would look new.
+            let is_unsure = entry.rule.needs_every_file()
+                && unread.get(&rule).is_some_and(|files| !files.is_empty());
+            if is_unsure && !goes_on {
+                continue;
+            }
             let found = if !entry.compares_versions() {
                 entry.rule.finish(&items)
             } else if let Some(older) = older {

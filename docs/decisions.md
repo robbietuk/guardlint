@@ -1026,7 +1026,7 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** harder now that three rules in `structure` depend on it.
+**To change:** harder now that four rules in `structure` depend on it.
 
 ## 74. A rule can compare two versions, only in `check --since`
 
@@ -1283,4 +1283,21 @@ nothing is there, so guardlint can't judge it.
 - **Built-in rules are left out.** Nobody has to maintain them.
 - **No history.** When a rule last found something would say more, but guardlint keeps nothing between runs.
 
+## 95. An unused private function is one that no file mentions, and the rule is off by default
+
+**Why:** agents leave the old helper behind when they write a new one. Ruff and Pyrefly don't report it. [All of the 51 findings](evaluation.md#private-functions-that-nothing-uses)
+read outside of test data should go.
+
+- **It looks for the name, not for what the name means.** Any mention in a string or as an attribute is a use, whatever it is about. That misses some, and hardly
+  ever reports a function that something does use. Following every name through ty would find a few more and take much longer.
+- **A bare name in another file is no use,** because that file can't have the function without an import. Without this, 17 of the 110 findings in the source packages
+  would be missed, such as functions that were moved and left a copy behind. (The 96 in the evaluation are fewer, because hermes-agent counts there with all its tests.)
+- **Nothing is reported while a file can't be read.** The only use may be in there, and the advice is to delete the function.
+- **A function that only tests use is not reported.** There were 14, and 7 of them only reset something between tests.
+- **Methods are left out.** Whether something uses one depends on classes that inherit from it, and on frameworks.
+- **Off by default, although its findings are right.** One rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to) makes every
+  commit and every edit as slow as a run on the whole project, for everyone. And a hook would report each helper that an agent writes before
+  the call.
+
+**What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
 **To change:** easy.
