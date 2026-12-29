@@ -606,7 +606,7 @@ impl Before {
     }
 
     /// Whether a run on the whole project, with these settings, looked in the folder of this file.
-    fn is_included(&self, path: &Path, config: &Config) -> bool {
+    pub(crate) fn is_included(&self, path: &Path, config: &Config) -> bool {
         if config.include.is_empty() {
             return path.starts_with(&config.root)
                 || self.follow(path).starts_with(self.follow(&config.root));

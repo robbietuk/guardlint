@@ -1288,8 +1288,12 @@ although a rule in the chat forbade it. That study was not about guardlint: that
 - **On whenever there is `--since`.** It is silent for a change that loosens nothing, and `--select` has no part in it.
 - **It compares what the settings do, not their text.** For each file of today, it asks which rules checked it with the older settings, and which do now. Comparing the lists would
   report `lib/b.py` in place of `lib/*.py`, which allows less, and settings that only moved.
-- **The record is compared by the number for each rule.** Comparing the places would report every violation that moved.
-- **A rule's own options are left out,** because the core doesn't know which way is looser. Only the names of a ban are compared, since a name less always finds less.
+- **The record is compared by the number for each rule.** Comparing the places would report every violation that moved. A stricter change that records what it finds
+  is no loosening, so only rules that are defined as before count, in files that the older settings cover.
+- **A warning that is always right about fewer things is better than one that is sometimes wrong.** So these are left out:
+  - A rule's own options, because the core doesn't know which way is looser.
+  - The names of a ban. This was built first, but a shorter list can find the same: `builtins.open` also finds `io.open`, and `os.path` finds `os.path.join`.
+  - Files and the record, when the settings move to another folder. The older ones may have been about another part of the project.
 - **When the comparison fails, that is a warning too.** Before, such a run could pass.
 - **Not in the hook,** which looks at the Python files that an agent edits. `check --since` shows the whole change to whoever merges it.
 

@@ -1,4 +1,4 @@
-//! What a change to the settings and the record keeps guardlint from reporting.
+//! Where the settings and the record of an older version were stricter.
 //!
 //! The settings are compared by what they do to the files and rules of today, and not by their text. So a
 //! pattern can be written in another way, and the settings can move to another file.
@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use super::{Engine, RuleEntry};
 use crate::baseline::Baseline;
@@ -14,15 +14,52 @@ use crate::before::{Before, Commit, Old};
 use crate::config::{Config, PYTHON, picked};
 use crate::files::{self, PathMatcher};
 
-/// Where a rule applied.
-struct Scope {
-    only_in: Option<PathMatcher>,
-    allow_in: PathMatcher,
+/// Which files the older settings cover, as far as `include` and the patterns say.
+struct Scope<'a> {
+    before: &'a Before,
+    then: &'a Config,
+    exclude: PathMatcher,
+    /// `only-in` and `allow-in` of each rule that has one.
+    limits: BTreeMap<&'a str, (PathMatcher, PathMatcher)>,
+}
+
+impl<'a> Scope<'a> {
+    fn of(before: &'a Before, then: &'a Config) -> Self {
+        // With a mistake in a pattern, nothing was checked. The other settings can still be compared.
+        let matcher = |patterns: &[String]| PathMatcher::new(patterns).unwrap_or_default();
+        let limits = then.rules.iter().map(|(id, options)| {
+            let limits = (matcher(&options.only_in), matcher(&options.allow_in));
+            (id.as_str(), limits)
+        });
+        Self {
+            before,
+            then,
+            exclude: matcher(&then.exclude),
+            limits: limits.collect(),
+        }
+    }
+
+    /// The path that the older settings have for a file of today, unless they leave it out. The patterns may
+    /// have been changed because the file moved.
+    fn old_path(&self, path: &Path) -> Option<String> {
+        let old = self.before.moved_from(path);
+        let old = old.unwrap_or_else(|| path.to_path_buf());
+        let old = self.before.within(&self.then.root, &old);
+        let shown = files::display_path(&self.then.root, &old);
+        (self.before.is_included(&old, self.then) && !self.exclude.matches(&shown)).then_some(shown)
+    }
+
+    fn has(&self, rule: &str, old_path: &str) -> bool {
+        self.limits.get(rule).is_none_or(|(only_in, allow_in)| {
+            let is_everywhere = self.then.rules[rule].only_in.is_empty();
+            (is_everywhere || only_in.matches(old_path)) && !allow_in.matches(old_path)
+        })
+    }
 }
 
 impl Engine {
-    /// What guardlint would report with the settings and the record at `commit`, and doesn't with those of today: a line for each
-    /// kind. `--select` has no part in it.
+    /// How the settings and the record at `commit` were stricter than those of today: a line for each kind. `--select`
+    /// has no part in it.
     pub fn loosened(&self, commit: &Commit) -> Result<Vec<String>> {
         let now = &self.config;
         let record = Baseline::path(&now.root);
@@ -30,23 +67,26 @@ impl Engine {
         let wanted: Vec<&Path> = wanted.into_iter().flatten().map(PathBuf::as_path).collect();
         let before = Before::read(commit, &wanted)?;
         let changed = before.settings(now);
+        let has_changed = |file: &PathBuf| matches!(before.at(file), Old::Text(_));
+        if changed.is_none() && now.file.as_ref().is_some_and(has_changed) {
+            bail!("the older settings have a mistake");
+        }
         let then = changed.as_ref().unwrap_or(now);
         let ran = self.ran(then);
+        // In another folder, they may be about another part of the project.
+        let is_same_place = then.root == now.root;
+        let scope = Scope::of(&before, then);
         let mut found = Vec::new();
         if changed.is_some() {
-            let gone: Vec<String> = ran
-                .iter()
-                .filter(|id| !self.runs_now(id))
-                .cloned()
-                .collect();
+            let gone = ran.iter().filter(|id| !self.runs_now(id));
+            let gone: Vec<String> = gone.map(|id| format!("`{id}`")).collect();
             if !gone.is_empty() {
                 let verb = if gone.len() == 1 { "does" } else { "do" };
-                found.push(format!("{} {verb} not run any more", quoted(&gone)));
+                found.push(format!("{} {verb} not run any more", gone.join(", ")));
             }
             if has_python_rules(then) && !has_python_rules(now) {
                 found.push("the rules in Python do not run any more".to_string());
             }
-            found.extend(self.names_taken_out(then));
             let refused = |id: &str| {
                 let options = then.rules.get(id);
                 options.is_some_and(|options| options.inline_exceptions == Some(false))
@@ -56,9 +96,13 @@ impl Engine {
             found.extend(
                 excepts.map(|entry| format!("`{}` takes exceptions in comments", entry.id)),
             );
-            found.extend(self.files_left_out(&before, then, &ran)?);
+            if is_same_place {
+                found.extend(self.files_left_out(&scope, &ran)?);
+            }
         }
-        found.extend(self.recorded_since(&before, then, &ran)?);
+        if is_same_place {
+            found.extend(self.recorded_since(&scope, &ran)?);
+        }
         Ok(found)
     }
 
@@ -90,82 +134,35 @@ impl Engine {
             .collect()
     }
 
-    /// The names that a ban had and lost.
-    fn names_taken_out(&self, then: &Config) -> Vec<String> {
-        let now = own_rules(&self.config);
-        let names = |rule: Option<&toml::Table>| -> Vec<String> {
-            let names = rule.and_then(|rule| rule.get("names")?.as_array());
-            let names = names.into_iter().flatten().filter_map(toml::Value::as_str);
-            names.map(str::to_string).collect()
+    /// The files of today that the older settings cover and today's do not, for all rules or for one of them.
+    fn files_left_out(&self, scope: &Scope, ran: &BTreeSet<String>) -> Result<Vec<String>> {
+        let then = scope.then;
+        let root = &then.root;
+        let include = match &then.include[..] {
+            [] => vec![PathBuf::from(".")],
+            include => include.to_vec(),
         };
-        let mut found = Vec::new();
-        for (id, old) in own_rules(then) {
-            if !then.runs(&id, true) || !self.runs_now(&id) {
-                continue;
-            }
-            let left = names(now.get(&id).copied().flatten());
-            let mut gone = names(old);
-            gone.retain(|name| !left.contains(name));
-            if !gone.is_empty() {
-                found.push(format!(
-                    "`{id}` does not look for {} any more",
-                    quoted(&gone)
-                ));
-            }
-        }
-        found
-    }
-
-    /// The files of today that older settings had checked, by all rules or by one of them.
-    fn files_left_out(
-        &self,
-        before: &Before,
-        then: &Config,
-        ran: &BTreeSet<String>,
-    ) -> Result<Vec<String>> {
-        // With a mistake in a pattern, nothing was checked. The other settings can still be compared.
-        let matcher = |patterns: &[String]| PathMatcher::new(patterns).unwrap_or_default();
-        let exclude = matcher(&then.exclude);
-        let include = if then.include.is_empty() {
-            vec![PathBuf::from(".")]
-        } else {
-            then.include.clone()
-        };
-        let include: Vec<PathBuf> = include
-            .into_iter()
-            .filter(|path| files::absolute(&then.root, path).exists())
-            .collect();
-        let checked = files::find(&then.root, &include, &then.include, &exclude)?.files;
+        let there = include.into_iter();
+        let there = there.filter(|path| files::absolute(root, path).exists());
+        let there: Vec<PathBuf> = there.collect();
+        let covered = files::find(root, &there, &then.include, &scope.exclude)?.files;
         let still: BTreeSet<PathBuf> = self.files_of_project()?.files.into_iter().collect();
-        let limited: Vec<(&RuleEntry, Scope)> = self
-            .entries()
-            .filter(|entry| ran.contains(&entry.id) && self.runs_now(&entry.id))
-            .map(|entry| {
-                let options = then.rules.get(&entry.id).cloned().unwrap_or_default();
-                let scope = Scope {
-                    only_in: (!options.only_in.is_empty()).then(|| matcher(&options.only_in)),
-                    allow_in: matcher(&options.allow_in),
-                };
-                (entry, scope)
-            })
-            .collect();
+        let rules = self.entries();
+        let rules = rules.filter(|entry| ran.contains(&entry.id) && self.runs_now(&entry.id));
+        let rules: Vec<&RuleEntry> = rules.collect();
         let mut out = Vec::new();
         let mut out_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for path in checked {
-            let shown = files::display_path(&self.config.root, &path);
-            // The patterns may have been changed because the file moved.
-            let old = before.moved_from(&path).unwrap_or_else(|| path.clone());
-            let old = files::display_path(&then.root, &before.within(&then.root, &old));
-            if exclude.matches(&old) {
+        for path in covered {
+            let Some(old) = scope.old_path(&path) else {
                 continue;
-            }
+            };
+            let shown = files::display_path(root, &path);
             if !still.contains(&path) {
                 out.push(shown);
                 continue;
             }
-            for (entry, scope) in &limited {
-                let is_inside = scope.only_in.as_ref().is_none_or(|only| only.matches(&old));
-                if is_inside && !scope.allow_in.matches(&old) && !entry.applies_to(&shown) {
+            for entry in &rules {
+                if scope.has(&entry.id, &old) && !entry.applies_to(&shown) {
                     out_of.entry(&entry.id).or_default().push(shown.clone());
                 }
             }
@@ -179,18 +176,16 @@ impl Engine {
         Ok(found)
     }
 
-    /// The rules that have more violations in the record than before. One that did not run before may have
-    /// been added with what it found.
-    fn recorded_since(
-        &self,
-        before: &Before,
-        then: &Config,
-        ran: &BTreeSet<String>,
-    ) -> Result<Option<String>> {
-        let Some(now) = Baseline::load(&self.config.root)? else {
+    /// The rules that have more violations in the record than before, in files that the older settings cover.
+    ///
+    /// A stricter rule may have been recorded with what it found. So only a rule that is defined as it was counts, and none
+    /// in Python, whose code is not compared.
+    fn recorded_since(&self, scope: &Scope, ran: &BTreeSet<String>) -> Result<Option<String>> {
+        let (then, now) = (scope.then, &self.config);
+        let Some(record) = Baseline::load(&now.root)? else {
             return Ok(None);
         };
-        let old = match before.at(&Baseline::path(&then.root)) {
+        let old = match scope.before.at(&Baseline::path(&now.root)) {
             // With one that can't be read, guardlint stopped.
             Old::Text(text) => match serde_json::from_slice(text) {
                 Ok(old) => old,
@@ -199,11 +194,36 @@ impl Engine {
             Old::Same(path) if path.is_file() => return Ok(None),
             Old::Same(_) | Old::Folder(_) | Old::Absent => Baseline::default(),
         };
-        let old = old.by_rule();
-        let more: Vec<String> = now
-            .by_rule()
+        // These decide which names can be resolved.
+        if then.src != now.src || then.python != now.python {
+            return Ok(None);
+        }
+        let (own_then, own_now) = (own_rules(then), own_rules(now));
+        let is_defined_as_before = |entry: &RuleEntry| {
+            let id = entry.id.as_str();
+            let options = |config: &Config| {
+                let options = config.rules.get(id);
+                options.map(|options| (options.own.clone(), options.inline_exceptions))
+            };
+            let depends_on_python =
+                entry.info().needs_python.is_some() || entry.info().until_python.is_some();
+            !depends_on_python
+                && id.split('/').next() != Some(PYTHON)
+                && options(then).unwrap_or_default() == options(now).unwrap_or_default()
+                && own_then.get(id) == own_now.get(id)
+                && (own_now.get(id) != Some(&None) || then.layer == now.layer)
+        };
+        let same = self.entries().filter(|entry| ran.contains(&entry.id));
+        let same = same.filter(|entry| is_defined_as_before(entry));
+        let same: BTreeSet<&str> = same.map(|entry| entry.id.as_str()).collect();
+        let is_covered = |path: &str, rule: &str| {
+            let old = scope.old_path(&files::absolute(&now.root, Path::new(path)));
+            old.is_some_and(|old| scope.has(rule, &old))
+        };
+        let old = old.by_rule(|_, _| true);
+        let record = record.by_rule(|path, rule| same.contains(rule) && is_covered(path, rule));
+        let more: Vec<String> = record
             .into_iter()
-            .filter(|(rule, _)| ran.contains(*rule))
             .filter_map(|(rule, count)| {
                 let more = count.saturating_sub(old.get(rule).copied().unwrap_or(0));
                 (more > 0).then(|| format!("{more} of `{rule}`"))
@@ -233,17 +253,12 @@ fn has_python_rules(config: &Config) -> bool {
     config.sections.contains_key("python-plugins") && !picked(&config.ignore, PYTHON)
 }
 
-fn quoted(names: &[String]) -> String {
-    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-    names.join(", ")
-}
-
-/// As in `3 files that it did, such as a.py`.
+/// As in `3 files that the older settings cover, such as a.py`.
 fn some_of(paths: &[String]) -> String {
     match paths {
-        [only] => format!("{only}, as it did before"),
+        [only] => format!("{only}, which the older settings cover"),
         _ => format!(
-            "{} files that it did before, such as {}",
+            "{} files that the older settings cover, such as {}",
             paths.len(),
             paths[0]
         ),

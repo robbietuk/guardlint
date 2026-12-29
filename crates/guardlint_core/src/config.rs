@@ -75,7 +75,7 @@ pub struct RuleOptions {
 }
 
 /// A part of the project, and the other parts that it may import.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Layer {
     pub id: String,

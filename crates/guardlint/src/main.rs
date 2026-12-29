@@ -465,12 +465,12 @@ fn say_what_needs_since(engine: &Engine) -> Result<()> {
     Ok(())
 }
 
-/// What a change to the settings and the record keeps from being reported. That is often right, so it is only a warning.
+/// How a change made the settings or the record less strict. That is often right, so it is only a warning.
 fn loosened(engine: &Engine, commit: &Commit) -> Option<String> {
     match engine.loosened(commit) {
         Ok(found) if found.is_empty() => None,
         Ok(found) => Some(format!(
-            "guardlint reports less than with the settings and the record at `{}`, so ask a person whether this is \
+            "since `{}`, the settings or the record changed so that guardlint may report less, so ask a person whether this is \
              right:\n  {}",
             commit.name,
             found.join("\n  ")
