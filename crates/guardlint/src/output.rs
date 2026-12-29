@@ -6,6 +6,8 @@ use anyhow::Result;
 use clap::ValueEnum;
 use guardlint_core::{Compared, Exception, Finding, Older, Report};
 
+use crate::told::{Told, whole_path};
+
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub(crate) enum Format {
     /// Text, with one line for each.
@@ -24,10 +26,12 @@ const POSSIBLE: usize = 20;
 /// The same in the hook, for findings that are certain too.
 const FOR_AGENT: usize = 20;
 
-/// How long the text for the agent may be, in bytes. Claude Code cuts output of a hook above 10,000
-/// characters to a preview of 2,000, and does not ask the agent to read the rest. That is what
-/// <https://code.claude.com/docs/en/hooks> says about other output. It names no limit for standard error.
-/// The rest is for warnings, which are printed before.
+/// Claude Code cuts output of a hook above this many characters to a preview of 2,000, and does not ask the
+/// agent to read the rest. That is what <https://code.claude.com/docs/en/hooks> says about other output. It names
+/// no limit for standard error.
+pub(crate) const AGENT_SEES: usize = 10_000;
+
+/// How long the text for the agent may be, in bytes. The rest is for warnings, which are printed before.
 const AGENT_READS: usize = 8_000;
 
 /// How much of that is for more than one finding of each rule, however long the advice is.
@@ -125,8 +129,8 @@ pub(crate) fn exceptions(
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     let (shown, left_out) = first(&compared.new, usize::MAX, POSSIBLE);
-    list(out, &shown, &left_out, false)?;
-    how_to_fix(out, &compared.new)?;
+    list(out, &shown, &left_out, None)?;
+    how_to_fix(out, &compared.new, None)?;
     if !compared.new.is_empty() {
         writeln!(out)?;
     }
@@ -142,6 +146,8 @@ pub(crate) struct ForAgent<'a> {
     /// The file with the settings, in `root`, if it is not the one that is found there.
     pub(crate) chosen: Option<&'a str>,
     pub(crate) no_python_plugins: bool,
+    /// What the agent has heard before.
+    pub(crate) told: &'a Told,
 }
 
 /// What the hook prints: as many findings of each rule as the agent gets to read, after how to fix them.
@@ -213,10 +219,34 @@ impl<'a> ForAgent<'a> {
         if !left_out.is_empty() {
             self.where_the_others_are(out, &shown, &left_out, limit)?;
         }
-        how_to_fix(out, shown.iter().copied())?;
+        how_to_fix(out, shown.iter().copied(), Some(self))?;
+        if shown.iter().any(|finding| self.is_back(finding)) {
+            writeln!(
+                out,
+                "What is marked `(back)` was gone before. Try another way than last time, or ask the person."
+            )?;
+        }
         writeln!(out)?;
-        list(out, &shown, &left_out, true)?;
+        list(out, &shown, &left_out, Some(self))?;
         Ok(shown)
+    }
+
+    fn is_back(&self, finding: &Finding) -> bool {
+        let file = whole_path(self.root, &finding.path);
+        self.told.is_back(&file, finding)
+    }
+
+    /// The command that finds the same as the hook, without the files.
+    fn command(&self) -> String {
+        let mut command = "guardlint check".to_string();
+        if let Some(file) = self.chosen {
+            command = format!("{command} --config {}", quoted(file));
+        }
+        // Otherwise the agent would run code that the hook has left out on purpose.
+        if self.no_python_plugins {
+            command += " --no-python-plugins";
+        }
+        command
     }
 
     /// After a command, the agent does not know which files were checked.
@@ -227,14 +257,7 @@ impl<'a> ForAgent<'a> {
         left_out: &[&Finding],
         limit: usize,
     ) -> Result<()> {
-        let mut command = "guardlint check".to_string();
-        if let Some(file) = self.chosen {
-            command = format!("{command} --config {}", quoted(file));
-        }
-        // Otherwise the agent would run code that the hook has left out on purpose.
-        if self.no_python_plugins {
-            command += " --no-python-plugins";
-        }
+        let mut command = self.command();
         if let Some(older) = &self.compared.older {
             command = format!("{command} --since {}", quoted(&older.since));
         }
@@ -335,11 +358,12 @@ fn first<'a>(
     })
 }
 
+/// For an agent, this says more about each finding.
 fn list(
     out: &mut impl Write,
     shown: &[&Finding],
     left_out: &[&Finding],
-    with_code: bool,
+    agent: Option<&ForAgent>,
 ) -> Result<()> {
     for (index, finding) in shown.iter().enumerate() {
         let Finding {
@@ -350,19 +374,21 @@ fn list(
             code,
             ..
         } = finding;
+        let is_back = agent.is_some_and(|agent| agent.is_back(finding));
         writeln!(
             out,
-            "{}:{}:{}: {rule}: {}",
+            "{}:{}:{}: {rule}: {}{}",
             visible(path),
             span.line,
             span.column,
-            visible(message)
+            visible(message),
+            if is_back { " (back)" } else { "" }
         )?;
         // Several can be about one line.
         let is_last = shown
             .get(index + 1)
             .is_none_or(|next| (&next.path, next.span.line) != (path, span.line));
-        if with_code && is_last && !code.is_empty() {
+        if agent.is_some() && is_last && !code.is_empty() {
             writeln!(out, "    | {}", visible_code(code))?;
         }
     }
@@ -389,34 +415,70 @@ fn list(
     Ok(())
 }
 
+/// An agent gets the advice that it has already in short.
 fn how_to_fix<'a>(
     out: &mut impl Write,
     findings: impl IntoIterator<Item = &'a Finding> + Clone,
+    agent: Option<&ForAgent>,
 ) -> Result<()> {
+    let has_advice = |finding: &Finding| agent.is_some_and(|agent| agent.told.has_advice(finding));
     // Each is printed once, so that many findings do not bury the instruction. A rule about
     // exceptions has several.
-    let help: BTreeSet<_> = findings
+    let help: BTreeMap<_, _> = findings
         .clone()
         .into_iter()
         .filter(|finding| !finding.help.is_empty())
-        .map(|finding| (&finding.rule, &finding.help))
+        .map(|finding| {
+            let whole = finding.help.trim();
+            let text = if has_advice(finding) {
+                first_sentence(whole)
+            } else {
+                whole
+            };
+            ((&finding.rule, whole), text)
+        })
         .collect();
+    let is_cut = help.iter().any(|((_, whole), text)| whole != text);
     if !help.is_empty() {
-        writeln!(out, "\nHow to fix:")?;
-        for (rule, text) in help {
-            writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
+        match agent.filter(|_| is_cut) {
+            Some(agent) => writeln!(
+                out,
+                "\nHow to fix, in short where you were told before. `{}` with the file prints all of it:",
+                agent.command()
+            )?,
+            None => writeln!(out, "\nHow to fix:")?,
+        }
+        for ((rule, _), text) in help {
+            writeln!(out, "  {rule}: {}", text.replace('\n', "\n    "))?;
         }
     }
     // Problems with a file or an exception are guardlint's own, and have no way around them.
-    let is_about_a_rule = |finding: &Finding| !finding.rule.starts_with("guardlint/");
-    if findings.clone().into_iter().any(is_about_a_rule) {
+    let mut about_rules = findings
+        .clone()
+        .into_iter()
+        .filter(|finding| !finding.rule.starts_with("guardlint/"))
+        .peekable();
+    let has_rules = about_rules.peek().is_some();
+    let can_except = findings.into_iter().any(|finding| finding.can_except);
+    if has_rules && about_rules.all(has_advice) {
+        write!(out, "\nFix the cause")?;
+        if can_except {
+            write!(
+                out,
+                ", or say why the rule does not apply there: `# guardlint: ignore[plugin/rule] the reason`"
+            )?;
+        }
+        writeln!(out, ".")?;
+        return Ok(());
+    }
+    if has_rules {
         writeln!(
             out,
             "\nLook at each one and fix the cause. Code that does the same in a way that \
              guardlint misses is not a fix."
         )?;
     }
-    if findings.into_iter().any(|finding| finding.can_except) {
+    if can_except {
         writeln!(
             out,
             "If the rule does not apply there, say why on that line:\n  \
@@ -424,6 +486,17 @@ fn how_to_fix<'a>(
         )?;
     }
     Ok(())
+}
+
+/// What to do, as far as a rule says that first. A dot before a small letter may be part of a name or short for
+/// something.
+fn first_sentence(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or_default();
+    let ends = line.match_indices(". ").find(|(at, _)| {
+        let next = line[at + 2..].chars().next();
+        !next.is_some_and(char::is_lowercase)
+    });
+    ends.map_or(line, |(at, _)| &line[..=at])
 }
 
 fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
@@ -574,6 +647,20 @@ mod tests {
             visible("a\u{1b}[2K\nb\tc é \u{202e}"),
             "a\\u{1b}[2K\\nb\tc é \\u{202e}"
         );
+    }
+
+    #[test]
+    fn short_advice_is_the_first_sentence() {
+        for (text, short) in [
+            ("Read `a.b` with x. y. Then stop.", "Read `a.b` with x. y."),
+            ("Call it. `f` is no fix.", "Call it."),
+            ("Do this\nThen that. End.", "Do this"),
+            ("É. Ü.", "É."),
+            ("One.", "One."),
+            ("", ""),
+        ] {
+            assert_eq!(first_sentence(text), short);
+        }
     }
 
     #[test]

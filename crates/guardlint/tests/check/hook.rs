@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
@@ -685,6 +685,110 @@ fn a_hook_says_once_that_the_findings_are_gone() {
     write("b.py", "x = 2\n");
     assert_eq!(command().1, gone.replace("a.py", "b.py"));
     assert_eq!(command(), NOTHING);
+}
+
+/// A ban with advice that is longer than one sentence.
+const LONG_BAN: &str = r#"
+select = []
+[[ban]]
+id = "dynamic"
+names = ["builtins.getattr"]
+message = "Use the attribute. A helper is no fix."
+[[ban]]
+id = "print"
+names = ["builtins.print"]
+message = "Use the log. Do not write to a file."
+"#;
+
+#[test]
+fn a_hook_gives_each_agent_the_whole_advice_once() {
+    let folder = repository(&[("guardlint.toml", LONG_BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let here = folder.path();
+    let input = |agent| from_agent(agent, &edit(&here.join("a.py")));
+    let whole = heard(here, &input(MAIN), &[]).1;
+    assert!(
+        whole.contains("A helper is no fix.\n\nLook at each"),
+        "{whole}"
+    );
+    let (code, short) = heard(here, &input(MAIN), &[]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        short,
+        "1 problem in 1 file\n\n\
+         How to fix, in short where you were told before. `guardlint check` with the file prints all of it:\n  \
+         local/dynamic: Use the attribute.\n\n\
+         Fix the cause, or say why the rule does not apply there: `# guardlint: ignore[plugin/rule] the reason`.\n\n\
+         a.py:1:1: local/dynamic: `builtins.getattr` is banned\n    | getattr(1, 'a')\n"
+    );
+    // A subagent has the session of the agent that started it, and has not seen the advice.
+    for other in [SUBAGENT, ("s", Some("b")), ("t", None), ("s a", None)] {
+        assert_eq!(heard(here, &input(other), &[]).1, whole, "{other:?}");
+    }
+    // As without a known agent, every time.
+    for _ in 0..2 {
+        assert_eq!(hook(here, Some(here), &edit(&here.join("a.py"))).1, whole);
+    }
+
+    // The advice of another rule is new.
+    fs::write(here.join("a.py"), "getattr(1, 'a')\nprint(1)\n").unwrap();
+    let both = heard(here, &input(MAIN), &[]).1;
+    assert!(
+        both.contains("  local/dynamic: Use the attribute.\n"),
+        "{both}"
+    );
+    assert!(
+        both.contains("Do not write to a file.\n\nLook at each"),
+        "{both}"
+    );
+
+    // Later, the agent may not have it any more. A time that is still to come says nothing.
+    fs::write(here.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    let record = here.join(".git/guardlint-hook-told.json");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (time, is_whole) in [(now - 1700, false), (now - 1801, true), (now + 100, true)] {
+        let text = fs::read_to_string(&record).unwrap();
+        let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for advice in all["s "]["advice"].as_object_mut().unwrap().values_mut() {
+            *advice = time.into();
+        }
+        fs::write(&record, all.to_string()).unwrap();
+        assert_eq!(
+            heard(here, &input(MAIN), &[]).1 == whole,
+            is_whole,
+            "{time}"
+        );
+    }
+}
+
+#[test]
+fn a_hook_notices_a_finding_that_comes_back() {
+    let folder = repository(&[("guardlint.toml", LONG_BAN), ("a.py", "")]);
+    let here = folder.path();
+    let input = from_agent(MAIN, &edit(&here.join("a.py")));
+    let after = |text: &str| {
+        fs::write(here.join("a.py"), text).unwrap();
+        heard(here, &input, &[]).1
+    };
+    let bad = "def f(x):\n    return getattr(x, 'a')\n";
+    let moved = "y = 1\n\ndef f(x):\n    return getattr( x, \"a\" )\nprint(1)\n";
+    let marked = "`builtins.getattr` is banned (back)\n";
+    let advice = "\nWhat is marked `(back)` was gone before. Try another way than last time, or ask the person.\n";
+    after(bad);
+    // While the file can't be read, nothing is gone, and a second mistake there is not the first one.
+    after("x = = 1\n");
+    assert!(!after(bad).contains("back"));
+    assert!(!after("y = = 1\n").contains("back"));
+    assert!(after("x = 1\n").contains("no longer"));
+    let text = after(moved);
+    assert!(text.contains(marked) && text.contains(advice), "{text}");
+    assert_eq!(text.matches("(back)").count(), 1, "{text}");
+    // Said once, until it is gone again.
+    assert!(!after(moved).contains("back"));
+    after("x = 1\n");
+    assert!(after(bad).contains(marked));
 }
 
 #[test]

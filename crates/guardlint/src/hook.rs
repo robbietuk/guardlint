@@ -5,6 +5,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -18,8 +19,8 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
-use crate::output::{ForAgent, Format, for_agent, some_of};
-use crate::told::Told;
+use crate::output::{AGENT_SEES, ForAgent, Format, for_agent, some_of};
+use crate::told::{Told, whole_path};
 use crate::{Shared, because_of_option, compare};
 
 /// The agent should look at this.
@@ -685,11 +686,6 @@ impl Found {
             no_python_plugins,
         })
     }
-
-    fn whole_path(&self, path: &str) -> String {
-        let path = self.engine.root().join(path);
-        path.to_string_lossy().into_owned()
-    }
 }
 
 #[derive(Default)]
@@ -739,26 +735,36 @@ impl Outcome {
                 root: found.engine.root(),
                 chosen: found.chosen.as_deref(),
                 no_python_plugins: found.no_python_plugins,
+                told: &told,
             })
             .collect();
-        let (text, shown) = for_agent(&projects)?;
-        for (found, shown) in self.found.iter().zip(shown) {
-            for finding in shown {
-                told.tell(found.whole_path(&finding.path), finding);
-            }
-        }
-        told.save();
-        let mut out = std::io::stderr().lock();
+        let mut text = String::new();
         if let Some(error) = self.problem {
             writeln!(
-                out,
+                text,
                 "warning: guardlint had a problem with the changed files: {error:#}"
             )?;
         }
         if let Some(gone) = gone {
-            writeln!(out, "{gone}")?;
+            writeln!(text, "{gone}")?;
         }
-        write!(out, "{text}")?;
+        let (findings, shown) = for_agent(&projects)?;
+        text += &findings;
+        let shown: Vec<_> = (self.found.iter().zip(shown))
+            .flat_map(|(found, shown)| {
+                let root = found.engine.root();
+                let shown = shown.into_iter().cloned();
+                shown.map(|finding| (whole_path(root, &finding.path), finding))
+            })
+            .collect();
+        for (file, finding) in shown {
+            if text.len() < AGENT_SEES {
+                told.advise(&finding);
+            }
+            told.tell(file, &finding);
+        }
+        told.save();
+        std::io::stderr().lock().write_all(text.as_bytes())?;
         Ok(false)
     }
 
@@ -768,7 +774,7 @@ impl Outcome {
         for found in &self.found {
             let wrong: BTreeSet<_> = found.compared.new.iter().map(|it| &it.path).collect();
             for (path, present) in &found.present {
-                let whole = found.whole_path(path);
+                let whole = whole_path(found.engine.root(), path);
                 if told.look(&whole, present) && !wrong.contains(path) {
                     let inside = Path::new(&whole).strip_prefix(project);
                     let shown = inside.map(|path| path.to_string_lossy().into_owned());

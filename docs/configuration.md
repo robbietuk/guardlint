@@ -913,6 +913,11 @@ For all changes:
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
   place in that worktree, and has to have it, unless you name a file outside the repository. Other
   projects, and other repositories inside this one, keep their own settings.
+- An agent gets the whole advice of a rule once in 30 minutes. In between, it gets the first sentence and the command that prints the rest, so
+  start the `message` of a ban with what to do. Each subagent counts as an agent of its own. The advice is repeated because Claude Code shortens
+  long conversations, and the hook can't see when.
+- A finding that comes back after it was gone, in the same code and function of a file, is marked `(back)`. The agent is then asked to try another way or to ask
+  the person. When the code is a little different, it counts as a new finding.
 - When nothing is left of what it told the agent about a file, and nothing new is wrong there, it says once that it no longer finds
   those problems. It says nothing about other files that are clean, or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
