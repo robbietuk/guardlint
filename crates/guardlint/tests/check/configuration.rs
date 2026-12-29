@@ -753,6 +753,7 @@ fn blocks(page: &str, language: &str) -> Vec<String> {
 #[test]
 fn the_examples_in_the_guides_work() {
     const LOGGING: &str = "import logging\nlogging.getLogger().setLevel(logging.DEBUG)\n";
+    const ROOTS: &str = "import logging\nroot: logging.Logger = logging.getLogger()\nlogging.root.setLevel(10)\nlogging.getLogger().removeHandler(root.handlers[0])\nlogging.getLogger('shop').setLevel(10)\n";
     const WALK: &str = "def walk(node, seen):\n    if id(node) in seen:\n        return\n";
     let settings = blocks("adding-lints.md", "toml").join("\n\n");
     let rules = blocks("adding-lints.md", "python").join("\n\n");
@@ -764,6 +765,7 @@ fn the_examples_in_the_guides_work() {
         ("src/shop/__main__.py", LOGGING),
         ("walk.py", WALK),
         ("setup_logs.py", LOGGING),
+        ("roots.py", ROOTS),
         (
             "fetch.py",
             "import subprocess as s\ns.run(['git', 'fetch'])\n",
@@ -776,6 +778,9 @@ fn the_examples_in_the_guides_work() {
         "src/domain/a.py:1:8: local/domain-no-infra",
         "walk.py:2:8: local/no-id",
         "setup_logs.py:2:1: local/no-root-logger-change",
+        "roots.py:2:1: local/no-root-logger-change",
+        "roots.py:3:1: local/no-root-logger-change",
+        "roots.py:4:1: local/no-root-logger-change",
         "fetch.py:2:1: python/no-missing-timeout",
     ] {
         assert!(
@@ -785,7 +790,9 @@ fn the_examples_in_the_guides_work() {
             outcome.err
         );
     }
-    assert!(!outcome.out.contains("__main__.py"), "{}", outcome.out);
+    for unexpected in ["__main__.py", "roots.py:5"] {
+        assert!(!outcome.out.contains(unexpected), "{}", outcome.out);
+    }
 
     let settings = blocks("python-plugins.md", "toml").join("\n\n");
     let rules = blocks("python-plugins.md", "python").join("\n\n");

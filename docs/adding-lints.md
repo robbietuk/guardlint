@@ -41,9 +41,11 @@ A review finds a mistake once. A rule finds it each time it comes back. Say a re
    guardlint check --select local/no-id walk.py
    ```
 
-   The line from the review has to be in the output. An example can pass while the real code is missed, for
-   instance because nothing there says what type an object has. If so, make the `bad` example more like the real code until
-   `guardlint test` fails. Then change the rule, or add the missing type hint to the code.
+   The line from the review has to be in the output. An example can pass while the real code is missed. A pattern
+   misses another spelling, such as an alias. Where nothing says what type an object has, a ban on a method reports
+   that the call "may be" it, but not with `unknown = "ignore"`, and a rule in Python that asks for the type of an argument finds
+   nothing. If the line is missing, make the `bad` example more like the real code until `guardlint test` fails. Then change the rule,
+   or add the missing type hint to the code.
 
    If the code is fixed already, and `git status` shows no change to the file, bring the old version back for a moment.
    `<commit>` is the last one before the fix:
@@ -196,13 +198,15 @@ whole files.
 Each belongs to a comment that a review might have. Copy one that fits, or start your own from it.
 
 **"Don't use `id()` to tell objects apart."** The `id()` of an object that is gone can belong to a new one. While something
-keeps the objects, as in a search for cycles, `id()` is right, and needs an exception that says what keeps them:
+keeps the objects, as in a search for cycles, `id()` is right, and needs an exception that says what keeps them.
+The objects themselves in a set, or `node in seen` with a list, are no replacement: those compare with `==`, so
+two equal nodes in different places count as one:
 
 ```toml
 [[ban]]
 id = "no-id"
 names = ["builtins.id"]
-message = "Compare with `is`, or keep the objects themselves, in a list or as keys. `id()` can be the same for a new object once the old one is gone."
+message = "Compare with `is`, not `==` or `in`. To look objects up, keep each one beside its id, as in `{id(node): node}`, and say so in an exception. `id()` can be the same for a new object once the old one is gone."
 bad = [
     "def visit(node, seen):\n    if id(node) not in seen:\n        seen.add(id(node))",
     "def same(a, b):\n    return id(a) == id(b)",
@@ -210,6 +214,7 @@ bad = [
 ]
 good = [
     "def visit(node, seen):\n    if not any(node is other for other in seen):\n        seen.append(node)",
+    "def visit(node, seen):\n    seen[id(node)] = node  # guardlint: ignore[local/no-id] seen keeps the node",
     "def find(id: int) -> int:\n    return id",
 ]
 ```
@@ -223,12 +228,19 @@ id = "no-root-logger-change"
 match = [
     "logging.getLogger().setLevel($$$_)",
     "logging.getLogger().addHandler($$$_)",
+    "logging.getLogger().removeHandler($$$_)",
+    "logging.root.setLevel($$$_)",
+    "logging.root.addHandler($$$_)",
+    "logging.root.removeHandler($$$_)",
     "$ROOT = logging.getLogger()",
+    "$ROOT: $_ = logging.getLogger()",
 ]
 message = "Change the logger of this module, `logging.getLogger(__name__)`. Only the start of the program sets up logging for all of it."
 bad = [
     "import logging\nlogging.getLogger().setLevel(logging.DEBUG)",
+    "import logging\nlogging.root.removeHandler(logging.root.handlers[0])",
     "import logging\nroot = logging.getLogger()\nroot.setLevel(logging.DEBUG)",
+    "import logging\nroot: logging.Logger = logging.getLogger()\nroot.setLevel(logging.DEBUG)",
 ]
 good = ["import logging\nlogging.getLogger(__name__).setLevel(logging.DEBUG)"]
 
@@ -236,8 +248,10 @@ good = ["import logging\nlogging.getLogger(__name__).setLevel(logging.DEBUG)"]
 allow-in = ["src/shop/__main__.py"]
 ```
 
-Put the file that starts your program in `allow-in`. A pattern compares spelling, so add `getLogger().setLevel($$$_)` and
-the like if your code has `from logging import getLogger`.
+Put the file that starts your program in `allow-in`. The rule also reports `log = logging.getLogger()` when `log` is only read or
+written to, because a pattern can't follow the name to see what happens to it. Often `logging.getLogger(__name__)` is better there too.
+Otherwise it needs an exception. A pattern compares spelling, so repeat the lines with `getLogger()` if your code has
+`from logging import getLogger`, and with `L.getLogger()` and `L.root` if it has `import logging as L`.
 
 For a function of your own that gives every caller the same object, such as a
 cached `load_settings()`, match `load_settings().update($$$_)` and `load_settings()[$_] = $_`. A pattern
