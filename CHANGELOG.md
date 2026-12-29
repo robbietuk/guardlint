@@ -236,6 +236,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A guide for turning a review comment into a rule,** in [Adding a lint](docs/adding-lints.md#from-review-comment-to-rule), with three rules to
   copy: against `id()` for telling objects apart, against changing the logger that the whole program shares, and against waiting for another
   program without a time limit.
+- **`comments/no-change-notes` finds more notes about an edit:** comments that start with "Fixed:", "New:", "Formerly" or "Originally, ...", and "this
+  now returns", "this now uses" and the like anywhere. In lower case, "fixed:" and "new:" don't count. Findings
+  rose by under 1% in well-known packages, and by about 3% in small ones for AI agents. [The
+  evaluation](docs/evaluation.md#wording-that-narrates-an-edit) says which wordings were left out.
 
 ## 0.4.0 (2026-12-27)
 

@@ -973,6 +973,17 @@ Both ways, the wheel is for macOS 10.12 and newer.
 **What is slowest now:** Windows, and sometimes the ARM Macs.
 **To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
 
+## 72. A wording counts as a note about an edit only if it nearly always is one
+
+**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
+and "this now returns" were added because at most about one in five in real code was about something else:
+[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
+**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
+write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
+these where they are not normal.
+**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
+**To change:** easy. It is one pattern.
+
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
 **Why:** pre-commit points `VIRTUAL_ENV` at the environment that it made for the hook, so a ban on a method of an installed package found
