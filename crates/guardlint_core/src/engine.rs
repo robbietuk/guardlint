@@ -107,6 +107,9 @@ pub(crate) enum Purpose {
     Example,
 }
 
+/// Rules by id, each with a note for the user if there is something to say.
+type Missed = BTreeMap<String, Option<String>>;
+
 /// What a run found.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -120,7 +123,7 @@ pub struct Report {
     pub notes: Vec<String>,
     /// The rules that compare files and could not read all of them, so that they may have missed something
     /// in any file. With a note about the files that no finding names, which is in `notes` too.
-    pub missed: BTreeMap<String, Option<String>>,
+    pub missed: Missed,
     findings: Vec<Vec<Finding>>,
 }
 
@@ -1225,11 +1228,7 @@ impl Checker {
 
     /// Gives each rule the chance to decide on what it set aside. Returns what the user should know, and
     /// [`Report::missed`].
-    fn finish(
-        &self,
-        results: &mut [FileResult],
-        goes_on: bool,
-    ) -> Result<(Vec<String>, BTreeMap<String, Option<String>>)> {
+    fn finish(&self, results: &mut [FileResult], goes_on: bool) -> Result<(Vec<String>, Missed)> {
         let mut notes = Vec::new();
         // The files that each rule that compares files knows nothing about.
         let mut unread: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -1311,7 +1310,7 @@ impl Checker {
                 });
             }
         }
-        let mut missed = BTreeMap::new();
+        let mut missed = Missed::new();
         for (rule, files) in unread.into_iter().filter(|(_, files)| !files.is_empty()) {
             // The other half of what an exception is about may be in there.
             for result in results.iter_mut() {
