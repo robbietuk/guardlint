@@ -354,6 +354,43 @@ fn a_hook_finds_the_record_through_a_link() {
     }
 }
 
+/// `include` decides which hidden files count, also when it names the project another way than the edit does.
+#[cfg(unix)]
+#[test]
+fn a_hook_follows_include_through_a_link() {
+    let folder = project(&[]);
+    let (real, link) = (folder.path().join("real"), folder.path().join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let include = |entry: &Path| format!("include = ['{}']\n{BAN}", entry.display());
+    fs::write(real.join("guardlint.toml"), include(&link.join(".tools"))).unwrap();
+    commit(&real);
+    fs::create_dir(real.join(".tools")).unwrap();
+    for name in [".tools/new.py", "other.py"] {
+        fs::write(real.join(name), "getattr(1, 'a')\n").unwrap();
+    }
+    let config = link.join("guardlint.toml");
+    let chosen = ["--config", config.to_str().unwrap()];
+    for options in [&[][..], &chosen] {
+        let edit = |name: &str| hook_with(&real, Some(&real), &edit(&real.join(name)), options);
+        let (code, err) = edit(".tools/new.py");
+        assert_eq!(code, 2, "{options:?}: {err}");
+        assert!(err.contains("\n.tools/new.py:1:1: "), "{options:?}: {err}");
+        let (code, err) = edit("other.py");
+        assert_eq!(code, 0, "{options:?}: {err}");
+    }
+    // An entry that is gone may be the one that was meant for a file, but not for one that another covers.
+    let gone = include(&link.join(".tools")).replacen("['", "['gone', '", 1);
+    fs::write(real.join("guardlint.toml"), gone).unwrap();
+    let (code, err) = hook_with(
+        &real,
+        Some(&real),
+        &edit(&real.join(".tools/new.py")),
+        &chosen,
+    );
+    assert!(!err.contains("does not exist"), "{code}: {err}");
+}
+
 const PYTHON_RULE: &str = r#"
 from guardlint import file_rule
 

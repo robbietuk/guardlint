@@ -600,22 +600,23 @@ fn is_left_out(
     standing: impl Fn(&Path) -> Standing,
 ) -> bool {
     // Such a run starts in the project, or in each folder that `include` names, and takes those as they are.
+    // `include` has its own way to write the path of a project that is reached through a link.
+    let in_project = config.as_in_project(path);
     let start = [Some(project.to_path_buf()), top.map(Path::to_path_buf)]
         .into_iter()
         .flatten()
-        .chain(config.included())
-        .filter(|folder| path.starts_with(folder))
-        .max_by_key(|folder| folder.components().count());
-    let Some(start) = start else {
+        .map(|folder| (folder, path))
+        .chain(config.included().map(|folder| (folder, &*in_project)))
+        .filter_map(|(folder, path)| Some((path.strip_prefix(&folder).ok()?, folder)))
+        .min_by_key(|(inside, _)| inside.components().count());
+    let Some((inside, start)) = start else {
         return false;
     };
     match standing(path) {
         Standing::Tracked => false,
-        Standing::New => path.strip_prefix(&start).is_ok_and(|inside| {
-            inside
-                .components()
-                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
-        }),
+        Standing::New => inside
+            .components()
+            .any(|part| part.as_os_str().to_string_lossy().starts_with('.')),
         Standing::Ignored => {
             Some(start.as_path()) == top || !Repository::lists_as_ignored(&start).unwrap_or(true)
         }

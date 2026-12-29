@@ -135,7 +135,7 @@ pub(crate) fn find(
     include: &[PathBuf],
     exclude: &PathMatcher,
 ) -> Result<Found> {
-    let include: Vec<PathBuf> = include.iter().map(|path| absolute(root, path)).collect();
+    let include: Vec<PathBuf> = include.iter().map(|path| as_in(root, path)).collect();
     let mut found = Found::default();
     let mut outside = Vec::new();
     let mut unknown = Vec::new();
@@ -151,6 +151,8 @@ pub(crate) fn find(
                 path.display()
             );
         }
+        // The messages above have it as the user wrote it.
+        let path = as_in(root, &path);
         if path.is_file() {
             // Named explicitly, for example by pre-commit. Exclusions still apply.
             if exclude.matches(&display_path(root, &path)) {
@@ -467,6 +469,12 @@ pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
     joined
 }
 
+/// The absolute path of what the user named, written the way `root` is written if it is in there. The paths of files
+/// are compared with the root as text, so all that come from outside have to go through this.
+pub(crate) fn as_in(root: &Path, path: &Path) -> PathBuf {
+    through_link(root, path).unwrap_or_else(|| absolute(root, path))
+}
+
 /// Where an absolute path is below `root`, if only a link around the project hides that it is there. Links
 /// inside the project stay as they are.
 pub(crate) fn through_link(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -479,7 +487,8 @@ pub(crate) fn through_link(root: &Path, path: &Path) -> Option<PathBuf> {
     }
     let real = root.canonicalize().ok()?;
     let is_root = |folder: &&Path| folder.canonicalize().is_ok_and(|folder| folder == real);
-    let other = path.ancestors().find(is_root)?;
+    // The outermost, since a link inside the project can lead back to its root.
+    let other = path.ancestors().filter(is_root).last()?;
     // Also without the `/` that joining nothing would add.
     Some(absolute(root, path.strip_prefix(other).ok()?))
 }
