@@ -2705,67 +2705,6 @@ impl<'a, 'db> Walk<'a, 'db> {
             .collect()
     }
 
-    /// Looks for targets that a module has under another name, as in `socket.error` for `OSError`.
-    /// Asking ty for every attribute would take several times as long as all the rest, so the text of the
-    /// imports has to say that it is one of a module.
-    fn look_up_renamed(
-        &mut self,
-        expr: &'a Expr,
-        attribute: &ExprAttribute,
-        call: Option<&'a ExprCall>,
-    ) {
-        let is_imported = |name: &str| self.imports.contains_key(name);
-        if self.checker.names.all_symbols.is_empty()
-            || !first_name(expr).is_some_and(|name| is_imported(&name.id) || is_imported("*"))
-        {
-            return;
-        }
-        let Some(dotted) = Dotted::read(expr) else {
-            return;
-        };
-        let unreachable = OnceCell::new();
-        let mut ids: Vec<usize> = Vec::new();
-        for (name, import) in self.imported_names(&dotted) {
-            let renamed = self.renamed(&name);
-            // ty gives code that never runs no type.
-            if !renamed.is_empty()
-                && (!unreachable.get_or_init(|| self.open.is_unreachable(&attribute.value))
-                    || self.refers_to(&dotted, import))
-            {
-                ids.extend(renamed);
-            }
-        }
-        if ids.is_empty() {
-            return;
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        let resolution = if unreachable.get() == Some(&true) {
-            Resolution::ImportName
-        } else {
-            let found = self
-                .resolver
-                .attribute_is(self.open, attribute, &ids, false);
-            ids = found.targets;
-            Resolution::Definition
-        };
-        for id in ids {
-            self.send(id, expr.range(), resolution, call);
-        }
-    }
-
-    /// The targets that a module has under another name, for a full name such as `socket.error`.
-    fn renamed(&self, full_name: &str) -> Vec<usize> {
-        let Some((module, name)) = full_name.rsplit_once('.') else {
-            return Vec::new();
-        };
-        let held = self.resolver.held_by_module(self.open, module, name);
-        let same_name = self.checker.names.symbols.get(name);
-        held.iter()
-            .copied()
-            .filter(|id| same_name.is_none_or(|same| !same.contains(id)))
-            .collect()
-    }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
     /// a module that this file does not import.
