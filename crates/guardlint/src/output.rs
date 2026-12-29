@@ -229,6 +229,9 @@ impl ForAgent<'_> {
         if self.no_python_plugins {
             command += " --no-python-plugins";
         }
+        if let Some(older) = &self.compared.older {
+            command = format!("{command} --since {}", quoted(&older.since));
+        }
         // As text, it does not list all of these either.
         if left_out.iter().any(|finding| !finding.certain) {
             command += " --format json";

@@ -1189,3 +1189,7 @@ enough for the linters. Only the docstring says that the caller needs the error.
 
 - **The line of code is under each finding.** In [a small study](https://arxiv.org/abs/2608.13568), a list of places led to 15.2 file reads per task,
   and the same list with the code to 3.2. `guardlint check` stays as it is, because people and scripts read that.
+- **Leaving out what was there before is an option,** `--since`, with the meaning that it has in `check`. Some projects want agents to clean up what they
+  touch, and nothing should fall silent after an upgrade. `guardlint setup claude` doesn't write it: an older guardlint on
+  the machine of someone who shares the settings would refuse to run, and the agent would hear nothing.
+- **When the comparison fails, everything is listed.** Too much is better than an agent that hears nothing.

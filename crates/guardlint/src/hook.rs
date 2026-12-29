@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Error, Result};
 use guardlint_core::{
-    Compared, Config, Discovered, Engine, Repository, Standing, Trust, content, is_python,
+    Commit, Compared, Config, Discovered, Engine, Repository, Standing, Trust, content, is_python,
     uses_settings_in,
 };
 use serde::Deserialize;
@@ -24,6 +24,14 @@ use crate::{Shared, because_of_option, compare};
 const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
 pub(crate) const TELL_PERSON: u8 = 1;
+
+/// How the hook was started.
+pub(crate) struct Options {
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) no_python_plugins: bool,
+    /// The commit that findings have to be newer than.
+    pub(crate) since: Option<String>,
+}
 
 /// Only what is needed here, so that nothing else in the input matters.
 #[derive(Deserialize)]
@@ -48,8 +56,8 @@ struct Now {
     cwd: PathBuf,
 }
 
-pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> ExitCode {
-    match check(here, config, no_python_plugins) {
+pub(crate) fn run(here: &Path, options: Options) -> ExitCode {
+    match check(here, options) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(TELL_AGENT),
         Err(error) => {
@@ -60,7 +68,12 @@ pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool)
 }
 
 /// Whether there is nothing to tell.
-fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Result<bool> {
+fn check(here: &Path, options: Options) -> Result<bool> {
+    let Options {
+        config,
+        no_python_plugins,
+        since,
+    } = options;
     let mut input = Vec::new();
     std::io::stdin().lock().read_to_end(&mut input)?;
     let Input { tool_input } = serde_json::from_slice(&input)
@@ -79,6 +92,7 @@ fn check(here: &Path, config: Option<PathBuf>, no_python_plugins: bool) -> Resul
         },
         config,
         no_python_plugins,
+        since,
     };
     // Also when there is nothing to check, so that `guardlint setup claude --check` can tell that it runs.
     Repository::note_hook(&engines.project);
@@ -103,6 +117,7 @@ struct Engines {
     /// The settings that the user chose for `project`, relative to it.
     config: Option<PathBuf>,
     no_python_plugins: bool,
+    since: Option<String>,
     /// Where the project that the agent was started in has its settings.
     own_roots: Vec<PathBuf>,
 }
@@ -544,7 +559,7 @@ impl Engines {
             }
         }
         for ((_, is_chosen), (config, notes, paths)) in projects {
-            match Found::of(config, is_chosen, notes, &paths) {
+            match Found::of(config, is_chosen, notes, &paths, self.since.as_deref()) {
                 Ok(found) if found.compared.new.is_empty() => {}
                 Ok(found) => outcome.found.push(found),
                 Err(error) => {
@@ -607,6 +622,7 @@ impl Found {
         is_chosen: IsChosen,
         mut notes: BTreeSet<String>,
         paths: &[PathBuf],
+        since: Option<&str>,
     ) -> Result<Self> {
         let file = config.file.as_ref().filter(|_| is_chosen);
         let chosen = file
@@ -618,10 +634,27 @@ impl Found {
         // Its other notes say that `include` leaves some files out, which nobody named here, or are about
         // the rest of the project.
         notes.extend(report.missed.values().flatten().cloned());
+        let files = report.paths.len();
+        let mut compared = compare(&engine, report)?;
+        if let Some(since) = since.filter(|_| !compared.new.is_empty()) {
+            // This starts no programs of the repository, whoever chose it.
+            let newer = Commit::find(engine.root(), since, Trust::Untrusted)
+                .and_then(|commit| compared.clone().since(&engine, &commit));
+            match newer {
+                Ok(newer) => {
+                    notes.extend(newer.older.iter().flat_map(|older| older.notes.clone()));
+                    compared = newer;
+                }
+                // The agent hears too much then, which is better than nothing.
+                Err(error) => {
+                    notes.insert(format!("older problems are listed too, because {error:#}"));
+                }
+            }
+        }
         Ok(Self {
             notes,
-            files: report.paths.len(),
-            compared: compare(&engine, report)?,
+            files,
+            compared,
             engine,
             chosen,
             no_python_plugins,

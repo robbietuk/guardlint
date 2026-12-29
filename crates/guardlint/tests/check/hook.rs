@@ -614,6 +614,67 @@ fn a_hook_does_not_repeat_after_a_command_what_it_said_about_an_edit() {
 }
 
 #[test]
+fn a_hook_can_leave_out_what_was_there_before() {
+    let old = "def f(x):\n    return getattr(x, 'old')\n";
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", old), ("b.py", old)]);
+    let file = folder.path().join("a.py");
+    let since = |input: &str| {
+        let project = Some(folder.path());
+        hook_with(folder.path(), project, input, &["--since", "HEAD"])
+    };
+    fs::write(&file, format!("y = 1\n{old}")).unwrap();
+    assert_eq!(since(&edit(&file)), NOTHING);
+    // Without the option, nothing is different.
+    assert!(
+        hook(folder.path(), None, &edit(&file))
+            .1
+            .starts_with("1 problem in 1 file\n")
+    );
+
+    let many = "getattr(1, 'new')\n".repeat(30);
+    fs::write(&file, format!("{old}{many}")).unwrap();
+    fs::write(folder.path().join("b.py"), format!("{old}x = 1\n")).unwrap();
+    for input in [edit(&file), COMMAND.to_string()] {
+        fs::write(&file, format!("{old}{many}# {}\n", input.len())).unwrap();
+        let (code, err) = since(&input);
+        assert_eq!(code, 2, "{err}");
+        assert!(!err.contains("'old'") && !err.contains("b.py"), "{err}");
+        assert!(
+            err.contains("not new since HEAD\nThis leaves out 10"),
+            "{err}"
+        );
+        assert!(
+            err.contains("\n  guardlint check --since HEAD a.py\n"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_hook_lists_everything_when_it_can_not_compare() {
+    let files = [("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")];
+    let (outside, no_commit, with_commit) = (project(&files), project(&files), repository(&files));
+    git(no_commit.path(), &["init", "-q"]);
+    for (folder, commit) in [
+        (&outside, "HEAD"),
+        (&no_commit, "HEAD"),
+        (&with_commit, "missing"),
+        (&with_commit, "--help"),
+    ] {
+        let input = edit(&folder.path().join("a.py"));
+        let since = format!("--since={commit}");
+        let (code, err) = hook_with(folder.path(), None, &input, &[&since]);
+        assert_eq!(code, 2, "{err}");
+        assert!(
+            err.starts_with("note: older problems are listed too, because --since"),
+            "{err}"
+        );
+        assert!(err.contains("\n1 problem in 1 file\n"), "{err}");
+        assert!(!err.contains("guardlint check"), "{err}");
+    }
+}
+
+#[test]
 fn a_hook_does_nothing_about_commands_outside_git() {
     let folder = project(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
     assert_eq!(hook(folder.path(), None, COMMAND), NOTHING);

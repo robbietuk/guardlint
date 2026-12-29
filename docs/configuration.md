@@ -922,8 +922,13 @@ For all changes:
   project later doesn't look at the same change again after a command, so there too, pre-commit or CI finds the rest.
   With `--config`, they run only if that file is in the project and in the same repository. There, a link counts as the file that it
   leads to, unless the project uses that file without `--config` too.
-- On old code, [record the violations](#starting-on-code-that-already-has-violations) first. Otherwise
-  the agent hears about every old one in each file that it touches.
+- On old code, the agent hears about every old violation in each file that it touches. To avoid that,
+  [record them](#starting-on-code-that-already-has-violations) first, or use `guardlint hook --since HEAD`. That leaves out what the last
+  commit had too, as [`check --since`](#checking-only-what-a-change-adds) does, and says how many findings these are. `setup` doesn't add the option, so
+  write it into `.claude/settings.json` at both events, or into `args` if the hook has them. What the agent commits
+  counts as old from then on; `--since origin/main` compares with where the branch began. When the files can't be compared, as outside git or before the
+  first commit, a note says why and everything is listed. A guardlint that doesn't know the option can't run the hook, so everyone who shares
+  the settings needs a version that does.
 - The agent also hears about code that is only half finished. That costs it some attention.
 - When guardlint can't run, for example because of a mistake in the settings or the options, it exits with 1. Claude
   Code then tells you, and the agent carries on. It does the same for a file outside `include` when something
