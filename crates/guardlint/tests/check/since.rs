@@ -483,6 +483,22 @@ fn a_warning_names_what_a_change_adds_to_the_record() {
     assert_eq!(less_since(folder), SAME);
 }
 
+#[test]
+fn a_function_that_loses_its_last_use_is_new() {
+    let config = "select = [\"structure/no-unused-private-function\"]\n";
+    let folder = repository(&[
+        ("guardlint.toml", config),
+        (
+            "a.py",
+            "def _load():\n    return 1\n\ndef _old():\n    return 1\n",
+        ),
+        ("b.py", "from a import _load\n\nprint(_load())\n"),
+    ]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "b.py", "print(1)\n");
+    assert_new(folder.path(), &["a.py:1"]);
+}
+
 const CHANGES: &str = "extend-select = [\"changes\"]\n";
 const TESTED: &str = "from a import load\n\ndef test_load():\n    assert load(1) == 2\n";
 const SKIPPED: &str = "from a import load\nimport pytest\n\ndef test_load():\n    pytest.skip()\n    assert load(1) == 2\n";

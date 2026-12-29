@@ -1281,3 +1281,15 @@ although a rule in the chat forbade it. That it goes the same way with guardlint
 **What it costs:** it asks git about the older commit again. On pip's repository that made a run without findings 0.5 s longer, on a computer where starting git takes 0.05 s.
 **What this misses:** [the configuration page](configuration.md#when-a-change-loosens-the-settings) has the list.
 **To change:** easy.
+
+## 99. Code that lost its last use in a change has no rule of its own
+
+**Why:** agents were seen to leave old classes behind that the people's patches deleted. But a rule for this would rarely find anything, and would mostly be wrong when it did. In the
+last 599 changes of seven projects, [14 functions and classes](evaluation.md#code-that-lost-its-last-use-in-a-change) lost their last use and stayed. Four of them look like leftovers.
+
+- **Most of the others are for people outside the project,** and nothing in the code tells those from leftovers. A setting that says "this is an application" would not have helped much:
+  two of the three that are no public names were found by accident or on purpose.
+- **For private functions, the rule is there already.** `check --since` with [`structure/no-unused-private-function`](#95-an-unused-private-function-is-one-that-no-file-mentions-and-the-rule-is-off-by-default)
+  reports one that this change left without a use, and leaves out older ones.
+
+**To change:** easy. The search is there, but knows only names that start with an underscore. Patches by agents, with the whole repository around them, would show more than the history of projects.
