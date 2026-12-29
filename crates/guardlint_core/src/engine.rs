@@ -1101,6 +1101,7 @@ impl Checker {
         let active_ids = may_report.iter().map(|&rule| self.rules[rule].id.as_str());
         let may_be = |expr: &Expr, class: &str| self.may_be(resolver, &open, expr, class);
         let file = FileContext::new(
+            &self.root,
             &result.path,
             source,
             parsed.syntax(),
@@ -2099,6 +2100,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             let may_be =
                 |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
             let file = FileContext::new(
+                &self.checker.root,
                 self.file.path(),
                 self.file.source(),
                 self.file.module(),
