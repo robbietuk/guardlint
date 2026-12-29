@@ -57,6 +57,7 @@ fn describe(name: &str, summary: &str, help: &str, bad: &[&str], good: &[&str]) 
         help: help.to_string(),
         default: true,
         needs_python: None,
+        until_python: None,
         bad: owned(bad),
         good: owned(good),
     }
