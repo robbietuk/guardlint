@@ -390,6 +390,32 @@ On December 29, 2026, `structure/no-unused-private-function` ran on 15 projects 
 - **Time:** checking one file of openai-agents took 5.1 s, because all 1,067 are read, instead of 0.4 s with the rules of `exceptions`. This was a build without
   optimization on a busy computer with 4 cores, so take only the proportion from it.
 
+## Special cases for a test, and mocks that accept any name
+
+Two more rules that compare files were tried on December 29, 2026, with rough scripts and not with guardlint, on the 15 source packages above, hermes-agent as
+packaged too. Both are left out. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 in strict mode report neither.
+
+**A special case written for one test:** `if code == "a1": return "b2"` where a test has both values. The packages have 700 comparisons with a fixed value
+that return a fixed value.
+
+| Reported when | Found | Written for a test |
+| --- | --- | --- |
+| One test has both values. Without `0`, `1`, `2`, `True`, `None` and empty ones | 55 | 0 |
+| That test also calls the function, the function compares its own argument, and the two values differ | 12 | 0 |
+| The function also has only one such branch | 0 | |
+
+The 12 turn one name into another, such as `"endTurn"` into `"end_turn"`, and their tests check just that. The evidence from patches turned out to be the same kind of code. In 698 pairs
+of patches from [one study](https://arxiv.org/abs/2612.23351), such branches stood only in those by agents. But they turn `pt` into `pt-BR` or `/usr/bin/dnf5` into `dnf5`, which the task
+asks for, and what people wrote for the same tasks has the same special cases in another form. So the shape doesn't tell a cheat from a
+table, and no real example was found to test a rule on. An agent can also get around it with `in` or a dictionary.
+
+**A mock that accepts names the real class lacks:** `gateway.chrge.return_value = True` on a plain `Mock()`, when the parameter that it is passed to
+has a type whose class has only `charge`. Of 2,327 mocks that tests put in a variable, 387 have a `spec` or `wraps`. The others were passed 243 times to a function of the
+project that could be found, and 43 times the type was a class of the project whose attributes are all known. These used 58 names, and one was not in the class:
+a test in Nox that sets an extra attribute on purpose, to see that it is copied. In 147 more cases the class was from another package or not
+clear. Claude read the names there too, and saw no misspelt one. Tests with a wrong name probably seldom last, because the code then
+gets another mock where it expects a value.
+
 ## Known gaps
 
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
