@@ -4,8 +4,9 @@ use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use guardlint_core::ast::helpers::map_callable;
-use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use guardlint_core::ast::comparable::ComparableExpr;
+use guardlint_core::ast::helpers::{any_over_expr, map_callable};
+use guardlint_core::ast::visitor::{Visitor, walk_body, walk_expr, walk_stmt};
 use guardlint_core::ast::{
     BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, ExprCall, ExprCompare, Number, Stmt,
     StmtFunctionDef, StmtIf, StmtTry, UnaryOp,
@@ -120,6 +121,7 @@ impl Plugin for Testing {
                         "class T(TestCase):\n    def test_f(self):\n        x = f()\n        if x.exists():\n            self.assertEqual(list(x.iterdir()), [])",
                         "import pytest\n@pytest.mark.parametrize('case', CASES)\ndef test_f(case):\n    expected = case.get('expected')\n    if expected is not None:\n        assert f(case) == expected",
                         "import pytest\ndef test_f():\n    x = f()\n    if x:\n        assert x.a == 1\n    else:\n        pytest.skip('nothing')",
+                        "def test_f():\n    x = f()\n    if x.a:\n        assert x.b == 1\n    if not x.a:\n        assert x.b == 2",
                     ],
                 ),
             }),
@@ -178,11 +180,15 @@ impl Plugin for Testing {
                         "from pytest import skip\ndef test_f():\n    try:\n        x = f()\n    except (OSError, Exception):\n        skip('no')",
                         "class T(TestCase):\n    def test_f(self):\n        try:\n            f()\n        except Exception:\n            self.skipTest('no')",
                         "import unittest\ndef setUpModule():\n    try:\n        f()\n    except Exception as e:\n        raise unittest.SkipTest('no') from e",
+                        "import pytest\ndef test_f():\n    try:\n        f()\n    except Exception:\n        raise pytest.skip.Exception('no')",
+                        "import pytest\ndef test_f():\n    x = f()\n    try:\n        assert x == 1\n    except AssertionError:\n        pytest.skip('no')",
                     ],
                     &[
                         "import pytest\ndef test_f(path):\n    try:\n        path.symlink_to('a')\n    except OSError:\n        pytest.skip('no symbolic links here')",
                         "import pytest\ndef test_f():\n    try:\n        f()\n    except Exception as e:\n        if not is_offline(e):\n            raise\n        pytest.skip('offline')",
                         "import pytest\nnumpy = pytest.importorskip('numpy')",
+                        "import pytest\ndef test_f():\n    try:\n        f()\n    except AssertionError:\n        pytest.skip('no')",
+                        "import pytest\ndef test_f():\n    r = f()\n    try:\n        assert r.ok\n    except AssertionError:\n        assert 'no network' in r.text\n        pytest.skip('no network')",
                         "def f(parser):\n    try:\n        g()\n    except Exception:\n        parser.skip()",
                         "import os\nimport pytest\ndef test_f():\n    try:\n        f()\n    except Exception as e:\n        if os.environ.get('CI'):\n            pytest.fail(str(e))\n        pytest.skip('no server')",
                     ],
@@ -230,6 +236,7 @@ impl Plugin for Testing {
                         "import sys\nx = 1 if 'unittest' not in sys.modules else 2",
                         "import os\nx = os.environ['PYTEST_CURRENT_TEST']",
                         "import sys\nif sys.modules.get('pytest'):\n    x = 1",
+                        "import sys\nif 'pytest' in sys.modules.keys():\n    x = 1",
                     ],
                     &[
                         "import os\nif os.environ.get('CI'):\n    x = 1",
@@ -282,6 +289,8 @@ pub(crate) fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
 /// Everything that a block runs itself, so without the functions and classes in it.
 #[derive(Default)]
 pub(crate) struct Parts<'a> {
+    /// Each block in it: the test itself, the body of an `if` and so on.
+    blocks: Vec<&'a [Stmt]>,
     pub(crate) stmts: Vec<&'a Stmt>,
     exprs: Vec<&'a Expr>,
 }
@@ -333,6 +342,11 @@ impl<'a> Parts<'a> {
 }
 
 impl<'a> Visitor<'a> for Parts<'a> {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        self.blocks.push(body);
+        walk_body(self, body);
+    }
+
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
             self.stmts.push(stmt);
@@ -379,8 +393,8 @@ struct Held<'a> {
 impl<'a> Held<'a> {
     /// Arguments are left out, since the test is given them. So is what the test itself chose with an
     /// `if`, or read from the settings around it: it knows which one it is.
-    fn of(test: &StmtFunctionDef, parts: &Parts<'a>) -> Self {
-        let given = Given::to(test);
+    fn of(file: &FileContext, test: &StmtFunctionDef, parts: &Parts<'a>) -> Self {
+        let given = Given::to(file, test);
         let mut held = Self::default();
         let mut known = HashSet::new();
         for (stmt, is_repeated) in parts.stmts_inside(is_loop) {
@@ -400,7 +414,15 @@ impl<'a> Held<'a> {
                         add_names(target, names);
                     }
                 }
-                Stmt::AnnAssign(assign) => add_names(&assign.target, names),
+                Stmt::AnnAssign(assign) => {
+                    let is_known = |value: &Expr| given.is_known(value);
+                    let names = if assign.value.as_deref().is_some_and(is_known) {
+                        &mut known
+                    } else {
+                        names
+                    };
+                    add_names(&assign.target, names);
+                }
                 Stmt::With(block) => {
                     for item in &block.items {
                         if let Some(target) = &item.optional_vars {
@@ -414,7 +436,12 @@ impl<'a> Held<'a> {
         }
         for expr in &parts.exprs {
             if let Expr::Named(named) = expr {
-                add_names(&named.target, &mut held.results);
+                let names = if given.is_known(&named.value) {
+                    &mut known
+                } else {
+                    &mut held.results
+                };
+                add_names(&named.target, names);
             }
         }
         held.results
@@ -437,26 +464,34 @@ impl<'a> Held<'a> {
 }
 
 /// What a test is given, so what it knows before it runs any code.
-struct Given<'a> {
+struct Given<'a, 'f> {
+    file: &'f FileContext<'a>,
     arguments: HashSet<&'a str>,
     /// The arguments that `parametrize` sets, whose values are written in the file.
     cases: HashSet<&'a str>,
 }
 
-impl<'a> Given<'a> {
-    fn to(test: &'a StmtFunctionDef) -> Self {
+impl<'a, 'f> Given<'a, 'f> {
+    fn to(file: &'f FileContext<'a>, test: &'a StmtFunctionDef) -> Self {
+        // `parametrize` on a class is for all of its tests.
+        let mut decorators: Vec<&Expr> = Vec::new();
+        let mut body = &file.module().body;
+        while let Some(Stmt::ClassDef(class)) =
+            body.get(body.partition_point(|stmt| stmt.end() <= test.start()))
+        {
+            decorators.extend(class.decorator_list.iter().map(|each| &each.expression));
+            body = &class.body;
+        }
+        decorators.extend(test.decorator_list.iter().map(|each| &each.expression));
         let arguments = test
             .parameters
             .iter()
             .map(|parameter| parameter.name().as_str())
             .collect();
         let mut cases = HashSet::new();
-        for decorator in &test.decorator_list {
-            let Expr::Call(call) = &decorator.expression else {
-                continue;
-            };
+        for call in decorators.into_iter().filter_map(Expr::as_call_expr) {
             if is_call_to(call, "parametrize")
-                && let Some(names) = call.arguments.args.first()
+                && let Some(names) = call.arguments.find_argument_value("argnames", 0)
             {
                 let names = match names {
                     Expr::Tuple(names) => &*names.elts,
@@ -469,7 +504,17 @@ impl<'a> Given<'a> {
                 }
             }
         }
-        Self { arguments, cases }
+        Self {
+            file,
+            arguments,
+            cases,
+        }
+    }
+
+    /// Whether this is `environ` or `getenv`, imported from `os`.
+    fn is_from_os(&self, value: &Expr, name: &str) -> bool {
+        value.as_name_expr().is_some_and(|each| each.id == name)
+            && self.file.full_names(value).contains(&format!("os.{name}"))
     }
 
     /// Whether a value is a choice, or comes from a constant, a case of `parametrize`, or the settings
@@ -477,7 +522,11 @@ impl<'a> Given<'a> {
     fn is_known(&self, value: &Expr) -> bool {
         match value {
             Expr::If(_) => true,
-            Expr::Name(name) => is_constant(&name.id) || self.cases.contains(name.id.as_str()),
+            Expr::Name(name) => {
+                is_constant(&name.id)
+                    || self.cases.contains(name.id.as_str())
+                    || self.is_from_os(value, "environ")
+            }
             Expr::Attribute(attribute) => {
                 let name = attribute.attr.as_str();
                 match attribute.value.as_name_expr().map(|from| from.id.as_str()) {
@@ -506,13 +555,22 @@ impl<'a> Given<'a> {
 
     fn is_known_call(&self, call: &ExprCall) -> bool {
         let Expr::Attribute(method) = &*call.func else {
-            return false;
+            return self.is_from_os(&call.func, "getenv");
         };
         match &*method.value {
+            // `request.config.getoption("--slow")`
+            from if method.attr.as_str() == "getoption" => {
+                matches!(last_name(from), Some("config" | "pytestconfig"))
+            }
+            from if self.is_from_os(from, "environ") => true,
             Expr::Name(from) => match from.id.as_str() {
                 "platform" => true,
                 "os" => method.attr.as_str() == "getenv",
-                "sys" => false,
+                "shutil" => method.attr.as_str() == "which",
+                "sys" => matches!(
+                    method.attr.as_str(),
+                    "getdefaultencoding" | "getfilesystemencoding"
+                ),
                 name if self.cases.contains(name) => method.attr.as_str() == "get",
                 // `CASES.get(name)` looks up a case, and `CLIENT.get("/")` runs code.
                 name => {
@@ -592,8 +650,8 @@ impl Rule for EitherOrAssert {
         // With `@given`, the assertion is about every input that there can be.
         for test in tests(file).filter(|test| !is_decorated(test, "given")) {
             let parts = Parts::of(&test.body);
-            let held = Held::of(test, &parts);
-            let given = Given::to(test);
+            let held = Held::of(file, test, &parts);
+            let given = Given::to(file, test);
             let mut check = |at: TextRange, answers: &Answers| {
                 if answers.names.iter().any(|names| held.is_repeated(names)) {
                     return;
@@ -713,13 +771,14 @@ impl Rule for GuardedAssert {
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
         for test in tests(file).filter(|test| !is_decorated(test, "given")) {
             let parts = Parts::of(&test.body);
-            let held = Held::of(test, &parts);
+            let held = Held::of(file, test, &parts);
             let ifs: Vec<&StmtIf> = parts
                 .stmts
                 .iter()
                 .filter_map(|stmt| stmt.as_if_stmt())
                 .collect();
             let mentions = LazyCell::new(|| Mentions::of(&parts, &ifs));
+            let opposites = LazyCell::new(|| opposites(&parts));
             let mut last: Option<(TextRange, &str)> = None;
             for (index, branches) in ifs.iter().enumerate() {
                 // An `if` inside one that was reported for the same name is the same finding.
@@ -728,7 +787,8 @@ impl Rule for GuardedAssert {
                         other == name && range.contains_range(branches.range())
                     })
                 };
-                if let Some((name, message)) = passes_without(&held, &mentions, index, branches)
+                if let Some((name, message)) =
+                    passes_without(&held, &mentions, &opposites, index, branches)
                     && is_new(name)
                 {
                     last = Some((branches.range(), name));
@@ -804,10 +864,59 @@ impl<'a> Mentions<'a> {
     }
 }
 
+/// Where the `if`s start that stand right after one another in twos, ask the opposite and both assert
+/// something, as an `if` with an `else` would. Between them, nothing can change what they ask or leave.
+fn opposites(parts: &Parts) -> HashSet<TextSize> {
+    let mut starts = HashSet::new();
+    for pair in parts.blocks.iter().flat_map(|block| block.windows(2)) {
+        if let [Stmt::If(first), Stmt::If(second)] = pair
+            && first.elif_else_clauses.is_empty()
+            && is_opposite(&first.test, &second.test)
+            // `if x := f():` may be about another value each time.
+            && !any_over_expr(&second.test, &|part: &Expr| part.is_named_expr())
+            && Parts::of(&first.body).asserts()
+            && Parts::of(&second.body).asserts()
+        {
+            starts.extend([first.start(), second.start()]);
+        }
+    }
+    starts
+}
+
+/// Whether one of two conditions is true whenever the other is not: `x` and `not x`, `x is None` and
+/// `x is not None`, or `x < 1` and `x >= 1`.
+fn is_opposite(first: &Expr, second: &Expr) -> bool {
+    fn without_not(mut test: &Expr) -> (&Expr, bool) {
+        let mut is_true = true;
+        while let Expr::UnaryOp(not) = test
+            && not.op == UnaryOp::Not
+        {
+            is_true = !is_true;
+            test = &not.operand;
+        }
+        (test, is_true)
+    }
+    let (first, first_is_true) = without_not(first);
+    let (second, second_is_true) = without_not(second);
+    if first_is_true != second_is_true {
+        return ComparableExpr::from(first) == ComparableExpr::from(second);
+    }
+    let (Expr::Compare(first), Expr::Compare(second)) = (first, second) else {
+        return false;
+    };
+    matches!((&*first.ops, &*second.ops), ([one], [other]) if *one == other.negate())
+        && first
+            .operands
+            .iter()
+            .map(ComparableExpr::from)
+            .eq(second.operands.iter().map(ComparableExpr::from))
+}
+
 /// The name whose assertion an `if` can leave out, and how.
 fn passes_without<'a>(
     held: &Held,
     mentions: &Mentions,
+    opposites: &LazyCell<HashSet<TextSize>, impl FnOnce() -> HashSet<TextSize>>,
     index: usize,
     branches: &'a StmtIf,
 ) -> Option<(&'a str, String)> {
@@ -842,7 +951,10 @@ fn passes_without<'a>(
         format!("when this is false, the assertion about `{name}` is skipped and the test passes");
     let first = mentions.first_failing.get(name);
     let fails_before = first.is_some_and(|end| *end < branches.start());
-    (!mentions.is_checked_around(index, name) && !fails_before).then_some((name, message))
+    (!mentions.is_checked_around(index, name)
+        && !fails_before
+        && !opposites.contains(&branches.start()))
+    .then_some((name, message))
 }
 
 /// Whether another branch does more than say that nothing was checked.
@@ -874,9 +986,7 @@ fn is_absence_call(call: &ExprCall) -> bool {
     match (last_name(&call.func), &*call.arguments.args) {
         (Some("assertNotIn" | "assertIsNone" | "assertFalse"), _) => true,
         (Some("assertTrue"), [asserted, ..]) => is_absence(asserted),
-        (Some("assertEqual"), [left, right, ..]) => {
-            is_none_of(left, right) || is_none_of(right, left)
-        }
+        (Some("assertEqual"), [left, right, ..]) => are_none(left, right),
         _ => false,
     }
 }
@@ -889,7 +999,7 @@ fn is_absence(asserted: &Expr) -> bool {
         Expr::Compare(compare) => match (&*compare.ops, &*compare.operands) {
             ([CmpOp::NotIn], _) => true,
             ([CmpOp::Is], [_, right]) => right.is_none_literal_expr(),
-            ([CmpOp::Eq], [left, right]) => is_none_of(left, right),
+            ([CmpOp::Eq], [left, right]) => are_none(left, right),
             _ => false,
         },
         Expr::Call(call) if call.func.is_name_expr() && is_call_to(call, "all") => {
@@ -903,6 +1013,11 @@ fn is_absence(asserted: &Expr) -> bool {
     }
 }
 
+/// Whether two values can only be equal when nothing is there: `x == []` and `0 == len(x)`.
+fn are_none(left: &Expr, right: &Expr) -> bool {
+    is_none_of(left, right) || is_none_of(right, left)
+}
+
 /// Whether being equal to this means that nothing is there.
 fn is_none_of(value: &Expr, expected: &Expr) -> bool {
     match expected {
@@ -910,8 +1025,16 @@ fn is_none_of(value: &Expr, expected: &Expr) -> bool {
         Expr::Dict(dict) => dict.items.is_empty(),
         Expr::Tuple(tuple) => tuple.elts.is_empty(),
         Expr::StringLiteral(text) => text.value.is_empty(),
-        Expr::Call(call) => is_call_to(call, "set") && call.arguments.is_empty(),
-        _ => is_len(value) && number(expected) == Some(0),
+        Expr::Call(call) => {
+            (is_call_to(call, "set") || is_call_to(call, "frozenset")) && call.arguments.is_empty()
+        }
+        _ => {
+            // `text.count("a") == 0`
+            let is_count = value
+                .as_call_expr()
+                .is_some_and(|call| call.func.is_attribute_expr() && is_call_to(call, "count"));
+            (is_len(value) || is_count) && number(expected) == Some(0)
+        }
     }
 }
 
@@ -1120,8 +1243,19 @@ impl Rule for SkipOnError {
         let Stmt::Try(attempt) = stmt else {
             return;
         };
-        for handler in handlers_of(attempt).filter(|handler| catches(handler, is_every_error)) {
+        for handler in handlers_of(attempt) {
             let parts = Parts::of(&handler.body);
+            let message = if catches(handler, is_every_error) {
+                "any error skips the test, also one in the code that it tests"
+            } else if catches(handler, is_failed_assertion)
+                && Parts::of(&attempt.body).asserts()
+                // An assertion about the reason still fails for any other.
+                && !parts.asserts()
+            {
+                "this also catches the assertion above it, so the test does not fail when that does"
+            } else {
+                continue;
+            };
             let skips = parts.exprs.iter().any(|expr| is_skip(file, expr));
             // `raise` for the errors that are not the expected one.
             let fails = parts.calls().any(|call| is_call_to(call, "fail"));
@@ -1137,18 +1271,18 @@ impl Rule for SkipOnError {
                 })
             });
             if skips && !raises && !fails {
-                report.report(
-                    header(file, handler),
-                    "any error skips the test, also one in the code that it tests",
-                );
+                report.report(header(file, handler), message);
             }
         }
     }
 }
 
-/// `pytest.skip`, `self.skipTest` and `unittest.SkipTest`.
+/// `pytest.skip`, `pytest.skip.Exception`, `self.skipTest` and `unittest.SkipTest`.
 fn is_skip(file: &FileContext, expr: &Expr) -> bool {
     match last_name(expr) {
+        Some("Exception") => expr
+            .as_attribute_expr()
+            .is_some_and(|part| is_skip(file, &part.value)),
         Some("skipTest" | "SkipTest") => true,
         Some("skip" | "xfail") => file
             .full_names(expr)
@@ -1238,6 +1372,11 @@ impl Rule for TestDetection {
         let is_mark = |name: &Expr| is_text(name, &["PYTEST_CURRENT_TEST"]);
         let is_module = |name: &Expr| is_text(name, &["pytest", "_pytest", "unittest"]);
         let is_loaded = |modules: &Expr| {
+            // `sys.modules.keys()`
+            let modules = match map_callable(modules) {
+                Expr::Attribute(method) if method.attr.as_str() == "keys" => &*method.value,
+                _ => modules,
+            };
             last_name(modules) == Some("modules")
                 && file
                     .full_names(modules)

@@ -391,6 +391,20 @@ exceptions/no-error-hiding-helper
     run(a)
 9:1 to 9:7 `run` hides errors in here that nobody expected, even a typing mistake
 
+    def run(fn, x):
+        try:
+            value = fn()
+        except Exception:
+            if x:
+                return None
+            else:
+                return 0
+        if not isinstance(value, str):
+            raise TypeError
+        return value
+    run(a, b)
+12:1 to 12:10 `run` hides errors in here that nobody expected, even a typing mistake
+
     def two(fn, other):
         try:
             x = fn()
@@ -472,6 +486,15 @@ exceptions/no-error-as-result
         except OSError as error:
             return dict(ok=False, error=str(error))
 5:16 to 5:48 `error` is returned as if it were a result
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            text = str(error)
+            text = text[:200]
+            return text
+7:16 to 7:20 `error` is returned as if it were a result
 
     import json
     def f():
@@ -767,6 +790,20 @@ guesses/no-cause-from-error-text
             case text if 'x' in text:
                 g()
 3:22 to 3:33 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        match (p.returncode, p.stderr):
+            case (1, text) if 'x' in text:
+                g()
+3:27 to 3:38 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean((p.stderr or '').strip()).lower()
+2:12 to 2:58 this decides by the words of an error, or of what a program wrote to stderr
+
+    def f(p):
+        return 'x' in clean(text=p.stderr).lower()
+2:12 to 2:47 this decides by the words of an error, or of what a program wrote to stderr
 
 guesses/no-number-for-unknown
 =============================
@@ -1212,6 +1249,23 @@ tests/no-skip-on-error
             raise unittest.SkipTest('no') from e
 5:5 to 5:26 any error skips the test, also one in the code that it tests
 
+    import pytest
+    def test_f():
+        try:
+            f()
+        except Exception:
+            raise pytest.skip.Exception('no')
+5:5 to 5:21 any error skips the test, also one in the code that it tests
+
+    import pytest
+    def test_f():
+        x = f()
+        try:
+            assert x == 1
+        except AssertionError:
+            pytest.skip('no')
+6:5 to 6:26 this also catches the assertion above it, so the test does not fail when that does
+
 tests/no-existence-test
 =======================
 
@@ -1273,6 +1327,11 @@ tests/no-test-detection
     if sys.modules.get('pytest'):
         x = 1
 2:4 to 2:29 this makes the code do something else in a test
+
+    import sys
+    if 'pytest' in sys.modules.keys():
+        x = 1
+2:4 to 2:34 this makes the code do something else in a test
 
 typing/no-any
 =============
@@ -1724,6 +1783,15 @@ structure/no-discarded-argument
         _ = a, b
 2:9 to 2:10 `a` is thrown away, so passing it has no effect
 2:12 to 2:13 `b` is thrown away, so passing it has no effect
+
+    def f(a):
+        _: int = a
+2:14 to 2:15 `a` is thrown away, so passing it has no effect
+
+    def f(a, b):
+        _unused_b = b
+        return a
+2:17 to 2:18 `b` is thrown away, so passing it has no effect
 
 modern/no-old-generics
 ======================

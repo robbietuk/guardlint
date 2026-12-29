@@ -255,6 +255,76 @@ fn code_that_is_nested_too_deeply_is_reported_and_the_rest_is_checked() {
     );
 }
 
+/// A notebook whose code cells hold these texts.
+fn notebook_of(cells: &[&str]) -> String {
+    let cells: Vec<String> = cells
+        .iter()
+        .map(|cell| {
+            format!(
+                r#"{{"cell_type": "code", "execution_count": null, "metadata": {{}},
+                    "outputs": [], "source": {cell:?}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"cells": [{}], "metadata": {{}}, "nbformat": 4, "nbformat_minor": 4}}"#,
+        cells.join(", ")
+    )
+}
+
+#[test]
+fn an_error_does_not_hide_code_that_is_nested_too_deeply() {
+    let deep = format!("y = {}1\n", "-".repeat(100_000));
+    let mut files = vec![
+        ("guardlint.toml".to_owned(), BAN.to_owned()),
+        ("z.py".to_owned(), "getattr(1, 'a')\n".to_owned()),
+    ];
+    // Each of these can make the parser read on in another way than the tokens alone say.
+    let broken = [
+        "f'{a;a '''\n",
+        "t\"{a;a \"\"\"\n",
+        "f'{f\"{a;a \"\"\" '\n",
+        "f'{a:{b;b '''\n",
+        "f'{{1: a;a '''\n",
+        "f'{a b \"\"\"\n",
+        "x = (\n",
+        "x = [\n",
+        "x = {\n",
+    ];
+    for (number, broken) in broken.iter().enumerate() {
+        files.push((format!("a{number}.py"), format!("{broken}{deep}")));
+    }
+    // For the parser, the third line is a command.
+    let command = format!("f(a\ndef g(): pass\n!echo '''\n{deep}");
+    files.push(("b0.ipynb".to_owned(), notebook_of(&[&command])));
+    files.push((
+        "b1.ipynb".to_owned(),
+        notebook_of(&["x = '''\n", "x = 1\n", &deep]),
+    ));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let folder = project(&files);
+    let outcome = run(folder.path(), &["check", ".", "b0.ipynb", "b1.ipynb"]);
+    let has = |path: &str, text: &str| {
+        outcome
+            .out
+            .lines()
+            .any(|line| line.starts_with(path) && line.contains(text))
+    };
+    for (path, text) in &files[2..] {
+        assert!(
+            has(path, "nested too deeply"),
+            "{path} {:?} {}",
+            &text[..20],
+            outcome.err
+        );
+    }
+    assert!(has("b1.ipynb", "on line 5 is"));
+    assert!(has("z.py:1:1", "local/dynamic"));
+}
+
 #[cfg(unix)]
 #[test]
 fn hidden_and_linked_files_are_checked_only_when_named() {

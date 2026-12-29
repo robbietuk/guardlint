@@ -19,7 +19,7 @@ guardlint_plugins = { path = "crates/guardlint_plugins" }
 ruff_db = { version = "=0.0.25", features = ["os"] }
 ruff_notebook = "=0.0.25"
 ruff_python_ast = "=0.0.25"
-ruff_python_parser = "=0.0.25"
+ruff_python_parser = { version = "=0.0.25", features = ["stacker"] }
 ruff_source_file = "=0.0.25"
 ruff_text_size = "=0.0.25"
 ty_module_resolver = "=0.0.25"
