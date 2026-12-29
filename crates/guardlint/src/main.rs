@@ -257,7 +257,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, format)?;
             let since = shared.commit(&engine, since)?;
-            let report = engine.check(&paths)?;
+            if since.is_none() {
+                say_what_needs_since(&engine)?;
+            }
+            let report = engine.check_after(&paths, since.as_ref())?;
             warn(format, &report.notes);
             let files = report.paths.len();
             let mut compared = compare(&engine, report)?;
@@ -433,6 +436,32 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         ExitCode::from(BROKEN)
     })
+}
+
+/// Says which rules find nothing without an older version to compare with. Someone who selected `all`
+/// did not ask for them, and would read this in every run.
+fn say_what_needs_since(engine: &Engine) -> Result<()> {
+    let rules = engine.rules().iter();
+    let rules: Vec<&str> = rules
+        .filter(|rule| rule.compares_versions())
+        .map(|rule| rule.id.as_str())
+        .collect();
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let is_all = rules.len() == engine.rules().len();
+    let why = "These rules compare the code with an older version, so only `--since` runs them, as in \
+               `guardlint check --since origin/main`";
+    // A run that can't find anything must not pass.
+    if is_all {
+        bail!("nothing was checked. {why}: {}", rules.join(", "));
+    }
+    let named = rules.into_iter().filter(|rule| engine.is_named(rule));
+    let named: Vec<&str> = named.collect();
+    if !named.is_empty() {
+        eprintln!("note: {why}: {}", named.join(", "));
+    }
+    Ok(())
 }
 
 /// Takes out the violations that were recorded.

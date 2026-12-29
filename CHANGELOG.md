@@ -102,6 +102,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` tells the agent when the findings that it reported in a file are gone.** Before, it was silent then, as if it had not run.
 - **`guardlint hook` gives an agent the whole advice of a rule once in half an hour,** and in between only its first sentence. A subagent gets the
   whole advice too. A finding that comes back after it was gone is marked, and the agent is asked to try another way.
+- **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
+  code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
 
 ### Fixed
 

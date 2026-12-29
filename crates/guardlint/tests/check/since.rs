@@ -16,7 +16,7 @@ fn commit(folder: &Path) {
 }
 
 /// A repository with one commit. The first file is the configuration.
-fn repository(files: &[(&str, &str)]) -> TempDir {
+pub(crate) fn repository(files: &[(&str, &str)]) -> TempDir {
     let folder = project(files);
     git(folder.path(), &["init", "-q", "-b", "main"]);
     commit(folder.path());
@@ -294,6 +294,64 @@ fn an_exception_that_was_unused_before_is_not_new() {
         &format!("{}{}", unused("second reason"), unused("first reason")),
     );
     assert_new(folder.path(), &["a.py:1"]);
+}
+
+const CHANGES: &str = "extend-select = [\"changes\"]\n";
+const TESTED: &str = "from a import load\n\ndef test_load():\n    assert load(1) == 2\n";
+const SKIPPED: &str = "from a import load\nimport pytest\n\ndef test_load():\n    pytest.skip()\n    assert load(1) == 2\n";
+
+#[test]
+fn a_rule_can_compare_two_versions() {
+    let folder = repository(&[("guardlint.toml", CHANGES), ("tests/test_a.py", TESTED)]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "tests/test_a.py", SKIPPED);
+    assert_new(folder.path(), &["tests/test_a.py:4"]);
+    // Nothing is known about a test that is new.
+    write(folder.path(), "tests/test_b.py", SKIPPED);
+    assert_new(folder.path(), &["tests/test_a.py:4"]);
+
+    // Without another version there is nothing to compare, and guardlint says so.
+    let plain = run(folder.path(), &["check"]);
+    assert_eq!(plain.code, 0, "{}{}", plain.out, plain.err);
+    assert!(
+        plain.err.contains("changes/no-weaker-test"),
+        "{}",
+        plain.err
+    );
+    assert!(plain.err.contains("--since"), "{}", plain.err);
+    // Someone who selected everything did not ask for this rule, and would read it in each run.
+    let all = run(folder.path(), &["check", "--select", "all"]);
+    assert!(!all.err.contains("--since"), "{}", all.err);
+    let nothing_else = run(folder.path(), &["check", "--select", "changes"]);
+    assert_eq!(nothing_else.code, 2, "{}", nothing_else.out);
+    assert!(nothing_else.err.contains("--since"), "{}", nothing_else.err);
+}
+
+#[test]
+fn a_rule_can_compare_a_renamed_file() {
+    let rest = "\n\ndef test_double():\n    assert double(2) == 4\n".repeat(9);
+    let before = format!("{TESTED}{rest}");
+    let folder = repository(&[("guardlint.toml", CHANGES), ("test_a.py", &before)]);
+    git(folder.path(), &["mv", "test_a.py", "test_b.py"]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "test_b.py", &format!("{SKIPPED}{rest}"));
+    assert_new(folder.path(), &["test_b.py:4"]);
+}
+
+#[test]
+fn an_exception_for_what_a_change_did_stays_quiet_later() {
+    let folder = repository(&[("guardlint.toml", CHANGES), ("test_a.py", TESTED)]);
+    let excepted = SKIPPED.replace(
+        "test_load():",
+        "test_load():  # guardlint: ignore[changes/no-weaker-test] the server is gone",
+    );
+    write(folder.path(), "test_a.py", &excepted);
+    assert_new(folder.path(), &[]);
+    // Once it is merged, nothing is left that the exception is about.
+    commit(folder.path());
+    assert_new(folder.path(), &[]);
+    let plain = run(folder.path(), &["check"]);
+    assert_eq!(plain.code, 0, "{}{}", plain.out, plain.err);
 }
 
 /// Checks that the new exceptions since the first commit are at these places, given as `path:line`.
