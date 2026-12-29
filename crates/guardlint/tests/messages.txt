@@ -235,6 +235,30 @@ exceptions/no-silent-fallback
     def f():
         try:
             return a()
+        except OSError as error:
+            _: object = error
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            _ = error, 1
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
+        except OSError as error:
+            error.args
+            return None
+4:5 to 4:28 `OSError` may be replaced by a fallback, and nothing records it
+
+    def f():
+        try:
+            return a()
         except KeyError as error:
             return lambda: error
 4:5 to 4:29 `KeyError` may be replaced by a fallback, and nothing records it
@@ -1382,6 +1406,15 @@ typing/no-unexplained-ignore
 
     # pyright: basic
 1:1 to 1:17 `pyright: basic` gives no reason
+
+    # pyright: basic, reportMissingImports=false
+1:1 to 1:45 `pyright: basic, reportMissingImports=false` gives no reason
+
+    # pyright: strict, reportMissingImports=false
+1:1 to 1:46 `pyright: strict, reportMissingImports=false` gives no reason
+
+    # pylint: disable=no-member disable=no-name-in-module
+1:1 to 1:54 `pylint: disable=no-member disable=no-name-in-module` gives no reason
 
     # pyre-ignore-all-errors
 1:1 to 1:25 `pyre-ignore-all-errors` gives no reason
