@@ -307,6 +307,12 @@ from where it surely replaces the import. Some details:
   `Pattern` and `Match` in `re`, and for `AbstractContextManager` and `AbstractAsyncContextManager` in
   `contextlib`. List both to ban both. Their methods are the same, so a ban on `typing.Mapping.get`
   covers both.
+- **Values that may be of several types.** With `db: sqlite3.Connection | Cloud`, a ban on `sqlite3.Connection.commit` reports
+  `db.commit()`. For a type variable with several types, such as `AnyStr`, `TypeVar("Db", sqlite3.Connection, Cloud)` or
+  `[T: sqlite3.Connection | None]`, guardlint can't always tell which of them a check leaves, such as `if db.kind == "cloud"`. If only
+  some of the types have the banned method, the use is reported as possible, and `unknown` decides as above. The same goes for a class
+  that it stands for, such as `kind: type[T]` or `type(db)`. After a check such as `isinstance(db, Cloud)`, only the types that are left
+  count.
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
@@ -753,7 +759,8 @@ With `--no-python-plugins`, git also starts no programs that the repository's ow
 treats every repository like that, except the project that the agent was started in. Files that a filter changes, such as those in
 Git LFS, may then count as changed, and `--since` doesn't look for edits inside submodules.
 
-In JSON, `certain` is false for a finding that may be something else, because a type is not known, or because a class that inherits from this one may bring it.
+In JSON, `certain` is false for a finding that may be something else, because a type is not known or can be one of several, or because a
+class that inherits from this one may bring it.
 
 Exit codes, except for `hook`: 0 when clean, 1 when a rule was broken or `--exact-baseline` failed, 2 when guardlint could not run. Finding no
 Python files at all is a 2, unless the paths given were single files.
