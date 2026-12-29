@@ -204,129 +204,21 @@ raise inner.Other
 }
 
 #[test]
-fn a_ban_holds_for_an_attribute_of_a_class_or_an_object_with_another_name() {
-    let source = r#"import json
-from shop import Shop, make
-import shop
-class Mine:
-    read = getattr  # bad
-    getattr = getattr  # bad
-    count = len
-    def __init__(self, given):
-        self.fetch = getattr  # bad
-        self.either = getattr  # bad
-        self.given = given or getattr  # bad
-    def use(self):
-        self.fetch(1, "x")  # bad
-        self.read(1, "x")  # bad
-        self.getattr(1, "x")  # bad
-        self.count("x")
-        self.either(1, "x")
-        self.given(1, "x")
-    def change(self):
-        self.either = len
-class Child(Mine):
-    def more(self):
-        self.read(1, "x")  # bad
-class Other(Mine):
-    read = len
-    def fetch(self): ...
-Mine.read(1, "x")  # bad
-Child(1).read(1, "x")  # bad
-Child(1).fetch(1, "x")  # bad
-Other.read("x")
-Other(1).read("x")
-Shop.look(1, "x")  # bad
-Shop().look(1, "x")  # bad
-shop.Shop().look(1, "x")  # bad
-make().look(1, "x")  # bad
-Shop().other(1, "x")
-def f(unknown, mine: Mine):
-    unknown.read(1, "x")
-    unknown.fetch(1, "x")
-    mine.read(1, "x")  # bad
-"#;
-    let library = [
-        (
-            "shop/__init__.py",
-            "from .inside import Shop\nfrom .inside import make\n",
-        ),
-        (
-            "shop/inside.py",
-            "class Shop:\n    look = getattr\n    other = hasattr\ndef make() -> Shop: ...\n",
-        ),
-    ];
-    check_marks_among("builtins.getattr", &library, source);
-}
-
-#[test]
-fn an_attribute_that_may_hold_something_else_too_is_not_reported() {
-    let source = r"import enum
-from dataclasses import dataclass
-class Mine:
-    fetch = getattr
-    read = getattr
-    look = getattr
-    write = getattr
-    def write(self, name): ...
-    def __init__(self, given, *others):
-        self.a = getattr
-        self.b = getattr
-        self.b, self.c = others
-        self.look = given
-    def use(self):
-        self.a('x')
-        self.b('x')
-        self.look('x')
-        self.write('x')
-    def change(self):
-        self.a = compat_len
-def compat_len(thing): ...
-def test(mine: Mine):
-    mine.read = compat_len
-    mine.read('x')
-    mine.fetch('x')  # bad
-@dataclass
-class Tool:
-    read: object = getattr
-Tool(len).read('x')
-class Twice:
-    if input():
-        read = getattr
-    else:
-        read = len
-Twice.read('x')
-class Same(Mine):
-    def __init__(self):
-        self.fetch = len
-        self.fetch('x')
+fn an_exception_where_a_module_renames_the_target_does_not_cover_the_uses() {
+    let compat = "fetch = getattr  # guardlint: ignore[local/dynamic] the only place for it\n";
+    let source = "import compat
+from compat import fetch
+compat.fetch(1, 'a')
+fetch(1, 'a')
 ";
-    let marked = source.replace(" = getattr\n", " = getattr  # bad\n");
-    check_marks_among("builtins.getattr", &[], &marked);
-    let source = r"import enum
-class Kind(enum.Enum):
-    failure = OSError  # bad
-Kind.failure
-class Mine:
-    failure = OSError  # bad
-Mine.failure  # bad
-";
-    check_marks_among("builtins.OSError", &[], source);
-}
-
-#[test]
-fn a_method_that_a_class_stored_is_still_that_method() {
-    let source = r"import json
-from collections import abc
-class Reader:
-    parse = json.loads  # bad
-    Table = abc.Mapping
-    def use(self):
-        self.parse()  # bad
-        self.Table
-";
-    check_marks_among("json.loads", &[], source);
-    check_marks_among("typing.Mapping", &[], &source.replace("# bad", ""));
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", BAN),
+            ("compat.py", compat),
+            ("a.py", source),
+        ]),
+        ["3 local/dynamic", "4 local/dynamic"]
+    );
 }
 
 #[test]

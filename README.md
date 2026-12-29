@@ -353,8 +353,9 @@ A lint should be complete, so a miss is a bug. These are known:
 
 - A type in quotes inside a plain assignment, such as `Rows = Table["Any"]` when `Table` comes from a
   package that is not installed.
-- Calls to a banned function through an attribute that renames it, when guardlint can't be sure what it
-  holds, or when a library renames it. `Box.grab` after `grab = getattr` in the class is found.
+- Calls to a banned function through a class or an object that renames it, such as `Box.grab`
+  after `grab = getattr` in the class. The assignment itself is reported. See
+  [decision 9](docs/decisions.md#9-resolve-only-names-that-could-match).
 - A banned module that is imported through a re-export.
 - Methods of a package that is not installed in your project's environment. guardlint warns, but
   reports no calls to them on an object, such as `session.post()`, not even as possible.

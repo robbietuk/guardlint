@@ -2044,7 +2044,6 @@ impl<'a, 'db> Walk<'a, 'db> {
                 }
                 if attribute.ctx.is_load() {
                     self.look_up_renamed(expr, attribute, call);
-                    self.look_up_stored(expr, attribute, call);
                 }
                 if let Some(candidates) = names.submodules.get(attribute.attr.as_str()) {
                     self.look_up_module(expr, attribute, candidates);
@@ -2506,24 +2505,6 @@ impl<'a, 'db> Walk<'a, 'db> {
         };
         for id in ids {
             self.send(id, expr.range(), resolution, call);
-        }
-    }
-
-    /// Looks for targets that a class or an object has under a name that was assigned them, as in
-    /// `self.fetch = getattr`.
-    fn look_up_stored(
-        &mut self,
-        expr: &'a Expr,
-        attribute: &ExprAttribute,
-        call: Option<&'a ExprCall>,
-    ) {
-        if self.checker.names.all_symbols.is_empty()
-            || !self.resolver.may_be_stored(self.open, &attribute.attr.id)
-        {
-            return;
-        }
-        for id in self.resolver.stored_in(self.open, attribute) {
-            self.send(id, expr.range(), Resolution::Definition, call);
         }
     }
 
