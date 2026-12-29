@@ -2295,6 +2295,10 @@ impl<'db> Resolver<'db> {
         name: &str,
         targets: &[usize],
     ) -> AttributeUse {
+        // Working out the bases of a class asks ty about all that is around it, which can take forever.
+        if !targets.iter().any(|&target| self.is_of_metaclass(target)) {
+            return AttributeUse::default();
+        }
         let Some(made_by) = class.and_then(|class| self.metaclass(class)) else {
             return AttributeUse {
                 may_be_inherited: true,
@@ -2323,8 +2327,32 @@ impl<'db> Resolver<'db> {
                 return class_of(&model, given.value.inferred_type(&model)?);
             }
         }
+        self.type_itself()
+    }
+
+    /// Where `type` is defined.
+    fn type_itself(&self) -> Option<Definition<'db>> {
         let made = KnownClass::Type.to_instance(self.db, &self.probe.program_environment());
         class_definition(&self.probe, made)
+    }
+
+    /// Whether the class of a class may have this target. `false` for a method of a class such as `list`,
+    /// which does not inherit from `type`.
+    fn is_of_metaclass(&self, target: usize) -> bool {
+        let type_itself = self.type_itself().map(Ancestor::Known);
+        self.targets[target].iter().any(|found| {
+            let class = found.definition().and_then(|definition| {
+                let index = semantic_index(self.db, definition.program_file(self.db));
+                let scope = index.scope(definition.file_scope(self.db));
+                let class = scope.node().as_class()?;
+                Some(index.expect_single_definition(self.db, class))
+            });
+            class.is_none_or(|class| {
+                let ancestors = self.ancestors(class);
+                let mut ancestors = ancestors.iter().copied();
+                ancestors.any(|it| matches!(it, Ancestor::Unknown) || Some(it) == type_itself)
+            })
+        })
     }
 
     /// Looks past `self.name = value` in a subclass, to the classes it inherits `name` from.
