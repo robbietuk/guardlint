@@ -51,6 +51,942 @@ def clean(path: str) -> None:
         file.read()
 ```
 
+## A docstring that promises an error of the project
+
+The errors are compared by type, so it does not matter which name the docstring or the handler uses.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python shop/errors.py
+class ShopError(Exception): ...
+class SoldOut(ShopError): ...
+```
+
+```python shop/names.py
+from shop.errors import SoldOut as OutOfStock
+Legacy = OutOfStock
+```
+
+```python shop/orders.py
+from shop import errors, names
+from shop.errors import ShopError
+
+EXPECTED = (KeyError, errors.SoldOut)
+
+def order(item):
+    """Order an item.
+
+    Raises:
+        errors.SoldOut: If there is none left.
+    """
+    try:
+        return reserve(item)
+    except ShopError:  #! exceptions/no-broken-promise "`ShopError` is caught and not raised again, but the docstring of `order` promises `errors.SoldOut`"
+        return None
+
+def order_two(item):
+    """Order two.
+
+    :raises ~shop.errors.SoldOut: If there are not two left.
+    """
+    try:
+        return reserve(item, 2)
+    except names.Legacy:  #! exceptions/no-broken-promise
+        return None
+
+def order_expected(item):
+    """Order an item.
+
+    Raises
+    ------
+    `ShopError`
+        If there is none left.
+    """
+    try:
+        return reserve(item)
+    except EXPECTED:  #! exceptions/no-broken-promise
+        return None
+
+def order_or_none(item):
+    """Order an item.
+
+    Raises:
+        errors.SoldOut: If there is none left.
+    """
+    try:
+        return reserve(item)
+    except (KeyError, OSError):
+        return None
+```
+
+## A promise that another class of the same name does not break
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+import queue
+
+class Empty(Exception): ...
+
+def ask(question):
+    """Ask.
+
+    Raises:
+        Empty: If nobody answers.
+        IOError: If the line is dead.
+        gone.Missing: If there is no such line.
+    """
+    try:
+        return call(question)
+    except queue.Empty:
+        return None
+
+def ask_again(question):
+    """Ask.
+
+    Raises:
+        Empty: If nobody answers.
+        IOError: If the line is dead.
+        gone.Missing: If there is no such line.
+    """
+    try:
+        return call(question)
+    except Empty:  #! exceptions/no-broken-promise "promises `Empty`"
+        return None
+    except OSError:  #! exceptions/no-broken-promise "promises `IOError`"
+        return None
+    except lines.Missing:  #! exceptions/no-broken-promise "promises `gone.Missing`"
+        return None
+```
+
+## Words in a docstring that are no promise
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+def is_number(text):
+    """Whether int() would take it. For other text, int() raises ValueError.
+
+    It does not raise ValueError itself, and must not raise TypeError.
+
+    Raises:
+        Nothing: ever.
+        If the text is a KeyError: also nothing.
+
+    Note:
+        ValueError: what int() raises.
+    """
+    try:
+        int(text)
+    except (ValueError, TypeError, KeyError):
+        return False
+    return True
+
+def outer(text):
+    """Make a reader.
+
+    Raises:
+        ValueError: If the text is empty.
+    """
+    if not text:
+        raise ValueError(text)
+    def read():
+        try:
+            return int(text)
+        except ValueError:
+            return 0
+    return read
+
+def all_but_one(text):
+    """Find. Any error except ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def all_but_an_example(text):
+    """Find. Any error except e.g. ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def all_the_others(text):
+    """Find. ValueError returns None, everything else must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def all_but_others(text):
+    """Find. Any error except KeyError and other errors such as ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def quit_on_error(text):
+    """Read.
+
+    Raises:
+        ValueError: If the text is no number.
+    """
+    import sys
+    try:
+        return int(text)
+    except ValueError:
+        sys.exit("no number")
+```
+
+## A function that raises when nothing else worked
+
+Either its last statement raises, or the `else` of the loop with the `try` does.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+def for_else(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            return load(url)
+        except ConnectionError:
+            pass
+    else:
+        raise ConnectionError(url)
+
+def while_else_backoff(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    delay = 1
+    while delay < 60:
+        try:
+            return load(url)
+        except ConnectionError:
+            time.sleep(delay)
+            delay *= 2
+    else:
+        raise ConnectionError(url)
+
+def for_else_break(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            page = load(mirror)
+            break
+        except ConnectionError:
+            log.warning(mirror)
+    else:
+        raise ConnectionError(url)
+    return page.text
+
+def group(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    errors = []
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError as error:
+            errors.append(error)
+    raise ExceptionGroup("all failed", errors)
+
+def errors_as_text(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    errors = []
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError as error:
+            errors.append(f"{mirror}: {error}")
+    raise ConnectionError("; ".join(errors))
+
+def last_error(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    last_error = None
+    for i in range(3):
+        try:
+            return load(url)
+        except ConnectionError as error:
+            last_error = error
+    raise last_error
+
+def nested_else(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        for i in range(3):
+            try:
+                use(load(mirror))
+                break
+            except ConnectionError:
+                continue
+        else:
+            raise ConnectionError(mirror)
+
+def breaks_to_raise(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:
+            break
+    else:
+        return None
+    raise ConnectionError(url)
+
+def cleans_up(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:
+        try:
+            url.close()
+        except ConnectionError:
+            pass
+        raise
+
+def makes_loaders(urls):
+    for url in urls:
+        def once():
+            """Load. Must raise ConnectionError if there is no answer."""
+            try:
+                return load(url)
+            except ConnectionError:  #! exceptions/no-broken-promise
+                log.warning(url)
+        use(once)
+    else:
+        raise ConnectionError(urls)
+
+def breaks_in_handler(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            break
+    else:
+        raise ConnectionError(url)
+
+def response_returned(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            response = load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            response = None
+        if response is None or response.ok:
+            return response
+    raise ConnectionError(url)
+
+def returns_none(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            time.sleep(i)
+    return None
+
+def load_patiently(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for attempt in range(3):
+        try:
+            return load(url)
+        except ConnectionError:
+            log.warning("attempt %s failed", attempt)
+            time.sleep(1)
+    raise ConnectionError(url)
+
+def load_with_backoff(url, tries):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    delay = 1
+    for attempt in range(tries):
+        try:
+            return load(url, timeout=delay)
+        except ConnectionError:
+            delay *= 2
+            wait = 2**attempt
+            time.sleep(wait)
+    raise ConnectionError(url)
+
+def load_from_any(mirrors):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in mirrors:
+        try:
+            page = load(mirror)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("%s failed", mirror)
+            page = ""
+        if not page.startswith("moved"):
+            return page
+    raise ConnectionError(mirrors)
+
+def load_once(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for attempt in range(3):
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("attempt %s failed", attempt)
+            return None
+    raise ConnectionError(url)
+
+def read_kind(kind, text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    if kind == "int":
+        try:
+            number = int(text)
+        except ValueError:  #! exceptions/no-broken-promise
+            number = 0
+        return number
+    raise ValueError(kind)
+```
+
+## Handlers that are reported although the error gets out
+
+The rule doesn't follow flags, lists of errors, or a raise in any other place.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+from typing import NoReturn
+
+def give_up(url) -> NoReturn:
+    raise ConnectionError(url)
+
+def failed_dict(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    failed = {}
+    for mirror in url:
+        try:
+            use(load(mirror))
+        except ConnectionError as error:  #! exceptions/no-broken-promise
+            failed[mirror] = str(error)
+    if failed:
+        raise ConnectionError(failed)
+
+def flag(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    ok = False
+    for i in range(3):
+        try:
+            page = load(url)
+            ok = True
+            break
+        except ConnectionError:  #! exceptions/no-broken-promise
+            time.sleep(i)
+    if not ok:
+        raise ConnectionError(url)
+    return page
+
+def none_checked(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    page = None
+    for i in range(3):
+        try:
+            page = load(url)
+            break
+        except ConnectionError:  #! exceptions/no-broken-promise
+            time.sleep(i)
+    if page is None:
+        raise ConnectionError(url)
+    return page
+
+def last_error_checked(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    last = None
+    for i in range(3):
+        try:
+            page = load(url)
+            break
+        except ConnectionError as error:  #! exceptions/no-broken-promise
+            last = error
+    if last is not None:
+        raise last
+    return page
+
+def limit_after(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    tries = 0
+    while True:
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            tries += 1
+        if tries >= 3:
+            raise ConnectionError(url)
+
+def response_none(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            response = load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            response = None
+        if response:
+            return response.json()
+    raise ConnectionError(url)
+
+def success_in_else(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            page = load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            page = None
+        else:
+            return page
+    raise ConnectionError(url)
+
+def two_sources(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return CACHE[url]
+    except ConnectionError:  #! exceptions/no-broken-promise
+        pass
+    for mirror in url:
+        try:
+            page = load(mirror)
+            break
+        except ConnectionError:
+            continue
+    else:
+        raise ConnectionError(url)
+    return page
+
+def two_places(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:  #! exceptions/no-broken-promise
+        pass
+    return load(url + "/mirror")
+
+def two_places_try(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:  #! exceptions/no-broken-promise
+        log.warning("trying the mirror")
+    try:
+        return load(url + "/mirror")
+    except ConnectionError as error:
+        raise ConnectionError(url) from error
+
+def under_lock(url, lock):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    with lock:
+        for wait in (1, 2):
+            try:
+                return load(url)
+            except ConnectionError:  #! exceptions/no-broken-promise
+                time.sleep(wait)
+        raise ConnectionError(url)
+
+def cleanup_around(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    session = open_session()
+    try:
+        for i in range(3):
+            try:
+                return session.load(url)
+            except ConnectionError:  #! exceptions/no-broken-promise
+                time.sleep(i)
+        raise ConnectionError(url)
+    finally:
+        session.close()
+
+def if_else_returns(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        page = load(url)
+    except ConnectionError:  #! exceptions/no-broken-promise
+        page = None
+    if page:
+        return page
+    else:
+        raise ConnectionError(url)
+
+def by_kind(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    match url.scheme:
+        case "http":
+            for i in range(3):
+                try:
+                    return load(url)
+                except ConnectionError:  #! exceptions/no-broken-promise
+                    time.sleep(i)
+            raise ConnectionError(url)
+        case _:
+            return load(url)
+
+def never(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            time.sleep(i)
+    give_up(url)
+```
+
+## Broken promises that are missed
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+import sys
+from contextlib import suppress
+
+def gives_up_quietly(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    page = None
+    for mirror in url:
+        if mirror.is_far:
+            break
+        try:
+            return load(mirror)
+        except ConnectionError:
+            pass
+    else:
+        raise ConnectionError(url)
+
+def other_name(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            page = load(mirror)
+        except ConnectionError:
+            page = ""
+        text = page.strip()
+        if text != "moved":
+            return text
+    raise ConnectionError(url)
+
+def last_round(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    page = None
+    for mirror in url:
+        if page is not None:
+            return page
+        try:
+            return load(mirror)
+        except ConnectionError:
+            page = ""
+    raise ConnectionError(url)
+
+def set_before(kind, text):
+    """Read. Must raise ValueError if it is no number."""
+    if kind == "int":
+        number = 0
+        try:
+            number = int(text)
+        except ValueError:
+            log.warning(text)
+        return number
+    raise ValueError(kind)
+
+def set_before_suppress(kind, text):
+    """Read. Must raise ValueError if it is no number."""
+    if kind == "int":
+        number = 0
+        with suppress(ValueError):
+            number = int(text)
+        return number
+    raise ValueError(kind)
+
+def appends(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    found = []
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            found.append("")
+    if found:
+        return found
+    raise ConnectionError(url)
+
+def sets_item(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    found = {}
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            found[mirror] = ""
+    if found:
+        return found
+    raise ConnectionError(url)
+
+def sets_attribute(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            url.page = ""
+    if url.page is not None:
+        return url
+    raise ConnectionError(url)
+
+def yields(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            page = load(mirror)
+            use(page)
+        except ConnectionError:
+            yield ""
+    raise ConnectionError(url)
+
+def skips(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    found = []
+    for mirror in url:
+        try:
+            found.append(load(mirror))
+        except ConnectionError:
+            continue
+    if found:
+        return found
+    raise ConnectionError(url)
+
+def breaks_sometimes(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:
+            if mirror.is_last:
+                break
+    else:
+        raise ConnectionError(url)
+
+def tired(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:
+            log.warning(mirror)
+        if mirror.is_last:
+            return None
+    raise ConnectionError(url)
+
+def raises_sometimes(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:
+        if url.is_strict:
+            raise
+        return None
+
+def quits(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:
+        sys.exit(0)
+```
+
+## Other ways to hide a promised error
+
+`suppress` is a handler with nothing in it.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+import contextlib
+import sys
+from contextlib import suppress as quiet
+
+def read(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    with contextlib.suppress(ValueError):  #! exceptions/no-broken-promise "`ValueError` is caught and not raised again"
+        return int(text)
+
+def read_quietly(text, lock):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    with lock, quiet(KeyError, Exception):  #! exceptions/no-broken-promise "`KeyError, Exception` is caught"
+        return int(text)
+
+def read_twice_quietly(text):
+    """Read. Must raise ValueError if it is no number."""
+    with quiet(Exception), quiet(ValueError):  #! exceptions/no-broken-promise "`ValueError` is caught"
+        return int(text)
+
+def read_strictly(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    with contextlib.suppress(OSError):
+        return int(text)
+    with contextlib.suppress(ValueError):
+        return int(text, 16)
+    raise ValueError(text)
+
+def main_loud(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        sys.exit(2)
+```
+
+## A promise on one line
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+def one(text):
+    """Read.
+
+    Raises: ValueError if it is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def two(text):
+    """Read.
+
+    Raises:
+        ValueError if it is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def three(text):
+    """Read.
+
+    :raises: ValueError: It is no number.
+    """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def capital(text):
+    """Read. Must raise ValueError if it is no number."""
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def four(text):
+    """Read.
+
+    Raises: nothing. ValueError is handled.
+    """
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+
+def find_either(text):
+    """Find. KeyError and ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError` and `ValueError`"
+        return None
+
+def find_other(text):
+    """Find. OSError returns None; any other error (for example ValueError for a bad text) must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `ValueError`"
+        return None
+
+def find_or(text):
+    """Find. Must raise KeyError or ValueError."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError` and `ValueError`"
+        return None
+
+def find_if(text):
+    """Raises KeyError or ValueError if it is bad."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError` and `ValueError`"
+        return None
+
+def find_unlike(text):
+    """Find. Unlike ValueError, KeyError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
+        return None
+
+def find_and(text):
+    """Find. Return 0 for ValueError, and KeyError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
+        return None
+
+def find_with_commas(text):
+    """Find. Must raise KeyError, ValueError or OSError."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
+        return None
+
+def find_missing(text):
+    """Find. Missing and ValueError must propagate."""
+    try:
+        return find(text)
+    except places.Missing:
+        return None
+
+def find_ignored(text):
+    """Find. Must raise KeyError, ValueError is ignored."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
+        return None
+```
+
 ## Another function called suppress
 
 Projects have their own `suppress` and `suppress_warnings`, which hide no error.
