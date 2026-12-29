@@ -1019,6 +1019,32 @@ one half did not change, and would call an exception for it unused.
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** `structure/no-import-cycles` depends on it.
 
+## 75. Layers say which part of a project may import which
+
+**Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
+a table for each layer, which name each folder again as a module. A misspelt folder in `only-in` then goes unnoticed when only
+some files are checked, as in pre-commit. `[[layer]]` names each folder once, and one that does not exist is always an error.
+
+- **Any layers, not only MVVM.** The project that the issue names has five. A `[mvvm]` table would have fitted three of them, and would need as
+  much explaining.
+- **Each layer lists what it may import,** and there is no order from top to bottom. In MVVM the view may not reach past the view model, which an
+  order would allow.
+- **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
+- **Imports are compared with every name that a layer's folder has from the folders in `src`, and relative ones with the folder.** One name was not
+  enough: it missed `import src.app.model` without a word.
+- **No guess about where imports start.** Below a folder called `src`, they start there, also when a folder on the way has no `__init__.py`. Elsewhere,
+  where the packages and the default of `src` don't agree, guardlint stops and says what to set. A guess missed imports without a warning in
+  some projects, and reported those of other packages in others. The cost is one line of settings in a project with `app/model` and no `app/__init__.py`.
+- **A set `src` that seems to lack a folder is a warning,** not an error, because the packages are only a hint: in `packages/org/app/model`, `org` can be
+  a namespace package. Adding the folder ends the warning, and does no harm if nothing is imported that way.
+- **A layer with a name from the standard library is an error,** because `import http.client` in the view is not about the project's `http`.
+- **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
+- **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
+  have to prove themselves in that project first.
+
+**What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
+**To change:** hard once projects use it, because it is a setting.
+
 ## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
 
 **Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs

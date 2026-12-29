@@ -402,6 +402,62 @@ message = "Remove the banner. Split the module if it needs sections."
   but `^([A-Za-z]*["']+)?SELECT` does. An f-string is searched in the parts between its brackets, which have no quotes, and
   strings joined by standing side by side are searched one by one. For text around a value, as in `f"SELECT {x} FROM y"`, search the file.
 
+### Layers: which part may import which
+
+Name the parts of your project, and which others each of them may import. This keeps the model, view model and view of an MVVM
+project apart:
+
+```toml
+[[layer]]
+id = "model"
+paths = ["src/app/model"]
+may-import = []
+
+[[layer]]
+id = "viewmodel"
+paths = ["src/app/viewmodel"]
+may-import = ["model"]
+
+[[layer]]
+id = "view"
+paths = ["src/app/view"]
+may-import = ["viewmodel"]
+```
+
+An import of a layer that is not in `may-import` is then reported, however it is written: `from ..model import page` in the view, or
+`import app.model`. So is one under `if TYPE_CHECKING:`. Each layer is a rule, here `local/view`, with exceptions, `allow-in` and `message`
+like any other. A layer that may import all the others has no rule. `guardlint test` makes the examples itself: an import of each other layer.
+
+- **`paths`** takes files and folders, not patterns. One that does not exist is an error, also when only some files are checked, so
+  renaming a folder can't switch the rule off. Layers can't overlap.
+- **Imports are found by name,** counted from each folder where they start: `app.view` and `src.app.view` if those are `src` and the root, which is
+  the default. Relative ones go by the folders.
+- **Where imports start has to be certain.** Below a folder called `src`, they start in that folder. Elsewhere, guardlint goes by the packages: they start in the
+  nearest folder around the layer that has no `__init__.py`. If you have not set `src` and that is neither `src` nor the root, as in `libs/core/src`, or in `app/model` when
+  `app` has no `__init__.py`, it is an error that says what to set. Once `src` is set, guardlint takes only that, and warns if a folder where imports
+  of a layer seem to start is not in it.
+- **If the project is itself the package,** with an `__init__.py` in the root, `src = [".."]` has its imports start in the folder around it, as in `import shop.model`.
+- **A layer can't have the name of a module in the standard library,** such as `http` for `src/http`, because `import http.client` means the other one. That is an
+  error. `app.http` is no problem. If a layer has the name of an installed package, such as `docker`, imports of that package are reported: rename
+  the folder, or set `src` so that the layer has only a longer name.
+- **Code in no layer**, such as the file that starts the program, may import everything and be imported everywhere. Something that
+  every layer may use, such as shared enums, can stay out of them too. What it imports is not looked at, so a layer can still reach another through it.
+- **Only imports count.** Objects that arrive in another way are not seen, such as `self.vm.image` where the view model keeps an object of the model.
+  Nor is `from app.viewmodel.book import Page`, where `Page` comes from the model.
+
+To keep a package in one layer, such as the GUI toolkit in the view, a ban is enough:
+
+```toml
+[[ban]]
+id = "toolkit-only-in-view"
+names = ["PySide6", "pyqtgraph"]
+message = "Only the view may use the GUI toolkit."
+bad = ["from PySide6.QtWidgets import QWidget"]
+
+[rules."local/toolkit-only-in-view"]
+allow-in = ["src/app/view"]
+```
+
 For anything these can't express, [write a rule in Python](python-plugins.md).
 
 ## Exceptions

@@ -196,6 +196,12 @@ fn is_listed(read: ReadStub, module: &str, python: PythonVersion) -> bool {
     found
 }
 
+/// Whether some version of Python has this module.
+pub(crate) fn has_stub(module: &str) -> bool {
+    let read = |path: &str| ty_vendored::file_system().read_to_string(path).ok();
+    stub(&read, module).is_some()
+}
+
 /// The stub of a module, and whether that is a package.
 fn stub(read: ReadStub, module: &str) -> Option<(String, bool)> {
     let path = format!("stdlib/{}", module.replace('.', "/"));
