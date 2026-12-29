@@ -313,6 +313,7 @@ impl Config {
         config.plugin_sections = sections.to_vec();
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
+        config.leave_links();
         config.limit_layers()?;
         if config.target_version.is_none()
             && let Some(required) = required_python(&config.root)
@@ -323,6 +324,22 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// Writes absolute paths that lead into the project through a link, such as `/var` on macOS, the way the
+    /// root is written. Otherwise they look like they are outside it. `include` stays, since a file that is named on
+    /// the command line has to match it as written.
+    fn leave_links(&mut self) {
+        for path in &mut self.src {
+            if let Some(inside) = crate::files::through_link(&self.root, path) {
+                *path = inside;
+            }
+        }
+        for path in self.layer.iter_mut().flat_map(|layer| &mut layer.paths) {
+            if let Some(inside) = crate::files::through_link(&self.root, Path::new(path)) {
+                *path = inside.to_string_lossy().into_owned();
+            }
+        }
     }
 
     /// Has the rule of each layer run only in that layer.

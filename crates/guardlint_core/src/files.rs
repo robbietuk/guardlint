@@ -467,6 +467,23 @@ pub(crate) fn absolute(root: &Path, path: &Path) -> PathBuf {
     joined
 }
 
+/// Where an absolute path is below `root`, if only a link around the project hides that it is there. Links
+/// inside the project stay as they are.
+pub(crate) fn through_link(root: &Path, path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let path = absolute(root, path);
+    if path.starts_with(root) {
+        return None;
+    }
+    let real = root.canonicalize().ok()?;
+    let is_root = |folder: &&Path| folder.canonicalize().is_ok_and(|folder| folder == real);
+    let other = path.ancestors().find(is_root)?;
+    // Also without the `/` that joining nothing would add.
+    Some(absolute(root, path.strip_prefix(other).ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
