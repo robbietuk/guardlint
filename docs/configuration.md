@@ -485,6 +485,44 @@ from where it surely replaces the import. Some details:
 - **Inherited methods.** Banning `Child.save` when `save` is defined on `Parent` bans
   `Parent.save` everywhere, because that is what the name refers to.
 
+### Requirements: what a function or class must have
+
+```toml
+[[require]]
+id = "audited-handlers"
+functions = "handle_*"
+decorator = "app.audit.audited"
+message = "Add @audited, so that the call is logged."
+
+[[require]]
+id = "tests-use-base-case"
+classes = "Test*"
+base = "app.testing.BaseCase"
+message = "Inherit from BaseCase, which keeps the tests off the network."
+
+[rules."local/tests-use-base-case"]
+only-in = ["tests"]
+```
+
+Each has either `functions` or `classes`, which say what it is about, and either `decorator` or `base`, which say what must be there. All four take one name
+or a list, and with a list of decorators or bases, one of them is enough. Say where the rule holds with [`only-in` and `allow-in`](#settings-for-one-rule).
+
+- **`functions` and `classes`** are names as in the file, from its top level down, and `*` stands for any part of a name. So `handle_*` is about functions that are in no class,
+  `*View.get` about the method `get` of classes such as `OrderView`, and `*.*` about every public method. A `*` at the start leaves out names that
+  start with `_`: `*` is every public function, and `_*` every private one. `async` makes no difference.
+- **What is left out:** functions and classes inside a function, functions with `@overload`, and the required decorator itself.
+- **`decorator`** is a full name, followed through imports and aliases as in [a ban](#bans-a-function-class-method-or-module). It counts with and without a call, and at any place among the
+  others. A method works too, as in `fastapi.FastAPI.get` for `@app.get("/")`. If nothing says what the object is, as with an `app` from a
+  package that is not installed, `@app.get` counts as the required one.
+- **`base`** is the full name of a class. Inheriting from it through other classes counts, wherever those are. If any class on the way has no known type,
+  guardlint reports nothing, because that class may bring the base. This also goes for one whose decorator gives an `Any`.
+- **A name that does not exist is an error,** so a required decorator can't be misspelt without a word.
+- **If nothing has such a name,** the rule checks nothing. `guardlint rules --without-findings` [says so](#rules-that-find-nothing).
+
+It can't tell that a decorator of your own applies the required one: list both. Nor does it know marks that a library makes as they are asked for, such as
+`pytest.mark.slow`, or `Protocol`, `TypedDict` and `NamedTuple` as a base. A decorator that is applied by a call, as in `handle = audited(handle)`, is not
+seen. For these, or for a choice that a name can't express, [write a rule in Python](python-plugins.md).
+
 ### Patterns: a shape of code
 
 ```toml
@@ -606,13 +644,14 @@ For anything these can't express, [write a rule in Python](python-plugins.md).
 
 ### Rules that find nothing
 
-Rules pile up. `guardlint rules --without-findings` checks the project, and lists the rules of its own that match nothing in it: bans, patterns, text
+Rules pile up. `guardlint rules --without-findings` checks the project, and lists the rules of its own that match nothing in it: bans, requirements, patterns, text
 rules, layers and rules in Python. What an exception covers counts as a match, and so do code in `allow-in` and a violation in
 [the record](#starting-on-code-that-already-has-violations), also one that is gone. Built-in rules and those that don't run are left out. The exit code is 0
 however many it lists.
 
 A rule on that list is not useless: it may be the reason that nothing is there, and for a layer, finding nothing is the aim. Take one out when what it
-is about is gone, such as a package that the project no longer uses.
+is about is gone, such as a package that the project no longer uses. For a `[[require]]`, the list says when the project has no function or class
+with such a name, because then the rule checks nothing.
 
 ## Exceptions
 

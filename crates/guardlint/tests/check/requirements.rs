@@ -226,12 +226,17 @@ fn a_required_base_is_followed_through_other_files() {
                 "app/late.py",
                 "from missing import Thing\nclass Half(Thing): ...\n",
             ),
+            (
+                "app/marked.py",
+                "from typing import Any\ndef mark(it: Any) -> Any: ...\n@mark\nclass Marked: ...\nclass Below(Marked): ...\n",
+            ),
         ],
         "\
 import unittest
 from typing import Any, Generic, TypeVar
 from app import testing as t
 from app.late import Half
+from app.marked import Below
 from app.testing import BaseCase, WebCase
 from missing import Unknown
 T = TypeVar('T')
@@ -254,6 +259,7 @@ Made: Any = make()
 class TestM(Made): ...
 class TestN(make()): ...
 class TestO(*[BaseCase]): ...
+class TestQ(Below): ...
 class Cart: ...
 def test(base):
     class TestP: ...

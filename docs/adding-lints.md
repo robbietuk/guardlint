@@ -91,13 +91,14 @@ old violations is for the project's owner to decide.
 | You want to ban | Use | Full name of the lint |
 | --- | --- | --- |
 | A function, class, method or module, under any alias | [`[[ban]]`](#a-ban) | `local/your-id` |
+| A function or class without a certain decorator or base class | [`[[require]]`](#a-requirement) | `local/your-id` |
 | A shape of code, such as a call with a certain argument | [`[[pattern]]`](#a-pattern) | `local/your-id` |
 | Wording in comments, strings or the file as a whole | [`[[text]]`](#a-text-rule) | `local/your-id` |
 | Imports of one part of the project in another, as in MVVM | [`[[layer]]`](configuration.md#layers-which-part-may-import-which) | `local/your-id` |
 | Anything that depends on types, or needs logic | [Python](#a-rule-in-python) | `python/your-function` |
 
 Prefer a ban to a pattern when both would work: a ban follows aliases, and a pattern compares
-spelling. All four examples below work as they are.
+spelling. The examples below work as they are, except that `app.audit.audited` has to be a decorator of your own.
 
 ### A ban
 
@@ -133,6 +134,22 @@ message = "The domain must not know about infra. Pass it what it needs."
 [rules."local/domain-no-infra"]
 only-in = ["src/domain"]
 ```
+
+### A requirement
+
+```toml
+[[require]]
+id = "audited-handlers"
+functions = "handle_*"
+decorator = "app.audit.audited"
+message = "Add @audited, so that the call is logged."
+bad = ["def handle_order(order): ..."]
+good = ["from app.audit import audited\n@audited\ndef handle_order(order): ..."]
+```
+
+For classes, write `classes = "Test*"`, and `base = "app.testing.BaseCase"` if they must inherit from something. `*View.get` is a method.
+Run `guardlint rules --without-findings` once: it says if no function has such a name. [The settings](configuration.md#requirements-what-a-function-or-class-must-have)
+explain what counts.
 
 ### A pattern
 

@@ -2258,10 +2258,21 @@ impl<'db> Resolver<'db> {
             .flat_map(|&target| self.classes_of(target).to_vec())
             .collect();
         let inherits = self.any_inherits(&[defined], &wanted)?;
-        // `Base: Any = ...` may be anything. For a class of a library, as `Mock`, it is not worth a doubt.
-        let is_any =
-            |base: &Expr| matches!(base.inferred_type(&file.model), Some(Type::Dynamic(_)));
-        (inherits || !class.bases().iter().any(is_any)).then_some(inherits)
+        // Elsewhere, an `Any` is nothing to inherit. Here it may be what is asked for, as when a decorator of the base
+        // class says that it gives an `Any`.
+        let has_any = |ancestor: &Ancestor<'db>| {
+            let Ancestor::Known(class) = ancestor else {
+                return false;
+            };
+            let model = SemanticModel::new(self.db, class.program_file(self.db));
+            let module = parsed_module(self.db, class.python_file(self.db)).load(self.db);
+            let Some(node) = class.kind(self.db).as_class() else {
+                return false;
+            };
+            let mut bases = node.node(&module).bases().iter();
+            bases.any(|base| matches!(base.inferred_type(&model), Some(Type::Dynamic(_))))
+        };
+        (inherits || !self.ancestors(defined).iter().any(has_any)).then_some(inherits)
     }
 
     /// See [`crate::FileContext::defines`].

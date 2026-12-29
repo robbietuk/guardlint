@@ -251,8 +251,11 @@ impl Require {
         let kind = if of_classes { "class" } else { "function" };
         let about = format!("{kind} called `{}`", chosen.join("` or `"));
         let missing = if bases.is_empty() {
-            let names = decorators.join("` or `@");
-            format!("must have the decorator `@{names}`")
+            let names: Vec<&str> = decorators
+                .iter()
+                .map(|name| name.strip_prefix("builtins.").unwrap_or(name))
+                .collect();
+            format!("must have the decorator `@{}`", names.join("` or `@"))
         } else {
             format!("must inherit from `{}`", bases.join("` or `"))
         };

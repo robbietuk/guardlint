@@ -1301,3 +1301,19 @@ read outside of test data should go.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
 **To change:** easy.
+
+## 100. `[[require]]` goes by the names of functions and classes, and stays silent about a base it can't follow
+
+**Why:** many rules of a project say what must be there, and a ban or a pattern can't.
+
+- **Names with a `*`, not a pattern.** A blank in a pattern stands for a whole name, so `def handle_$NAME` can't be written, and names are how projects tell such
+  functions apart. Where they are is what `only-in` is for.
+- **A `*` at the start leaves out private names,** as a shell leaves out hidden files. "Every public function in this folder" is then `*`.
+- **Silent when a base has no known type,** and not "possible" as in a ban. In SQLAlchemy, a decorator that gives an `Any` hides what more than 900 test classes
+  inherit from, and all of those would be reported.
+- **No `use`.** The message names the decorator or base in full already.
+- **Three projects as a test.** "Every public function in `networkx.algorithms` has `@_dispatchable`" reports the 83 of 658 that don't. "Every test class inherits
+  from the base class" reports 12 classes in Django's tests and 10 in SQLAlchemy's. These are right too: mixins, and models with a name such as `UniqueTest`.
+
+**What this misses:** a decorator that another one applies, one that is applied by a call, and marks such as `pytest.mark.slow`. A class that inherits from something unknown is never reported.
+**To change:** easy.

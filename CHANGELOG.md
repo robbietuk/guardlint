@@ -110,6 +110,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **A ban can name its replacement, as in `use = "our_app.http.fetch"`.** The advice then shows how to import it and what it takes, read from
   the code. A name that does not exist is an error.
+- **`[[require]]` says what must be there:** a decorator on every function or class with a certain name, or a base class, as in `classes = "Test*"` with
+  `base = "app.testing.BaseCase"`. Both are found by name through imports, as in a ban. [The settings](docs/configuration.md#requirements-what-a-function-or-class-must-have)
+  explain it.
 - **A ban can be about names that a library removed, with `removed = true`,** such as `numpy.product`. Before, guardlint stopped
   because the name does not exist. It still does without the setting.
 - **`guardlint rules --without-findings` lists the project's own rules that match nothing in it,** not even where an exception, `allow-in` or the
