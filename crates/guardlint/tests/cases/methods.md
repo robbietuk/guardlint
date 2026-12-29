@@ -792,7 +792,7 @@ def one[T: Local, U: (Local, Near)](kind: type[T], other: type[U], given: T | ty
 
 def replaced[T: (Local, Near)](kind: type[T]) -> None:
     if issubclass(kind, Own):
-        kind.create()  #! local/no-create possible
+        kind.create()
 
 def left[T: (Local, Remote, Third)](given: T) -> None:
     if isinstance(given, Local):
@@ -983,6 +983,79 @@ def maybe[T: (Mine, Fake)](db: T | None) -> None:
         db.commit()  #! local/commit possible #! local/commit-of-fake possible
 def only[T: Mine](db: T) -> None: db.commit()  #! local/commit possible #! local/commit-of-fake possible
 def beside[T: (Mine, Model)](given: T) -> None: print(given == 1)  #! local/object possible #! local/equal possible #! local/meta possible
+```
+
+## A type variable for classes that assign to an attribute they inherit
+
+Two apps turn on a setting of their base class in `__init__`. Reading it is a use of the setting, whichever app it is.
+A check may name a parent of the types, or leave a union of them.
+
+```toml
+select = []
+
+[[ban]]
+id = "debug"
+names = ["a.Base.debug"]
+message = "Use `log_level`."
+
+[[ban]]
+id = "commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+```
+
+```python
+import sqlite3
+from typing import TypeVar
+
+class Base:
+    debug: bool = False
+
+class App(Base):
+    def __init__(self) -> None: self.debug = True  #! local/debug
+
+class Tool(Base):
+    def __init__(self) -> None: self.debug = True  #! local/debug
+
+class Other:
+    debug = True
+
+class Quiet(sqlite3.Connection):
+    def commit(self) -> None: ...
+
+class Loud(sqlite3.Connection): ...
+
+class Cloud:
+    def commit(self) -> None: ...
+
+Db = TypeVar("Db", sqlite3.Connection, Cloud)
+Silent = TypeVar("Silent", Quiet, None)
+
+def plain(x: App | Tool) -> None: print(x.debug)  #! local/debug
+def every[T: (App, Tool)](x: T) -> None: print(x.debug)  #! local/debug
+def some[T: (App, Other)](x: T) -> None: print(x.debug)  #! local/debug possible
+def none[T: (Other, None)](x: T) -> None: print(x.debug)
+def maybe[T: App | None](x: T) -> None:
+    if x:
+        print(x.debug)  #! local/debug
+
+def silent(db: Silent) -> None:
+    if isinstance(db, sqlite3.Connection):
+        db.commit()
+
+def parent[T: (Quiet, Loud, None)](db: T) -> None:
+    if isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/commit possible
+
+def child[T: sqlite3.Connection](db: T) -> None:
+    if isinstance(db, Quiet):
+        db.commit()
+    elif isinstance(db, Loud):
+        db.commit()  #! local/commit
+
+def beside(db: Db | None) -> None:
+    if isinstance(db, (sqlite3.Connection, Cloud)):
+        db.commit()  #! local/commit possible
 ```
 
 ## A result behind a decorator depends on the types of the decorator
