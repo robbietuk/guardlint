@@ -84,6 +84,12 @@ def shipped_crates() -> list[dict[str, str]]:
     return sorted(crates, key=lambda crate: (crate["name"], crate["version"]))
 
 
+def saved_copy(crate: dict[str, str]) -> Path:
+    """Where the licence of a crate that comes without one is saved."""
+    information = Path(crate["manifest_path"]).with_name(".cargo_vcs_info.json")
+    return COPIES / f"{json.loads(information.read_text())['git']['sha1']}.txt"
+
+
 def crate_texts(crate: dict[str, str]) -> list[str]:
     root = Path(crate["manifest_path"]).parent
     # Sorted as text, because Windows sorts paths without regard to case.
@@ -94,12 +100,11 @@ def crate_texts(crate: dict[str, str]) -> list[str]:
         if LICENSE_FILE.search(name) and Path(name).suffix not in NOT_A_LICENSE
     ]
     if not any(path.parent == root for path in files):
-        commit = json.loads((root / ".cargo_vcs_info.json").read_text())["git"]["sha1"]
-        copy = COPIES / f"{commit}.txt"
+        copy = saved_copy(crate)
         if not copy.exists():
             sys.exit(
                 f"{crate['name']} {crate['version']} has no licence file. Save the one from "
-                f"{crate['repository']} at commit {commit} as {copy}"
+                f"{crate['repository']} at commit {copy.stem} as {copy}"
             )
         files.insert(0, copy)
     return [path.read_text(encoding="utf-8") for path in files]
