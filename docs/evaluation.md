@@ -324,6 +324,8 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error.
+- `no-silent-fallback` doesn't report `if missing_ok: return None` with a `raise` below it, but does report the reverse, `if strict: raise`
+  with a `return None` below it.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
   reports programs that write ordinary output to `stderr`, such as `java -version`.
@@ -351,6 +353,9 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.
 - A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
   import names the module.
+- A ban on a comparison knows those that `@dataclass` and attrs' `@define`, `@frozen` and `@mutable` write. For any other class without its
+  own `__eq__` in the code, such as one with `@attr.s`, the name means `object.__eq__`, so `==` on almost everything is reported.
+  A ban on a comparison that `@total_ordering` or `@attr.s` writes is refused, because guardlint finds no such method.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
