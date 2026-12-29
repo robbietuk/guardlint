@@ -613,6 +613,117 @@ fn a_hook_does_not_repeat_after_a_command_what_it_said_about_an_edit() {
     assert_eq!(hook(folder.path(), None, &edit(&file)).0, 2);
 }
 
+/// What a hook of Claude Code gets, which names the agent.
+fn from_agent((session, agent): (&str, Option<&str>), input: &str) -> String {
+    let mut start = format!("{{\"session_id\": {session:?}, ");
+    if let Some(agent) = agent {
+        start += &format!("\"agent_id\": {agent:?}, ");
+    }
+    if !input.contains("hook_event_name") {
+        start += "\"hook_event_name\": \"PostToolUse\", ";
+    }
+    input.replacen('{', &start, 1)
+}
+
+/// The exit code, and all that the agent hears.
+fn heard(folder: &Path, input: &str, options: &[&str]) -> (i32, String) {
+    let output = start_hook(folder, Some(folder), input, options)
+        .wait_with_output()
+        .unwrap();
+    let code = output.status.code().unwrap();
+    if output.stdout.is_empty() {
+        return (code, String::from_utf8(output.stderr).unwrap());
+    }
+    assert_eq!((code, output.stderr), (0, Vec::new()));
+    let shown: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let shown = &shown["hookSpecificOutput"];
+    assert_eq!(shown["hookEventName"], "PostToolUse");
+    let text = shown["additionalContext"].as_str().unwrap().to_string();
+    (code, text)
+}
+
+const MAIN: (&str, Option<&str>) = ("s", None);
+const SUBAGENT: (&str, Option<&str>) = ("s", Some("a"));
+
+#[test]
+fn a_hook_says_once_that_the_findings_are_gone() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", ""), ("b.py", "x = 1\n")]);
+    let here = folder.path();
+    let write = |name: &str, text: &str| fs::write(here.join(name), text).unwrap();
+    let edited = |agent, name: &str| heard(here, &from_agent(agent, &edit(&here.join(name))), &[]);
+    let command = || heard(here, &from_agent(MAIN, COMMAND), &[]);
+    let gone = "guardlint no longer finds the problems that it reported in a.py.";
+
+    write("a.py", "getattr(1, 'a')\ngetattr(1, 'b')\n");
+    assert_eq!(edited(SUBAGENT, "a.py").0, 2);
+    assert_eq!(edited(MAIN, "a.py").0, 2);
+    // It says nothing about files that were clean, or while something is left.
+    assert_eq!(edited(MAIN, "b.py"), NOTHING);
+    write("a.py", "getattr(1, 'b')\n");
+    assert!(edited(MAIN, "a.py").1.starts_with("1 problem"));
+    // A file that can't be read says nothing about what is in it.
+    write("a.py", "x = = 1\n");
+    assert!(!edited(MAIN, "a.py").1.contains("no longer"));
+    write("a.py", "x = 1\n");
+    assert_eq!(edited(MAIN, "a.py"), (0, gone.to_string()));
+    assert_eq!(edited(MAIN, "a.py"), NOTHING);
+    // Each agent hears about what it was told itself.
+    assert_eq!(edited(("other", None), "a.py"), NOTHING);
+    assert_eq!(edited(SUBAGENT, "a.py").1, gone);
+
+    // After a command too, and next to findings in other files.
+    write("a.py", "getattr(1, 'a')\n");
+    assert_eq!(command().0, 2);
+    write("a.py", "x = 2\n");
+    write("b.py", "getattr(1, 'a')\n");
+    let (code, text) = command();
+    assert_eq!(code, 2);
+    assert!(
+        text.starts_with(&format!("{gone}\n1 problem in 2 files\n")),
+        "{text}"
+    );
+    write("b.py", "x = 2\n");
+    assert_eq!(command().1, gone.replace("a.py", "b.py"));
+    assert_eq!(command(), NOTHING);
+}
+
+#[test]
+fn a_finding_that_is_only_left_out_is_not_gone() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let here = folder.path();
+    let input = from_agent(MAIN, &edit(&here.join("a.py")));
+    fs::write(here.join("a.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(heard(here, &input, &[]).0, 2);
+    commit(here);
+    assert_eq!(heard(here, &input, &["--since", "HEAD"]), NOTHING);
+    assert_eq!(run(here, &["baseline", "--allow-more"]).code, 0);
+    assert_eq!(heard(here, &input, &[]), NOTHING);
+    fs::write(here.join("a.py"), "x = 1\n").unwrap();
+    assert!(heard(here, &input, &[]).1.contains("no longer finds"));
+}
+
+#[test]
+fn a_hook_works_when_it_can_not_remember_what_it_said() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let here = folder.path();
+    let record = here.join(".git/guardlint-hook-told.json");
+    let input = from_agent(MAIN, &edit(&here.join("a.py")));
+    let first = heard(here, &input, &[]);
+    assert_eq!(first.0, 2);
+    for text in ["", "[", "{\"s \": 1}", "\u{0}"] {
+        fs::write(&record, text).unwrap();
+        assert_eq!(heard(here, &input, &[]), first, "{text}");
+    }
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    for _ in 0..2 {
+        assert_eq!(heard(here, &input, &[]), first);
+    }
+    // An agent that is not known.
+    let input = edit(&here.join("a.py")).replacen('{', "{\"session_id\": 3, ", 1);
+    assert_eq!(heard(here, &input, &[]), first);
+}
+
 #[test]
 fn a_hook_can_leave_out_what_was_there_before() {
     let old = "def f(x):\n    return getattr(x, 'old')\n";

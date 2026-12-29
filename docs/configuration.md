@@ -893,6 +893,8 @@ does. A command doesn't say what it changed, so guardlint asks git:
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
 - What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. The time of that file says when the hook last
   ran. You can delete it.
+- What it told each agent in the last 24 hours is in `guardlint-hook-told.json` beside that file, as numbers and paths of files, without code. It is
+  only there to keep the output short, so you can delete it too. Outside a git repository, nothing is remembered.
 
 For all changes:
 
@@ -911,7 +913,8 @@ For all changes:
   the agent was started in, and there also in place of settings in folders inside. Another worktree of its repository uses the file at the same
   place in that worktree, and has to have it, unless you name a file outside the repository. Other
   projects, and other repositories inside this one, keep their own settings.
-- It says nothing about files that are clean or not Python. It leaves files outside the project alone too,
+- When nothing is left of what it told the agent about a file, and nothing new is wrong there, it says once that it no longer finds
+  those problems. It says nothing about other files that are clean, or not Python. It leaves files outside the project alone too,
   unless they belong to another project with settings of its own.
 - Rules in Python are code, so they run only for the project that the agent was started in: the one whose settings apply to
   that folder, which Claude Code names in `CLAUDE_PROJECT_DIR`. When that folder

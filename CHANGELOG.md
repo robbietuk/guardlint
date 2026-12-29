@@ -97,6 +97,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` shows the line of code under each finding,** so that the agent need not open the file for it.
 - **`guardlint hook --since HEAD` tells the agent only what is new since the last commit,** and how many older findings it left out. Without the
   option, it still reports everything in the files that the agent changed. `guardlint setup claude` doesn't add the option.
+- **`guardlint hook` tells the agent when the findings that it reported in a file are gone.** Before, it was silent then, as if it had not run.
 
 ### Fixed
 

@@ -145,14 +145,14 @@ pub(crate) struct ForAgent<'a> {
 }
 
 /// What the hook prints: as many findings of each rule as the agent gets to read, after how to fix them.
-/// Whatever cuts the text, the start is what is left.
-pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
+/// Whatever cuts the text, the start is what is left. Also returns the findings of each project that are in it.
+pub(crate) fn for_agent<'a>(projects: &[ForAgent<'a>]) -> Result<(String, Vec<Vec<&'a Finding>>)> {
     let spread: Vec<_> = projects
         .iter()
         .map(|project| (project, over_files(&project.compared.new)))
         .collect();
-    let print = |limit| -> Result<String> {
-        let mut out = Vec::new();
+    let print = |limit| -> Result<_> {
+        let (mut out, mut shown) = (Vec::new(), Vec::new());
         if projects.len() > 1 {
             let all = projects.iter().map(|project| project.compared.new.len());
             let problems = count(all.sum(), "problem");
@@ -163,15 +163,15 @@ pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
             )?;
         }
         for (project, findings) in &spread {
-            project.print(&mut out, findings, limit)?;
+            shown.push(project.print(&mut out, findings, limit)?);
         }
-        Ok(String::from_utf8(out)?)
+        Ok((String::from_utf8(out)?, shown))
     };
     let mut text = print(1)?;
-    let room = AGENT_READS.max(text.len() + AT_LEAST);
+    let room = AGENT_READS.max(text.0.len() + AT_LEAST);
     for limit in 2..=FOR_AGENT {
         let longer = print(limit)?;
-        if longer.len() > room {
+        if longer.0.len() > room {
             break;
         }
         text = longer;
@@ -196,8 +196,13 @@ fn over_files(findings: &[Finding]) -> Vec<&Finding> {
     ranked.into_iter().map(|(_, finding)| finding).collect()
 }
 
-impl ForAgent<'_> {
-    fn print(&self, out: &mut impl Write, findings: &[&Finding], limit: usize) -> Result<()> {
+impl<'a> ForAgent<'a> {
+    fn print(
+        &self,
+        out: &mut impl Write,
+        findings: &[&'a Finding],
+        limit: usize,
+    ) -> Result<Vec<&'a Finding>> {
         // Paths are relative to each project, so this has to be next to them.
         for note in self.notes {
             writeln!(out, "note: {note}")?;
@@ -210,7 +215,8 @@ impl ForAgent<'_> {
         }
         how_to_fix(out, shown.iter().copied())?;
         writeln!(out)?;
-        list(out, &shown, &left_out, true)
+        list(out, &shown, &left_out, true)?;
+        Ok(shown)
     }
 
     /// After a command, the agent does not know which files were checked.
@@ -272,6 +278,20 @@ impl ForAgent<'_> {
         }
         Ok(())
     }
+}
+
+/// The first of these files, and how many more there are.
+pub(crate) fn some_of(files: &[String]) -> String {
+    let names: Vec<_> = files
+        .iter()
+        .take(FOR_AGENT)
+        .map(|file| quoted(file))
+        .collect();
+    let more = match files.len().saturating_sub(FOR_AGENT) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", names.join(", "))
 }
 
 /// The innermost folder that all of these are in, unless that is `root`, which their paths are relative to.

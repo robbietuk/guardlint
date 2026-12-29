@@ -3,6 +3,7 @@
 mod hook;
 mod output;
 mod setup;
+mod told;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};

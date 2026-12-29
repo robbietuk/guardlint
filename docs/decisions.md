@@ -1192,4 +1192,10 @@ enough for the linters. Only the docstring says that the caller needs the error.
 - **Leaving out what was there before is an option,** `--since`, with the meaning that it has in `check`. Some projects want agents to clean up what they
   touch, and nothing should fall silent after an upgrade. `guardlint setup claude` doesn't write it: an older guardlint on
   the machine of someone who shares the settings would refuse to run, and the agent would hear nothing.
+- **It says when findings are gone, and only then.** With exit code 0, Claude Code shows the agent only JSON on standard output, in
+  `additionalContext`. The sentence says that guardlint no longer finds them, not that the file is clean, because an exception
+  also makes a finding go away. What is recorded or older but still there doesn't count as gone.
+- **What each agent has heard is in a second file in git's folder.** The first one is read by older versions, and is about files and not about agents. Agents are
+  told apart by `session_id`, and subagents by `agent_id`. It has the whole path of each file with open findings, so that a check at the end of a turn can
+  look at those files again. If it can't be read or written, the agent hears everything, and nobody gets an error.
 - **When the comparison fails, everything is listed.** Too much is better than an agent that hears nothing.
