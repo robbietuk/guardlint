@@ -29,7 +29,7 @@ use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
     AttributeUse, Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver,
-    TargetKind, attribute_of, find_environment,
+    TargetKind, attribute_of, find_environment, first_name,
 };
 use crate::source::{STACK_SIZE, too_deep};
 use crate::{Ranged, TextRange, TextSize};
@@ -2067,6 +2067,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
                     self.look_up_attribute(expr, attribute, candidates, call, false);
                 }
+                if attribute.ctx.is_load() {
+                    self.look_up_renamed(expr, attribute, call);
+                }
                 if let Some(candidates) = names.submodules.get(attribute.attr.as_str()) {
                     self.look_up_module(expr, attribute, candidates);
                 }
@@ -2177,6 +2180,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             Expr::Attribute(_) => {
                 let mut symbols = names.all_symbols.clone();
                 symbols.retain(|&id| imported.contains(&names.all[id]));
+                symbols.extend(imported.iter().flat_map(|name| self.renamed(name)));
                 symbols
             }
             _ => return,
@@ -2397,6 +2401,25 @@ impl<'a, 'db> Walk<'a, 'db> {
                     || (!names.by_import.is_empty() && self.imports.contains_key(word))
                     || (has_star && names.by_import.keys().any(|name| last_part(name) == word))
             })
+            || self.may_name_renamed(text)
+    }
+
+    /// Whether a string has something like `socket.error`, which leads to a target with another name.
+    fn may_name_renamed(&self, text: &str) -> bool {
+        let is_in_name = |letter: char| matches!(letter, '_' | '.') || letter.is_alphanumeric();
+        !self.checker.names.all_symbols.is_empty()
+            && text.split(|letter| !is_in_name(letter)).any(|dotted| {
+                let Some(dot) = dotted.find('.') else {
+                    return false;
+                };
+                let (name, rest) = dotted.split_at(dot);
+                // What follows may be an attribute of the target. No real name has many more parts.
+                let ends = rest.match_indices('.').skip(1).take(20).map(|(at, _)| at);
+                ends.chain([rest.len()]).any(|end| {
+                    self.names_from_imports(name, &rest[..end])
+                        .any(|(full_name, _)| !self.renamed(&full_name).is_empty())
+                })
+            })
     }
 
     /// Looks for targets among `candidates`, whose last part is the attribute's name.
@@ -2465,6 +2488,68 @@ impl<'a, 'db> Walk<'a, 'db> {
         );
     }
 
+    /// Looks for targets that a module has under another name, as in `socket.error` for `OSError`.
+    /// Asking ty for every attribute would take several times as long as all the rest, so the text of the
+    /// imports has to say that it is one of a module.
+    fn look_up_renamed(
+        &mut self,
+        expr: &'a Expr,
+        attribute: &ExprAttribute,
+        call: Option<&'a ExprCall>,
+    ) {
+        let is_imported = |name: &str| self.imports.contains_key(name);
+        if self.checker.names.all_symbols.is_empty()
+            || !first_name(expr).is_some_and(|name| is_imported(&name.id) || is_imported("*"))
+        {
+            return;
+        }
+        let Some(dotted) = Dotted::read(expr) else {
+            return;
+        };
+        let unreachable = OnceCell::new();
+        let mut ids: Vec<usize> = Vec::new();
+        for (name, import) in self.imported_names(&dotted) {
+            let renamed = self.renamed(&name);
+            // ty gives code that never runs no type.
+            if !renamed.is_empty()
+                && (!unreachable.get_or_init(|| self.open.is_unreachable(&attribute.value))
+                    || self.refers_to(&dotted, import))
+            {
+                ids.extend(renamed);
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let resolution = if unreachable.get() == Some(&true) {
+            Resolution::ImportName
+        } else {
+            let found = self
+                .resolver
+                .attribute_is(self.open, attribute, &ids, false);
+            ids = found.targets;
+            Resolution::Definition
+        };
+        for id in ids {
+            self.send(id, expr.range(), resolution, call);
+        }
+    }
+
+    /// The targets that a module has under another name, for a full name such as `socket.error`.
+    fn renamed(&self, full_name: &str) -> Vec<usize> {
+        let Some((module, name)) = full_name.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let held = self.resolver.held_by_module(self.open, module, name);
+        let same_name = self.checker.names.symbols.get(name);
+        held.iter()
+            .copied()
+            .filter(|id| same_name.is_none_or(|same| !same.contains(id)))
+            .collect()
+    }
+
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
     /// a module that this file does not import.
     fn may_be_in_module(&self, object: &Expr) -> bool {
@@ -2524,12 +2609,20 @@ impl<'a, 'db> Walk<'a, 'db> {
         &'s self,
         dotted: &'s Dotted<'s>,
     ) -> impl Iterator<Item = (String, &'s Import)> {
-        let name = dotted.name();
+        self.names_from_imports(dotted.name(), &dotted.rest)
+    }
+
+    /// The same for the first name and what follows it, such as `rq` and `.get`.
+    fn names_from_imports<'s>(
+        &'s self,
+        name: &'s str,
+        rest: &'s str,
+    ) -> impl Iterator<Item = (String, &'s Import)> {
         let imports_of = |bound: &str| self.imports.get(bound).into_iter().flatten();
-        let explicit = imports_of(name)
-            .map(|import| (format!("{}{}", import.stands_for, dotted.rest), import));
-        let from_stars = imports_of("*")
-            .map(move |star| (format!("{}.{name}{}", star.stands_for, dotted.rest), star));
+        let explicit =
+            imports_of(name).map(move |import| (format!("{}{rest}", import.stands_for), import));
+        let from_stars =
+            imports_of("*").map(move |star| (format!("{}.{name}{rest}", star.stands_for), star));
         explicit.chain(from_stars)
     }
 
