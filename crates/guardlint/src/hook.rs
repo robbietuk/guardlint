@@ -2,7 +2,7 @@
 //!
 //! The codes and streams are those of <https://code.claude.com/docs/en/hooks>: with exit code 2, the
 //! agent sees what is on standard error. With any other code, only the person does. With 0, the agent sees
-//! `additionalContext` in JSON on standard output.
+//! `additionalContext` in JSON on standard output, and the `reason` of a `decision`.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +29,11 @@ const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
 pub(crate) const TELL_PERSON: u8 = 1;
 
+/// What an agent hears that wants to stop, before the findings.
+const AT_END: &str = "Before you stop: guardlint told you about these problems, and they are still there. Fix them now. For one that is right \
+                      as it is, add the exception comment with the reason, or tell the person why it stays. You hear this once, \
+                      and can stop after that.\n";
+
 /// How the hook was started. As text, this tells hooks apart that report different things.
 #[derive(Debug)]
 pub(crate) struct Options {
@@ -41,10 +46,13 @@ pub(crate) struct Options {
 /// Only what is needed here, so that nothing else in the input matters.
 #[derive(Deserialize)]
 struct Input {
-    #[serde(default)]
-    tool_input: ToolInput,
+    #[serde(default, rename = "tool_input")]
+    tool: ToolInput,
     #[serde(default)]
     hook_event_name: Value,
+    /// Whether the agent wanted to stop before in this turn, and a hook kept it going.
+    #[serde(default)]
+    stop_hook_active: Value,
 }
 
 #[derive(Deserialize, Default)]
@@ -85,8 +93,9 @@ fn check(here: &Path, options: Options) -> Result<bool> {
     let mut input = Vec::new();
     std::io::stdin().lock().read_to_end(&mut input)?;
     let Input {
-        tool_input,
+        tool,
         hook_event_name: event,
+        stop_hook_active,
     } = serde_json::from_slice(&input)
         .context("expected JSON about a tool call on standard input, as a hook gets it")?;
     // The agent may have moved to another folder since it started.
@@ -107,9 +116,14 @@ fn check(here: &Path, options: Options) -> Result<bool> {
     };
     // Also when there is nothing to check, so that `guardlint setup claude --check` can tell that it runs.
     let record = Repository::note_hook(&engines.project);
-    let outcome = if let Some(edited) = tool_input.file_path.or(tool_input.notebook_path) {
+    if matches!(event.as_str(), Some("Stop" | "SubagentStop")) {
+        let told = Told::open(record.as_deref(), &input, &hook);
+        engines.check_at_end(told, stop_hook_active == true)?;
+        return Ok(true);
+    }
+    let outcome = if let Some(edited) = tool.file_path.or(tool.notebook_path) {
         engines.check_edited(here.join(edited))?
-    } else if tool_input.command.is_some() {
+    } else if tool.command.is_some() {
         let now = serde_json::from_slice(&input).map(|Now { cwd }| here.join(cwd));
         let now = now.ok().filter(|folder| folder.is_dir());
         let now = match now {
@@ -278,6 +292,72 @@ impl Engines {
             }
         }
         outcome
+    }
+
+    /// Keeps an agent that wants to stop going, once, if something that it was told about is still there.
+    ///
+    /// What else is wrong is left out: the agent may only have answered a question, and git can't tell who changed a
+    /// file.
+    fn check_at_end(&self, mut told: Told, is_kept_going: bool) -> Result<()> {
+        let open = told.ask();
+        if is_kept_going || open.is_empty() {
+            told.save();
+            return Ok(());
+        }
+        // One file can have been named with a link in its path, and without.
+        let mut files: BTreeMap<PathBuf, BTreeSet<u64>> = BTreeMap::new();
+        for (file, findings) in open {
+            if file.is_file() {
+                files
+                    .entry(without_links(file))
+                    .or_default()
+                    .extend(findings);
+            }
+        }
+        let mut repositories: BTreeMap<Option<PathBuf>, Vec<PathBuf>> = BTreeMap::new();
+        let mut tops: BTreeMap<&Path, Option<PathBuf>> = BTreeMap::new();
+        for file in files.keys() {
+            let folder = file.parent().unwrap_or(file);
+            let top = tops.entry(folder).or_insert_with(|| {
+                let around = Repository::around(folder, Trust::Untrusted).ok().flatten();
+                around.map(|repository| without_links(repository.top()))
+            });
+            repositories
+                .entry(top.clone())
+                .or_default()
+                .push(file.clone());
+        }
+        let project = without_links(self.project.clone());
+        let mut outcome = Outcome::default();
+        for (top, paths) in repositories {
+            // The hook did not leave them out before.
+            let new = self.check(&project, top.as_deref(), &paths, |_| Standing::Tracked);
+            outcome.found.extend(new.found);
+            outcome.problem = new.problem.or(outcome.problem);
+        }
+        for found in &mut outcome.found {
+            let root = found.engine.root().to_path_buf();
+            found.compared.new.retain(|finding| {
+                files
+                    .get(&root.join(&finding.path))
+                    .is_some_and(|open| open.contains(&finding.id()))
+            });
+        }
+        outcome.found.retain(|found| !found.compared.new.is_empty());
+        if outcome.found.is_empty() {
+            if let Some(problem) = outcome.problem {
+                return Err(problem);
+            }
+            told.save();
+            return Ok(());
+        }
+        let text = outcome.text(&project, &mut told, Some(AT_END))?;
+        told.ask();
+        told.save();
+        // With exit code 2, Claude Code would take a line of code with `No such file` for a hook that is missing.
+        let answer = json!({ "decision": "block", "reason": text });
+        writeln!(std::io::stdout().lock(), "{answer}")?;
+        Ok(())
     }
 
     fn check_repository(&self, repository: &Repository, outcome: &mut Outcome) -> Result<()> {
@@ -721,6 +801,14 @@ impl Outcome {
             }
             return Ok(true);
         }
+        let text = self.text(project, &mut told, gone.map(|gone| gone + "\n").as_deref())?;
+        told.save();
+        std::io::stderr().lock().write_all(text.as_bytes())?;
+        Ok(false)
+    }
+
+    /// What the agent gets to read about the findings, of which there must be some, after `start`. Notes them as told.
+    fn text(mut self, project: &Path, told: &mut Told, start: Option<&str>) -> Result<String> {
         // Nothing names the agent's own project, so it must not look like a part of another one. Of the
         // projects around that folder, it is the innermost.
         self.found.sort_by_key(|found| {
@@ -738,7 +826,7 @@ impl Outcome {
                 root: found.engine.root(),
                 chosen: found.chosen.as_deref(),
                 no_python_plugins: found.no_python_plugins,
-                told: &told,
+                told,
             })
             .collect();
         let mut text = String::new();
@@ -748,9 +836,7 @@ impl Outcome {
                 "warning: guardlint had a problem with the changed files: {error:#}"
             )?;
         }
-        if let Some(gone) = gone {
-            writeln!(text, "{gone}")?;
-        }
+        text += start.unwrap_or_default();
         let (findings, shown) = for_agent(&projects)?;
         text += &findings;
         let shown: Vec<_> = (self.found.iter().zip(shown))
@@ -766,9 +852,7 @@ impl Outcome {
             }
             told.tell(file, &finding);
         }
-        told.save();
-        std::io::stderr().lock().write_all(text.as_bytes())?;
-        Ok(false)
+        Ok(text)
     }
 
     /// Names the files in which everything that the agent has heard of is gone, and nothing else is wrong.

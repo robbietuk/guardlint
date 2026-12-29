@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use guardlint_core::Finding;
@@ -53,6 +53,8 @@ struct InFile {
     open: BTreeSet<u64>,
     /// Those that were gone since.
     gone: BTreeSet<u64>,
+    /// Those that the agent was asked about when it wanted to stop, and has not heard of since.
+    asked: BTreeSet<u64>,
 }
 
 /// The record for one agent. While this exists, others that ask wait.
@@ -130,7 +132,22 @@ impl Told {
     pub(crate) fn tell(&mut self, file: String, finding: &Finding) {
         let heard = self.heard.files.entry(file).or_default();
         heard.gone.remove(&finding.id());
+        heard.asked.remove(&finding.id());
         heard.open.insert(finding.id());
+    }
+
+    /// The findings that were there when the hook last looked, by file, without those that this gave before and that the
+    /// agent has not heard of since.
+    pub(crate) fn ask(&mut self) -> Vec<(PathBuf, BTreeSet<u64>)> {
+        let mut all = Vec::new();
+        for (path, file) in &mut self.heard.files {
+            let new: BTreeSet<_> = file.open.difference(&file.asked).copied().collect();
+            file.asked.clone_from(&file.open);
+            if !new.is_empty() {
+                all.push((path.into(), new));
+            }
+        }
+        all
     }
 
     pub(crate) fn save(self) {

@@ -1210,3 +1210,24 @@ when only an exception for it was taken out. A finding that comes back in slight
 that was deleted, committed, or put back as it was in the last commit by a command is not looked at, so nothing says that its findings are gone. Whether agents do better
 with any of this has not been measured.
 **To change:** easy: `REPEAT` in `told.rs`, `WIDTH` in `place.rs`.
+
+## 96. When the agent wants to stop, the hook asks once about what it told this agent
+
+**Why:** nothing looked again when an agent said that it was done, so a finding that it ignored stayed until the commit. In
+[a study of Claude Code](https://arxiv.org/abs/2607.26819), one message after a violation fixed 16 of 19 runs. That this holds for findings of a
+linter is an inference. The check after each edit stays, since one only at the end comes late.
+
+- **It asks only about what the hook told this agent, and what is still there.** The event comes after each answer, also when the agent only explained something. git can't tell who
+  made a change, so a look at all changes would send the agent to work on what the person is in the middle of. The price: what no hook saw stays unsaid.
+- **It can't keep an agent going without end.** It says nothing when `stop_hook_active` is set. A finding that it asked about counts as asked, also for later
+  turns, until the hook after an edit or command tells the agent about it again. An agent that keeps a finding on purpose is told to add the exception comment, or to tell the person.
+- **It answers with JSON and exit code 0,** although code 2 with the text on standard error does the same. At these events, Claude Code takes a text on
+  standard error with `No such file` in it for a hook that is missing, and the text can hold any line of code.
+- **An older setup without these events still passes `--check`,** which says "not set up". The hook does the rest without them, someone may not want them, and a check that
+  passed must not fail after an upgrade. Running `guardlint setup claude` adds them, as decision 76 says for everything that is missing.
+- **A guardlint that doesn't know the events does nothing there.** 0.4.0 exits with 0 and prints nothing, so shared settings do no harm.
+
+**What this misses:** files that no hook looked at, as after a background command; findings left out of a long list; everything outside a git repository. When another hook
+keeps the agent going, what it breaks after that is not asked about at the end of the turn. It has not been tried in a session of Claude Code, only with the
+input that its documentation describes. Whether agents fix more this way has not been measured.
+**To change:** easy: `check_at_end` in `hook.rs`.
