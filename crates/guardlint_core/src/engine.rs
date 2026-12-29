@@ -1,3 +1,4 @@
+mod loosened;
 mod report;
 mod rules;
 mod walk;
@@ -38,8 +39,6 @@ use rules::{
     split_off_settled,
 };
 use walk::Walk;
-
-mod loosened;
 
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
 const NOT_CHECKED: &str = "guardlint/not-checked";
