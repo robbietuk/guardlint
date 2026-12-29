@@ -1,18 +1,20 @@
 //! Handlers that swallow an error which the docstring promises to the caller.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use guardlint_core::ast::visitor::{Visitor, walk_stmt};
 use guardlint_core::ast::{
-    Expr, ExprStringLiteral, Number, Stmt, StmtFunctionDef, StmtIf, StmtTry, StmtWith,
+    BoolOp, CmpOp, Expr, ExprStringLiteral, Number, Stmt, StmtFor, StmtFunctionDef, StmtIf,
+    StmtTry, StmtWhile, StmtWith,
 };
 use guardlint_core::{Catch, FileContext, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize};
 use regex::Regex;
 
 use super::{
     Names, SetNames, always_raises, assignment, caught, handlers_of, header, holds, is_every_error,
-    is_singleton, raises,
+    is_nothing, raises,
 };
 use crate::{describe, last_name, off_by_default};
 
@@ -116,7 +118,7 @@ fn check(file: &FileContext, function: &StmtFunctionDef, report: &mut Reporter) 
             });
             if swallowed.is_empty()
                 || may_raise(file, handler.body)
-                || raises_later(function, &raised, attempt.body(), &handler)
+                || raises_later(file, function, &raised, attempt, &handler)
             {
                 continue;
             }
@@ -153,6 +155,18 @@ struct Handler<'a> {
 }
 
 impl<'a> Attempt<'a> {
+    /// The body, and the `else`, which an error skips.
+    fn success(self) -> Vec<TextRange> {
+        let orelse = match self {
+            Self::Try(attempt) => &*attempt.orelse,
+            Self::With(_) => &[],
+        };
+        let blocks = [self.body(), orelse].into_iter();
+        let ends = blocks.filter_map(|block| block.first().zip(block.last()));
+        ends.map(|(first, last)| TextRange::new(first.start(), last.end()))
+            .collect()
+    }
+
     fn body(self) -> &'a [Stmt] {
         match self {
             Self::Try(attempt) => &attempt.body,
@@ -285,11 +299,7 @@ fn may_raise(file: &FileContext, body: &[Stmt]) -> bool {
         }
 
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            let is_end = |call: &Expr| {
-                call.is_call_expr()
-                    && self.file.type_name(call).as_deref() == Some("Never")
-                    && !ends_quietly(self.file, call)
-            };
+            let is_end = |call: &Expr| never_returns(self.file, call);
             let is_quiet = stmt.as_raise_stmt().is_some_and(|raise| {
                 let error = raise.exc.as_deref();
                 error.is_some_and(|error| ends_quietly(self.file, error))
@@ -338,9 +348,10 @@ fn ends_quietly(file: &FileContext, end: &Expr) -> bool {
 /// Whether the function goes on after a handler and raises in the end: always, as when every attempt failed, or
 /// because of what the handler set, as in `problem = error` and then `raise problem`.
 fn raises_later(
+    file: &FileContext,
     function: &StmtFunctionDef,
     raised: &Raised,
-    attempt: &[Stmt],
+    attempt: Attempt,
     handler: &Handler,
 ) -> bool {
     if leaves_function(handler.body) {
@@ -353,19 +364,37 @@ fn raises_later(
     };
     let set = names_set(handler.body);
     let end = handler.range.end();
-    // Every attempt or place to look failed. A value that the handler made up may still be returned before that.
-    let is_returned = |name: &String| {
-        let last = raised.returned.get(name.as_str());
-        last.is_some_and(|&at| at >= end)
+    // `row = None`, and then the `try` that sets it.
+    let start = attempt.body().first().map_or(end, Ranged::start);
+    let set_by_attempt = names_set(attempt.body());
+    let before: Vec<_> = set_by_attempt
+        .iter()
+        .filter(|name| !set.contains(*name))
+        .filter_map(|name| {
+            let values = raised.values.get(name.as_str())?;
+            let before = values[..values.partition_point(|(at, _)| *at < start)].last()?;
+            Some((name.as_str(), before.1?))
+        })
+        .collect();
+    let mut known = values_after(handler.body);
+    known.extend(before.iter().copied());
+    let way = Way {
+        file,
+        raised,
+        success: attempt.success(),
+        handler,
+        set: &set,
+        known,
+        in_loop: Cell::new(false),
     };
-    if raises_at_end(&function.body, end) && !set.iter().any(is_returned) {
+    if way.ends_in_raise(&function.body, true) {
         return true;
     }
     let is_later = |raised: &HashMap<&str, TextSize>, name: &str| {
         raised.get(name).is_some_and(|&at| at >= end)
     };
     let is_raised_for = |name: &str, value: &Expr| {
-        let last = raised.last_holding.get(&(name, truth(value)));
+        let last = Plain::of(value).and_then(|kind| raised.last_holding.get(&(name, kind)));
         last.is_some_and(|&at| at >= end)
     };
     if set.iter().any(|name| is_later(&raised.alone, name)) {
@@ -383,10 +412,13 @@ fn raises_later(
             targets.iter().any(|target| match target {
                 Expr::Name(name) => {
                     (has_error(value) && is_later(&raised.mentioned, &name.id))
-                        || (is_singleton(value) && is_raised_for(&name.id, value))
+                        || is_raised_for(&name.id, value)
                 }
                 // `errors[name] = error`
-                Expr::Subscript(item) => has_error(value) && raised.is_collected(&item.value, end),
+                Expr::Subscript(item) => {
+                    raised.is_checked(&item.value, end)
+                        || (has_error(value) && raised.is_collected(&item.value, end))
+                }
                 _ => false,
             })
         }),
@@ -411,53 +443,205 @@ fn raises_later(
     if handler.body.iter().any(is_raised) {
         return true;
     }
-    // `row = None`, then the `try` that sets it, and `if row is None: raise` after that.
-    let start = attempt.first().map_or(end, Ranged::start);
-    names_set(attempt).iter().any(|name| {
-        let values = raised
-            .values
-            .get(name.as_str())
-            .map_or(&[][..], Vec::as_slice);
-        let before = values[..values.partition_point(|(at, _)| *at < start)].last();
-        !set.contains(name)
-            && before
-                .is_some_and(|(_, value)| value.is_some_and(|value| is_raised_for(name, value)))
-    })
+    // `if row is None: raise` after that.
+    before
+        .into_iter()
+        .any(|(name, value)| is_raised_for(name, value))
 }
 
-/// Whether the way from `end` to the end of these statements ends in a raise.
-fn raises_at_end(body: &[Stmt], end: TextSize) -> bool {
-    let Some(last) = body.last() else {
-        return false;
-    };
-    match last {
-        Stmt::With(block) => {
-            let mut calls = block
-                .items
-                .iter()
-                .filter_map(|item| item.context_expr.as_call_expr());
-            !calls.any(|call| last_name(&call.func) == Some("suppress"))
-                && raises_at_end(&block.body, end)
+/// The names that a handler surely leaves with a plain value, see [`is_plain`].
+fn values_after(body: &[Stmt]) -> Vec<(&str, &Expr)> {
+    let mut known: HashMap<&str, &Expr> = HashMap::new();
+    for stmt in body {
+        let mut set = SetNames(HashSet::new());
+        set.visit_stmt(stmt);
+        known.retain(|name, _| !set.0.contains(name));
+        if let Some((targets, value)) = assignment(stmt)
+            && is_plain(value)
+        {
+            let names = targets.iter().filter_map(Expr::as_name_expr);
+            known.extend(names.map(|name| (name.id.as_str(), value)));
         }
-        Stmt::If(branches) => {
-            let others = &branches.elif_else_clauses;
-            let has_else = others.last().is_some_and(|last| last.test.is_none());
-            let others = others.iter().map(|clause| &*clause.body);
-            let mut all = std::iter::once(&*branches.body).chain(others);
-            // A branch before `end` does not run after it.
-            has_else
-                && all.all(|body| {
-                    body.last().is_some_and(|last| last.end() < end) || raises_at_end(body, end)
-                })
-        }
-        Stmt::Try(attempt) => {
-            let mut others = handlers_of(attempt).peekable();
-            last.start() >= end
-                && others.peek().is_some()
-                && others.all(|other| other.body.last().is_some_and(always_raises))
-        }
-        _ => last.start() >= end && always_raises(last),
     }
+    known.into_iter().collect()
+}
+
+/// `True`, `False`, or a value that says "nothing". [`holds`] knows whether these are true.
+fn is_plain(value: &Expr) -> bool {
+    Plain::of(value).is_some()
+}
+
+/// The way that a function takes after a handler.
+struct Way<'w, 'a> {
+    file: &'w FileContext<'a>,
+    raised: &'w Raised<'w>,
+    /// Where the function is only when nothing went wrong.
+    success: Vec<TextRange>,
+    handler: &'w Handler<'w>,
+    /// The names that the handler sets.
+    set: &'w HashSet<String>,
+    /// The values that are known after it.
+    known: Vec<(&'w str, &'w Expr)>,
+    /// Whether the innermost loop around the handler was looked at.
+    in_loop: Cell<bool>,
+}
+
+impl Way<'_, '_> {
+    /// Whether these statements, with the handler somewhere in them, raise after it. Without `is_last`, the
+    /// handler may skip the end of them, as with `continue`.
+    fn ends_in_raise(&self, body: &[Stmt], is_last: bool) -> bool {
+        let handler = self.handler.range;
+        let at = body.partition_point(|stmt| stmt.end() < handler.end());
+        let Some(around) = body.get(at) else {
+            return false;
+        };
+        if !around.range().contains_range(handler) {
+            return false;
+        }
+        let is_inside = match around {
+            Stmt::With(block) => {
+                !suppresses(self.file, block) && self.ends_in_raise(&block.body, is_last)
+            }
+            Stmt::If(branches) => {
+                let others = branches.elif_else_clauses.iter().map(|other| &*other.body);
+                let mut all = std::iter::once(&*branches.body).chain(others);
+                all.any(|body| self.ends_in_raise(body, is_last))
+            }
+            Stmt::Match(choice) => {
+                let mut cases = choice.cases.iter();
+                cases.any(|case| self.ends_in_raise(&case.body, is_last))
+            }
+            Stmt::Try(outer) => {
+                let mut others = handlers_of(outer);
+                (handlers_of(outer).all(|other| other.body.last().is_some_and(always_raises))
+                    && self.ends_in_raise(&outer.body, is_last))
+                    || others.any(|other| self.ends_in_raise(&other.body, is_last))
+                    || self.ends_in_raise(&outer.orelse, is_last)
+            }
+            Stmt::For(StmtFor { body, orelse, .. })
+            | Stmt::While(StmtWhile { body, orelse, .. }) => {
+                self.ends_in_raise(body, false)
+                    || self.ends_in_raise(orelse, is_last)
+                    || (!self.may_skip_else(around)
+                        && self.surely_raises(orelse)
+                        && self.returns_nothing_made_up(around.end()))
+            }
+            _ => false,
+        };
+        let after = &body[at + 1..];
+        let last = if self.surely_raises(after) {
+            after.last()
+        } else {
+            after.iter().find(|stmt| self.is_last_attempt(stmt))
+        };
+        is_inside || (is_last && last.is_some_and(|last| self.returns_nothing_made_up(last.end())))
+    }
+
+    /// Whether these statements end in a raise, or in a last attempt that raises if it fails.
+    fn surely_raises(&self, body: &[Stmt]) -> bool {
+        body.last().is_some_and(|last| match last {
+            Stmt::With(block) => !suppresses(self.file, block) && self.surely_raises(&block.body),
+            Stmt::If(branches) => {
+                let first = (Some(&*branches.test), &*branches.body);
+                let others = branches.elif_else_clauses.iter();
+                let others = others.map(|other| (other.test.as_ref(), &*other.body));
+                for (test, body) in std::iter::once(first).chain(others) {
+                    if test.is_some_and(|test| is_surely(test, false, &self.known)) {
+                        continue;
+                    }
+                    if !self.surely_raises(body) {
+                        return false;
+                    }
+                    if test.is_none_or(|test| is_surely(test, true, &self.known)) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Stmt::Try(attempt) => {
+                let mut others = handlers_of(attempt);
+                others.all(|other| other.body.last().is_some_and(always_raises))
+                    && (!attempt.handlers.is_empty() || self.surely_raises(&attempt.body))
+            }
+            Stmt::For(_) | Stmt::While(_) => self.is_last_attempt(last),
+            Stmt::Expr(stmt) => never_returns(self.file, &stmt.value),
+            _ => always_raises(last),
+        })
+    }
+
+    /// Whether this is a loop that raises in its `else`, when none of its rounds worked.
+    fn is_last_attempt(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::For(StmtFor { orelse, .. }) | Stmt::While(StmtWhile { orelse, .. }) => {
+                self.surely_raises(orelse)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a `break` may end this loop although no attempt worked.
+    fn may_skip_else(&self, around: &Stmt) -> bool {
+        let is_innermost = !self.in_loop.replace(true);
+        let last = self.handler.body.last();
+        let goes_on = is_innermost && last.is_some_and(Stmt::is_continue_stmt);
+        let end = self.handler.range.end();
+        let breaks = self.raised.breaks.get(&around.start());
+        breaks.into_iter().flatten().any(|place| {
+            let is_skipped = goes_on && place.at >= end;
+            !is_skipped && self.may_reach(place)
+        })
+    }
+
+    /// Whether no `return` between the handler and `last` reads a name that the handler set.
+    fn returns_nothing_made_up(&self, last: TextSize) -> bool {
+        let end = self.handler.range.end();
+        !self.set.iter().any(|name| {
+            let places = self.raised.returned.get(name.as_str());
+            let mut places = places.into_iter().flatten().rev();
+            places.any(|place| place.at >= end && place.at < last && self.may_reach(place))
+        })
+    }
+
+    /// Whether the function may get to a place after the error, with the values that the handler left.
+    fn may_reach(&self, place: &Place) -> bool {
+        if self.success.iter().any(|block| block.contains(place.at)) {
+            return false;
+        }
+        let end = self.handler.range.end();
+        let mut next = place.condition;
+        while let Some(condition) = next.and_then(|index| self.raised.conditions.get(index)) {
+            let test = condition.test;
+            // An earlier one was looked at with other values.
+            if test.start() >= end && is_surely(test, !condition.is_true, &self.known) {
+                return false;
+            }
+            next = condition.outer;
+        }
+        true
+    }
+}
+
+/// Whether a condition is always `wanted` with these values.
+fn is_surely(test: &Expr, wanted: bool, known: &[(&str, &Expr)]) -> bool {
+    match test {
+        // `page and page.ok` is false when `page` is.
+        Expr::BoolOp(joined) if joined.op == BoolOp::And && !wanted => {
+            let mut parts = joined.values.iter();
+            parts.any(|part| is_surely(part, false, known))
+        }
+        _ => holds(test, known) == Some(wanted),
+    }
+}
+
+fn suppresses(file: &FileContext, block: &StmtWith) -> bool {
+    file.mentions("suppress") && !Attempt::With(block).handlers(file).is_empty()
+}
+
+/// Whether this is a call that always raises, by its type, or ends the program with an error.
+fn never_returns(file: &FileContext, call: &Expr) -> bool {
+    call.is_call_expr()
+        && file.type_name(call).as_deref() == Some("Never")
+        && !ends_quietly(file, call)
 }
 
 /// What a function raises, by the names in it. A name has only its last place, so that no handler has to look
@@ -467,20 +651,79 @@ struct Raised<'a> {
     /// `raise problem`, also `from problem`.
     alone: HashMap<&'a str, TextSize>,
     /// `return problem`, or with more around it.
-    returned: HashMap<&'a str, TextSize>,
+    returned: HashMap<&'a str, Vec<Place>>,
+    /// Each `break`, by the start of its loop, apart from those in a `try`, which end a round that worked.
+    breaks: HashMap<TextSize, Vec<Place>>,
+    /// Every condition that leads to a place, as chains from the inner to the outer one.
+    conditions: Vec<Condition<'a>>,
+    condition: Option<usize>,
+    /// The loop that `break` ends here.
+    in_loop: Option<TextSize>,
     /// `raise Failed(str(problem))` too.
     mentioned: HashMap<&'a str, TextSize>,
     /// `if failed:` with a raise in it.
     checks: HashMap<&'a str, Vec<&'a StmtIf>>,
-    /// Where each name gets a value, and the value if it is `True`, `False` or `None`.
+    /// Where each name gets a value, and the value if it is plain, see [`is_plain`].
     values: HashMap<&'a str, Vec<(TextSize, Option<&'a Expr>)>>,
-    /// The checks that hold when the name has this value, see [`truth`].
-    last_holding: HashMap<(&'a str, Option<bool>), TextSize>,
+    /// The checks that hold when the name has this value, see [`Plain`].
+    last_holding: HashMap<(&'a str, Plain), TextSize>,
 }
 
-/// `None` for the value `None`.
-fn truth(value: &Expr) -> Option<bool> {
-    value.as_boolean_literal_expr().map(|value| value.value)
+struct Place {
+    at: TextSize,
+    /// The index of the innermost condition that leads here.
+    condition: Option<usize>,
+}
+
+struct Condition<'a> {
+    test: &'a Expr,
+    /// Whether it has to be true or false to get there.
+    is_true: bool,
+    outer: Option<usize>,
+}
+
+/// Whether a test on a list is true when the list has something in it: `failed`, or `len(failed)` compared with more
+/// than nothing. A test such as `not pages` is about a list that is empty.
+fn says_filled(test: &Expr) -> bool {
+    let is_length = |expr: &Expr| {
+        expr.as_call_expr()
+            .is_some_and(|call| last_name(&call.func) == Some("len"))
+    };
+    match test {
+        Expr::Name(_) => true,
+        Expr::Compare(compare) => {
+            let is_zero = |expr: &Expr| {
+                let number = expr.as_number_literal_expr();
+                number.is_some_and(|number| matches!(&number.value, Number::Int(n) if *n == 0))
+            };
+            match (&*compare.ops, &*compare.operands) {
+                ([CmpOp::Gt | CmpOp::GtE], [length, _]) => is_length(length),
+                ([CmpOp::Eq], [length, other]) => is_length(length) && !is_zero(other),
+                _ => false,
+            }
+        }
+        _ => is_length(test),
+    }
+}
+
+/// The kinds of plain values, see [`is_plain`]. [`holds`] gives the same for all of a kind.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Plain {
+    None,
+    Bool(bool),
+    Empty,
+}
+
+impl Plain {
+    fn of(value: &Expr) -> Option<Self> {
+        if let Some(value) = value.as_boolean_literal_expr() {
+            Some(Self::Bool(value.value))
+        } else if value.is_none_literal_expr() {
+            Some(Self::None)
+        } else {
+            is_nothing(value).then_some(Self::Empty)
+        }
+    }
 }
 
 impl<'a> Raised<'a> {
@@ -490,12 +733,12 @@ impl<'a> Raised<'a> {
         for (&name, checks) in &raised.checks {
             let values = raised.values.get(name).into_iter().flatten();
             let values: HashMap<_, _> = values
-                .filter_map(|(_, value)| value.map(|value| (truth(value), value)))
+                .filter_map(|(_, value)| Some((Plain::of((*value)?)?, (*value)?)))
                 .collect();
-            for (truth, value) in values {
+            for (kind, value) in values {
                 let mut last = checks.iter().rev();
                 let last = last.find(|check| holds(&check.test, &[(name, value)]) == Some(true));
-                let last = last.map(|check| ((name, truth), check.start()));
+                let last = last.map(|check| ((name, kind), check.start()));
                 raised.last_holding.extend(last);
             }
         }
@@ -506,7 +749,7 @@ impl<'a> Raised<'a> {
     fn is_checked(&self, list: &Expr, end: TextSize) -> bool {
         let name = list.as_name_expr().map(|name| name.id.as_str());
         let found = name.and_then(|name| self.checks.get(name)?.last());
-        found.is_some_and(|check| check.start() >= end && check.test.is_name_expr())
+        found.is_some_and(|check| check.start() >= end && says_filled(&check.test))
     }
 
     /// Whether something after `end` raises because of what is in this list or dictionary.
@@ -520,7 +763,68 @@ impl<'a> Raised<'a> {
     }
 }
 
+impl<'a> Raised<'a> {
+    fn add_condition(&mut self, test: &'a Expr, is_true: bool) {
+        self.conditions.push(Condition {
+            test,
+            is_true,
+            outer: self.condition,
+        });
+        self.condition = Some(self.conditions.len() - 1);
+    }
+
+    fn place(&self, stmt: &Stmt) -> Place {
+        Place {
+            at: stmt.start(),
+            condition: self.condition,
+        }
+    }
+
+    fn visit_branches(&mut self, branches: &'a StmtIf) {
+        let outer = self.condition;
+        self.add_condition(&branches.test, true);
+        self.visit_body(&branches.body);
+        self.condition = outer;
+        self.add_condition(&branches.test, false);
+        for other in &branches.elif_else_clauses {
+            let before = self.condition;
+            if let Some(test) = &other.test {
+                self.add_condition(test, true);
+            }
+            self.visit_body(&other.body);
+            self.condition = before;
+            if let Some(test) = &other.test {
+                self.add_condition(test, false);
+            }
+        }
+        // After `if page is None: continue`, the rest of the block runs only with a page.
+        let leaves = matches!(
+            branches.body.last(),
+            Some(Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_))
+        );
+        self.condition = outer;
+        if leaves {
+            self.add_condition(&branches.test, false);
+        }
+    }
+
+    fn visit_loop(&mut self, start: TextSize, body: &'a [Stmt], orelse: &'a [Stmt]) {
+        let outer = self.in_loop.replace(start);
+        self.visit_body(body);
+        self.in_loop = outer;
+        self.visit_body(orelse);
+    }
+}
+
 impl<'a> Visitor<'a> for Raised<'a> {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        let outer = self.condition;
+        for stmt in body {
+            self.visit_stmt(stmt);
+        }
+        self.condition = outer;
+    }
+
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
@@ -542,23 +846,49 @@ impl<'a> Visitor<'a> for Raised<'a> {
                     names.visit_expr(value);
                 }
                 let names = names.0.into_iter();
-                self.returned.extend(names.map(|name| (name, stmt.start())));
+                for name in names {
+                    let place = self.place(stmt);
+                    self.returned.entry(name).or_default().push(place);
+                }
             }
             Stmt::Assign(_) | Stmt::AnnAssign(_) => {
                 if let Some((targets, value)) = assignment(stmt) {
-                    let value = Some(value).filter(|value| is_singleton(value));
+                    let value = Some(value).filter(|value| is_plain(value));
                     for name in targets.iter().filter_map(Expr::as_name_expr) {
                         let known = self.values.entry(name.id.as_str()).or_default();
                         known.push((stmt.start(), value));
                     }
                 }
             }
-            Stmt::If(check) if raises(&check.body) => {
-                let mut names = Names(Vec::new());
-                names.visit_expr(&check.test);
-                for name in names.0 {
-                    self.checks.entry(name).or_default().push(check);
+            Stmt::Break(_) => {
+                if let Some(in_loop) = self.in_loop {
+                    let place = self.place(stmt);
+                    self.breaks.entry(in_loop).or_default().push(place);
                 }
+            }
+            Stmt::If(check) => {
+                if raises(&check.body) {
+                    let mut names = Names(Vec::new());
+                    names.visit_expr(&check.test);
+                    for name in names.0 {
+                        self.checks.entry(name).or_default().push(check);
+                    }
+                }
+                return self.visit_branches(check);
+            }
+            Stmt::For(StmtFor { body, orelse, .. })
+            | Stmt::While(StmtWhile { body, orelse, .. }) => {
+                return self.visit_loop(stmt.start(), body, orelse);
+            }
+            Stmt::Try(attempt) => {
+                let in_loop = self.in_loop.take();
+                self.visit_body(&attempt.body);
+                self.visit_body(&attempt.orelse);
+                self.in_loop = in_loop;
+                for handler in handlers_of(attempt) {
+                    self.visit_body(&handler.body);
+                }
+                return self.visit_body(&attempt.finalbody);
             }
             _ => {}
         }
@@ -612,10 +942,18 @@ static FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*:(?:raises?|except|exception)(?::\s*|\s+)").expect("the pattern is valid")
 });
 static RAISE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"\b[Rr]aises?\s+(?:an?\s+)?{NAME}")).expect("the pattern is valid")
+    let list = several();
+    Regex::new(&format!(r"\b[Rr]aises?\s+(?:an?\s+)?({list})")).expect("the pattern is valid")
 });
 static MUST_PROPAGATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\bmust\s+(?:propagate|be\s+raised)\b").expect("the pattern is valid")
+});
+
+/// What follows a list of errors. Otherwise its last names may belong to something else, as in "raise `KeyError`, and
+/// `ValueError` is ignored".
+static LIST_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:$|[.;:)]|(?:if|when|for|unless|on)\b)|^\s*\n\s*\n")
+        .expect("the pattern is valid")
 });
 
 /// "Any error except `ValueError` must propagate" promises the opposite.
@@ -657,7 +995,11 @@ fn promises_in(docstring: &str) -> Vec<String> {
         let is_start = before.is_empty() || before.ends_with(['.', ';']);
         let last_word = before.rsplit(char::is_whitespace).next();
         if is_start || last_word.is_some_and(is_duty) {
-            found.extend(phrase.get(1).map(|name| name.as_str()));
+            let list = phrase.get(1);
+            let names = list.map_or(Vec::new(), |list| names_in(list.as_str()));
+            let is_whole = list.is_some_and(|list| LIST_END.is_match(&docstring[list.end()..]));
+            let count = if is_whole { names.len() } else { 1 };
+            found.extend(names.into_iter().take(count));
         }
     }
     let mut last_end = 0;
@@ -676,18 +1018,15 @@ fn promises_in(docstring: &str) -> Vec<String> {
         if EXCEPTION.is_match(start) || EXCEPTION.is_match(clause) {
             continue;
         }
-        let lists = LISTS.find_iter(clause).map(|list| names_in(list.as_str()));
-        let errors = lists.map(|names| {
-            let is_error = |name: &&str| name.ends_with("Error") || name.ends_with("Exception");
-            names.into_iter().filter(is_error).collect::<Vec<_>>()
-        });
-        found.extend(
-            errors
-                .filter(|names| !names.is_empty())
-                .last()
-                .into_iter()
-                .flatten(),
-        );
+        let clause = clause.trim_matches(|sign: char| sign.is_whitespace() || ".;".contains(sign));
+        let is_error = |name: &&str| name.ends_with("Error") || name.ends_with("Exception");
+        let list = LISTS.find(clause);
+        // Elsewhere, "and" may join two sentences: "Return 0 for `ValueError`, and `KeyError` must propagate".
+        if list.is_some_and(|list| list.as_str() == clause) {
+            found.extend(names_in(clause).into_iter().filter(is_error));
+        } else {
+            found.extend(names_in(clause).into_iter().rfind(is_error));
+        }
     }
     let mut promises: Vec<String> = Vec::new();
     for name in found {
