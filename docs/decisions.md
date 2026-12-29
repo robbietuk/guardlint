@@ -1028,6 +1028,29 @@ one half did not change, and would call an exception for it unused.
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** harder now that three rules in `structure` depend on it.
 
+## 74. A rule can compare two versions, only in `check --since`
+
+**Why:** a rule that sees only today's code can't tell a test that a change switched off from one that never ran. `check --since` can already
+read the older version, without checking it out. Each file sets aside what a rule needs to know about it, in both versions, and the rule compares
+the two when all files are read.
+
+- **A plain check says that it can't run such a rule,** unless only `all` selected it, and fails if there is no other. To pass
+  without a word would look as if nothing had been taken away. Comparing with the last commit by itself would give another answer after each commit.
+- **Test by test, by name.** Going by file, as AgentLint does, misses a test that is skipped beside others that still run.
+- **An exception goes on the line of the `def`, and is never unused.** The next check has nothing to compare it with, so it would
+  otherwise fail as soon as the change is merged. The price is that an old one stays until someone deletes it.
+- **Only tests that are skipped now.** Removed error handling, removed tests and removed assertions were tried too, and left out: see
+  [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time, and there is no end to the
+  ways in which something else can check the same.
+- **The old version has to be plainly a test that ran.** Looking for the ways in which it may have been skipped had no end: each review found another, such as
+  a decorator, a fixture or a base class. So the rule knows a few things that never skip a test, and anything else keeps it silent. That misses
+  half of the skipped tests that were found by hand, but false alarms weigh more.
+- **Off by default,** in a plugin of its own, so that `select = ["tests"]` stays as it is.
+- **Not for rules in Python yet,** and not in the hook, which sees one edit at a time.
+
+**What this misses:** a test that is removed or renamed, or that checks less than before.
+**To change:** easy, except the name of the rule. It says "weaker" and not "skipped" so that other ways to weaken a test can be added.
+
 ## 75. Layers say which part of a project may import which
 
 **Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and

@@ -94,6 +94,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
+  code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
+
 ### Fixed
 
 - **`src` can name a folder of the project by an absolute path that goes through a link,** such as `/var` on macOS. It was taken for a
