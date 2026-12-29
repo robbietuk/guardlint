@@ -277,6 +277,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **Code that is nested too deeply is reported after an error too**, such as an f-string with an unclosed brace. The same goes for a type
   in quotes and for cells of a notebook after one with an error. All of these stopped the whole run with a stack overflow. A few odd
   kinds of broken code still can.
+- **`guardlint setup claude` puts the hook into `.claude/settings.json`** and leaves the rest of the file as it is. It also adds what an
+  older hook lacks for shell commands. `--check` shows whether the hook is set up, whether its program is found, which settings it uses and when it last ran.
+  [How to use it](docs/configuration.md#telling-an-agent-after-each-edit).
 
 ## 0.4.0 (2026-12-27)
 

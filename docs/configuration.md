@@ -697,8 +697,16 @@ without `.py` in its name that starts with `uv run --script`, so only the run on
 
 `guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
 files that the agent has just changed, and shows the agent what it found. `guardlint check` can't do that,
-because Claude Code passes on only what is on standard error, and only with exit code 2. Put this in
-`.claude/settings.json`:
+because Claude Code passes on only what is on standard error, and only with exit code 2. Set it up in the folder where you
+start Claude Code:
+
+```sh
+guardlint setup claude          # add the hook to .claude/settings.json
+guardlint setup claude --check  # see whether it runs
+```
+
+The first adds this, or only what an older form of the hook lacks, and says what that was. Nothing else in the file changes.
+`--dry-run` prints the result instead, and `--remove` takes the hook out again, which can leave an empty list behind. You can also write it yourself:
 
 ```json
 {
@@ -719,9 +727,30 @@ because Claude Code passes on only what is on standard error, and only with exit
 }
 ```
 
-Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml`, you can write
+Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml` and guardlint
+among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. guardlint doesn't look whether uv finds one there,
+so try `uv run guardlint hook --help` first. If the hook is there already, it stays as it is, so use
+`--remove` first. By hand, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
+
+A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
+program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+If the hook is `guardlint hook` and the `PATH` has another guardlint than the one that checks, `--check` starts that one with `--help`, to see whether it knows the hook.
+It starts nothing else: not uv, which could install packages, and no program that the settings name by its path, since both can come with a project that you just cloned.
+For those it says "not checked" and names the command that shows it. That alone doesn't change the exit code. A path that doesn't start at
+the root is a problem, because the agent can move to another folder; `$CLAUDE_PROJECT_DIR` helps there.
+It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. Except on Windows,
+it also looks at `.claude/settings.local.json` at the root of the repository, or of the main checkout if this is a linked worktree, as Claude Code
+does since 2.1.211.
+
+`setup` knows only plain forms of the hook: `guardlint hook` with its options, with or without a folder in front, and with `uvx`, `uv run` or
+`uv run --project <folder>`. Of the variables, it knows `CLAUDE_PROJECT_DIR` and `HOME`. Any other command that names guardlint, such as `ruff format . ; guardlint hook`, is shown as "not
+checked", since only the shell knows what it does. It doesn't count as set up, so `setup` adds the plain hook beside it, and `--remove`
+leaves it as it is. The same goes for a hook with `"async": true`, because the agent doesn't hear what that one finds.
+
+A hook with an `if` that lets only some calls through, such as `Bash(git *)`, doesn't count as set up. `--check` can't see
+hooks from plugins, from your organisation or in scripts of your own, and the time is known only in a git repository. Running `guardlint hook` by hand counts too.
 
 In a notebook, guardlint counts lines through all Python cells, as if they were one file: line 3 can be the first line of the second
 cell. Text cells don't count, nor do cells in another language, such as those that start with `%%bash`.
@@ -742,7 +771,8 @@ does. A command doesn't say what it changed, so guardlint asks git:
   shell commands meanwhile. An agent always hears about its own edits with the edit tools, and the check in pre-commit or CI finds the rest.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
-- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. You can delete it.
+- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. The time of that file says when the hook last
+  ran. You can delete it.
 
 For all changes:
 
@@ -785,6 +815,7 @@ For all changes:
 | --- | --- |
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
+| `guardlint setup claude` | Adds that hook to the settings of Claude Code. `--check` shows [whether it runs](#telling-an-agent-after-each-edit) |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
