@@ -98,6 +98,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the code. A name that does not exist is an error.
 - **A ban can be about names that a library removed, with `removed = true`,** such as `numpy.product`. Before, guardlint stopped
   because the name does not exist. It still does without the setting.
+- **`guardlint rules --without-findings` lists the project's own rules that match nothing in it,** not even where an exception, `allow-in` or the
+  record covers it. It never fails, because such a rule may be the reason that nothing is there.
 
 ### Fixed
 

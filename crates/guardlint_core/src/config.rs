@@ -239,12 +239,11 @@ impl Config {
     /// Whether a rule runs, going by the settings alone.
     pub(crate) fn runs(&self, id: &str, default: bool) -> bool {
         // Rules the user wrote run unless they are ignored: writing one is choosing it.
-        let own = id.starts_with("local/") || id.starts_with("python/");
         let base = match &self.select {
             Some(select) => picked(select, id),
             None => default,
         };
-        (own || base || picked(&self.extend_select, id)) && !picked(&self.ignore, id)
+        (is_own(id) || base || picked(&self.extend_select, id)) && !picked(&self.ignore, id)
     }
 
     /// Whether a rule in Python could run, going by the settings and by `--select`. Reading those rules
@@ -488,6 +487,11 @@ fn list_in_src<'a>(root: &Path, folders: impl IntoIterator<Item = &'a PathBuf>) 
 
 /// The plugin for rules in Python.
 pub(crate) const PYTHON: &str = "python";
+
+/// Whether the project wrote this rule itself.
+pub(crate) fn is_own(id: &str) -> bool {
+    id.starts_with("local/") || id.starts_with("python/")
+}
 
 /// Whether a selector names this rule: by itself, by its plugin, or as `all`.
 pub(crate) fn picks(selector: &str, id: &str) -> bool {

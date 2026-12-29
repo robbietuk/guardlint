@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use super::{BAN, project, run};
+use super::{BAN, PLUGIN, project, run};
 
 #[test]
 fn a_rule_can_be_allowed_in_some_paths_and_have_its_own_message() {
@@ -446,6 +446,83 @@ fn settings_that_switch_every_rule_off_are_an_error() {
         let chosen = run(folder.path(), &["check", "--select", "attributes"]);
         assert_eq!(chosen.code, 1, "{}", chosen.err);
     }
+}
+
+#[test]
+fn the_projects_own_rules_without_findings_are_listed() {
+    let ban = |id: &str, name: &str| {
+        format!("[[ban]]\nid = '{id}'\nnames = ['builtins.{name}']\nmessage = 'No.'\n")
+    };
+    let settings = [
+        // A built-in rule that finds nothing is not listed.
+        "select = ['exceptions']\nignore = ['local/off']\n".to_string(),
+        ban("found", "print"),
+        ban("excepted", "input"),
+        ban("allowed", "open"),
+        ban("recorded", "exec"),
+        ban("off", "id"),
+        ban("silent", "eval"),
+        ban("elsewhere", "compile"),
+        "[[pattern]]\nid = 'shape'\nmatch = 'assert $X, $X'\nmessage = 'No.'\n".to_string(),
+        "[[text]]\nid = 'words'\nregex = 'qqq'\nmessage = 'No.'\n".to_string(),
+        "[[layer]]\nid = 'model'\npaths = ['model']\nmay-import = []\n".to_string(),
+        "[[layer]]\nid = 'view'\npaths = ['view']\nmay-import = []\n".to_string(),
+        "[python-plugins]\npaths = ['rules.py']\n".to_string(),
+        "[rules.'local/allowed']\nallow-in = ['view']\n".to_string(),
+        "[rules.'local/elsewhere']\nonly-in = ['model']\n".to_string(),
+    ]
+    .concat();
+    let folder = project(&[
+        ("guardlint.toml", &settings),
+        ("rules.py", &PLUGIN.replace("CODE", "return []")),
+        ("model/a.py", "import view.b\nexec('')\n"),
+        ("view/__init__.py", ""),
+        (
+            "view/b.py",
+            "print(1)\ninput()  # guardlint: ignore[local/excepted] asks a person\nopen('x')\ncompile('')\n",
+        ),
+    ]);
+    let recorded = run(folder.path(), &["baseline", "--allow-more"]);
+    assert_eq!(recorded.code, 0, "{}", recorded.err);
+    // What was recorded and is gone shows that the rule was of use.
+    std::fs::write(folder.path().join("model/a.py"), "import view.b\n").unwrap();
+
+    let listed = |more: &[&str]| {
+        let outcome = run(
+            folder.path(),
+            &[&["rules", "--without-findings"], more].concat(),
+        );
+        assert_eq!(outcome.code, 0, "{}", outcome.err);
+        assert_eq!(outcome.err, "");
+        outcome.out
+    };
+    let ids = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter_map(|line| Some(line.strip_prefix("  ")?.split(' ').next()?.to_string()))
+            .collect()
+    };
+    let all = listed(&[]);
+    assert_eq!(
+        ids(&all),
+        [
+            "local/silent",
+            "local/elsewhere",
+            "local/shape",
+            "local/words",
+            "local/view",
+            "python/noisy",
+        ],
+        "{all}"
+    );
+    assert!(
+        all.contains("it may be the reason that nothing is there"),
+        "{all}"
+    );
+    assert_eq!(ids(&listed(&["--select", "python"])), ["python/noisy"]);
+    let none = listed(&["--select", "local/found"]);
+    assert!(none.contains("finds something"), "{none}");
+    let none = listed(&["--select", "exceptions"]);
+    assert!(none.contains("No rule of the project's own"), "{none}");
 }
 
 #[test]

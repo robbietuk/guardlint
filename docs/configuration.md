@@ -548,6 +548,16 @@ allow-in = ["src/app/view"]
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
 
+### Rules that find nothing
+
+Rules pile up. `guardlint rules --without-findings` checks the project, and lists the rules of its own that match nothing in it: bans, patterns, text
+rules, layers and rules in Python. What an exception covers counts as a match, and so do code in `allow-in` and a violation in
+[the record](#starting-on-code-that-already-has-violations), also one that is gone. Built-in rules and those that don't run are left out. The exit code is 0
+however many it lists.
+
+A rule on that list is not useless: it may be the reason that nothing is there, and for a layer, finding nothing is the aim. Take one out when what it
+is about is gone, such as a package that the project no longer uses.
+
 ## Exceptions
 
 guardlint's rules are simple on purpose and report everything they match. Someone, often an
@@ -964,7 +974,7 @@ For all changes:
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
 | `guardlint setup claude` | Adds that hook to the settings of Claude Code. `--check` shows [whether it runs](#telling-an-agent-after-each-edit) |
-| `guardlint rules` | Lists every rule and whether it runs |
+| `guardlint rules` | Lists every rule and whether it runs. `--without-findings` lists only the project's own that [find nothing](#rules-that-find-nothing) |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off. `--since origin/main` lists only [the new ones](#reviewing-new-exceptions). `--format json` or `github` changes the output |

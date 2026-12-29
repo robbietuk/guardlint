@@ -108,6 +108,10 @@ enum Command {
     },
     /// List the rules, and whether they run.
     Rules {
+        /// List only the project's own rules that match nothing in it, not even where an exception, `allow-in` or
+        /// the record covers it. The exit code is 0 however many there are.
+        #[arg(long)]
+        without_findings: bool,
         #[command(flatten)]
         shared: Shared,
     },
@@ -377,10 +381,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             true
         }
-        Command::Rules { shared } => {
+        Command::Rules {
+            without_findings,
+            shared,
+        } => {
             let engine = shared.engine(&here, &[], Format::Text)?;
-            list(&mut out, "Running", engine.rules())?;
-            list(&mut out, "Not running", engine.unselected_rules())?;
+            if without_findings {
+                list_without_findings(&mut out, &engine)?;
+            } else {
+                list(&mut out, "Running", engine.rules())?;
+                list(&mut out, "Not running", engine.unselected_rules())?;
+            }
             if engine.leaves_out_python() {
                 writeln!(out, "Left out, and not loaded: the rules in Python")?;
             }
@@ -433,7 +444,46 @@ fn compare(engine: &Engine, report: Report) -> Result<Compared> {
     })
 }
 
-fn list(out: &mut impl Write, title: &str, rules: &[RuleEntry]) -> Result<()> {
+fn list_without_findings(out: &mut impl Write, engine: &Engine) -> Result<()> {
+    if !engine.rules().iter().any(RuleEntry::is_own) {
+        writeln!(out, "No rule of the project's own is running.")?;
+        return Ok(());
+    }
+    let (mut rules, report) = engine.rules_without_matches()?;
+    warn(Format::Text, &report.notes);
+    if let Some(record) = Baseline::load(engine.root())? {
+        rules.retain(|rule| !record.has(&rule.id));
+    }
+    let missing = report.unreadable().count();
+    if missing > 0 {
+        let files = output::count(missing, "file");
+        eprintln!(
+            "warning: {files} could not be checked, so a rule may be listed that matches something there. See \
+             `guardlint check`."
+        );
+    }
+    if rules.is_empty() {
+        writeln!(
+            out,
+            "Each of the project's own rules that run finds something."
+        )?;
+        return Ok(());
+    }
+    list(out, "The project's own rules without findings", rules)?;
+    writeln!(
+        out,
+        "\nThat does not mean that a rule is useless: it may be the reason that nothing is there. Look at when \
+         and why it was added before you take it out."
+    )?;
+    Ok(())
+}
+
+fn list<'a>(
+    out: &mut impl Write,
+    title: &str,
+    rules: impl IntoIterator<Item = &'a RuleEntry>,
+) -> Result<()> {
+    let rules: Vec<_> = rules.into_iter().collect();
     if rules.is_empty() {
         return Ok(());
     }

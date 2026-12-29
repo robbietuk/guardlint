@@ -16,7 +16,7 @@ use crate::ast::{
     PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom, TypeParam,
 };
 use crate::before::{Before, Commit};
-use crate::config::{Config, Environment, PYTHON, PluginConfig, picked, picks};
+use crate::config::{Config, Environment, PYTHON, PluginConfig, is_own, picked, picks};
 use crate::context::{FileContext, Reporter, Types};
 use crate::files::{self, PathMatcher};
 use crate::finding::{Finding, Span};
@@ -44,6 +44,8 @@ const UNREADABLE: [&str; 3] = [SYNTAX_ERROR, NOT_CHECKED, INTERNAL_ERROR];
 const BAD_IGNORE: &str = "guardlint/bad-ignore";
 /// What to do about a finding of a rule that takes no exceptions in comments.
 const ASK: &str = "Fix the code, or ask a person to list the file in `allow-in` for the rule.";
+const NO_FILES: &str = "there are no Python files to check. Look at `include` and `exclude` in the \
+                        configuration, and at .gitignore.";
 const UNUSED_IGNORE: &str = "guardlint/unused-ignore";
 
 /// A rule with its settings.
@@ -64,13 +66,22 @@ impl RuleEntry {
         self.rule.info()
     }
 
+    /// Whether the project wrote it itself.
+    pub fn is_own(&self) -> bool {
+        is_own(&self.id)
+    }
+
     pub(crate) fn compares_files(&self) -> bool {
         self.rule.compares_files()
     }
 
     fn applies_to(&self, path: &str) -> bool {
-        let is_inside = self.only_in.as_ref().is_none_or(|only| only.matches(path));
-        is_inside && !self.allow_in.matches(path)
+        self.is_about(path) && !self.allow_in.matches(path)
+    }
+
+    /// Whether `only-in` has the file, whatever `allow-in` says.
+    fn is_about(&self, path: &str) -> bool {
+        self.only_in.as_ref().is_none_or(|only| only.matches(path))
     }
 
     fn help(&self) -> String {
@@ -123,6 +134,8 @@ pub struct Report {
     pub paths: Vec<String>,
     /// Whether this was a run on the whole project.
     pub(crate) is_whole: bool,
+    /// The rules that matched something, also when an exception covers it.
+    pub(crate) matched: BTreeSet<String>,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
     /// Things the user should know that are not findings.
@@ -562,6 +575,40 @@ impl Engine {
         &self.unselected
     }
 
+    /// The project's own rules that match nothing in its files, not even where an exception or `allow-in` covers it.
+    /// The report says which files could not be read.
+    pub fn rules_without_matches(&self) -> Result<(Vec<&RuleEntry>, Report)> {
+        let found = self.files_of_project()?;
+        if found.files.is_empty() {
+            bail!(NO_FILES);
+        }
+        let own: Vec<(usize, &RuleEntry)> = self
+            .checker
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.is_own())
+            .collect();
+        let jobs: Vec<Job> = found
+            .files
+            .into_iter()
+            .map(|path| {
+                let shown = files::display_path(&self.config.root, &path);
+                let here = own.iter().filter(|(_, rule)| rule.is_about(&shown));
+                Job {
+                    only: Some(here.map(|(index, _)| *index).collect()),
+                    path,
+                    purpose: Purpose::Check,
+                }
+            })
+            .collect();
+        let mut report = self.run(&jobs)?;
+        report.notes.extend(found.notes);
+        let silent = own.into_iter().map(|(_, rule)| rule);
+        let silent = silent.filter(|rule| !report.matched.contains(&rule.id));
+        Ok((silent.collect(), report))
+    }
+
     /// What to use instead of a rule that guardlint no longer has.
     pub(crate) fn instead_of_removed(&self, id: &str) -> Option<&'static str> {
         self.removed.0.get(id).copied()
@@ -663,10 +710,7 @@ impl Engine {
                 .iter()
                 .any(|path| files::absolute(root, path).is_dir())
         {
-            bail!(
-                "there are no Python files to check. Look at `include` and `exclude` in the \
-                 configuration, and at .gitignore."
-            );
+            bail!(NO_FILES);
         }
         let mut other_notes = Vec::new();
         if !jobs.is_empty() && !self.checker.comparing.is_empty() {
@@ -850,6 +894,10 @@ impl Engine {
             .map(|entry| entry.id.as_str())
             .collect();
         let paths = results.iter().map(|result| result.path.clone()).collect();
+        let found = results.iter().flat_map(|result| &result.found);
+        let matched = found
+            .map(|found| checker.rules[found.rule].id.clone())
+            .collect();
         let mut exceptions = Vec::new();
         let findings = results
             .into_iter()
@@ -863,6 +911,7 @@ impl Engine {
         Ok(Report {
             paths,
             is_whole: false,
+            matched,
             exceptions,
             notes,
             missed,
