@@ -586,15 +586,15 @@ impl Project {
             ancestors: RefCell::default(),
             classes: RefCell::default(),
         };
+        let probe = resolver.open(self.probe.as_std_path())?;
         for (id, kind) in self.kinds.iter().enumerate() {
             if let TargetKind::Symbol { statement, .. } = kind
                 && let Some(stmt) = body[*statement].as_expr_stmt()
                 && let Expr::Attribute(attribute) = &*stmt.value
-                && let Some(held) = attribute.value.inferred_type(&resolver.probe)
-                && let Some(class) = class_of(&resolver.probe, held)
-                && let Some(made) = resolver.generated(class, attribute.attr.as_str())
             {
-                resolver.targets[id] = vec![made];
+                let mut found = std::mem::take(&mut resolver.targets[id]);
+                resolver.add_generated_target(&probe, attribute, &mut found);
+                resolver.targets[id] = found;
             }
         }
         Ok(resolver)
@@ -801,6 +801,17 @@ pub(crate) struct AttributeUse {
     pub targets: Vec<usize>,
     /// Nothing known defines it, but a base class with no known type may.
     pub may_be_inherited: bool,
+}
+
+/// A comparison such as `__eq__` that the objects of a class have.
+#[derive(Default)]
+struct Comparison<'db> {
+    /// Nothing when it is that of `object`.
+    found: Vec<ResolvedDefinition<'db>>,
+    /// Whether `@dataclass` wrote it.
+    is_generated: bool,
+    /// Whether a base class with no known type comes before it.
+    may_be_other: bool,
 }
 
 /// What the code in a file binds a name to.
@@ -1407,9 +1418,10 @@ impl<'db> Resolver<'db> {
             return self.super_attribute_is(file, attribute, pivot, targets);
         }
         let mut found = definitions_for_attribute(model, attribute);
+        let mut may_be_other = false;
         if let Some(receiver) = receiver {
             self.add_overlooked(file, attribute, receiver, &mut found);
-            self.add_generated(file, attribute, receiver, &mut found);
+            may_be_other = self.add_generated(file, attribute, receiver, &mut found);
         }
         let class = receiver.and_then(|receiver| file.class_of_object(attribute, receiver));
         if found.is_empty() {
@@ -1429,7 +1441,10 @@ impl<'db> Resolver<'db> {
         }
         let targets_here = self.matching(&found, targets);
         if targets_here.is_empty() {
-            return self.assigned_over(file, attribute, class, &found, targets);
+            let mut found = self.assigned_over(file, attribute, class, &found, targets);
+            found.may_be_inherited |=
+                may_be_other && targets.iter().any(|&target| self.is_generated(target));
+            return found;
         }
         // The assignment that creates the attribute is what the target's name refers to.
         if attribute.ctx.is_store() && file.creates(&found, attribute) {
@@ -1467,16 +1482,17 @@ impl<'db> Resolver<'db> {
     }
 
     /// Adds the comparisons that `@dataclass` writes. ty finds that of a parent instead, such as `object.__eq__`.
+    /// Gives whether a base class with no known type may have another one.
     fn add_generated(
         &self,
         file: &OpenFile<'db>,
         attribute: &ExprAttribute,
         receiver: Type<'db>,
         found: &mut Vec<ResolvedDefinition<'db>>,
-    ) {
+    ) -> bool {
         let name = attribute.attr.as_str();
         if !COMPARISONS.contains(&name) {
-            return;
+            return false;
         }
         let mut classes = Vec::new();
         let knows_all = if let Some(class) = class_of(&file.model, receiver) {
@@ -1486,42 +1502,103 @@ impl<'db> Resolver<'db> {
             let seen = &mut HashSet::new();
             file.add_all_classes(&attribute.value, receiver, seen, &mut classes)
         };
-        let made: Vec<_> = classes
-            .iter()
-            .filter_map(|&class| self.generated(class, name))
-            .collect();
-        if knows_all && !made.is_empty() && made.len() == classes.len() {
-            found.clear();
-        }
-        found.extend(made);
+        self.add_comparisons(&classes, name, knows_all, found)
     }
 
-    /// The comparison `name` that an object of this class has, if `@dataclass` wrote it.
-    fn generated(&self, class: Definition<'db>, name: &str) -> Option<ResolvedDefinition<'db>> {
-        self.first_generated(&self.ancestors(class), name)
-    }
-
-    /// The same, looking only in `classes`.
-    fn first_generated(
+    /// The same for a banned name. It may stand for several classes, as after an import in `try` and another
+    /// in `except`.
+    fn add_generated_target(
         &self,
-        classes: &[Ancestor<'db>],
-        name: &str,
-    ) -> Option<ResolvedDefinition<'db>> {
+        probe: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        found: &mut Vec<ResolvedDefinition<'db>>,
+    ) {
+        let name = attribute.attr.as_str();
         if !COMPARISONS.contains(&name) {
-            return None;
+            return;
+        }
+        let Some(held) = attribute.value.inferred_type(&probe.model) else {
+            return;
+        };
+        let parts = match held {
+            Type::Union(union) => union.elements(self.db).to_vec(),
+            held => vec![held],
+        };
+        let mut classes = Vec::new();
+        let mut knows_all = true;
+        for part in parts {
+            if let Some(class) = class_of(&probe.model, part) {
+                classes.push(class);
+            // What is not installed has no method that the name could mean.
+            } else if !may_be_unknown(self.db, part) {
+                let seen = &mut HashSet::new();
+                knows_all &= probe.add_all_classes(&attribute.value, part, seen, &mut classes);
+            }
+        }
+        let mut places = classes
+            .into_iter()
+            .map(ResolvedDefinition::Definition)
+            .collect();
+        self.db.add_beside_stubs(&mut places);
+        let classes: Vec<_> = places
+            .iter()
+            .filter_map(ResolvedDefinition::definition)
+            .collect();
+        self.add_comparisons(&classes, name, knows_all, found);
+    }
+
+    /// Adds the comparisons of these classes to those that ty found, if `@dataclass` wrote one of them. They
+    /// replace what ty found when it is clear what each class has. Gives the same as [`Self::add_generated`].
+    fn add_comparisons(
+        &self,
+        classes: &[Definition<'db>],
+        name: &str,
+        knows_all: bool,
+        found: &mut Vec<ResolvedDefinition<'db>>,
+    ) -> bool {
+        let all: Vec<_> = classes
+            .iter()
+            .map(|&class| self.comparison(&self.ancestors(class), name))
+            .collect();
+        if all.iter().any(|one| one.is_generated) {
+            if knows_all && all.iter().all(|one| !one.found.is_empty()) {
+                found.clear();
+            }
+            found.extend(all.iter().flat_map(|one| one.found.iter().cloned()));
+        }
+        all.iter().any(|one| one.may_be_other)
+    }
+
+    /// The first comparison `name` in `classes`, also when `@dataclass` wrote it.
+    fn comparison(&self, classes: &[Ancestor<'db>], name: &str) -> Comparison<'db> {
+        let mut comparison = Comparison::default();
+        if !COMPARISONS.contains(&name) {
+            return comparison;
         }
         for ancestor in classes {
             let Ancestor::Known(class) = *ancestor else {
-                return None;
+                comparison.may_be_other = true;
+                continue;
             };
-            if !own_definitions(self.db, class, name, true).is_empty() {
-                return None;
+            comparison.found = own_definitions(self.db, class, name, true);
+            if comparison.found.is_empty()
+                && let Some(made) = made_by_dataclass(self.db, class, name)
+            {
+                comparison.found.push(made);
+                comparison.is_generated = true;
             }
-            if let Some(made) = made_by_dataclass(self.db, class, name) {
-                return Some(made);
+            if !comparison.found.is_empty() {
+                break;
             }
         }
-        None
+        comparison
+    }
+
+    /// Whether a target is a comparison that `@dataclass` writes.
+    fn is_generated(&self, target: usize) -> bool {
+        self.targets[target]
+            .iter()
+            .any(|place| matches!(place, ResolvedDefinition::FileWithRange(_)))
     }
 
     /// Finds a method of the class of a class, such as `EnumMeta.__getitem__` for `Color["RED"]`.
@@ -1624,8 +1701,10 @@ impl<'db> Resolver<'db> {
             // `super(Parent, self)` goes by the classes of `self`.
             let object = file.class_around(&attribute.value).unwrap_or(pivot);
             let classes = self.after(pivot, object);
-            if let Some(made) = self.first_generated(&classes, attribute.attr.as_str()) {
-                found.targets = self.matching(&[made], targets);
+            let comparison = self.comparison(&classes, attribute.attr.as_str());
+            if comparison.is_generated {
+                found.targets = self.matching(&comparison.found, targets);
+                found.may_be_inherited = comparison.may_be_other;
                 return found;
             }
             found = self.search(&classes, attribute, targets, false);
@@ -2079,6 +2158,11 @@ impl<'db> OpenFile<'db> {
             }
             _ => {
                 let Some(variable) = variable_definition(&self.model, held) else {
+                    // A class among several. An operator on it asks the class of the class instead.
+                    if let Some(class) = class_of(&self.model, held) {
+                        classes.push(class);
+                        return false;
+                    }
                     let before = classes.len();
                     self.add_classes(expr, held, classes);
                     return classes.len() > before;

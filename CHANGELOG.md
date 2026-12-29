@@ -174,7 +174,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban on a comparison that `@dataclass` writes is about that class.** With `app.Money.__eq__` banned, `==` on other data classes, enums
   and nearly everything else was reported too, as certain. A ban on `app.Money.__lt__` with `order=True` was refused as "does not exist".
 - **`exceptions/no-silent-fallback` leaves out a handler that only counts the attempts and raises after the last,** as in `tries += 1` and
-  then `if tries > 9: raise`.
+  then `if tries > 9: raise`. The `if` has to look at the count.
 - **Errors and warnings spell out control characters,** such as those in the name of a file, as findings did already. So does `--format github`.
 - **A ban on an operator is no longer slow on a very long chain of it,** such as thousands of texts joined with `+`.
 - **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project

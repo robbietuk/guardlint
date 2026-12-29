@@ -1,7 +1,7 @@
 //! Errors that are caught and then hidden.
 
 use anyhow::{Result, bail};
-use guardlint_core::ast::helpers::map_callable;
+use guardlint_core::ast::helpers::{any_over_expr, map_callable};
 use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
@@ -143,6 +143,7 @@ impl SilentFallback {
                 "try:\n    a()\nexcept OSError:\n    i += 1",
                 "try:\n    total += a()\nexcept OSError:\n    total += 5.0\n    if strict:\n        raise",
                 "try:\n    price = a()\nexcept OSError:\n    price *= 0\n    if strict:\n        raise",
+                "try:\n    a()\nexcept OSError:\n    failed += 1\n    if strict:\n        raise",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -1050,8 +1051,8 @@ fn only_raises(body: &[Stmt]) -> bool {
                 one_only_raises(std::iter::once(&*branches.body).chain(others))
             }
             Stmt::Match(choice) => one_only_raises(choice.cases.iter().map(|case| &*case.body)),
-            // Counting the attempts, as in `tries += 1`, makes nothing up.
-            _ if counts(stmt) => Some(false),
+            // Counting the attempts makes nothing up.
+            _ if counted(stmt).is_some_and(|count| is_limited(&count, body)) => Some(false),
             _ => does_nothing(std::slice::from_ref(stmt)).then_some(false),
         };
         let Some(raises_here) = raises_here else {
@@ -1062,27 +1063,40 @@ fn only_raises(body: &[Stmt]) -> bool {
     raises
 }
 
-/// `tries += 1`, `left -= 1` or `tries = tries + 1`.
-fn counts(stmt: &Stmt) -> bool {
-    let (operator, step) = match stmt {
-        Stmt::AugAssign(count) => (count.op, &*count.value),
+/// What `tries += 1`, `left -= 1` or `tries = tries + 1` counts.
+fn counted(stmt: &Stmt) -> Option<UnqualifiedName<'_>> {
+    let (name, operator, step) = match stmt {
+        Stmt::AugAssign(count) => (
+            UnqualifiedName::from_expr(&count.target)?,
+            count.op,
+            &*count.value,
+        ),
         Stmt::Assign(assign) => {
             let ([target], Expr::BinOp(sum)) = (&*assign.targets, &*assign.value) else {
-                return false;
+                return None;
             };
-            let name = UnqualifiedName::from_expr(target);
-            if name.is_none() || name != UnqualifiedName::from_expr(&sum.left) {
-                return false;
+            let name = UnqualifiedName::from_expr(target)?;
+            if UnqualifiedName::from_expr(&sum.left).as_ref() != Some(&name) {
+                return None;
             }
-            (sum.op, &*sum.right)
+            (name, sum.op, &*sum.right)
         }
-        _ => return false,
+        _ => return None,
     };
     let is_one = step
         .as_number_literal_expr()
         .and_then(|number| number.value.as_int())
         .is_some_and(|number| *number == 1);
-    is_one && matches!(operator, Operator::Add | Operator::Sub)
+    (is_one && matches!(operator, Operator::Add | Operator::Sub)).then_some(name)
+}
+
+/// Whether an `if` in `body` looks at `count`, as in `if tries > 9: raise`.
+fn is_limited(count: &UnqualifiedName, body: &[Stmt]) -> bool {
+    body.iter().filter_map(Stmt::as_if_stmt).any(|branches| {
+        any_over_expr(&branches.test, |expr: &Expr| {
+            UnqualifiedName::from_expr(expr).is_some_and(|name| name.segments() == count.segments())
+        })
+    })
 }
 
 /// Whether one of these branches only raises, or `None` when another does more than nothing.

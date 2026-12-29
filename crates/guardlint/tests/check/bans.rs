@@ -2048,6 +2048,83 @@ def f(m: Money, own: Own, p: Plain, c: Color, no: NoEq, mine: Mine):
 }
 
 #[test]
+fn a_ban_on_a_comparison_covers_each_class_that_the_name_may_stand_for() {
+    let head = "from dataclasses import dataclass\n";
+    let library = format!("{head}@dataclass\nclass Money:\n    amount: int\n");
+    let by_hand = "class Money:\n    def __eq__(self, other): ...\n";
+    let source = "from app import *
+def f(m: Money, maybe: Money | None, p: Plain, many: list[Money]):
+    m == 1  # bad
+    maybe == 1  # bad
+    many[0] == 1  # bad
+    Money.__eq__(m, 1)  # bad
+    p == 1
+";
+    let imported = |first: &str| {
+        format!(
+            "try:\n    from {first} import Money\nexcept ImportError:\n    from slow import Money\n\
+             class Plain: ...\n"
+        )
+    };
+    let chosen = format!(
+        "{head}import os\nclass Plain: ...\nif os.environ:\n    @dataclass\n    class Money: ...\n\
+         else:\n    @dataclass\n    class Money: ...\n"
+    );
+    for app in [
+        imported("fast"),
+        imported("by_hand"),
+        imported("not_installed"),
+        chosen,
+    ] {
+        let files = [
+            ("app.py", app.as_str()),
+            ("fast.py", &library),
+            ("slow.py", &library),
+            ("by_hand.py", by_hand),
+        ];
+        check_marks_among("app.Money.__eq__", &files, source);
+    }
+    // The code of a module means its own class, and other code that of the stub.
+    let source = "from dataclasses import dataclass
+@dataclass
+class Money:
+    def same(self, other): return self == other  # bad
+class Plain: ...
+def f(m: Money, p: Plain):
+    m == 1  # bad
+    p == 1
+";
+    check_marks_among("a.Money.__eq__", &[("a.pyi", &library)], source);
+}
+
+#[test]
+fn a_ban_on_a_comparison_that_dataclass_writes_looks_past_an_unknown_base() {
+    let app = "from dataclasses import dataclass
+@dataclass
+class One: ...
+@dataclass
+class Two: ...
+";
+    let source = "from missing import Unknown
+from app import *
+class Kid(Unknown, One):
+    def same(self, o):
+        super().__eq__(o)  # bad
+        return self == o  # bad
+class Other(Unknown, Two): ...
+class Alone(Unknown): ...
+class Last(Two, Unknown): ...
+def f(k: Kid, other: Other, alone: Alone, last: Last):
+    k == 1  # bad
+    k.__eq__(1)  # bad
+    other == 1  # possible
+    alone == 1  # possible
+    last == 1
+";
+    check_marks_among("app.One.__eq__", &[("app.py", app)], source);
+}
+
+#[test]
 fn an_operator_on_a_class_leads_to_the_class_of_the_class() {
     let source = "import enum
 class Color(enum.Enum):
@@ -2072,14 +2149,14 @@ def f(kind: type[Color], names: dict[str, int]) -> list[int]:
 
 #[test]
 fn a_long_chain_of_an_operator_takes_no_longer_for_each_part() {
-    // Copying all that is before each part took 20 seconds here in a debug build.
-    let source = format!("x = {}\n", vec!["'a'"; 9_000].join(" + "));
+    // Copying all that is before each part took 100 seconds here in a debug build.
+    let source = format!("x = {}\n", vec!["'a'"; 9_000].join(" + ")).repeat(5);
     let config = bans(&["builtins.str.__add__"]);
     let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
     let start = std::time::Instant::now();
     let outcome = run(folder.path(), &["check"]);
-    assert!(outcome.out.contains("8999 problems"), "{}", outcome.err);
-    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert!(outcome.out.contains("44995 problems"), "{}", outcome.err);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 #[test]

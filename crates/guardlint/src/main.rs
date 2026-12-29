@@ -317,7 +317,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if !settings.is_empty() {
                 writeln!(out, "\nIn the settings:")?;
                 for line in settings {
-                    writeln!(out, "  {line}")?;
+                    writeln!(out, "  {}", output::visible(&line))?;
                 }
             }
             true
