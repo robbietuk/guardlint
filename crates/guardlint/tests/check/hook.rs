@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
@@ -755,6 +755,320 @@ id = "print"
 names = ["builtins.print"]
 message = "Use the log. Do not write to a file."
 "#;
+
+/// What an agent hears that wants to stop. Empty if it may.
+fn at_end(folder: &Path, agent: (&str, Option<&str>), options: &[&str]) -> String {
+    at_end_with(folder, agent, false, options)
+}
+
+fn at_end_with(
+    folder: &Path,
+    agent: (&str, Option<&str>),
+    is_kept_going: bool,
+    options: &[&str],
+) -> String {
+    let event = agent.1.map_or("Stop", |_| "SubagentStop");
+    let input = serde_json::json!({ "hook_event_name": event, "stop_hook_active": is_kept_going });
+    let input = from_agent(agent, &input.to_string());
+    let output = start_hook(folder, Some(folder), &input, options)
+        .wait_with_output()
+        .unwrap();
+    assert_eq!((output.status.code(), output.stderr), (Some(0), Vec::new()));
+    if output.stdout.is_empty() {
+        return String::new();
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["decision"], "block");
+    answer["reason"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_hook_reminds_an_agent_that_wants_to_stop_once() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", ""), ("b.py", "")]);
+    let here = folder.path();
+    let write = |name: &str, text: &str| fs::write(here.join(name), text).unwrap();
+    let edited = |agent, name: &str| heard(here, &from_agent(agent, &edit(&here.join(name))), &[]);
+
+    // What it was not told about is not its own, or nobody knows.
+    write("b.py", "getattr(1, 'b')\n");
+    assert_eq!(at_end(here, MAIN, &[]), "");
+    write("a.py", "getattr(1, 'a')\ngetattr(1, 'b')\n");
+    assert_eq!(edited(MAIN, "a.py").0, 2);
+    assert_eq!(at_end(here, SUBAGENT, &[]), "");
+    // One of them is gone by now, and another is new.
+    write("a.py", "getattr(1, 'c')\n\ngetattr(1, 'b')\n");
+    let text = at_end(here, MAIN, &[]);
+    assert!(
+        text.starts_with("Before you stop, ") && text.contains("\n1 problem in 1 file\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            "a.py:3:1: local/dynamic: `builtins.getattr` is banned\n    | getattr(1, 'b')\n"
+        ),
+        "{text}"
+    );
+    // Not again, also in later turns, until it hears of the finding again.
+    assert_eq!(at_end(here, MAIN, &[]), "");
+    // The change that it was not told about is still found after a command.
+    assert!(
+        heard(here, &from_agent(MAIN, COMMAND), &[])
+            .1
+            .contains("getattr(1, 'c')")
+    );
+    assert_eq!(at_end(here, MAIN, &[]).matches("getattr(1").count(), 3);
+    assert_eq!(edited(MAIN, "a.py").0, 2);
+    // Never when a hook has kept the agent going in this turn, and not later about the same either.
+    assert_eq!(at_end_with(here, MAIN, true, &[]), "");
+    assert_eq!(at_end(here, MAIN, &[]), "");
+
+    // A subagent has its own.
+    assert_eq!(edited(SUBAGENT, "a.py").0, 2);
+    assert_eq!(at_end(here, MAIN, &[]), "");
+    assert!(at_end(here, SUBAGENT, &[]).contains("a.py:1:1"));
+}
+
+#[test]
+fn a_hook_lets_an_agent_stop_that_left_nothing_behind() {
+    let after = |change: &dyn Fn(&Path), options: &[&str]| {
+        let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+        let here = folder.path();
+        fs::write(here.join("a.py"), "getattr(1, 'a')\n").unwrap();
+        let input = from_agent(MAIN, &edit(&here.join("a.py")));
+        assert_eq!(heard(here, &input, options).0, 2);
+        change(here);
+        at_end(here, MAIN, options)
+    };
+    let write = |text: &'static str| move |here: &Path| fs::write(here.join("a.py"), text).unwrap();
+    assert_ne!(after(&|_| {}, &[]), "");
+    assert_eq!(after(&write("x = 1\n"), &[]), "");
+    let excepted = "getattr(1, 'a')  # guardlint: ignore[local/dynamic] a name from the user\n";
+    assert_eq!(after(&write(excepted), &[]), "");
+    assert_eq!(
+        after(&|here| fs::remove_file(here.join("a.py")).unwrap(), &[]),
+        ""
+    );
+    let record = |here: &Path| assert_eq!(run(here, &["baseline", "--allow-more"]).code, 0);
+    assert_eq!(after(&record, &[]), "");
+    // A commit alone makes nothing better, unless the hook looks only at what is newer.
+    assert_ne!(after(&commit, &[]), "");
+    assert_eq!(after(&commit, &["--since", "HEAD"]), "");
+}
+
+/// What Claude Code says after its tool `Write` made a file.
+fn made(path: &Path) -> String {
+    serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Write",
+        "tool_input": { "file_path": path },
+        "tool_response": { "type": "create" },
+    })
+    .to_string()
+}
+
+/// What an agent hears at the end that made these files with its tool.
+fn after_making(before: &[(&str, &str)], files: &[(&str, &str)]) -> String {
+    let folder = repository(before);
+    make(folder.path(), files);
+    at_end(folder.path(), MAIN, &[])
+}
+
+fn make(here: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        fs::write(here.join(name), text).unwrap();
+        let input = from_agent(MAIN, &made(&here.join(name)));
+        assert_eq!(heard(here, &input, &[]), NOTHING);
+    }
+}
+
+const PACKAGE: [(&str, &str); 3] = [
+    ("guardlint.toml", BAN),
+    ("shop/cart.py", "x = 1\n"),
+    ("setup.py", ""),
+];
+
+#[test]
+fn a_hook_names_scripts_that_an_agent_leaves_in_the_top_folder() {
+    let folder = repository(&PACKAGE);
+    let here = folder.path();
+    // One that uses the other is no reason to keep it.
+    let files = [
+        ("repro.py", "x = 1\n"),
+        ("test-edge.py", "import repro\n"),
+        ("gone.py", ""),
+        ("shop/new.py", ""),
+    ];
+    make(here, &files);
+    fs::remove_file(here.join("gone.py")).unwrap();
+    git(here, &["add", "repro.py"]);
+    assert_eq!(at_end(here, SUBAGENT, &[]), "");
+    let text = at_end(here, MAIN, &[]);
+    assert!(
+        text.contains(
+            "no other file that mentions them: repro.py, test-edge.py. Is each still needed?"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("problem"), "{text}");
+    // Once, also when the agent changes the file.
+    let input = from_agent(MAIN, &edit(&here.join("repro.py")));
+    assert_eq!(heard(here, &input, &[]), NOTHING);
+    assert_eq!(at_end(here, MAIN, &[]), "");
+
+    // Next to findings.
+    make(here, &[("other.py", "")]);
+    fs::write(here.join("repro.py"), "getattr(1, 'a')\n").unwrap();
+    assert_eq!(heard(here, &input, &[]).0, 2);
+    let text = at_end(here, MAIN, &[]);
+    assert!(
+        text.contains("repro.py:1:1: ") && text.contains("mentions them: other.py."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_hook_leaves_scripts_alone_that_may_belong_in_the_top_folder() {
+    let repro = [("repro.py", "")];
+    assert_ne!(after_making(&PACKAGE, &repro), "");
+    let with = |file| [&PACKAGE[..], &[file]].concat();
+    // Another file mentions it, in whatever way.
+    for (name, text) in [
+        ("pyproject.toml", "[project.scripts]\nx = \"repro:main\"\n"),
+        ("setup.cfg", "[options]\npy_modules =\n    repro\n"),
+        ("Makefile", "x:\n\tflask --app repro run\n"),
+        ("README.md", "Run `python -m repro`.\n"),
+        ("shop/a.py", "import os, repro\n"),
+        ("__init__.py", "from . import (\n    repro,\n)\n"),
+    ] {
+        assert_eq!(after_making(&with((name, text)), &repro), "", "{name}");
+    }
+    // Also one that is not in git yet, unless it is so large that it must be data.
+    for (length, is_named) in [(0, false), (1_000_000, true)] {
+        let folder = repository(&PACKAGE);
+        let text = format!("import repro\n{}", "#".repeat(length));
+        fs::write(folder.path().join("shop/new.py"), text).unwrap();
+        make(folder.path(), &repro);
+        assert_eq!(!at_end(folder.path(), MAIN, &[]).is_empty(), is_named);
+    }
+    // Among several, only that one, also when the name of one is in that of another.
+    let several = [("repro.py", ""), ("a-repro.py", ""), ("b.py", "")];
+    let text = after_making(&with(("shop/a.py", "# a-repro\n")), &several);
+    assert!(text.contains("mentions them: b.py."), "{text}");
+    // A part of a word is another one.
+    for text in ["import repro_all\n", "reproduce\n"] {
+        assert_ne!(
+            after_making(&with(("shop/a.py", text)), &repro),
+            "",
+            "{text}"
+        );
+    }
+    // The project keeps scripts there, or has nothing in folders yet, or no commit.
+    assert_eq!(after_making(&with(("run.py", "")), &repro), "");
+    assert_eq!(after_making(&[("guardlint.toml", BAN)], &repro), "");
+    let folder = project(&PACKAGE);
+    git(folder.path(), &["init", "-q"]);
+    make(folder.path(), &repro);
+    assert_eq!(at_end(folder.path(), MAIN, &[]), "");
+    // Names that a tool looks for, and what git ignores.
+    let usual = [
+        ("conftest.py", ""),
+        ("hatch_build.py", ""),
+        ("manage.py", ""),
+    ];
+    assert_eq!(after_making(&PACKAGE, &usual), "");
+    assert_eq!(
+        after_making(&with((".gitignore", "repro.py\n")), &repro),
+        ""
+    );
+
+    // One that it committed, or did not make with this tool, since that may be the person's.
+    let folder = repository(&PACKAGE);
+    let here = folder.path();
+    make(here, &repro);
+    commit(here);
+    fs::write(here.join("own.py"), "").unwrap();
+    let edited = edit(&here.join("own.py"));
+    for input in [COMMAND, &edited, &edited.replace("Edit", "Write")] {
+        assert_eq!(heard(here, &from_agent(MAIN, input), &[]), NOTHING);
+    }
+    assert_eq!(at_end(here, MAIN, &[]), "");
+}
+
+#[test]
+fn a_hook_finds_mentions_whatever_colours_git_uses() {
+    for key in ["color.ui", "color.grep"] {
+        let folder = repository(&[&PACKAGE[..], &[("run.txt", "repro\n")]].concat());
+        let here = folder.path();
+        git(here, &["config", key, "always"]);
+        make(here, &[("repro.py", ""), ("other.py", "")]);
+        let text = at_end(here, MAIN, &[]);
+        assert!(text.contains("mentions them: other.py."), "{key}: {text}");
+    }
+}
+
+#[test]
+fn a_common_name_in_a_large_file_does_not_hold_up_the_agent() {
+    // git took over a minute to look for both names at once, and takes far less than a second for one after the other.
+    let table = "2026-01-01,debug,a line of a log\n".repeat(450_000);
+    let folder = repository(&[&PACKAGE[..], &[("log.csv", &table)]].concat());
+    let here = folder.path();
+    make(here, &[("debug.py", ""), ("repro.py", "")]);
+    let start = Instant::now();
+    let text = at_end(here, MAIN, &[]);
+    assert!(text.contains("mentions them: repro.py."), "{text}");
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(30), "{time:?}");
+}
+
+#[test]
+fn a_hook_says_nothing_about_scripts_when_git_can_not_search() {
+    let folder = repository(&PACKAGE);
+    let here = folder.path();
+    make(here, &[("repro.py", "")]);
+    fs::write(here.join(".git/index"), "damaged").unwrap();
+    assert_eq!(at_end(here, MAIN, &[]), "");
+}
+
+#[test]
+fn an_agent_can_stop_when_the_last_check_can_not_run() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let here = folder.path();
+    let input = from_agent(MAIN, &edit(&here.join("a.py")));
+    assert_eq!(heard(here, &input, &[]).0, 2);
+    let end = from_agent(MAIN, r#"{"hook_event_name": "Stop"}"#);
+    fs::write(here.join("guardlint.toml"), "select = [").unwrap();
+    // This is for the person.
+    assert_eq!(heard(here, &end, &[]).0, 1);
+    fs::write(here.join(".git/guardlint-hook-told.json"), "[").unwrap();
+    assert_eq!(heard(here, &end, &[]), NOTHING);
+    // Without a repository, nothing is known.
+    let folder = project(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let here = folder.path();
+    let input = from_agent(MAIN, &edit(&here.join("a.py")));
+    assert_eq!(heard(here, &input, &[]).0, 2);
+    assert_eq!(heard(here, &end, &[]), NOTHING);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_reminds_an_agent_that_started_through_a_link() {
+    let folder = TempDir::new().unwrap();
+    let real = folder.path().join("real");
+    fs::create_dir(&real).unwrap();
+    for (name, text) in [("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")] {
+        fs::write(real.join(name), text).unwrap();
+    }
+    git(&real, &["init", "-q"]);
+    let link = folder.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // It is told with one path after the edit, and with another after the command.
+    assert_eq!(heard(&link, &from_agent(MAIN, COMMAND), &[]).0, 2);
+    let input = from_agent(MAIN, &edit(&link.join("a.py")));
+    assert_eq!(heard(&link, &input, &[]).0, 2);
+    let text = at_end(&link, MAIN, &[]);
+    assert!(text.contains("\n1 problem in 1 file\n"), "{text}");
+    assert_eq!(at_end(&link, MAIN, &[]), "");
+}
 
 #[test]
 fn a_hook_gives_each_agent_the_whole_advice_once() {

@@ -940,6 +940,16 @@ The first adds this, or only what an older form of the hook lacks, and says what
         "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "guardlint hook" }]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
     ]
   }
 }
@@ -954,6 +964,7 @@ so try `uv run guardlint hook --help` first. If the hook is there already, it st
 
 A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
 program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+Only a missing [last check](#when-the-agent-wants-to-stop) at `Stop` or `SubagentStop` leaves it at 0, since the rest works without it. It shows as "not set up".
 If the hook is `guardlint hook` and the `PATH` has another guardlint than the one that checks, `--check` starts that one with `--help`, to see whether it knows the hook.
 It starts nothing else: not uv, which could install packages, and no program that the settings name by its path, since both can come with a project that you just cloned.
 For those it says "not checked" and names the command that shows it. That alone doesn't change the exit code. A path that doesn't start at
@@ -994,7 +1005,35 @@ does. A command doesn't say what it changed, so guardlint asks git:
 - What it told each agent in the last 24 hours is in `guardlint-hook-told.json` beside that file, as numbers and paths of files, without code. It is
   only there to keep the output short, so you can delete it too. Outside a git repository, nothing is remembered.
 
-For all changes:
+### When the agent wants to stop
+
+At `Stop`, and at `SubagentStop` for a subagent, the hook looks again at the files with findings that it told this agent about. If some
+are still there, the agent hears of them again and goes on, so that it can fix them, add an exception comment with the reason, or tell you
+why they stay. A hook that was set up before this existed lacks these events; `guardlint setup claude` adds them. To do without, delete the two blocks.
+
+- **It asks once.** When a hook has already kept the agent going in this turn, it says nothing. In later turns, it asks about the same
+  finding only if the agent has heard of it again, after another change to the file.
+- **It asks only about what it told this agent.** The rest may be your own work, or another agent's. So it says nothing about files that no hook looked at,
+  such as those that a command in the background or a tool from an MCP server changed, or about findings that it left out of a long list. The check in pre-commit or CI finds those.
+- That includes older findings in a file that the agent changed, since it was told about those too, unless the hook has `--since`.
+- What is gone, [recorded](#starting-on-code-that-already-has-violations), or older than the commit of `--since` doesn't count.
+- It goes by `guardlint-hook-told.json`, so it does nothing outside a git repository, more than 24 hours after the agent last heard of a finding, or when its options differ from
+  those at the other events.
+- A guardlint without this check, such as 0.4.0, does nothing at these events.
+
+It also names scripts that the agent made in the top folder of the repository, such as `repro.py` or `test_edge_cases.py`, and asks whether they are still needed.
+It does so once for each file. This is no finding, so nothing fails, and `guardlint check` doesn't say it. It leaves these alone:
+
+- Files whose name, without `.py`, is a word anywhere in another text file of the repository, such as an import, `pyproject.toml` or a comment. So a script with a
+  common word for a name, such as `test.py` or `debug.py`, is seldom named. Files that git doesn't track count too, but not those over 1 MB. With more than about 50 MB of the smaller ones, or thousands of
+  them, it says nothing. A mention doesn't count if it is only in a file that git ignores, in a submodule, in a file that a sparse checkout leaves out, or in UTF-16.
+  Of more than 10 new scripts, it looks only at the first 10.
+- All files if the last commit already has such a script in the top folder, or has no Python file in any other folder.
+- `setup.py`, `conftest.py`, `noxfile.py`, `manage.py`, `main.py`, `app.py`, `hatch_build.py` and other names that tools or hosts look for there.
+- Files that are committed by then, that git ignores, or that the agent didn't make with the tool `Write`. After a shell command, no one can tell
+  whether a new file is the agent's or yours.
+
+### What holds for all changes
 
 - It leaves out what a run on the project would: files that git ignores, and hidden ones that git does not track,
   unless `include` names their folder.
@@ -1033,7 +1072,7 @@ For all changes:
 - On old code, the agent hears about every old violation in each file that it touches. To avoid that,
   [record them](#starting-on-code-that-already-has-violations) first, or use `guardlint hook --since HEAD`. That leaves out what the last
   commit had too, as [`check --since`](#checking-only-what-a-change-adds) does, and says how many findings these are. `setup` doesn't add the option, so
-  write it into `.claude/settings.json` at both events, or into `args` if the hook has them. What the agent commits
+  write it into `.claude/settings.json` at each event, or into `args` if the hook has them. What the agent commits
   counts as old from then on; `--since origin/main` compares with where the branch began. When the files can't be compared, as outside git or before the
   first commit, a note says why and everything is listed. A guardlint that doesn't know the option can't run the hook, so everyone who shares
   the settings needs a version that does.

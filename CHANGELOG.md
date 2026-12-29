@@ -124,6 +124,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint hook` tells the agent when the findings that it reported in a file are gone.** Before, it was silent then, as if it had not run.
 - **`guardlint hook` gives an agent the whole advice of a rule once in half an hour,** and in between only its first sentence. A subagent gets the
   whole advice too. A finding that comes back after it was gone is marked, and the agent is asked to try another way.
+- **`guardlint hook` asks an agent that wants to stop about the findings that it was told about and that are still there,** once. An older
+  setup needs `guardlint setup claude` again for this, which adds the hook at `Stop` and `SubagentStop`. Until then, `--check` shows it as "not set up", and still passes.
+- **At the end of a turn, `guardlint hook` names new scripts that the agent left in the top folder of the project,** such as `repro.py`, if no other file
+  mentions them and the project keeps no scripts there. It says so once for each file, and it is no finding.
 - **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
   code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
 

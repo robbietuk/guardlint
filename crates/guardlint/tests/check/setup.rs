@@ -99,6 +99,16 @@ const NEW: &str = r#"{
         "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "guardlint hook" }]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [{ "type": "command", "command": "guardlint hook" }]
+      }
     ]
   }
 }
@@ -130,7 +140,12 @@ fn setup_leaves_the_rest_of_the_settings_as_it_is() {
     let before = r#"{
     "zebra": [1,2,   3.0e0],
     "hooks": {
-        "Stop": [{"hooks": [{"type": "command", "command": "say \u0068i"}]}],
+        "SessionEnd": [{"hooks": [{"type": "command", "command": "say \u0068i"}]}],
+        "Stop": [
+            {
+                "hooks": [{ "type": "command", "command": "pytest" }]
+            }
+        ],
         "PostToolUse": [
             {
                 "matcher": "Edit",
@@ -220,7 +235,7 @@ fn setup_adds_only_what_an_older_hook_lacks() {
     ],
     "PostToolUseFailure": ["#;
     assert!(new.contains(group), "{new}");
-    assert_eq!(new.matches("\"timeout\": 30").count(), 3);
+    assert_eq!(new.matches("\"timeout\": 30").count(), 5);
     assert_eq!(new.matches("ruff format").count(), 1);
     let check = setup(folder.path(), &["--check"]);
     assert_eq!(check.code, 0, "{}", check.out);
@@ -232,6 +247,57 @@ fn setup_adds_only_what_an_older_hook_lacks() {
         "{}",
         check.out
     );
+}
+
+#[test]
+fn setup_offers_the_last_check_to_those_who_have_the_rest() {
+    let end = NEW.find(",\n    \"Stop\"").unwrap();
+    let before = format!("{}\n  }}\n}}\n", &NEW[..end]);
+    let folder = project(&[(SETTINGS, &before)]);
+    let check = setup(folder.path(), &["--check"]);
+    // What was right before the upgrade still is.
+    assert_eq!(check.code, 0, "{}", check.out);
+    for event in ["Stop", "SubagentStop"] {
+        let line = format!(
+            "\nnot set up: a last check at {event}, when the agent wants to stop. `guardlint setup claude` adds it\n"
+        );
+        assert!(check.out.contains(&line), "{}", check.out);
+    }
+    assert!(!check.out.contains("problem"), "{}", check.out);
+    let outcome = setup(folder.path(), &[]);
+    let lines = "  added `guardlint hook` at Stop\n  added `guardlint hook` at SubagentStop\n";
+    assert!(outcome.out.contains(lines), "{}", outcome.out);
+    assert_eq!(settings(&folder), NEW);
+    assert!(
+        !setup(folder.path(), &["--check"])
+            .out
+            .contains("not set up")
+    );
+
+    // Claude Code looks at the matcher only for subagents, where it names their kind, and starts no hook with an `if`.
+    let hook = r#""hooks": [{ "type": "command", "command": "guardlint hook" }]"#;
+    let stop = |fields: &str| {
+        let (start, end) = NEW.split_at(NEW.find("\"Stop\"").unwrap());
+        format!("{start}{}", end.replace(hook, fields))
+    };
+    let check = |text: &str| {
+        fs::write(folder.path().join(SETTINGS), text).unwrap();
+        setup(folder.path(), &["--check"]).out
+    };
+    let out = check(&stop(&format!(r#""matcher": "Explore", {hook}"#)));
+    assert!(out.contains("hook: `guardlint hook` at Stop in "), "{out}");
+    assert!(
+        out.contains("at SubagentStop for only some agents in "),
+        "{out}"
+    );
+    assert!(!out.contains("a last check at Stop"), "{out}");
+    assert!(out.contains("a last check at SubagentStop"), "{out}");
+    let out = check(&stop(&hook.replace("{ ", "{ \"if\": \"Bash\", ")));
+    assert!(
+        out.contains("at Stop for nothing, because of its `if`: `Bash` in "),
+        "{out}"
+    );
+    assert_eq!(out.matches("not set up").count(), 2, "{out}");
 }
 
 #[test]
@@ -256,7 +322,7 @@ fn setup_does_not_count_a_hook_for_only_some_calls() {
         assert!(check.out.contains(line), "{}", check.out);
     }
     let new = after(&before);
-    assert_eq!(new.matches("\"if\"").count(), 2, "{new}");
+    assert_eq!(new.matches("\"if\"").count(), 4, "{new}");
     // All calls of one tool.
     for rule in ["Bash", "Bash(*)"] {
         let folder = project(&[(SETTINGS, &limited(rule))]);
@@ -284,11 +350,14 @@ fn setup_knows_the_hook_in_other_forms() {
             r#""matcher": ".*","#,
         ),
     ];
+    let anyone = ["", r#""matcher": "*","#, r#""matcher": ".*","#];
     for command in commands {
-        for (edits, failures) in matchers {
+        for ((edits, failures), any) in matchers.into_iter().zip(anyone) {
             let text = format!(
                 r#"{{"hooks": {{"PostToolUse": [{{{edits} "hooks": [{{"type": "command", {command}}}]}}],
-                "PostToolUseFailure": [{{{failures} "hooks": [{{"type": "command", {command}}}]}}]}}}}"#
+                "PostToolUseFailure": [{{{failures} "hooks": [{{"type": "command", {command}}}]}}],
+                "Stop": [{{{edits} "hooks": [{{"type": "command", {command}}}]}}],
+                "SubagentStop": [{{{any} "hooks": [{{"type": "command", {command}}}]}}]}}}}"#
             );
             let folder = project(&[(SETTINGS, &text)]);
             let outcome = setup(folder.path(), &[]);
@@ -340,7 +409,7 @@ fn setup_with_uv_needs_a_project_for_it() {
     assert_eq!(outcome.code, 0, "{}", outcome.err);
     let new = settings(&folder);
     let command = r#""command": "uv", "args": ["run", "--project", "${CLAUDE_PROJECT_DIR}", "guardlint", "hook"]"#;
-    assert_eq!(new.matches(command).count(), 2, "{new}");
+    assert_eq!(new.matches(command).count(), 4, "{new}");
     assert!(
         setup(folder.path(), &["--uv"])
             .out
@@ -502,7 +571,9 @@ fn setup_can_take_the_hook_out_again() {
         "hooks": [{ "type": "command", "command": "ruff format" }]
       }
     ],
-    "PostToolUseFailure": []
+    "PostToolUseFailure": [],
+    "Stop": [],
+    "SubagentStop": []
   }
 }
 "#;
@@ -510,7 +581,7 @@ fn setup_can_take_the_hook_out_again() {
     setup(folder.path(), &[]);
     assert_ne!(settings(&folder), others);
     let outcome = setup(folder.path(), &["--remove"]);
-    assert_eq!(outcome.out.matches("  removed `").count(), 2);
+    assert_eq!(outcome.out.matches("  removed `").count(), 4);
     assert_eq!(settings(&folder), others);
 
     // Beside other hooks in one group, only its own goes.
@@ -705,7 +776,7 @@ fn commands_that_are_more_than_the_hook_are_left_alone() {
         // The plain hook is added beside it, and taken out alone.
         let new = after(&before);
         let plain = r#""hooks": [{ "type": "command", "command": "guardlint hook" }]"#;
-        assert_eq!(new.matches(plain).count(), 2, "{new}");
+        assert_eq!(new.matches(plain).count(), 4, "{new}");
         fs::write(folder.path().join(SETTINGS), new).unwrap();
         setup(folder.path(), &["--remove"]);
         assert_eq!(settings(&folder), before);

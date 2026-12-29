@@ -49,6 +49,47 @@ pub struct Changes {
     now: Seen,
 }
 
+/// Python files that projects keep in their top folder, because a tool or a host looks for them there.
+const USUAL_AT_TOP: [&str; 29] = [
+    "__init__",
+    "__main__",
+    "app",
+    "asgi",
+    "conanfile",
+    "config",
+    "conftest",
+    "distribute_setup",
+    "dodo",
+    "ez_setup",
+    "fabfile",
+    "function_app",
+    "gunicorn_conf",
+    "hatch_build",
+    "hubconf",
+    "locustfile",
+    "main",
+    "manage",
+    "noxfile",
+    "pavement",
+    "pdm_build",
+    "settings",
+    "setup",
+    "sitecustomize",
+    "streamlit_app",
+    "tasks",
+    "toxfile",
+    "versioneer",
+    "wsgi",
+];
+
+/// How many new scripts to look for at most, since each takes a search through the repository.
+const SCRIPTS: usize = 10;
+/// Bytes above which a file that git does not track is taken for data, and not looked through.
+const LARGE: u64 = 1_000_000;
+/// Bytes of such files to look through at most, where opening each counts too.
+const UNTRACKED: u64 = 50_000_000;
+const OPENING: u64 = 10_000;
+
 impl Repository {
     /// `None` when `folder` is in none, or in a part that holds no files of the project, such as `.git`.
     pub fn around(folder: &Path, trust: Trust) -> Result<Option<Self>> {
@@ -217,6 +258,77 @@ impl Repository {
         })
     }
 
+    /// Which of these files in the top folder look like scripts that were made to try something: they are not in the last
+    /// commit, no other file mentions them, and the project has its Python files in folders.
+    pub fn unused_scripts(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let top = &self.places.top;
+        let git = || git::command(top, Trust::Untrusted);
+        let listed = git::output(git().args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]))
+            .context("could not list the files of the last commit")?;
+        let tracked: Vec<String> = git::names(&listed)
+            .filter(|name| is_script(Path::new(name)))
+            .collect();
+        let is_usual = |path: &Path| USUAL_AT_TOP.contains(&&*stem_of(path).to_ascii_lowercase());
+        let keeps_scripts = tracked
+            .iter()
+            .any(|name| !name.contains('/') && !is_usual(Path::new(name)));
+        if keeps_scripts || tracked.is_empty() || tracked.iter().all(|name| !name.contains('/')) {
+            return Ok(Vec::new());
+        }
+        let is_new = |path: &&PathBuf| {
+            // git could not find a name that is no Unicode.
+            path.to_str().is_some()
+                && is_script(path)
+                && !is_usual(path)
+                && !tracked.contains(&name_of(path))
+        };
+        let new: Vec<_> = files.iter().filter(is_new).collect();
+        // That one of them uses another says nothing.
+        let own: HashSet<String> = new.iter().map(|path| name_of(path)).collect();
+        let mut unused = Vec::new();
+        for path in new.into_iter().take(SCRIPTS) {
+            // One name at a time, up to its first place. With several, git searches the rest of the file for each of them
+            // again after every place that it finds, which takes minutes in a large file.
+            let status = git()
+                .args(["grep", "--no-recurse-submodules", "-qIwF", "-e"])
+                .args([&stem_of(path), "--", "."])
+                .args(own.iter().map(|name| format!(":(exclude,literal){name}")))
+                .stderr(Stdio::null())
+                .status()
+                .context("could not run git")?;
+            match status.code() {
+                Some(0) => {}
+                Some(1) => unused.push(path.clone()),
+                _ => bail!("git could not look for the names of the new files"),
+            }
+        }
+        if unused.is_empty() {
+            return Ok(unused);
+        }
+
+        // Read here, since git would search data of any size.
+        let listed = git::output(git().args(["ls-files", "-z", "--others", "--exclude-standard"]))
+            .context("could not list the new files")?;
+        let mut budget = UNTRACKED;
+        for name in git::names(&listed).filter(|name| !own.contains(name)) {
+            let path = top.join(name);
+            let Ok(about) = path.symlink_metadata() else {
+                continue;
+            };
+            if !about.is_file() || about.len() > LARGE {
+                continue;
+            }
+            let Some(left) = budget.checked_sub(about.len() + OPENING) else {
+                return Ok(Vec::new());
+            };
+            budget = left;
+            let text = std::fs::read(&path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            unused.retain(|path| !mentions(&text, &stem_of(path)));
+        }
+        Ok(unused)
+    }
+
     /// Remembers one file, which had this [`content`].
     pub fn remember(&self, path: &Path, content: u64) -> Result<()> {
         let path = path.canonicalize()?;
@@ -261,6 +373,28 @@ impl Changes {
         }
         write(&mut self.record, &self.now)
     }
+}
+
+fn is_script(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| kind == "py")
+}
+
+fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn stem_of(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Whether a text has this word, wherever: there are too many ways to use a module to tell them from plain words.
+fn mentions(text: &str, word: &str) -> bool {
+    let is_part = |letter: char| letter.is_alphanumeric() || letter == '_';
+    text.match_indices(word).any(|(start, _)| {
+        !text[..start].ends_with(is_part) && !text[start + word.len()..].starts_with(is_part)
+    })
 }
 
 /// Whether git ignores this file or folder.
