@@ -961,6 +961,18 @@ which could disagree with the tag.
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
 
+## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
+
+**Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
+with a release's settings and no cache, an ARM Mac built the same wheel in 7 minutes and an Intel one tested it in half a minute.
+Both ways, the wheel is for macOS 10.12 and newer.
+
+- **The test is a job of its own,** which gets the wheel that was built and does what the other jobs do with theirs. Nothing is published unless it passes.
+- **It waits for all wheels,** although it needs only one, because one list of systems is easier to follow. That costs up to a minute or two.
+
+**What is slowest now:** Windows, and sometimes the ARM Macs.
+**To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
+
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
 **Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in
@@ -973,17 +985,6 @@ eight packages, and nothing that guardlint missed. See [how well it works](evalu
 - **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
 
 **What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
-## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
-
-**Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
-with a release's settings and no cache, an ARM Mac built the same wheel in 7 minutes and an Intel one tested it in half a minute.
-Both ways, the wheel is for macOS 10.12 and newer.
-
-- **The test is a job of its own,** which gets the wheel that was built and does what the other jobs do with theirs. Nothing is published unless it passes.
-- **It waits for all wheels,** although it needs only one, because one list of systems is easier to follow. That costs up to a minute or two.
-
-**What is slowest now:** Windows, and sometimes the ARM Macs.
-**To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
