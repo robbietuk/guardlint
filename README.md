@@ -182,7 +182,7 @@ These look for habits common in agent-written code. Seventeen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Sixteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Seventeen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
