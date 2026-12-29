@@ -673,16 +673,23 @@ The first adds this, or only what an older form of the hook lacks, and says what
 ```
 
 Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml` and guardlint
-among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. It refuses when uv would not install guardlint there. If the hook is there already, it stays as it is, so use
+among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. It refuses when uv would not install guardlint there, for example because only another member of the workspace needs it. If the hook is there already, it stays as it is, so use
 `--remove` first. By hand, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
 
 A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
-program is on the `PATH` of your terminal, which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
 It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. Except on Windows,
 it also looks at `.claude/settings.local.json` at the root of the repository, or of the main checkout if this is a linked worktree, as Claude Code
-does since 2.1.211. A hook with an `if` that lets only some calls through, such as `Bash(git *)`, doesn't count as set up. `--check` can't see
+does since 2.1.211.
+
+`setup` knows only plain forms of the hook: `guardlint hook` with its options, with or without a folder in front, and with `uvx`, `uv run` or
+`uv run --project <folder>`. Of the variables, it knows `CLAUDE_PROJECT_DIR` and `HOME`. Any other command that names guardlint, such as `ruff format . ; guardlint hook`, is shown as "not
+checked", since only the shell knows what it does. It doesn't count as set up, so `setup` adds the plain hook beside it, and `--remove`
+leaves it as it is. The same goes for a hook with `"async": true`, because the agent doesn't hear what that one finds.
+
+A hook with an `if` that lets only some calls through, such as `Bash(git *)`, doesn't count as set up. `--check` can't see
 hooks from plugins, from your organisation or in scripts of your own, and the time is known only in a git repository. Running `guardlint hook` by hand counts too.
 
 In a notebook, guardlint counts lines through all Python cells, as if they were one file: line 3 can be the first line of the second

@@ -1,6 +1,8 @@
 //! `guardlint setup`, which adds the hook to the settings of a coding agent and shows whether it runs.
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
@@ -25,6 +27,7 @@ fn setup(folder: &Path, options: &[&str]) -> Outcome {
         .current_dir(folder)
         .env("CLAUDE_CONFIG_DIR", folder.join("own"))
         .env("PATH", path)
+        .env_remove("UV")
         .output()
         .unwrap();
     Outcome {
@@ -32,6 +35,12 @@ fn setup(folder: &Path, options: &[&str]) -> Outcome {
         out: String::from_utf8(output.stdout).unwrap(),
         err: String::from_utf8(output.stderr).unwrap(),
     }
+}
+
+fn make_program(file: &Path) {
+    #[cfg(unix)]
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(file.is_file());
 }
 
 fn settings(folder: &TempDir) -> String {
@@ -274,8 +283,14 @@ fn setup_knows_the_hook_in_other_forms() {
             assert_eq!(settings(&folder), text);
         }
     }
-    for name in ["Guardlint.EXE", r"C:\\tools\\GUARDLINT.exe"] {
-        let text = NEW.replace("guardlint", name);
+    for command in [
+        "Guardlint.EXE hook",
+        r#"\"C:\\tools\\GUARDLINT.exe\" hook"#,
+        r#"C:\\tools\\GUARDLINT.exe hook", "shell": "powershell"#,
+        "uvx guardlint@latest hook --config=tools/own.toml",
+        "~/tools/guardlint hook",
+    ] {
+        let text = NEW.replace("guardlint hook", command);
         let folder = project(&[(SETTINGS, &text)]);
         assert!(
             setup(folder.path(), &[])
@@ -333,9 +348,23 @@ fn setup_with_uv_needs_a_project_for_it() {
         assert_eq!(outcome.code, 0, "{with}: {}", outcome.err);
     }
     // It can also come with another package.
-    fs::write(folder.path().join("pyproject.toml"), "").unwrap();
-    let lock = "[[package]]\nname = 'guardlint'\n";
-    fs::write(folder.path().join("uv.lock"), lock).unwrap();
+    fs::write(
+        folder.path().join("pyproject.toml"),
+        "[project]\nname = 'My.App'\ndependencies = ['tools[lint]']\n",
+    )
+    .unwrap();
+    let lock = |extras: &str| {
+        let text = format!(
+            "[[package]]\nname = 'my-app'\ndependencies = [{{ name = 'tools', extra = [{extras}] }}]\n\
+             [[package]]\nname = 'tools'\ndependencies = [{{ name = 'my-app' }}]\n\
+             [package.optional-dependencies]\nlint = [{{ name = 'guardlint' }}]\n\
+             [[package]]\nname = 'guardlint'\n"
+        );
+        fs::write(folder.path().join("uv.lock"), text).unwrap();
+    };
+    lock("");
+    assert_eq!(setup(folder.path(), &["--uv"]).code, 2);
+    lock("'lint'");
     assert_eq!(setup(folder.path(), &["--uv"]).code, 0);
     let new = settings(&folder);
     let command = r#""command": "uv", "args": ["run", "--project", "${CLAUDE_PROJECT_DIR}", "guardlint", "hook"]"#;
@@ -347,11 +376,47 @@ fn setup_with_uv_needs_a_project_for_it() {
     );
 }
 
+#[test]
+fn setup_with_uv_looks_at_what_this_member_of_a_workspace_needs() {
+    let lock = r#"
+[manifest]
+members = ["a", "b"]
+[manifest.dependency-groups]
+dev = [{ name = "ruff" }]
+[[package]]
+name = "a"
+[package.dev-dependencies]
+docs = [{ name = "b" }]
+[[package]]
+name = "b"
+dependencies = [{ name = "guardlint" }]
+[[package]]
+name = "guardlint"
+[[package]]
+name = "ruff"
+"#;
+    let project = project(&[
+        ("pyproject.toml", "[tool.uv.workspace]\nmembers = ['*']\n"),
+        ("uv.lock", lock),
+        ("a/pyproject.toml", "[project]\nname = 'a'\n"),
+        (
+            "b/pyproject.toml",
+            "[project]\nname = 'b'\ndependencies = ['guardlint']\n",
+        ),
+    ]);
+    let code = |place: &str| setup(&project.path().join(place), &["--uv", "--dry-run"]).code;
+    assert_eq!(code("a"), 2);
+    assert_eq!(code("b"), 0);
+    // There, uv installs every member.
+    assert_eq!(code("."), 0);
+    let docs = "[project]\nname = 'a'\n[tool.uv]\ndefault-groups = ['docs']\n[dependency-groups]\ndocs = ['b']\n";
+    fs::write(project.path().join("a/pyproject.toml"), docs).unwrap();
+    assert_eq!(code("a"), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn check_says_when_uv_would_find_no_guardlint() {
-    use std::os::unix::fs::symlink;
-
     let folder = project(&[
         ("pyproject.toml", "[project]\nname = 'x'\n"),
         (
@@ -374,6 +439,11 @@ fn check_says_when_uv_would_find_no_guardlint() {
         let out = String::from_utf8(output.stdout).unwrap();
         (output.status.code().unwrap(), out)
     };
+    // A file that can't be run is no program.
+    let (code, out) = check();
+    let missing = "problem: `uv` was not found on the PATH\n";
+    assert!(code == 1 && out.contains(missing), "{out}");
+    make_program(&folder.path().join("bin/uv"));
     let (code, out) = check();
     assert!(
         code == 1 && out.contains("problem: `uv run` finds no guardlint for "),
@@ -399,7 +469,7 @@ fn setup_refuses_settings_that_it_cannot_read() {
         "{\"a\": 1,}",
         "{\"hooks\": []}",
         "{\"hooks\": {\"PostToolUse\": {}}}",
-        "{\"hooks\": {\"PostToolUse\": [{\"matcher\": \"(?=E)\", \"hooks\": [{\"command\": \"guardlint hook\"}]}]}}",
+        "{\"hooks\": {\"PostToolUse\": [{\"matcher\": \"(?=E)\", \"hooks\": [{\"type\": \"command\", \"command\": \"guardlint hook\"}]}]}}",
     ] {
         let folder = project(&[(SETTINGS, text)]);
         for options in [&[][..], &["--dry-run"], &["--remove"]] {
@@ -411,6 +481,44 @@ fn setup_refuses_settings_that_it_cannot_read() {
         }
         assert_eq!(setup(folder.path(), &["--check"]).code, 1);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_that_cannot_be_written_completely_stay_as_they_were() {
+    let before = format!("{{\"a\": \"{}\"}}\n", "x".repeat(80_000));
+    let folder = project(&[(SETTINGS, &before)]);
+    // A limit on the size of files stands for a full disk, as in the tests of the baseline.
+    let script = "trap '' 25; ulimit -c 0; ulimit -f 64; exec \"$0\" setup claude";
+    let output = Command::new("sh")
+        .args(["-c", script, env!("CARGO_BIN_EXE_guardlint")])
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{err}");
+    assert!(err.contains("could not write "), "{err}");
+    assert_eq!(settings(&folder), before);
+    assert_eq!(
+        fs::read_dir(folder.path().join(".claude")).unwrap().count(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_keeps_a_link_to_the_settings_and_who_may_read_them() {
+    let folder = project(&[("dotfiles/claude.json", "{}\n"), (".claude/x", "")]);
+    let (real, link) = (
+        folder.path().join("dotfiles/claude.json"),
+        folder.path().join(SETTINGS),
+    );
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink("../dotfiles/claude.json", &link).unwrap();
+    assert_eq!(setup(folder.path(), &[]).code, 0);
+    assert!(link.is_symlink());
+    assert_eq!(fs::read_to_string(&real).unwrap(), NEW);
+    assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[test]
@@ -435,7 +543,7 @@ fn setup_can_take_the_hook_out_again() {
     assert_eq!(settings(&folder), others);
 
     // Beside other hooks in one group, only its own goes.
-    let ours = r#"{ "command": "guardlint hook" }"#;
+    let ours = r#"{ "type": "command", "command": "guardlint hook" }"#;
     let other = r#"{ "command": "x" }"#;
     for (hooks, left) in [
         (format!("{ours}, {other}"), other.to_string()),
@@ -536,6 +644,7 @@ fn check_shows_problems_in_the_settings_line_by_line() {
 fn check_fills_in_the_folder_of_the_project() {
     let folder = project(&[("tools/guardlint", ""), ("tools/own.toml", BAN)]);
     fs::create_dir(folder.path().join(".claude")).unwrap();
+    make_program(&folder.path().join("tools/guardlint"));
     let check = |hook: &str| {
         let text = NEW.replace(r#""command": "guardlint hook""#, hook);
         fs::write(folder.path().join(SETTINGS), text).unwrap();
@@ -557,12 +666,120 @@ fn check_fills_in_the_folder_of_the_project() {
             "{out}"
         );
     }
-    let Outcome { code, out, .. } = check(r#""command": "$TOOLS/guardlint hook""#);
-    assert_eq!(code, 0, "{out}");
-    assert!(
-        out.contains("program: `$TOOLS/guardlint` was not looked for"),
-        "{out}"
-    );
+}
+
+/// The settings with this as the command of the hook, and perhaps more fields.
+fn with_command(command: &str) -> String {
+    NEW.replace(r#""command": "guardlint hook""#, command)
+}
+
+#[test]
+fn commands_that_are_more_than_the_hook_are_left_alone() {
+    let plain = "because it is more than a plain `guardlint hook`,";
+    for (command, why) in [
+        (r#""command": "ruff format . ; guardlint hook""#, plain),
+        (r#""command": "cd x && guardlint hook""#, plain),
+        (r#""command": "guardlint hook || true""#, plain),
+        (r#""command": "guardlint hook; exit $?""#, plain),
+        (r#""command": "guardlint hook\nruff format""#, plain),
+        (r##""command": "# guardlint hook""##, plain),
+        (r#""command": "echo guardlint hook""#, plain),
+        (r#""command": "poetry run guardlint hook""#, plain),
+        (r#""command": "uv run --no-sync guardlint hook""#, plain),
+        (r#""command": "$TOOLS/guardlint hook""#, plain),
+        (r#""command": "$HOMES/guardlint hook""#, plain),
+        (r#""command": "'$HOME'/guardlint hook""#, plain),
+        (r#""command": "\"guardlint hook""#, plain),
+        // Git Bash takes the backslashes away, and PowerShell runs no text.
+        (r#""command": "C:\\tools\\guardlint.exe hook""#, plain),
+        (
+            r#""command": "\"C:\\guardlint.exe\" hook", "shell": "powershell""#,
+            plain,
+        ),
+        (r#""command": "guardlint hook", "shell": "fish""#, plain),
+        (r#""command": "guardlint hook", "args": []"#, plain),
+        (r#""command": "guardlint", "args": ["hook", 1]"#, plain),
+        (
+            r#""command": "guardlint hook --nonsense""#,
+            "does not know its options",
+        ),
+        (r#""command": "guardlint hook", "async": true"#, "`async`"),
+        (
+            r#""command": "guardlint hook", "type": "prompt""#,
+            "its `type` is not `command`",
+        ),
+    ] {
+        let before = with_command(command);
+        let folder = project(&[(SETTINGS, &before)]);
+        let check = setup(folder.path(), &["--check"]);
+        assert_eq!(check.code, 1, "{command}: {}", check.out);
+        let lines: Vec<&str> = check.out.lines().collect();
+        assert!(
+            lines[0].starts_with("not checked: `") && lines[0].contains(why),
+            "{}",
+            check.out
+        );
+        assert!(!check.out.contains("\nhook: "), "{}", check.out);
+
+        let removed = setup(folder.path(), &["--remove"]);
+        assert_eq!(removed.code, 0, "{}", removed.err);
+        assert!(
+            removed.out.starts_with("left as it is: `"),
+            "{}",
+            removed.out
+        );
+        assert_eq!(settings(&folder), before);
+
+        // The plain hook is added beside it, and taken out alone.
+        let new = after(&before);
+        let plain = r#""hooks": [{ "type": "command", "command": "guardlint hook" }]"#;
+        assert_eq!(new.matches(plain).count(), 2, "{new}");
+        fs::write(folder.path().join(SETTINGS), new).unwrap();
+        setup(folder.path(), &["--remove"]);
+        assert_eq!(settings(&folder), before);
+    }
+    // It wakes the agent.
+    let wakes = r#""command": "guardlint hook", "async": true, "asyncRewake": true"#;
+    let folder = project(&[(SETTINGS, &with_command(wakes))]);
+    assert_eq!(setup(folder.path(), &["--check"]).code, 0);
+}
+
+#[test]
+fn check_does_not_count_what_uv_adds_to_the_path() {
+    // Beside the program, so that it can be a link to the same file.
+    let program = Path::new(env!("CARGO_BIN_EXE_guardlint"));
+    let folder = TempDir::new_in(program.parent().unwrap()).unwrap();
+    let folder = folder.path();
+    let bin = folder.join("env/bin");
+    let own = bin.join(program.file_name().unwrap());
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir(folder.join(".claude")).unwrap();
+    fs::write(folder.join(SETTINGS), NEW).unwrap();
+    fs::hard_link(program, &own).unwrap();
+    let check = |uv: Option<&str>, path: &[&Path]| {
+        let mut command = Command::new(&own);
+        command
+            .args(["setup", "claude", "--check"])
+            .current_dir(folder)
+            .env("CLAUDE_CONFIG_DIR", folder.join("own"))
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env_remove("UV");
+        if let Some(uv) = uv {
+            command.env("UV", uv);
+        }
+        let output = command.output().unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), out)
+    };
+    // uv started another program, which started one that is in no environment.
+    assert_eq!(check(Some("uv"), &[&bin]).0, 0);
+    fs::write(folder.join("env/pyvenv.cfg"), "").unwrap();
+    let (code, out) = check(Some("uv"), &[&bin]);
+    let problem = "problem: `guardlint` is on the PATH only because uv started this command";
+    assert!(code == 1 && out.contains(problem), "{out}");
+    // The environment is active in the terminal too.
+    assert_eq!(check(Some("uv"), &[&bin, &bin]).0, 0);
+    assert_eq!(check(None, &[&bin]).0, 0);
 }
 
 #[cfg(unix)]

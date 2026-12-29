@@ -221,7 +221,7 @@ fn places(findings: &[Finding]) -> BTreeMap<Place<'_>, Count> {
 
 /// Puts `text` in a file so that it holds either all of the old text or all of the new, also when
 /// the disk is full or guardlint is stopped halfway.
-fn replace(path: &Path, text: &str) -> Result<()> {
+pub fn replace(path: &Path, text: &str) -> Result<()> {
     // Only what the link points to is replaced, not the link.
     let path = if path.is_symlink() {
         path.canonicalize()?
@@ -235,7 +235,7 @@ fn replace(path: &Path, text: &str) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     let mut new = tempfile::Builder::new();
-    new.prefix(".guardlint-baseline-").suffix(".tmp");
+    new.prefix(".guardlint-").suffix(".tmp");
     // Without this, only the user who runs guardlint could read the record.
     #[cfg(unix)]
     new.permissions(PermissionsExt::from_mode(0o666));

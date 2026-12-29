@@ -1,5 +1,6 @@
 //! Whether `uv run` has a guardlint to start in a project, going by its files alone.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -11,8 +12,7 @@ pub(crate) fn installs_guardlint(folder: &Path) -> Result<bool> {
     let Some(project) = read_nearest(folder, "pyproject.toml")? else {
         return Ok(false);
     };
-    let list = |path: &[&str]| get(&project, path).and_then(Value::as_array);
-    let is_named = |path: &[&str]| list(path).is_some_and(|list| list.iter().any(is_guardlint));
+    let is_named = |path: &[&str]| list(get(&project, path)).any(is_guardlint);
     let own_name = get(&project, &["project", "name"]);
     if own_name.is_some_and(is_guardlint)
         || is_named(&["project", "dependencies"])
@@ -20,8 +20,7 @@ pub(crate) fn installs_guardlint(folder: &Path) -> Result<bool> {
     {
         return Ok(true);
     }
-    let table = |path: &[&str]| get(&project, path).and_then(Value::as_table);
-    let groups = table(&["dependency-groups"]);
+    let groups = get(&project, &["dependency-groups"]).and_then(Value::as_table);
     let mut wanted: Vec<String> = match get(&project, &["tool", "uv", "default-groups"]) {
         Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).map(normal).collect(),
         Some(_) => groups
@@ -39,11 +38,7 @@ pub(crate) fn installs_guardlint(folder: &Path) -> Result<bool> {
             .into_iter()
             .flatten()
             .find(|(key, _)| normal(key) == name);
-        for entry in group
-            .and_then(|(_, group)| group.as_array())
-            .into_iter()
-            .flatten()
-        {
+        for entry in list(group.map(|(_, group)| group)) {
             if is_guardlint(entry) {
                 return Ok(true);
             }
@@ -53,21 +48,84 @@ pub(crate) fn installs_guardlint(folder: &Path) -> Result<bool> {
             }
         }
     }
-    // The lock lists what is only installed on request too.
-    let on_request = [groups, table(&["project", "optional-dependencies"])];
-    let mut on_request = on_request.into_iter().flatten().flatten();
-    if on_request.any(|(_, list)| {
-        list.as_array()
-            .is_some_and(|list| list.iter().any(is_guardlint))
-    }) {
-        return Ok(false);
-    }
     let lock = read_nearest(folder, "uv.lock")?;
-    let packages = lock
-        .as_ref()
-        .and_then(|lock| lock.get("package")?.as_array());
-    let mut packages = packages.into_iter().flatten();
-    Ok(packages.any(|package| package.get("name").is_some_and(is_guardlint)))
+    Ok(lock
+        .is_some_and(|lock| comes_with_another(&lock, own_name.and_then(Value::as_str), &wanted)))
+}
+
+/// Whether guardlint is among the packages that the project needs, going by the lock. That also lists what only other
+/// members of the workspace need, or what is only installed on request.
+fn comes_with_another(lock: &Table, project: Option<&str>, groups: &[String]) -> bool {
+    let mut packages: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for package in list(lock.get("package")) {
+        if let Some(name) = package.get("name").and_then(Value::as_str) {
+            packages.entry(normal(name)).or_default().push(package);
+        }
+    }
+    let in_groups = |table: Option<&'_ Value>| -> Vec<(String, Option<String>)> {
+        let table = table.and_then(Value::as_table).into_iter().flatten();
+        table
+            .filter(|(group, _)| groups.contains(&normal(group)))
+            .flat_map(|(_, needed)| needed_in(Some(needed)))
+            .collect()
+    };
+    // At the root of a workspace that is no project itself, uv installs all members.
+    let (members, mut next) = match project {
+        Some(project) => (vec![normal(project)], Vec::new()),
+        None => (
+            list(get(lock, &["manifest", "members"]))
+                .filter_map(Value::as_str)
+                .map(normal)
+                .collect(),
+            in_groups(get(lock, &["manifest", "dependency-groups"])),
+        ),
+    };
+    for member in members {
+        for package in packages.get(&member).into_iter().flatten() {
+            next.extend(in_groups(package.get("dev-dependencies")));
+        }
+        next.push((member, None));
+    }
+    // Each package once by itself, and once for each of its extras.
+    let mut seen = BTreeSet::new();
+    while let Some(needed) = next.pop() {
+        let (name, extra) = &needed;
+        if name == "guardlint" {
+            return true;
+        }
+        if seen.contains(&needed) {
+            continue;
+        }
+        for package in packages.get(name).into_iter().flatten() {
+            next.extend(needed_in(match extra {
+                Some(extra) => package
+                    .get("optional-dependencies")
+                    .and_then(|extras| extras.get(extra)),
+                None => package.get("dependencies"),
+            }));
+        }
+        seen.insert(needed);
+    }
+    false
+}
+
+/// The names in a list of dependencies in the lock, also with each extra that is wanted of them.
+fn needed_in(dependencies: Option<&Value>) -> Vec<(String, Option<String>)> {
+    let mut needed = Vec::new();
+    for dependency in list(dependencies) {
+        let Some(name) = dependency.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        needed.push((normal(name), None));
+        for extra in list(dependency.get("extra")).filter_map(Value::as_str) {
+            needed.push((normal(name), Some(extra.to_string())));
+        }
+    }
+    needed
+}
+
+fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
+    value.and_then(Value::as_array).into_iter().flatten()
 }
 
 /// Whether guardlint is in the environment that uv makes beside `pyproject.toml`.

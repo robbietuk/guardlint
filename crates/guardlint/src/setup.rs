@@ -5,18 +5,20 @@
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
-use guardlint_core::{Config, Engine, Repository};
+use clap::Parser;
+use guardlint_core::{Config, Engine, Repository, replace};
 use regex::Regex;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::because_of_option;
 use crate::output::{count, visible};
-use crate::uv;
+use crate::{Cli, Command, because_of_option, uv};
 
 /// When the hook has to run, and after which tools.
 const EVENTS: [(&str, &[&str]); 2] = [
@@ -41,13 +43,26 @@ pub(crate) enum Change {
     Remove,
 }
 
-/// What a hook starts.
+/// What a hook starts, with the folders filled in.
 #[derive(Clone, PartialEq, Eq)]
 struct Started {
-    /// The program and its arguments, without quotes.
-    words: Vec<String>,
-    /// Whether no shell reads them, which is so when the settings have them apart.
+    /// The command as it stands in the settings.
+    shown: String,
+    program: String,
+    /// The folder whose guardlint `uv run` would start, if that is the command.
+    uv_project: Option<PathBuf>,
+    /// The settings that it names with `--config`.
+    config: Option<PathBuf>,
+    /// Whether no shell reads the command, which is so when the settings have its arguments apart.
     is_direct: bool,
+}
+
+/// The hooks that have to do with guardlint.
+#[derive(Default)]
+struct Hooks<'a> {
+    found: Vec<Found<'a>>,
+    /// About those that are not of a known form, so that no one can tell whether they work. They are never changed.
+    unknown: Vec<String>,
 }
 
 /// `guardlint hook` as it stands in the settings.
@@ -96,13 +111,21 @@ pub(crate) fn change(
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mark = &text[..text.len() - body.len()];
     let (new, done) = match change {
-        Change::Add { with_uv } => added(body, if with_uv { WITH_UV } else { PLAIN }),
-        Change::Remove => removed(body),
+        Change::Add { with_uv } => added(body, here, if with_uv { WITH_UV } else { PLAIN }),
+        Change::Remove => removed(body, here),
     }
     .with_context(|| format!("{} was left as it is", path.display()))?;
     if is_dry_run {
         write!(out, "{mark}{new}")?;
         return Ok(());
+    }
+    let unknown = match change {
+        Change::Remove => found(&new, here)?.unknown,
+        // `check` follows, and shows them.
+        Change::Add { .. } => Vec::new(),
+    };
+    for line in unknown {
+        writeln!(out, "left as it is: {line}")?;
     }
     if done.is_empty() {
         writeln!(out, "nothing to change in {}", path.display())?;
@@ -112,7 +135,7 @@ pub(crate) fn change(
         std::fs::create_dir_all(folder)
             .with_context(|| format!("could not create {}", folder.display()))?;
     }
-    std::fs::write(&path, format!("{mark}{new}"))
+    replace(&path, &format!("{mark}{new}"))
         .with_context(|| format!("could not write {}", path.display()))?;
     writeln!(out, "changed {}:", path.display())?;
     for line in done {
@@ -135,13 +158,14 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
             };
             let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
             let is_off = member(body, "disableAllHooks")?.map(|value| value == "true");
-            let found: Vec<_> = found(body)?
+            let Hooks { found, unknown } = found(body, here)?;
+            let found: Vec<_> = found
                 .into_iter()
                 .map(|found| (found.line(), found.event, found.tools, found.started))
                 .collect();
-            Ok(Some((is_off, found)))
+            Ok(Some((is_off, found, unknown)))
         };
-        let (off_here, found) = match look() {
+        let (off_here, found, unknown) = match look() {
             Ok(Some(settings)) => settings,
             Ok(None) => continue,
             Err(error) => {
@@ -151,6 +175,9 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
             }
         };
         is_off = is_off.or(off_here.map(|is_off| (is_off, path.clone())));
+        for line in unknown {
+            writeln!(out, "not checked: {line} in {}", path.display())?;
+        }
         for (line, event, tools, started) in found {
             writeln!(out, "hook: {line} in {}", path.display())?;
             for (other, missing) in &mut missing {
@@ -195,34 +222,35 @@ pub(crate) fn check(out: &mut impl Write, here: &Path) -> Result<bool> {
 
 /// Says whether the program of a hook is there, and returns whether nothing is known to be wrong with it.
 fn show_program(out: &mut impl Write, here: &Path, started: &Started) -> Result<bool> {
-    let Some(program) = started.words.first().filter(|word| is_known(word)) else {
-        return Ok(true);
-    };
-    let program = started.filled_in(program, here);
-    let shown = visible(&program);
-    if started.is_open(&program) {
-        writeln!(
-            out,
-            "program: `{shown}` was not looked for, since only the shell of the hook knows where that is"
-        )?;
-        return Ok(true);
-    }
-    let Some(path) = on_path(here, &program, started.is_direct) else {
-        let place = if program.contains(['/', '\\']) {
-            ""
-        } else {
-            " on the PATH"
-        };
-        writeln!(out, "problem: `{shown}` was not found{place}")?;
-        return Ok(false);
+    let program = &started.program;
+    let path = match on_path(here, program, started.is_direct) {
+        Program::Runs(path) => path,
+        Program::OnlyWithUv => {
+            writeln!(
+                out,
+                "problem: `{program}` is on the PATH only because uv started this command, so the hook would not \
+                 find it. `uv tool install guardlint` puts it there"
+            )?;
+            return Ok(false);
+        }
+        Program::Missing => {
+            let place = if program.contains(['/', '\\']) {
+                ""
+            } else {
+                " on the PATH"
+            };
+            writeln!(out, "problem: `{}` was not found{place}", visible(program))?;
+            return Ok(false);
+        }
     };
     writeln!(out, "program: {}", path.display())?;
-    let Some(project) = started.uv_project(here) else {
+    let Some(project) = &started.uv_project else {
         return Ok(true);
     };
     // uv also takes one that was installed by hand, or that is on the PATH.
-    let is_there = uv::is_in_environment(&project) || on_path(here, "guardlint", true).is_some();
-    let problem = match uv::installs_guardlint(&project) {
+    let is_there = uv::is_in_environment(project)
+        || matches!(on_path(here, "guardlint", true), Program::Runs(_));
+    let problem = match uv::installs_guardlint(project) {
         Ok(is_installed) if is_installed || is_there => return Ok(true),
         Ok(_) => format!(
             "`uv run` finds no guardlint for {}. {HOW_TO_DEPEND}",
@@ -236,15 +264,7 @@ fn show_program(out: &mut impl Write, here: &Path, started: &Started) -> Result<
 
 /// Says which settings the hook would use, and returns whether they can be used.
 fn show_settings(out: &mut impl Write, here: &Path, started: &Started) -> Result<bool> {
-    let config = match chosen(&started.words).map(|file| started.filled_in(file, here)) {
-        Some(file) if started.is_open(&file) => {
-            writeln!(
-                out,
-                "settings: `{}` was not looked at, since only the shell of the hook knows where that is",
-                visible(&file)
-            )?;
-            return Ok(true);
-        }
+    let config = match &started.config {
         Some(file) => Config::from_file(&here.join(file)),
         None => Config::discover(here),
     };
@@ -331,14 +351,14 @@ fn read(path: &Path) -> Result<Option<String>> {
 }
 
 /// The settings with the hook wherever it is missing, and what was added.
-fn added(text: &str, hook: &str) -> Result<(String, Vec<String>)> {
-    let before = found(text)?;
+fn added(text: &str, here: &Path, hook: &str) -> Result<(String, Vec<String>)> {
+    let before = found(text, here)?.found;
     // What is set up already may have options that the rest needs too.
     let hook = match before.first() {
         Some(found) => copy(text, found.hooks[found.hook])?,
         None => hook.to_string(),
     };
-    let started = started(&serde_json::from_str(&hook)?);
+    let shown = shown(&serde_json::from_str(&hook)?);
     let mut new = text.to_string();
     let mut done = Vec::new();
     for (event, tools) in EVENTS {
@@ -369,18 +389,18 @@ fn added(text: &str, hook: &str) -> Result<(String, Vec<String>)> {
         new = insert(&new, groups, &group);
         done.push(format!(
             "added {}",
-            describe(event, &missing.join(", "), &started)
+            describe(event, &missing.join(", "), &shown)
         ));
     }
     Ok((new, done))
 }
 
 /// The settings without the hook, and what was removed. An empty list may stay behind.
-fn removed(text: &str) -> Result<(String, Vec<String>)> {
+fn removed(text: &str, here: &Path) -> Result<(String, Vec<String>)> {
     let mut new = text.to_string();
     let mut done = Vec::new();
     loop {
-        let all = found(&new)?;
+        let all = found(&new, here)?.found;
         let Some(found) = all.first() else {
             break;
         };
@@ -396,8 +416,8 @@ fn removed(text: &str) -> Result<(String, Vec<String>)> {
 }
 
 /// Every place where the settings have the hook.
-fn found(text: &str) -> Result<Vec<Found<'_>>> {
-    let mut all = Vec::new();
+fn found<'a>(text: &'a str, here: &Path) -> Result<Hooks<'a>> {
+    let mut all = Hooks::default();
     let Some(events) = member(text, "hooks")? else {
         return Ok(all);
     };
@@ -411,14 +431,20 @@ fn found(text: &str) -> Result<Vec<Found<'_>>> {
                 continue;
             };
             let hooks = elements(hooks)?;
-            let commands = hooks
-                .iter()
-                .map(|hook| Ok(started(&serde_json::from_str(hook)?)))
-                .collect::<Result<Vec<_>>>()?;
-            for (hook, started) in commands.iter().enumerate() {
-                if place(&started.words).is_none() {
+            for hook in 0..hooks.len() {
+                let value: Value = serde_json::from_str(hooks[hook])?;
+                let shown = shown(&value);
+                if !shown.to_ascii_lowercase().contains("guardlint") {
                     continue;
                 }
+                let started = match started(&value, here) {
+                    Ok(started) => started,
+                    Err(why) => {
+                        let line = format!("`{}` at {event}, because {why},", visible(&shown));
+                        all.unknown.push(line);
+                        continue;
+                    }
+                };
                 let matcher = member(raw, "matcher")?
                     .map(serde_json::from_str::<String>)
                     .transpose()
@@ -430,7 +456,7 @@ fn found(text: &str) -> Result<Vec<Found<'_>>> {
                     // As in `Bash`, which is for all of its calls, and not `Bash(git *)`.
                     tools.retain(|tool| limit.strip_suffix("(*)").unwrap_or(limit) == *tool);
                 }
-                all.push(Found {
+                all.found.push(Found {
                     event,
                     limit: limit.filter(|_| tools.is_empty()),
                     tools,
@@ -439,7 +465,7 @@ fn found(text: &str) -> Result<Vec<Found<'_>>> {
                     hooks: hooks.clone(),
                     hook,
                     is_alone: hooks.len() == 1,
-                    started: started.clone(),
+                    started,
                 });
             }
         }
@@ -480,139 +506,259 @@ impl Found<'_> {
             None if self.tools.is_empty() => "no tool that changes files".to_string(),
             None => self.tools.join(", "),
         };
-        describe(self.event, &tools, &self.started)
+        describe(self.event, &tools, &self.started.shown)
     }
 }
 
-impl Started {
-    /// `text` with the folder that the agent was started in, as Claude Code or the shell fills it in.
-    fn filled_in(&self, text: &str, here: &Path) -> String {
-        let here = here.to_string_lossy();
-        let text = text.replace("${CLAUDE_PROJECT_DIR}", &here);
-        if self.is_direct {
-            return text;
-        }
-        text.replace("$env:CLAUDE_PROJECT_DIR", &here)
-            .replace("$CLAUDE_PROJECT_DIR", &here)
-    }
-
-    /// Whether a shell would still replace a part of `text`.
-    fn is_open(&self, text: &str) -> bool {
-        !self.is_direct && (text.contains('$') || text.starts_with('~'))
-    }
-
-    /// The folder whose guardlint `uv run` would start. `None` when this is another command, or has options that
-    /// change what is installed.
-    fn uv_project(&self, here: &Path) -> Option<PathBuf> {
-        let options = self.words.get(..place(&self.words)?)?;
-        let folder = match options {
-            [uv, run] if name(uv) == "uv" && run == "run" => return Some(here.to_path_buf()),
-            [uv, run, option, folder]
-                if name(uv) == "uv" && run == "run" && option == "--project" =>
-            {
-                folder
-            }
-            _ => return None,
-        };
-        let folder = self.filled_in(folder, here);
-        (!self.is_open(&folder)).then(|| here.join(folder))
-    }
+/// The command of a hook as it stands in the settings, with its arguments.
+fn shown(hook: &Value) -> String {
+    let arguments = hook.get("args").and_then(Value::as_array);
+    let words = hook.get("command").into_iter();
+    let words = words.chain(arguments.into_iter().flatten());
+    let words: Vec<&str> = words.filter_map(Value::as_str).collect();
+    words.join(" ")
 }
 
-fn started(hook: &Value) -> Started {
-    let command = hook.get("command").and_then(Value::as_str);
-    let command = command.unwrap_or_default();
-    let Some(arguments) = hook.get("args").and_then(Value::as_array) else {
-        return Started {
-            words: words(command),
-            is_direct: false,
-        };
+/// What a hook starts, or why no one can tell whether it works. Only plain forms are known, since anything more would
+/// need to understand all that a shell does.
+fn started(hook: &Value, here: &Path) -> Result<Started, &'static str> {
+    const NOT_PLAIN: &str = "it is more than a plain `guardlint hook`";
+    let text = |key| hook.get(key).and_then(Value::as_str);
+    let is_on = |key| hook.get(key).and_then(Value::as_bool) == Some(true);
+    if text("type") != Some("command") {
+        return Err("its `type` is not `command`");
+    }
+    if is_on("async") && !is_on("asyncRewake") {
+        return Err("the agent does not hear of findings with `async`");
+    }
+    let command = text("command").unwrap_or_default();
+    let arguments = hook.get("args");
+    let words = match arguments {
+        Some(arguments) => direct_words(command, arguments, here),
+        None => shell_words(command, text("shell"), here),
     };
-    let arguments = arguments.iter().filter_map(Value::as_str);
-    Started {
-        words: std::iter::once(command)
-            .chain(arguments)
-            .map(str::to_string)
-            .collect(),
-        is_direct: true,
-    }
-}
-
-/// The parts of a command for a shell, without quotes.
-fn words(command: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
-    for letter in command.chars() {
-        match quote {
-            Some(open) if open == letter => quote = None,
-            None if letter == '"' || letter == '\'' => quote = Some(letter),
-            None if letter.is_whitespace() => words.push(std::mem::take(&mut word)),
-            _ => word.push(letter),
+    let words = words.ok_or(NOT_PLAIN)?;
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (uv_project, options) = match words.as_slice() {
+        [guardlint, "hook", options @ ..] if name(guardlint) == "guardlint" => (None, options),
+        [uvx, guardlint, "hook", options @ ..]
+            if name(uvx) == "uvx" && guardlint.split('@').next() == Some("guardlint") =>
+        {
+            (None, options)
         }
-    }
-    words.push(word);
-    words.retain(|word| !word.is_empty());
-    words
-}
-
-/// Where in a command `guardlint hook` starts.
-fn place(words: &[String]) -> Option<usize> {
-    words.windows(2).position(|pair| {
-        // As in `guardlint hook; exit $?`.
-        name(&pair[0]) == "guardlint" && pair[1].trim_end_matches([';', ')']) == "hook"
+        [uv, "run", "guardlint", "hook", options @ ..] if name(uv) == "uv" => {
+            (Some(here.to_path_buf()), options)
+        }
+        [
+            uv,
+            "run",
+            "--project",
+            folder,
+            "guardlint",
+            "hook",
+            options @ ..,
+        ] if name(uv) == "uv" => (Some(here.join(folder)), options),
+        _ => return Err(NOT_PLAIN),
+    };
+    let options = ["guardlint", "hook"].iter().chain(options);
+    let Ok(Cli {
+        command: Command::Hook { config, .. },
+    }) = Cli::try_parse_from(options)
+    else {
+        return Err("`guardlint hook` does not know its options");
+    };
+    Ok(Started {
+        shown: shown(hook),
+        program: words[0].to_string(),
+        uv_project,
+        config,
+        is_direct: arguments.is_some(),
     })
 }
 
-/// The name of a program without its folder and in lower case, as in `C:\tools\Guardlint.EXE` or `guardlint@latest`.
+/// The words of a command that no shell reads. Claude Code fills in the folder. `None` when an argument is not a text.
+fn direct_words(command: &str, arguments: &Value, here: &Path) -> Option<Vec<String>> {
+    let here = here.to_string_lossy();
+    let words = std::iter::once(Some(command));
+    words
+        .chain(arguments.as_array()?.iter().map(Value::as_str))
+        .map(|word| Some(word?.replace("${CLAUDE_PROJECT_DIR}", &here)))
+        .collect()
+}
+
+/// The words of a command for a shell. `None` when it has anything that is not sure to be plain words for that shell.
+fn shell_words(command: &str, shell: Option<&str>, here: &Path) -> Option<Vec<String>> {
+    let is_powershell = match shell {
+        Some("powershell") => true,
+        Some("bash") => false,
+        // It is what Claude Code falls back to on Windows.
+        None => cfg!(windows) && command.contains("$env:"),
+        Some(_) => return None,
+    };
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut rest = command.trim();
+    while let Some(letter) = rest.chars().next() {
+        let after = &rest[letter.len_utf8()..];
+        let is_plain = letter.is_alphanumeric() || "/._-:=+@%~".contains(letter);
+        // PowerShell takes a line that starts so for a value, and not for a command.
+        if is_powershell && words.is_empty() && "\"'$".contains(letter) {
+            return None;
+        }
+        match quote {
+            Some(open) if open == letter => quote = None,
+            // Whether it stands for itself there depends on who reads it first.
+            Some('\'') if letter == '$' => return None,
+            Some('\'') => word.get_or_insert_default().push(letter),
+            _ if letter == '$' => {
+                let (value, after) = variable(after, here, is_powershell)?;
+                if quote.is_none() && !is_powershell && value.contains(char::is_whitespace) {
+                    return None;
+                }
+                word.get_or_insert_default().push_str(&value);
+                rest = after;
+                continue;
+            }
+            Some(_) => {
+                let is_escape = letter == '\\'
+                    && !is_powershell
+                    && after.starts_with(['"', '$', '\\', '`', '\n']);
+                if letter == '`' || is_escape {
+                    return None;
+                }
+                word.get_or_insert_default().push(letter);
+            }
+            None if letter == ' ' || letter == '\t' => words.extend(word.take()),
+            None if letter == '"' || letter == '\'' => {
+                quote = Some(letter);
+                word.get_or_insert_default();
+            }
+            None if letter == '~' && word.is_none() => {
+                if is_powershell || !after.starts_with('/') {
+                    return None;
+                }
+                word = Some(std::env::home_dir()?.to_str()?.to_string());
+            }
+            None if is_plain || (letter == '\\' && is_powershell) => {
+                word.get_or_insert_default().push(letter);
+            }
+            None => return None,
+        }
+        rest = after;
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
+/// The value of the variable that `text` starts with, after its `$`, and what follows it. `None` for all but the few
+/// that are known.
+fn variable<'a>(text: &'a str, here: &Path, is_powershell: bool) -> Option<(String, &'a str)> {
+    let project = here.to_string_lossy().into_owned();
+    let home = std::env::home_dir()?.to_string_lossy().into_owned();
+    for (name, value) in [("CLAUDE_PROJECT_DIR", project), ("HOME", home)] {
+        if let Some(after) = text.strip_prefix(&format!("{{{name}}}")) {
+            return Some((value, after));
+        }
+        let text = match (is_powershell, name) {
+            (true, "CLAUDE_PROJECT_DIR") => text.strip_prefix("env:"),
+            _ => Some(text),
+        };
+        let after = text.and_then(|text| text.strip_prefix(name));
+        let goes_on = |letter: char| letter.is_alphanumeric() || letter == '_';
+        if let Some(after) = after.filter(|after| !after.starts_with(goes_on)) {
+            return Some((value, after));
+        }
+    }
+    None
+}
+
+/// The name of a program without its folder and in lower case, as in `C:\tools\Guardlint.EXE`.
 fn name(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let name = name.split('@').next().unwrap_or(name).to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
     name.strip_suffix(".exe")
         .map(str::to_string)
         .unwrap_or(name)
 }
 
-/// Whether this is a program that can be looked for, and not a part of a script.
-fn is_known(program: &str) -> bool {
-    matches!(name(program).as_str(), "guardlint" | "uv" | "uvx")
-}
-
-/// The settings that a command names with `--config`.
-fn chosen(words: &[String]) -> Option<&str> {
-    let options = &words[place(words)? + 2..];
-    options.iter().enumerate().find_map(|(index, option)| {
-        if option == "--config" {
-            options.get(index + 1).map(String::as_str)
-        } else {
-            option.strip_prefix("--config=")
-        }
-    })
+enum Program {
+    Runs(PathBuf),
+    /// In the terminal, and so for the agent, it is not on the PATH.
+    OnlyWithUv,
+    Missing,
 }
 
 /// Where a program is, going by the PATH of this command. Without a shell, Windows starts no scripts.
-fn on_path(here: &Path, program: &str, is_direct: bool) -> Option<PathBuf> {
-    let folders = if program.contains(['/', '\\']) {
-        vec![here.to_path_buf()]
-    } else {
-        std::env::split_paths(&std::env::var_os("PATH")?).collect()
-    };
+fn on_path(here: &Path, program: &str, is_direct: bool) -> Program {
     let endings: &[&str] = match (cfg!(windows), is_direct) {
         (true, true) => &["", ".exe"],
         (true, false) => &["", ".exe", ".cmd", ".bat"],
         (false, _) => &[""],
     };
-    folders
-        .iter()
-        .flat_map(|folder| {
+    let look_in = |program: &str, folders: &[PathBuf]| {
+        let mut paths = folders.iter().flat_map(|folder| {
             endings
                 .iter()
                 .map(move |ending| folder.join(format!("{program}{ending}")))
-        })
-        .find(|path| path.is_file())
+        });
+        paths.find(|path| is_program(path))
+    };
+    if program.contains(['/', '\\']) {
+        // Git Bash writes `C:/tools` as `/c/tools`.
+        let drive = program
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(drive, _)| cfg!(windows) && !is_direct && drive.len() == 1);
+        let folder = match drive {
+            Some((drive, _)) => PathBuf::from(format!("{drive}:/")),
+            None => here.to_path_buf(),
+        };
+        let program = drive.map_or(program, |(_, rest)| rest);
+        return look_in(program, &[folder]).map_or(Program::Missing, Program::Runs);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let (from_uv, own) = folders.split_at(added_by_uv(&folders));
+    match look_in(program, own) {
+        Some(path) => Program::Runs(path),
+        None if look_in(program, from_uv).is_some() => Program::OnlyWithUv,
+        None => Program::Missing,
+    }
 }
 
-fn describe(event: &str, tools: &str, started: &Started) -> String {
-    let command = visible(&started.words.join(" "));
-    format!("`{command}` at {event} for {tools}")
+/// How many folders at the start of the PATH are there only because `uv run` or `uvx` started this program: up to the
+/// one with this program.
+fn added_by_uv(folders: &[PathBuf]) -> usize {
+    let own = std::env::current_exe().and_then(|program| program.canonicalize());
+    let Some(own) = own
+        .ok()
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
+        return 0;
+    };
+    // The variable is also there for a guardlint of the terminal, when uv started that. Then it is in no environment.
+    let is_in_environment = own.with_file_name("pyvenv.cfg").is_file();
+    if std::env::var_os("UV").is_none() || !is_in_environment {
+        return 0;
+    }
+    let is_own = |folder: &PathBuf| folder.canonicalize().is_ok_and(|folder| folder == own);
+    folders.iter().position(is_own).map_or(0, |index| index + 1)
+}
+
+fn is_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    let may_run = |about: &std::fs::Metadata| about.permissions().mode() & 0o111 != 0;
+    #[cfg(not(unix))]
+    let may_run = |_: &std::fs::Metadata| true;
+    path.metadata()
+        .is_ok_and(|about| about.is_file() && may_run(&about))
+}
+
+fn describe(event: &str, tools: &str, shown: &str) -> String {
+    format!("`{}` at {event} for {tools}", visible(shown))
 }
 
 fn ago(time: SystemTime) -> String {

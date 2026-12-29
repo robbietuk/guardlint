@@ -987,6 +987,9 @@ looks the same as code without findings.
   the repository or its main checkout, where Claude Code keeps them.
 - **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system. It is refused when `pyproject.toml` and
   `uv.lock` show that uv would not install guardlint, since the hook would then fail at each call. Asking uv itself could install packages.
+- **It knows only plain forms of the hook,** those that it writes and a few close to them. Of any other command that names guardlint, `--check`
+  says that it was not checked, and nothing changes or removes it. To tell whether `guardlint hook || true` works, or what else a command does,
+  it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
 - **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
 - **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
   else is kept, and nothing is sent anywhere.
