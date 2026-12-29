@@ -91,9 +91,14 @@ pub(crate) struct Job {
     pub only: Option<Vec<usize>>,
 }
 
-/// What rules that compare set aside in the older version of each file that is not the same now, by its
-/// path now: the rule, and its item.
-pub(crate) type Older = HashMap<String, Vec<(usize, Deferred)>>;
+/// What rules that compare set aside in the older version.
+#[derive(Default)]
+pub(crate) struct Older {
+    /// For each file that is not the same now, by its path now: the rule, and its item.
+    items: HashMap<String, Vec<(usize, Deferred)>>,
+    /// Whether the rest of the project is there to look at, which it is not for a snippet.
+    has_project: bool,
+}
 
 /// What a run found.
 #[derive(Debug, Default)]
@@ -116,6 +121,23 @@ pub struct Exception {
     pub line: usize,
     pub rules: Vec<String>,
     pub reason: String,
+    /// What it silences, by rule and [`Finding::place`]. Its own text is not part of that place.
+    #[serde(skip)]
+    pub(crate) silences: BTreeMap<String, BTreeMap<String, Silenced>>,
+    /// The place of the code it is about, for the rules that it silences nothing of.
+    #[serde(skip)]
+    pub(crate) code: String,
+}
+
+/// How much is silenced in one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Silenced {
+    /// A finding that two exceptions silence counts for both, so that neither can be added unseen.
+    pub matches: usize,
+    /// Here it counts only for the first, so that a second finding is seen when one of them moves there.
+    pub findings: usize,
+    /// Those of `findings` that are certain.
+    pub certain: usize,
 }
 
 impl Report {
@@ -166,7 +188,12 @@ pub struct Engine {
     unselected: Vec<RuleEntry>,
     removed: Removed,
     notes: Vec<String>,
+    /// What the settings or `--select` select.
+    selectors: Vec<String>,
 }
+
+/// See [`Engine::read_elsewhere`].
+type ReadElsewhere<'a> = &'a dyn Fn(usize, &[FileResult]) -> Result<Vec<Deferred>>;
 
 /// The part of the engine that every thread shares.
 struct Checker {
@@ -304,9 +331,15 @@ impl Engine {
         if !config.wants_python_plugins(select) {
             config.no_python_plugins = Some(NOT_SELECTED.to_string());
         }
-        let (environment, python) = find_environment(&config)?;
+        let (environment, packages) = find_environment(&config)?;
         let removed = Removed::of(plugins);
         let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
+        let selectors = if select.is_empty() {
+            let own = config.select.iter().flatten();
+            own.chain(&config.extend_select).cloned().collect()
+        } else {
+            select.to_vec()
+        };
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
@@ -315,7 +348,8 @@ impl Engine {
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let project = Project::open(&config, python, &borrowed, None)?;
+        let conda = packages.conda_prefix().map(Path::to_path_buf);
+        let project = Project::open(&config, packages, &borrowed, None)?;
         names.group_by_kind(&project.kinds);
         if !names.classes.is_empty() {
             let resolver = project.resolver()?;
@@ -337,10 +371,16 @@ impl Engine {
             })
             .filter_map(|name| name.split('.').next())
             .collect();
-        let place = environment.prefix.as_ref().map_or_else(
+        let mut place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
             |prefix| format!("looked in {}", prefix.display()),
         );
+        if let Some(conda) = conda {
+            place = format!(
+                "{place} and in the active conda environment {}",
+                conda.display()
+            );
+        }
         let hidden = project.hidden.iter().map(|name| {
             let module = name.split('.').next().unwrap_or(name);
             format!(
@@ -430,6 +470,7 @@ impl Engine {
             unselected,
             removed,
             notes,
+            selectors,
         })
     }
 
@@ -441,6 +482,12 @@ impl Engine {
     /// The rules that run.
     pub fn rules(&self) -> &[RuleEntry] {
         &self.checker.rules
+    }
+
+    /// Whether a rule was selected by its name or its plugin's, and not only through `all`.
+    pub fn is_named(&self, id: &str) -> bool {
+        let mut selectors = self.selectors.iter();
+        selectors.any(|selector| selector != "all" && picks(selector, id))
     }
 
     pub fn unselected_rules(&self) -> &[RuleEntry] {
@@ -662,7 +709,10 @@ impl Engine {
         let compares = self.checker.rules.iter().enumerate();
         let compares = compares.filter(|(_, rule)| rule.compares());
         let compares: Vec<usize> = compares.map(|(rule, _)| rule).collect();
-        let mut older = Older::new();
+        let mut older = Older {
+            has_project: true,
+            ..Older::default()
+        };
         let mut shown = Vec::new();
         let mut jobs = Vec::new();
         for path in paths {
@@ -671,7 +721,7 @@ impl Engine {
                 continue;
             }
             let now = files::display_path(&self.config.root, path);
-            older.insert(now.clone(), Vec::new());
+            older.items.insert(now.clone(), Vec::new());
             if let Some(path) = old {
                 shown.push(now);
                 jobs.push(Job {
@@ -683,7 +733,8 @@ impl Engine {
         if !jobs.is_empty() {
             let (project, checker) = self.open_before(before)?;
             for (now, result) in shown.iter().zip(Self::read_all(&project, &checker, &jobs)?) {
-                older.insert(now.clone(), set_aside(now, result.deferred));
+                let items = set_aside(now, result.deferred);
+                older.items.insert(now.clone(), items);
             }
         }
         Ok(older)
@@ -697,7 +748,42 @@ impl Engine {
             .into_iter()
             .flat_map(|result| set_aside(&now, result.deferred));
         let items = items.collect();
-        Ok(Older::from([(now, items)]))
+        Ok(Older {
+            items: HashMap::from([(now, items)]),
+            has_project: false,
+        })
+    }
+
+    /// What a rule sets aside in the files that it did not check in `results`: those that were not named, and
+    /// those that `exclude` or `allow-in` leaves out.
+    fn read_elsewhere(&self, rule: usize, results: &[FileResult]) -> Result<Vec<Deferred>> {
+        let config = &self.config;
+        let folders: Vec<PathBuf> = std::iter::once(config.root.clone())
+            .chain(config.include.iter().cloned())
+            .collect();
+        // A folder that can't be read may be excluded for that.
+        let found = files::find(&config.root, &folders, &[], &PathMatcher::default())
+            .or_else(|_| files::find(&config.root, &folders, &[], &self.exclude))?;
+        let checked = results
+            .iter()
+            .filter(|result| result.active.contains(&rule));
+        let checked: HashSet<&str> = checked.map(|result| result.path.as_str()).collect();
+        let is_checked = |path: &Path| {
+            let shown = files::display_path(&config.root, path);
+            checked.contains(shown.as_str())
+        };
+        let others = found.files.into_iter().filter(|path| !is_checked(path));
+        let jobs: Vec<Job> = others
+            .map(|path| Job {
+                path,
+                only: Some(vec![rule]),
+            })
+            .collect();
+        let read = Self::read_all(&self.project, &self.checker, &jobs)?;
+        let items = read
+            .into_iter()
+            .flat_map(|result| set_aside(&result.path, result.deferred));
+        Ok(items.map(|(_, item)| item).collect())
     }
 
     /// The project as it was, with today's settings and rules.
@@ -725,38 +811,24 @@ impl Engine {
         goes_on: bool,
     ) -> Result<Report> {
         let mut results = Self::read_all(project, checker, jobs)?;
-        let failed = checker.finish(&mut results, older, goes_on)?;
+        let elsewhere = |rule, results: &[FileResult]| self.read_elsewhere(rule, results);
+        let failed = checker.finish(&mut results, older, &elsewhere, goes_on)?;
         let known: BTreeSet<&str> = checker
             .rules
             .iter()
             .chain(&self.unselected)
             .map(|entry| entry.id.as_str())
             .collect();
-        // An exception that has no effect is a finding, and not one to review.
-        let refused = |rule: &String| {
-            let options = self.config.rules.get(rule);
-            options.is_some_and(|options| options.inline_exceptions == Some(false))
-        };
-        let exceptions = results
-            .iter()
-            .flat_map(|result| {
-                result
-                    .ignores
-                    .iter()
-                    .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
-                    .filter(|ignore| !ignore.rules.iter().all(refused))
-                    .map(|ignore| Exception {
-                        path: result.path.clone(),
-                        line: ignore.line,
-                        rules: ignore.rules.clone(),
-                        reason: ignore.reason.clone(),
-                    })
-            })
-            .collect();
         let paths = results.iter().map(|result| result.path.clone()).collect();
+        let mut exceptions = Vec::new();
         let findings = results
             .into_iter()
-            .map(|result| checker.settle(result, &known, &self.removed, &self.config))
+            .map(|result| {
+                let (findings, excepted) =
+                    checker.settle(result, &known, &self.removed, &self.config);
+                exceptions.extend(excepted);
+                findings
+            })
             .collect();
         Ok(Report {
             paths,
@@ -831,13 +903,15 @@ impl Engine {
             .collect()
     }
 
-    /// What `paths`, given relative to the project root, had before a change. The findings of a
-    /// renamed file are given with its new path. The settings and rules are today's.
+    /// What `paths`, given relative to the project root, had before a change. The findings and exceptions of a
+    /// renamed file are given with its new path. The settings and rules are today's. `if_failed` tells the
+    /// user what it means when a rule fails on the old code.
     pub(crate) fn check_before(
         &self,
         commit: &Commit,
         paths: &BTreeSet<&str>,
-    ) -> Result<(Vec<Finding>, Vec<String>)> {
+        if_failed: &str,
+    ) -> Result<Report> {
         let root = &self.config.root;
         let new: Vec<PathBuf> = paths
             .iter()
@@ -870,26 +944,47 @@ impl Engine {
             .collect();
         let mut notes = std::mem::take(&mut before.notes);
         if jobs.is_empty() {
-            return Ok((Vec::new(), notes));
+            return Ok(Report {
+                notes,
+                ..Report::default()
+            });
         }
         let (project, checker) = self.open_before(before)?;
         let report = self.run_on(&project, &checker, &jobs, None, true)?;
-        let mut findings = Vec::new();
-        for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
+        let mut old = Report::default();
+        let mut excepted: HashMap<String, Vec<Exception>> = HashMap::new();
+        for exception in report.exceptions {
+            let same_file = excepted.entry(exception.path.clone()).or_default();
+            same_file.push(exception);
+        }
+        let files = report.paths.iter().zip(report.findings);
+        for ((then, found), paths) in files.zip(new_paths.values()) {
             for path in paths {
-                findings.extend(found.iter().map(|finding| Finding {
+                old.paths.push((*path).to_string());
+                old.findings.push(
+                    found
+                        .iter()
+                        .map(|finding| Finding {
+                            path: (*path).to_string(),
+                            ..finding.clone()
+                        })
+                        .collect(),
+                );
+                let exceptions = excepted.get(then).into_iter().flatten();
+                old.exceptions.extend(exceptions.map(|exception| Exception {
                     path: (*path).to_string(),
-                    ..finding.clone()
+                    ..exception.clone()
                 }));
             }
         }
-        notes.extend(report.notes.into_iter().map(|why| {
-            format!(
-                "on the code at `{}`, {why}\nWhat such a rule finds is reported as new.",
-                commit.name
-            )
-        }));
-        Ok((findings, notes))
+        notes.extend(
+            report
+                .notes
+                .into_iter()
+                .map(|why| format!("on the code at `{}`, {why}\n{if_failed}", commit.name)),
+        );
+        old.notes = notes;
+        Ok(old)
     }
 }
 
@@ -1038,7 +1133,7 @@ impl Checker {
             let mut places = Places::of(&file);
             for (rule, span, reported) in found {
                 let place = if span.is_whole_file() {
-                    "the whole file".to_string()
+                    WHOLE_FILE.to_string()
                 } else {
                     places.describe(&span)
                 };
@@ -1080,6 +1175,7 @@ impl Checker {
         &self,
         results: &mut [FileResult],
         older: Option<&Older>,
+        elsewhere: ReadElsewhere,
         goes_on: bool,
     ) -> Result<Vec<String>> {
         let mut failed = Vec::new();
@@ -1100,12 +1196,22 @@ impl Checker {
             let found = if !entry.compares() {
                 entry.rule.finish(&items)
             } else if let Some(older) = older {
-                let same = items.iter().filter(|item| !older.contains_key(&item.path));
-                let changed = results.iter().filter_map(|result| older.get(&result.path));
+                let is_same = |item: &&Deferred| !older.items.contains_key(&item.path);
+                let same = items.iter().filter(is_same);
+                let changed = results
+                    .iter()
+                    .filter_map(|result| older.items.get(&result.path));
                 let changed = changed.flatten().filter(|(of, _)| *of == rule);
                 let before = changed.map(|(_, item)| item).chain(same);
                 let before: Vec<Deferred> = before.cloned().collect();
-                entry.rule.compare(&before, &items)
+                let found = entry.rule.compare(&before, &items, &[]);
+                // Reading the rest of the project takes a while, and mostly there is nothing to report.
+                if older.has_project && found.as_ref().is_ok_and(|found| !found.is_empty()) {
+                    elsewhere(rule, results)
+                        .and_then(|elsewhere| entry.rule.compare(&before, &items, &elsewhere))
+                } else {
+                    found
+                }
             } else {
                 continue;
             };
@@ -1159,15 +1265,18 @@ impl Checker {
         Ok(failed)
     }
 
-    /// Applies inline exceptions and turns what is left into findings.
+    /// Applies inline exceptions and turns what is left into findings. Also gives the exceptions to review.
     fn settle(
         &self,
         mut result: FileResult,
         known: &BTreeSet<&str>,
         removed: &Removed,
         config: &Config,
-    ) -> Vec<Finding> {
-        let mut used = vec![BTreeSet::new(); result.ignores.len()];
+    ) -> (Vec<Finding>, Vec<Exception>) {
+        // By rule, the places of what each exception silences.
+        let mut used: Vec<BTreeMap<&str, BTreeMap<String, Silenced>>> =
+            vec![BTreeMap::new(); result.ignores.len()];
+        let mut exceptions = Vec::new();
         let mut findings = result.problems;
         let lines: Vec<_> = result
             .found
@@ -1202,13 +1311,28 @@ impl Checker {
         for (found, lines) in result.found.iter().zip(&lines) {
             let entry = &self.rules[found.rule];
             let mut ignored = false;
+            let mut is_counted = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
                 if covers(ignore, found, lines)
                     && !is_about_inner(ignore, found)
                     && (!is_about_comment[index].contains(&found.rule)
                         || ignore.is_in_comment(&found.span))
                 {
-                    used[index].insert(entry.id.as_str());
+                    let places = used[index].entry(entry.id.as_str()).or_default();
+                    let place = match &mut result.places {
+                        Some(all) if found.place != WHOLE_FILE => {
+                            all.describe_silenced(&found.span)
+                        }
+                        _ => found.place.clone(),
+                    };
+                    let silenced = places.entry(place).or_default();
+                    silenced.matches += 1;
+                    // One without a reason is not in the list, so what it silences would be lost.
+                    if !is_counted && !ignore.reason.is_empty() {
+                        silenced.findings += 1;
+                        silenced.certain += usize::from(found.certain);
+                        is_counted = true;
+                    }
                     ignored = true;
                 }
             }
@@ -1230,7 +1354,30 @@ impl Checker {
             .iter()
             .map(|&rule| (self.rules[rule].id.as_str(), &self.rules[rule]))
             .collect();
+        // An exception that has no effect is a finding, and not one to review.
+        let refused = |rule: &String| {
+            let options = config.rules.get(rule);
+            options.is_some_and(|options| options.inline_exceptions == Some(false))
+        };
         for (ignore, used) in result.ignores.iter().zip(used) {
+            if !ignore.rules.is_empty()
+                && !ignore.reason.is_empty()
+                && !ignore.rules.iter().all(refused)
+            {
+                let places = result.places.as_mut();
+                let code = places.map(|places| places.describe_silenced(&ignore.code()));
+                let silences = used.iter();
+                exceptions.push(Exception {
+                    path: result.path.clone(),
+                    line: ignore.line,
+                    rules: ignore.rules.clone(),
+                    reason: ignore.reason.clone(),
+                    silences: silences
+                        .map(|(rule, places)| ((*rule).to_string(), places.clone()))
+                        .collect(),
+                    code: code.unwrap_or_default(),
+                });
+            }
             let code = match &mut result.places {
                 Some(places) => places.describe(&ignore.span),
                 None => String::new(),
@@ -1297,7 +1444,7 @@ impl Checker {
                 } else if active
                     .get(rule.as_str())
                     .is_some_and(|entry| !entry.compares())
-                    && !used.contains(rule.as_str())
+                    && !used.contains_key(rule.as_str())
                 {
                     report(
                         UNUSED_IGNORE,
@@ -1308,7 +1455,7 @@ impl Checker {
             }
         }
         findings.sort();
-        findings
+        (findings, exceptions)
     }
 }
 
@@ -1326,6 +1473,9 @@ fn set_aside(path: &str, items: Vec<(usize, Span, serde_json::Value)>) -> Vec<(u
     };
     items.into_iter().map(item).collect()
 }
+
+/// The place of a finding about the file and none of its lines.
+const WHOLE_FILE: &str = "the whole file";
 
 /// A broken rule, before exceptions are applied.
 struct Found {

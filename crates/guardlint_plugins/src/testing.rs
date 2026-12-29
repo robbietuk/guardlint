@@ -1,6 +1,7 @@
 //! Tests that can't fail, or that accept whatever the code happens to do.
 
-use std::collections::HashSet;
+use std::cell::LazyCell;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use guardlint_core::ast::helpers::map_callable;
@@ -271,7 +272,7 @@ pub(crate) fn is_test(name: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(|next: char| next == '_' || next.is_uppercase()))
 }
 
-fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
+pub(crate) fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
     function
         .decorator_list
         .iter()
@@ -292,12 +293,16 @@ impl<'a> Parts<'a> {
         parts
     }
 
-    /// Where the loops are.
-    fn loops(&self) -> impl Iterator<Item = TextRange> + '_ {
-        self.stmts
-            .iter()
-            .filter(|stmt| matches!(stmt, Stmt::For(_) | Stmt::While(_)))
-            .map(guardlint_core::Ranged::range)
+    /// Each statement, and whether it is one of these or inside one. They are in the order of the file, so
+    /// it is inside one when any that started before it ends later.
+    fn stmts_inside(&self, is_one: fn(&Stmt) -> bool) -> impl Iterator<Item = (&'a Stmt, bool)> {
+        let mut end = TextSize::default();
+        self.stmts.iter().map(move |stmt| {
+            if is_one(stmt) {
+                end = end.max(stmt.end());
+            }
+            (*stmt, stmt.end() <= end)
+        })
     }
 
     /// Everything that an assertion is about.
@@ -309,7 +314,7 @@ impl<'a> Parts<'a> {
             .chain(calls.flat_map(|call| &*call.arguments.args))
     }
 
-    pub(crate) fn calls(&self) -> impl Iterator<Item = &'a ExprCall> + '_ {
+    fn calls(&self) -> impl Iterator<Item = &'a ExprCall> + '_ {
         self.exprs.iter().filter_map(|expr| expr.as_call_expr())
     }
 
@@ -343,7 +348,17 @@ impl<'a> Visitor<'a> for Parts<'a> {
     }
 }
 
-pub(crate) fn is_call_to(call: &ExprCall, name: &str) -> bool {
+fn is_loop(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::For(_) | Stmt::While(_))
+}
+
+/// `while True`, which goes on until something ends it.
+fn is_endless(stmt: &Stmt) -> bool {
+    stmt.as_while_stmt()
+        .is_some_and(|each| each.test.is_boolean_literal_expr())
+}
+
+fn is_call_to(call: &ExprCall, name: &str) -> bool {
     last_name(&call.func) == Some(name)
 }
 
@@ -368,8 +383,7 @@ impl<'a> Held<'a> {
         let given = Given::to(test);
         let mut held = Self::default();
         let mut known = HashSet::new();
-        for stmt in &parts.stmts {
-            let is_repeated = parts.loops().any(|each| each.contains_range(stmt.range()));
+        for (stmt, is_repeated) in parts.stmts_inside(is_loop) {
             let names = if is_repeated {
                 &mut held.repeated
             } else {
@@ -478,11 +492,13 @@ impl<'a> Given<'a> {
             Expr::Call(call) => self.is_known_call(call),
             Expr::Compare(compare) => {
                 let is_written = |value: &Expr| value.is_literal_expr() || value.is_tuple_expr();
-                compare.operands.iter().any(|value| self.is_known(value))
-                    && compare
-                        .operands
-                        .iter()
-                        .all(|value| is_written(value) || self.is_known(value))
+                // Looks at each once, since they can be comparisons themselves. What is written is never known.
+                let mut others = compare
+                    .operands
+                    .iter()
+                    .filter(|value| !is_written(value))
+                    .peekable();
+                others.peek().is_some() && others.all(|value| self.is_known(value))
             }
             _ => false,
         }
@@ -544,6 +560,23 @@ fn names_in(expr: &Expr) -> HashSet<&str> {
     let mut finder = Finder(HashSet::new());
     finder.visit_expr(expr);
     finder.0
+}
+
+/// For each name in these expressions, the first or the last of the places that go with them.
+fn places<'a>(
+    found: impl Iterator<Item = (&'a Expr, TextSize)>,
+    choose: fn(TextSize, TextSize) -> TextSize,
+) -> HashMap<&'a str, TextSize> {
+    let mut places = HashMap::new();
+    for (expr, place) in found {
+        for name in names_in(expr) {
+            places
+                .entry(name)
+                .and_modify(|chosen| *chosen = choose(*chosen, place))
+                .or_insert(place);
+        }
+    }
+    places
 }
 
 struct EitherOrAssert {
@@ -686,15 +719,16 @@ impl Rule for GuardedAssert {
                 .iter()
                 .filter_map(|stmt| stmt.as_if_stmt())
                 .collect();
+            let mentions = LazyCell::new(|| Mentions::of(&parts, &ifs));
             let mut last: Option<(TextRange, &str)> = None;
-            for branches in &ifs {
+            for (index, branches) in ifs.iter().enumerate() {
                 // An `if` inside one that was reported for the same name is the same finding.
                 let is_new = |name: &str| {
                     !last.is_some_and(|(range, other)| {
                         other == name && range.contains_range(branches.range())
                     })
                 };
-                if let Some((name, message)) = passes_without(&parts, &held, &ifs, branches)
+                if let Some((name, message)) = passes_without(&held, &mentions, index, branches)
                     && is_new(name)
                 {
                     last = Some((branches.range(), name));
@@ -705,11 +739,76 @@ impl Rule for GuardedAssert {
     }
 }
 
+/// Where the assertions and the `if`s of a test mention each name. Each `if` asks for this, and a test can
+/// have thousands, so it is collected once.
+struct Mentions<'a> {
+    /// For each `if`, the one right around it.
+    around: Vec<Option<usize>>,
+    /// The names in assertions, each with the `if` right around the assertion.
+    checked: HashSet<(Option<usize>, &'a str)>,
+    /// Where the first assertion about each ends.
+    first_checked: HashMap<&'a str, TextSize>,
+    /// Where the last assertion starts that would fail if it was not there.
+    last_present: HashMap<&'a str, TextSize>,
+    /// Where the first `if` about each ends that ends the test, other than by letting it pass.
+    first_failing: HashMap<&'a str, TextSize>,
+}
+
+impl<'a> Mentions<'a> {
+    /// The `if`s are in the order of the file.
+    fn of(parts: &Parts<'a>, ifs: &[&'a StmtIf]) -> Self {
+        let mut around: Vec<Option<usize>> = Vec::with_capacity(ifs.len());
+        // The last of the first few `if`s that contains this. If the last one does not, one around it may.
+        let innermost = |around: &[Option<usize>], range: TextRange| {
+            let started =
+                ifs[..around.len()].partition_point(|other| other.start() <= range.start());
+            let mut inside = started.checked_sub(1);
+            while let Some(index) = inside
+                && !ifs[index].range().contains_range(range)
+            {
+                inside = around[index];
+            }
+            inside
+        };
+        for branches in ifs {
+            around.push(innermost(&around, branches.range()));
+        }
+        let mut checked = HashSet::new();
+        for asserted in parts.checked() {
+            let inside = innermost(&around, asserted.range());
+            checked.extend(names_in(asserted).into_iter().map(|name| (inside, name)));
+        }
+        let failing = ifs.iter().filter(|branches| fails(&branches.body));
+        Self {
+            around,
+            checked,
+            first_checked: places(parts.checked().map(|expr| (expr, expr.end())), Ord::min),
+            last_present: places(present(parts), Ord::max),
+            first_failing: places(
+                failing.map(|branches| (&*branches.test, branches.end())),
+                Ord::min,
+            ),
+        }
+    }
+
+    /// Whether an assertion about the name runs whenever this `if` is reached, before it or after it.
+    fn is_checked_around(&self, index: usize, name: &str) -> bool {
+        let mut inside = self.around[index];
+        while let Some(index) = inside {
+            if self.checked.contains(&(inside, name)) {
+                return true;
+            }
+            inside = self.around[index];
+        }
+        self.checked.contains(&(None, name))
+    }
+}
+
 /// The name whose assertion an `if` can leave out, and how.
 fn passes_without<'a>(
-    parts: &Parts<'a>,
     held: &Held,
-    ifs: &[&StmtIf],
+    mentions: &Mentions,
+    index: usize,
     branches: &'a StmtIf,
 ) -> Option<(&'a str, String)> {
     // `if expected != actual:` often only prints more before the assertion.
@@ -724,23 +823,26 @@ fn passes_without<'a>(
     let returns =
         branches.body.last().is_some_and(Stmt::is_return_stmt) && only_tells(&branches.body);
     if returns {
-        let after = names_of_present(parts, branches.end());
-        let name = held.result_in(&[tested, after])?;
-        let is_checked = parts
-            .checked()
-            .any(|checked| checked.end() < branches.start() && names_in(checked).contains(name));
+        let is_after = |name: &&str| {
+            let last = mentions.last_present.get(name);
+            last.is_some_and(|start| *start > branches.end())
+        };
+        let name = held.result_in(&[tested.into_iter().filter(is_after).collect()])?;
+        let first = mentions.first_checked.get(name);
+        let is_checked = first.is_some_and(|end| *end < branches.start());
         let message =
             format!("when this is true, the test passes before the assertion about `{name}`");
         return (!is_checked).then_some((name, message));
     }
-    let name = held.result_in(&[
-        tested,
-        names_of_present(&Parts::of(&branches.body), branches.start()),
-    ])?;
+    let asserted = present(&Parts::of(&branches.body))
+        .flat_map(|(asserted, _)| names_in(asserted))
+        .collect();
+    let name = held.result_in(&[tested, asserted])?;
     let message =
         format!("when this is false, the assertion about `{name}` is skipped and the test passes");
-    (!is_checked_elsewhere(parts, ifs, branches, name) && !fails_before(ifs, branches, name))
-        .then_some((name, message))
+    let first = mentions.first_failing.get(name);
+    let fails_before = first.is_some_and(|end| *end < branches.start());
+    (!mentions.is_checked_around(index, name) && !fails_before).then_some((name, message))
 }
 
 /// Whether another branch does more than say that nothing was checked.
@@ -752,20 +854,19 @@ fn has_real_else(branches: &StmtIf) -> bool {
     }
 }
 
-/// The names in the assertions after a place, without those that would hold for something that is not
+/// What is asserted, and where the assertion starts, without those that would hold for something that is not
 /// there too, as in `if log.exists(): assert "secret" not in log.read_text()`.
-fn names_of_present<'a>(parts: &Parts<'a>, after: TextSize) -> HashSet<&'a str> {
+fn present<'a>(parts: &Parts<'a>) -> impl Iterator<Item = (&'a Expr, TextSize)> {
     let stmts = parts.stmts.iter().filter_map(|stmt| stmt.as_assert_stmt());
     let calls = parts.calls().filter(|call| is_assertion(call));
     stmts
-        .filter(|stmt| stmt.start() > after && !is_absence(&stmt.test))
-        .flat_map(|stmt| names_in(&stmt.test))
+        .filter(|stmt| !is_absence(&stmt.test))
+        .map(|stmt| (&*stmt.test, stmt.start()))
         .chain(
             calls
-                .filter(|call| call.start() > after && !is_absence_call(call))
-                .flat_map(|call| call.arguments.args.iter().flat_map(names_in)),
+                .filter(|call| !is_absence_call(call))
+                .flat_map(|call| call.arguments.args.iter().map(|arg| (arg, call.start()))),
         )
-        .collect()
 }
 
 /// `self.assertNotIn("a", x)` and `self.assertEqual(x, [])`.
@@ -814,35 +915,16 @@ fn is_none_of(value: &Expr, expected: &Expr) -> bool {
     }
 }
 
-/// Whether an assertion about the name runs whenever this `if` is reached, before it or after it.
-fn is_checked_elsewhere(parts: &Parts, ifs: &[&StmtIf], branches: &StmtIf, name: &str) -> bool {
-    parts.checked().any(|checked| {
-        if !names_in(checked).contains(name) {
-            return false;
-        }
-        let is_optional = ifs.iter().any(|other| {
-            other.range().contains_range(checked.range())
-                && (other.range() == branches.range()
-                    || !other.range().contains_range(branches.range()))
-        });
-        !is_optional
-    })
-}
-
-/// Whether an `if` about the name further up ends the test, other than by letting it pass.
-fn fails_before(ifs: &[&StmtIf], branches: &StmtIf, name: &str) -> bool {
-    ifs.iter().any(|other| {
-        other.end() < branches.start()
-            && names_in(&other.test).contains(name)
-            && other.body.last().is_some_and(|last| match last {
-                Stmt::Raise(_) => true,
-                Stmt::Expr(stmt) => stmt
-                    .value
-                    .as_call_expr()
-                    .and_then(|call| last_name(&call.func))
-                    .is_some_and(|name| matches!(name, "fail" | "skip" | "skipTest" | "xfail")),
-                _ => false,
-            })
+/// Whether a block ends the test, other than by letting it pass.
+fn fails(body: &[Stmt]) -> bool {
+    body.last().is_some_and(|last| match last {
+        Stmt::Raise(_) => true,
+        Stmt::Expr(stmt) => stmt
+            .value
+            .as_call_expr()
+            .and_then(|call| last_name(&call.func))
+            .is_some_and(|name| matches!(name, "fail" | "skip" | "skipTest" | "xfail")),
+        _ => false,
     })
 }
 
@@ -870,9 +952,12 @@ impl Rule for UnfailingAssert {
                     report.report(call, "this holds whatever the code does");
                 }
             }
-            for attempt in parts.stmts.iter().filter_map(|stmt| stmt.as_try_stmt()) {
-                if let Some(handler) = ignored_failure(attempt)
-                    && !is_failure_seen(&parts, attempt)
+            let later = LazyCell::new(|| Later::of(&parts));
+            let in_loops = parts.stmts_inside(is_loop);
+            for ((stmt, in_loop), (_, in_endless)) in in_loops.zip(parts.stmts_inside(is_endless)) {
+                if let Some(attempt) = stmt.as_try_stmt()
+                    && let Some(handler) = ignored_failure(attempt)
+                    && !is_failure_seen(&later, attempt, in_loop, in_endless)
                 {
                     report.report(
                         header(file, handler),
@@ -938,31 +1023,42 @@ fn ignored_failure(attempt: &StmtTry) -> Option<&ExceptHandlerExceptHandler> {
         .filter(|handler| only_tells(&handler.body))
 }
 
+/// What a test checks last. Each `try` asks for this, and a test can have thousands, so it is collected once.
+struct Later<'a> {
+    /// Where the last statement or call starts that can fail the test.
+    failure: Option<TextSize>,
+    /// Where the last assertion about each name starts.
+    checked: HashMap<&'a str, TextSize>,
+}
+
+impl<'a> Later<'a> {
+    fn of(parts: &Parts<'a>) -> Self {
+        let stmts = parts.stmts.iter();
+        let stmts = stmts.filter(|stmt| stmt.is_raise_stmt() || stmt.is_assert_stmt());
+        let calls = parts.calls();
+        let calls = calls.filter(|call| is_assertion(call) || is_call_to(call, "fail"));
+        Self {
+            failure: stmts
+                .map(Ranged::start)
+                .chain(calls.map(Ranged::start))
+                .max(),
+            checked: places(parts.checked().map(|expr| (expr, expr.start())), Ord::max),
+        }
+    }
+}
+
 /// Whether the test notices a failure in a `try` later: it is one of several attempts, and something
 /// fails after the last, or it sets something that is asserted afterwards.
-fn is_failure_seen(parts: &Parts, attempt: &StmtTry) -> bool {
+fn is_failure_seen(later: &Later, attempt: &StmtTry, in_loop: bool, in_endless: bool) -> bool {
+    let is_after = |start: &TextSize| *start > attempt.end();
     let tried = Parts::of(&attempt.body);
     let ends_early = tried
         .stmts
         .iter()
         .any(|stmt| matches!(stmt, Stmt::Break(_) | Stmt::Return(_)));
-    let fails_later = || {
-        parts.stmts.iter().any(|stmt| {
-            stmt.start() > attempt.end() && (stmt.is_raise_stmt() || stmt.is_assert_stmt())
-        }) || parts.calls().any(|call| {
-            call.start() > attempt.end() && (is_assertion(call) || is_call_to(call, "fail"))
-        })
-    };
-    let is_attempt = ends_early
-        && parts.stmts.iter().any(|stmt| match stmt {
-            Stmt::For(each) => each.range().contains_range(attempt.range()) && fails_later(),
-            // `while True` goes on until the assertion holds.
-            Stmt::While(each) => {
-                each.range().contains_range(attempt.range())
-                    && (each.test.is_boolean_literal_expr() || fails_later())
-            }
-            _ => false,
-        });
+    // `while True` goes on until the assertion holds.
+    let is_attempt =
+        ends_early && (in_endless || (in_loop && later.failure.as_ref().is_some_and(is_after)));
     let mut set = HashSet::new();
     for stmt in &tried.stmts {
         if let Stmt::Assign(assign) = stmt {
@@ -972,9 +1068,9 @@ fn is_failure_seen(parts: &Parts, attempt: &StmtTry) -> bool {
         }
     }
     is_attempt
-        || parts
-            .checked()
-            .any(|checked| checked.start() > attempt.end() && !names_in(checked).is_disjoint(&set))
+        || set
+            .iter()
+            .any(|name| later.checked.get(name).is_some_and(is_after))
 }
 
 fn is_failed_assertion(kind: &Expr) -> bool {

@@ -193,6 +193,37 @@ Not in capitals, `# todo` counts with a colon, `(`, a dash or nothing behind it.
 Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another
 comment on the line. In the packages from PyPI, they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
 
+## The first run on six packages
+
+On December 28, 2026, guardlint, built from `main` after 0.4.0, ran with its default settings on the packages (wheels, so nearly without tests) of requests 2.34.2, click 8.5.1,
+httpx 0.29.0, Rich 15.0.0, openai-agents 0.30.0 and AgentLint 2.16.4. Of the 184 commits in AgentLint's repository, 109 name Claude as co-author.
+
+| Rule | requests | click | httpx | Rich | openai-agents | AgentLint | All |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `no-dynamic-access` | 46 | 32 | 31 | 49 | 1,065 | 34 | 1,257 |
+| `no-silent-fallback` | 34 | 31 | 22 | 37 | 307 | 91 | 522 |
+| `no-unexplained-ignore` | 71 | 41 | 22 | 24 | 128 | 9 | 295 |
+| `no-compat` | 10 | 4 | 0 | 11 | 74 | 15 | 114 |
+| `max-file-lines` | 2 | 3 | 2 | 6 | 41 | 1 | 55 |
+| `no-change-notes` | 3 | 1 | 2 | 2 | 39 | 2 | 49 |
+| `no-unfinished` | 10 | 1 | 1 | 2 | 11 | 12 | 37 |
+| The other nine | 0 | 0 | 0 | 0 | 29 | 1 | 30 |
+| **All** | **176** | **113** | **80** | **131** | **1,694** | **165** | **2,359** |
+
+Version 0.1.0 made 2,511 there: 167 in requests and 137 in click. `no-swallowed-errors`, with 296, is off by default since, and `no-change-notes`
+went from 15 to 1 in click, because it leaves out `.. versionchanged::` blocks. The three rules at the top make 88% of what is left.
+
+Claude read 15 findings of each of those three, picked at random, two or three from each package, and asked whether the code should change:
+
+| Rule | Useful | The rest |
+| --- | --- | --- |
+| `no-unexplained-ignore` | 7 of 15 | Right as they are, such as an import without types. Only the reason is missing |
+| `no-dynamic-access` | 6 of 15 | Names known only at run time, and attributes that only some systems or versions have |
+| `no-silent-fallback` | 3 of 15 | Optional packages, or an answer that says what the error means, such as `return False` in a function that asks whether something works |
+
+In AgentLint, 7 of the 9 findings of `no-unexplained-ignore` were `# noqa: BLE001` comments that suppress nothing, because
+that rule of Ruff is not on there. Ruff's `RUF100` finds these.
+
 ## Banning `object` as a type
 
 On December 28, 2026, `typing/no-object` made 1,474 findings in the newest versions of ten packages: 909 in openai, 458 in anthropic, 41 in
@@ -219,10 +250,11 @@ On December 28, 2026, Claude compared commits of public projects with the commit
 Most of the others were refactoring: the check had moved, or the old behaviour was dropped on purpose. One of the right ones was a check in
 pip's copy of distlib that a file name can't lead outside a package.
 
-**`changes/no-weaker-test` reports only a test that lost its last assertion or is skipped now.** A script with the same logic found 9 of these in
+**`changes/no-weaker-test` reports only a test that lost its last assertion or is skipped now.** A script with the logic of an earlier draft found 9 of these in
 3,549 commits of Celery, Poetry, Black and httpx. 7 were right: 6 tests that were skipped or marked `xfail`, and one that no longer looked
 at the result. The other 2 had asserted only a warning that is gone. guardlint itself reported the same 9 on
-those commits, and nothing else on the newest 60 of Celery and httpx.
+those commits, and nothing else on the newest 60 of Celery and httpx. The rule has since learned to see a few more ways to skip a
+test, such as a tuple of marks, which the script did not look for.
 
 These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
 
@@ -240,7 +272,8 @@ These are commits that people reviewed and merged. How often an agent weakens a 
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
 - `changes/no-weaker-test` misses a test that is removed or renamed, assertions that go one by one, and an assertion that was replaced by a weaker one.
-  It takes any call with a word such as `check` in its name for an assertion.
+  It doesn't look into calls with a word such as `check` in their name: a test that still has one is not reported, and neither is one that lost it.
+  Helpers go by their name alone, so a test that calls something with the name of a helper that asserts is not reported either.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
