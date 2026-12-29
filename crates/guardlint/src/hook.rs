@@ -17,7 +17,7 @@ use guardlint_core::{
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::output::{ForAgent, Format, for_agent};
+use crate::output::{ForAgent, Format, for_agent, visible_lines};
 use crate::{Shared, because_of_option, compare};
 
 /// The agent should look at this.
@@ -53,7 +53,10 @@ pub(crate) fn run(here: &Path, config: Option<PathBuf>, no_python_plugins: bool)
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(TELL_AGENT),
         Err(error) => {
-            eprintln!("error: guardlint could not check the edited files: {error:#}");
+            eprintln!(
+                "error: guardlint could not check the edited files: {}",
+                visible_lines(&format!("{error:#}"))
+            );
             ExitCode::from(TELL_PERSON)
         }
     }
