@@ -977,6 +977,17 @@ Both ways, the wheel is for macOS 10.12 and newer.
 **What is slowest now:** Windows, and sometimes the ARM Macs.
 **To change:** easy: the `macos-x86_64` line and the `macos-intel` job in `package.yml`.
 
+## 72. A wording counts as a note about an edit only if it nearly always is one
+
+**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
+and "this now returns" were added because at most about one in five in real code was about something else:
+[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
+**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
+write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
+these where they are not normal.
+**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
+**To change:** easy. It is one pattern.
+
 ## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
 
 **Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs
@@ -1001,16 +1012,6 @@ looks the same as code without findings.
 **What this misses:** hooks from plugins, organisations and scripts of your own, the time outside git, and whether the agent's `PATH` is the same as
 that of the terminal.
 **To change:** easy. Other agents can follow, each with a name of its own after `setup`.
-## 72. A wording counts as a note about an edit only if it nearly always is one
-
-**Why:** `no-change-notes` is on by default, so each new wording gives every project new findings. "Fixed:", "New:", "Formerly", "Originally,"
-and "this now returns" were added because at most about one in five in real code was about something else:
-[the numbers](evaluation.md#wording-that-narrates-an-edit). The older words were not measured again.
-**What this misses:** "Fix: ...", which can also be something to do or advice, and "We now use a cache", which reads like a step of a calculation. Agents
-write both. Also "Originally returned None", since without a comma or "this" the word is mostly about who wrote the code. A `[[text]]` rule can ban
-these where they are not normal.
-**What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
-**To change:** easy. It is one pattern.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
