@@ -1,5 +1,7 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
+use std::time::Instant;
+
 use serde_json::Value;
 
 use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
@@ -2472,6 +2474,83 @@ fn every_operator_leads_to_its_method() {
             ("a.py", &source),
         ]);
         assert_eq!(found, ["3 local/x"], "{method}: {code}");
+    }
+}
+
+#[test]
+fn a_ban_on_the_brackets_of_typing_finds_them() {
+    // `Union` is a class of its own from Python 3.14 on.
+    for (version, forms) in [
+        ("3.13", &["3 local/ban0", "4 local/ban0"][..]),
+        ("3.14", &["4 local/ban0"]),
+    ] {
+        let python = if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        };
+        let packages = if cfg!(windows) {
+            ".venv/Lib/site-packages/some.py".to_string()
+        } else {
+            format!(".venv/lib/python{version}/site-packages/some.py")
+        };
+        let environment = format!("home = .\nversion = {version}.0\n");
+        for (banned, expected) in [
+            ("typing._SpecialForm.__getitem__", forms),
+            ("compat.Form.__getitem__", forms),
+            ("typing._Alias.__getitem__", &["5 local/ban0"]),
+        ] {
+            let found = findings(&[
+                ("guardlint.toml", &bans(&[banned])),
+                (".venv/pyvenv.cfg", &environment),
+                (python, ""),
+                (&packages, ""),
+                ("compat.py", "from typing import _SpecialForm as Form\n"),
+                (
+                    "a.py",
+                    "from typing import List, Union
+import typing
+Union[int, str]
+typing.Optional[int]
+List[int]
+",
+                ),
+            ]);
+            assert_eq!(found, expected, "{banned} with Python {version}");
+        }
+    }
+}
+
+#[test]
+fn a_name_with_many_values_does_not_make_brackets_slow() {
+    const USES: usize = 2000;
+    let seconds = |values: &str, method: &str, used: &str| {
+        let uses: String = (0..USES / 2)
+            .map(|at| format!("def f{at}(): {used}\ndef g{at}():\n    global x\n    {used}\n"))
+            .collect();
+        let start = Instant::now();
+        let found = findings(&[
+            (
+                "guardlint.toml",
+                &bans(&[&format!("builtins.list.{method}")]),
+            ),
+            ("a.py", &format!("{values}{uses}")),
+        ]);
+        (found.len(), start.elapsed().as_secs_f64())
+    };
+    let values = |count: usize, value: &str| -> String {
+        (0..count)
+            .map(|at| format!("if c({at}): {value}\n"))
+            .collect()
+    };
+    let lists = values(2000, "x = [1]");
+    let classes = values(45, "from collections import deque as x");
+    for (values, expected) in [(lists, USES), (classes, 0)] {
+        // Only for brackets does guardlint first look at what the name is bound to.
+        let (_, plus) = seconds(&values, "__add__", "x + []");
+        let (found, brackets) = seconds(&values, "__getitem__", "x[0]");
+        assert_eq!(found, expected);
+        assert!(brackets < 3.0 * plus + 1.0, "{brackets} s and {plus} s");
     }
 }
 
