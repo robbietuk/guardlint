@@ -274,6 +274,31 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
   functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
 
+## What a change takes away
+
+On December 28, 2026, Claude compared commits of public projects with the commit before each, and read every finding.
+
+**A wider version was tried first and dropped.** On 450 commits of pip, aiohttp and Scrapy, 15 of 39 findings were right: the change did take something away, and nothing took its place.
+
+| It reported | Right |
+| --- | --- |
+| A function that lost its `except` handlers or its `raise` | 4 of 9 |
+| A test that lost assertions, was skipped or was removed while the code stayed | 11 of 30 |
+
+Most of the others were refactoring: the check had moved, or the old behaviour was dropped on purpose. One of the right ones was a check in
+pip's copy of distlib that a file name can't lead outside a package.
+
+**A test that lost its last assertion was tried next, and left out too.** A script found 3 of these in 3,549 commits of Celery, Poetry, Black and
+httpx, and 1 was right. The other 2 had asserted only a warning that is gone. More conditions made it quieter, until it found none of the 3. Yet each
+review still found new false alarms, because so much else can check the same: a helper, a fixture, a decorator, or `check=True`.
+
+**`changes/no-weaker-test` reports only a test that is skipped now.** The same script found 6 tests in those commits that were skipped or marked `xfail`,
+and all 6 were right. guardlint itself reports 3 of them, all in Poetry, on the 4 commits that they are from. It stays silent about the 3 in Celery because
+they had a decorator of their own, `flaky`, and helpers in that file can skip tests: the rule reports only what was plainly a test that ran. It reports nothing
+on the newest 40 commits of Celery that change a line with a skip in the tests. The other commits were not checked with guardlint. The script did not look for all ways to skip a test, such as a tuple of marks.
+
+These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
+
 ## Text without an encoding
 
 On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, huggingface_hub, MkDocs, Nox, pip-tools, Poetry and Sphinx,
@@ -284,6 +309,44 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
 - **Claude read 30, picked at random.** 7 handle text that can hold any character, such as a user's shell settings, a log and the
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
+
+## What agents do with a handler that swallows an error
+
+In [a study from 2026](https://arxiv.org/abs/2612.02421), agents had to clear a lint warning about a handler that swallows an error, although the
+docstring says that the error must reach the caller. The authors published the code that the agents wrote, and hidden tests say which repairs are
+right. On December 29, 2026, guardlint ran on 162 wrong and 269 right ones. The code is synthetic, and a finding counts when it is inside a `try` of
+the function that had the warning.
+
+| Checks | Wrong repairs reported | Right repairs reported |
+| --- | --- | --- |
+| The rules of `exceptions` that are on by default | 91 (56%) | 6 (2%) |
+| `no-broken-promise` alone | 153 (94%) | 0 |
+| Both | 153 (94%) | 6 (2%) |
+
+**A handler that breaks a promise.** `no-broken-promise` was written after seeing this data, whose docstrings all say plainly what must happen, so 94% shows
+that it works and not how much it would find elsewhere. The study's own checker finds 153 and 0 too. In finished code the rule is nearly always
+wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 40. Claude read all 54, and one is
+a broken promise: a search tool in crewai-tools returns the text of an error where its docstring promises `ValueError`. Most of the others are about a
+`try` that has nothing to do with the promise, or try another way when the first one fails. So the rule is off by default, and
+[meant for changes](configuration.md#promises-in-docstrings).
+
+**Loops that try again: tried and taken out.** `no-swallowed-errors` reports a loop that catches an error, tries again, and raises when no attempt
+worked. Leaving those loops out took away 11 of 325 findings in 14 of the packages, 1,773 files. Claude read all 11, and in each the failure still
+gets out. In the study it took away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`, and
+only the docstring says that this is meant. Three reviews each found another loop where it hid an error, such as one that gives up with
+`return None` or `break` before the attempt, one where a round that worked goes on, and a broad `except` under another name. So the rule
+still reports all of these loops. It is off by default.
+
+**A `print` in the handler.** `no-silent-fallback` takes any call that is a statement of its own as a record of the error, also `print("bad")`. In the
+study, the rules that are on by default report 91 of the wrong repairs and 6 of the right ones. If a `print` that does not mention the error
+didn't count, that would be 122 and 7. In real code it would seldom be right: the 15 packages have 4 such handlers, and the library of Python
+3.13 with the packages installed beside it has 37. Claude read the 4 and 18 of the 37, picked at random, and 5 of these 22 should change.
+Most of the others are command-line programs that tell their user what failed. So a `print` still counts, and the help now says that it is no fix
+while the caller gets a made-up value.
+
+The packages are basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, fastmcp 2.10.0, Flask 3.1.1, google-api-core 2.25.0,
+google-cloud-storage 3.0.0, httpx 0.28.1, mcp-agent 0.1.0, NetworkX 3.4.2, pip 25.1.1, pydantic 2.11.7, requests 2.32.3, Rich 14.0.0 and, not among the
+14, aider-chat 0.16.0.
 
 ## Copies
 
@@ -364,6 +427,10 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
+- `changes/no-weaker-test` misses a test that is removed or renamed, and one that lost assertions. It also misses a skip that comes after other
+  statements, one under a name of its own, as in `broken = pytest.mark.skip`, and every test whose old version is not
+  [plainly one that ran](configuration.md#rules-that-are-off-by-default), such as one with a decorator or a mark of the project's own.
+  If a fixture or a helper in another file skipped the test before, a skip in the test itself is reported although nothing changed.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
@@ -384,12 +451,36 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
+- `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
+  never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
+  a sentence such as "a ValueError is raised", or one with "must propagate" or "must be raised" after a word such as "except", "else" or "not". Of those it reads only "any other error, such as
+  KeyError, must propagate". Of errors with commas between them in a sentence, as in "Must raise KeyError, ValueError or OSError", it reads one. Before "must propagate", it reads only names that end in `Error` or `Exception`. It misses a promise that the change deletes.
+- `no-broken-promise` sees a later raise in only two places: as the last statement of the function, and at the end of the `else` of the innermost loop around the `try`. In
+  both, the handler must not have a `return` or set a name that a later `return` reads. [Decision 87](decisions.md) says why.
+  - **It reports these, although they are fine:**
+    - errors that are collected, and raised after the loop with `if errors: raise`
+    - a flag, a counter, or a value that is still `None`, with a check that raises
+    - `response = None` in the handler, and `if response: return response`
+    - `return page` in the `else` of the `try`, when the handler sets `page` too
+    - a second attempt after the first, with or without a `try` that raises
+    - a last `raise` inside a `with`, a `try`, an `if` or a `match`, or behind a function that never returns
+    - another loop after the first, with the `raise` in its `else`
+  - **A handler that ends in `break`** skips the `else` of its loop, so a `raise` there doesn't count. One at the end of the function does.
+  - **It misses these:**
+    - a loop that a `break` before the `try` ends, so that its `else` doesn't run, and a `break` inside an `if` in the handler
+    - a made-up value that is returned under another name, or by a `return` before the handler in the loop
+    - a made-up value that the handler doesn't give a name, when the function ends in a `raise`: `number = 0` before the `try` and `return number` after it, also with
+      `suppress`; `found.append(0)`, `found["a"] = 0` or `x.a = 0` in the handler; `yield 0`; or bad items that are skipped before `if found: return found`
+    - `return None` after some attempts, when the function ends in a `raise`
+    - any handler with a `raise` in it, even if that seldom runs, and one that ends in `sys.exit(0)`
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
   or `x = []` and then `if not x`. It also reports `if strict or failed: raise`, where the flag is not first, `if None is x`,
   a raise that is inside another `if`, `exit(1)` and `sys.exit(-1)` in place of `sys.exit(1)`, and a handler that does more than set names,
   such as `count += 1`. It misses a raise that ends things quietly in a way of its own, such as a subclass of `StopIteration`.
+- `no-silent-fallback` leaves out a handler that logs or prints anything, even if the caller gets a made-up value and the text doesn't say what
+  went wrong. See [above](#what-agents-do-with-a-handler-that-swallows-an-error).
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error. After `last = error`, it takes any place in the function that reads
@@ -418,7 +509,10 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
 - Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
-- A target reached through an attribute that renames it is missed. See decision 9.
+- A target reached through an attribute that renames it is missed in these cases. See decision 9.
+  - A class or an object has it, as in `Shop.fetch` or `self.fetch` after `fetch = getattr` in the class. The assignment is reported.
+  - The new name was made in an installed package.
+  - The module is not one that an import in the file names: `api.compat.fetch` where `api` itself imports `compat`, or `c.fetch` after `c = compat`.
 - What another module assigns is followed only for a line that gives a name the value of another name or of a function in an imported
   module, as in `fetch = files.open`. A value in brackets, with a condition or on several lines is missed, and so are
   `a, b = open, print`, a method such as `wait = Popen.wait`, and a module that was itself assigned, as in `files = io`. It is
@@ -439,6 +533,14 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - A banned method on an object typed as a Protocol is reported as possible only if the class that the ban names fits the Protocol. It is missed when
   only a subclass fits, on `self` inside the Protocol, and when a ban on the Protocol's own method, or on `object.__eq__`, finds the same
   place for sure. After `if isinstance(db, Connection): return` it is left out, but not when the test names another Protocol that a `Connection` fits.
+- Type aliases that lead back to each other through `Union` or `Optional` can still make guardlint hang when a rule asks for the type of a
+  value in the same scope, because ty then works out the whole scope and hangs on them. With a ban on `builtins.dict.__getitem__`,
+  `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that is not surely one class or one form from `typing`:
+  one that an assignment or a star import gives, as after `L = list`, one that means something else in another place of the same file, such as
+  a parameter called `List`, one that `isinstance` or the like tests, one from a package that isn't installed, such as `NDArray["Tree"]`,
+  and a class named through a module of the project, as in `models.Page["Tree"]`. So is `__all__ += ["Tree"]` beside them, with a ban on
+  `builtins.list.__getitem__` or `builtins.list.__add__`. With a ban on a method that a class of classes has, such as `enum.EnumMeta.__getitem__`,
+  brackets after a class with a base are enough, as in `Box["Tree"]` after `class Box(Generic[T])`. See [issue 314](https://github.com/robbietuk/guardlint/issues/314).
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.

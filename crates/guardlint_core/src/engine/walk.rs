@@ -19,6 +19,7 @@ use crate::replaced::reads_from_star;
 use crate::rule::{Resolution, Target, UnknownObject, Use};
 use crate::semantic::{
     AttributeUse, Bindings, Brackets, FileTypeSource, OpenFile, Read, Resolver, attribute_of,
+    first_name,
 };
 use crate::source::too_deep;
 use crate::{Ranged, TextRange, TextSize};
@@ -408,6 +409,19 @@ impl<'a, 'db> Walk<'a, 'db> {
             })
     }
 
+    /// Whether a look at the code for any version of Python may say more about `object.method`.
+    ///
+    /// Not for `Name[...]`, unless the name is a variable of a function. It may well be a type, and
+    /// ty can hang on types that refer to each other. Bans on `type.__getitem__` need the look.
+    fn may_look_again(&self, object: &Expr, method: &str, candidates: &[usize]) -> bool {
+        self.open.may_be_for_another_version(object)
+            && (method != "__getitem__"
+                || self.open.is_of_function(object)
+                || candidates
+                    .iter()
+                    .any(|&id| self.resolver.is_of_form(id) || self.resolver.is_of_metaclass(id)))
+    }
+
     /// Looks for targets that an operator calls, such as `str.__mod__` in `text % value`.
     #[inline(never)]
     fn look_up_operators(&mut self, at: &'a Expr, called: Vec<Called<'a>>) {
@@ -421,14 +435,35 @@ impl<'a, 'db> Walk<'a, 'db> {
             };
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
-            let mut is_class = self.open.is_class(object);
-            let mut found = AttributeUse::default();
-            if is_class {
-                found = self
-                    .resolver
-                    .metaclass_attribute_is(self.open, &question, candidates);
-            }
-            if found.targets.is_empty()
+            // `list[int]` would be a method of the class of the class. Working out its type can take long.
+            let by_name = (method == "__getitem__"
+                && !candidates.iter().any(|&id| self.resolver.is_of_form(id)))
+            .then(|| {
+                self.resolver
+                    .metaclass_attribute_by_name(self.open, &question, candidates)
+            })
+            .flatten();
+            let mut is_class = by_name.is_some() || self.open.is_class(object);
+            let mut found = by_name.unwrap_or_else(|| {
+                if is_class {
+                    self.resolver
+                        .metaclass_attribute_is(self.open, &question, candidates)
+                } else {
+                    AttributeUse::default()
+                }
+            });
+            let is_in_doubt = if is_class {
+                // Asking more about a class than its name says can hang too.
+                found.targets.is_empty()
+                    && (found.may_be_inherited || !found.in_some_types(candidates).is_empty())
+                    && self.may_look_again(object, method, candidates)
+            } else {
+                self.may_look_again(object, method, candidates)
+                    && (self.open.is_unknown(object)
+                        || self.open.is_unreachable(object)
+                        || self.resolver.is_partly_unknown(self.open, object))
+            };
+            if is_in_doubt
                 && let Some((resolver, open)) =
                     self.resolver.for_any_version(self.open, object, candidates)
             {
@@ -500,6 +535,9 @@ impl<'a, 'db> Walk<'a, 'db> {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
                     self.look_up_attribute(expr, attribute, candidates, call, false);
                 }
+                if attribute.ctx.is_load() {
+                    self.look_up_renamed(expr, attribute, call);
+                }
                 if let Some(candidates) = names.submodules.get(attribute.attr.as_str()) {
                     self.look_up_module(expr, attribute, candidates);
                 }
@@ -563,6 +601,9 @@ impl<'a, 'db> Walk<'a, 'db> {
         {
             let may_be =
                 |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
+            let catches = |caught: Option<&Expr>, named: &str, docstring: &ExprStringLiteral| {
+                self.resolver.catches(&open, caught, named, docstring)
+            };
             let file = FileContext::new(
                 &self.checker.root,
                 self.file.path(),
@@ -573,6 +614,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 Types {
                     of_file: &open,
                     may_be: &may_be,
+                    catches: &catches,
                 },
                 self.file.active(),
             );
@@ -606,6 +648,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             Expr::Attribute(_) => {
                 let mut symbols = names.all_symbols.clone();
                 symbols.retain(|&id| imported.contains(&names.all[id]));
+                symbols.extend(imported.iter().flat_map(|name| self.renamed(name)));
                 symbols
             }
             _ => return,
@@ -826,6 +869,25 @@ impl<'a, 'db> Walk<'a, 'db> {
                     || (!names.by_import.is_empty() && self.imports.contains_key(word))
                     || (has_star && names.by_import.keys().any(|name| last_part(name) == word))
             })
+            || self.may_name_renamed(text)
+    }
+
+    /// Whether a string has something like `socket.error`, which leads to a target with another name.
+    fn may_name_renamed(&self, text: &str) -> bool {
+        let is_in_name = |letter: char| matches!(letter, '_' | '.') || letter.is_alphanumeric();
+        !self.checker.names.all_symbols.is_empty()
+            && text.split(|letter| !is_in_name(letter)).any(|dotted| {
+                let Some(dot) = dotted.find('.') else {
+                    return false;
+                };
+                let (name, rest) = dotted.split_at(dot);
+                // What follows may be an attribute of the target. No real name has many more parts.
+                let ends = rest.match_indices('.').skip(1).take(20).map(|(at, _)| at);
+                ends.chain([rest.len()]).any(|end| {
+                    self.names_from_imports(name, &rest[..end])
+                        .any(|(full_name, _)| !self.renamed(&full_name).is_empty())
+                })
+            })
     }
 
     /// Looks for targets among `candidates`, whose last part is the attribute's name.
@@ -844,16 +906,14 @@ impl<'a, 'db> Walk<'a, 'db> {
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        let is_sure = !found.targets.is_empty() && found.in_types.is_empty();
-        let (mut possible, mut doubt) = if is_sure {
-            (Vec::new(), Resolution::Definition)
-        } else {
-            self.resolver
-                .may_also_be(self.open, attribute, &found, candidates)
-        };
+        if !found.targets.is_empty() && found.in_types.is_empty() {
+            return;
+        }
+        let (mut possible, mut doubt) = self
+            .resolver
+            .may_also_be(self.open, attribute, &found, candidates);
+        // In code that runs, that is no reason for a finding, but code for another version of Python can tell.
         let is_ruled_out = possible.is_empty();
-        let mut left = candidates.to_vec();
-        left.retain(|id| !found.targets.contains(id));
         if !possible.is_empty() {
             // ty gives code that never runs no type, but its imports still say what it means. The same
             // goes for `unittest.mock.patch` when this file only imports `unittest`.
@@ -870,28 +930,37 @@ impl<'a, 'db> Walk<'a, 'db> {
                         .is_some_and(|dotted| self.is_imported(dotted, name))
                 })
                 .collect();
-            left.retain(|id| !imported.contains(id));
             for id in imported {
                 self.send(id, expr.range(), Resolution::ImportName, call);
             }
         }
-        // This comes last, so that it can't take away what is certain. It is not only for objects with no
-        // known type: of a class with the base `Db`, after `Db = sqlite3.Connection`, ty knows all but that
-        // base.
-        if !left.is_empty()
+        // This comes last, and only for what is in doubt, so that it can't change what is certain. That is not
+        // only an object with no known type: of a class with the base `Db`, after `Db = sqlite3.Connection`,
+        // ty knows all but that base.
+        let mut asked = if !self.may_look_again(object, attribute.attr.as_str(), candidates) {
+            Vec::new()
+        } else if !is_ruled_out {
+            possible.clone()
+        } else if self.resolver.is_partly_unknown(self.open, object) {
+            candidates.to_vec()
+        } else {
+            Vec::new()
+        };
+        asked.retain(|id| !found.targets.contains(id));
+        if !asked.is_empty()
             && !self.in_string
-            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, &left)
+            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, &asked)
         {
             let sent = std::mem::take(&mut found.targets);
-            found = resolver.attribute_is(open, attribute, &left, by_operator);
+            found = resolver.attribute_is(open, attribute, &asked, by_operator);
             for &id in &found.targets {
                 self.send(id, expr.range(), Resolution::Definition, call);
             }
-            if is_sure || !found.targets.is_empty() && found.in_types.is_empty() {
+            if !found.targets.is_empty() && found.in_types.is_empty() {
                 return;
             }
-            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &left);
-            // Knowing less there is no reason to doubt what was clear here.
+            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &asked);
+            // Knowing less there is no reason to doubt what was ruled out here.
             if is_ruled_out && doubt == Resolution::Unknown {
                 return;
             }
@@ -900,6 +969,68 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !possible.is_empty() {
             self.send_possible(&possible, doubt, object, &found, expr.range(), call);
         }
+    }
+
+    /// Looks for targets that a module has under another name, as in `socket.error` for `OSError`.
+    /// Asking ty for every attribute would take several times as long as all the rest, so the text of the
+    /// imports has to say that it is one of a module.
+    fn look_up_renamed(
+        &mut self,
+        expr: &'a Expr,
+        attribute: &ExprAttribute,
+        call: Option<&'a ExprCall>,
+    ) {
+        let is_imported = |name: &str| self.imports.contains_key(name);
+        if self.checker.names.all_symbols.is_empty()
+            || !first_name(expr).is_some_and(|name| is_imported(&name.id) || is_imported("*"))
+        {
+            return;
+        }
+        let Some(dotted) = Dotted::read(expr) else {
+            return;
+        };
+        let unreachable = OnceCell::new();
+        let mut ids: Vec<usize> = Vec::new();
+        for (name, import) in self.imported_names(&dotted) {
+            let renamed = self.renamed(&name);
+            // ty gives code that never runs no type.
+            if !renamed.is_empty()
+                && (!unreachable.get_or_init(|| self.open.is_unreachable(&attribute.value))
+                    || self.refers_to(&dotted, import))
+            {
+                ids.extend(renamed);
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let resolution = if unreachable.get() == Some(&true) {
+            Resolution::ImportName
+        } else {
+            let found = self
+                .resolver
+                .attribute_is(self.open, attribute, &ids, false);
+            ids = found.targets;
+            Resolution::Definition
+        };
+        for id in ids {
+            self.send(id, expr.range(), resolution, call);
+        }
+    }
+
+    /// The targets that a module has under another name, for a full name such as `socket.error`.
+    fn renamed(&self, full_name: &str) -> Vec<usize> {
+        let Some((module, name)) = full_name.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let held = self.resolver.held_by_module(self.open, module, name);
+        let same_name = self.checker.names.symbols.get(name);
+        held.iter()
+            .copied()
+            .filter(|id| same_name.is_none_or(|same| !same.contains(id)))
+            .collect()
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
@@ -961,12 +1092,20 @@ impl<'a, 'db> Walk<'a, 'db> {
         &'s self,
         dotted: &'s Dotted<'s>,
     ) -> impl Iterator<Item = (String, &'s Import)> {
-        let name = dotted.name();
+        self.names_from_imports(dotted.name(), &dotted.rest)
+    }
+
+    /// The same for the first name and what follows it, such as `rq` and `.get`.
+    fn names_from_imports<'s>(
+        &'s self,
+        name: &'s str,
+        rest: &'s str,
+    ) -> impl Iterator<Item = (String, &'s Import)> {
         let imports_of = |bound: &str| self.imports.get(bound).into_iter().flatten();
-        let explicit = imports_of(name)
-            .map(|import| (format!("{}{}", import.stands_for, dotted.rest), import));
-        let from_stars = imports_of("*")
-            .map(move |star| (format!("{}.{name}{}", star.stands_for, dotted.rest), star));
+        let explicit =
+            imports_of(name).map(move |import| (format!("{}{rest}", import.stands_for), import));
+        let from_stars =
+            imports_of("*").map(move |star| (format!("{}.{name}{rest}", star.stands_for), star));
         explicit.chain(from_stars)
     }
 

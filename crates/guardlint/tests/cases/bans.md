@@ -302,6 +302,298 @@ stand_in()  #! local/several
 overloaded("a")  #! local/several
 ```
 
+## Type aliases that refer to each other
+
+The brackets of `List` and other types call no method of a list, so ty is not asked about them. It could take forever.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["builtins.list.__getitem__", "builtins.dict.__getitem__"]
+message = "No."
+```
+
+```python
+import collections.abc
+import typing as t
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+try:
+    from typing import Dict, List, Union
+except ImportError:
+    from typing_extensions import Dict, List, Union
+
+def in_function() -> None:
+    global Tree
+    Branch = Dict[str, "Tree"]
+    Row = List["Tree"]
+    Tree = Union[Branch, Row, str, int, None]
+
+def with_builtins() -> None:
+    global Shrub
+    Branch = dict[str, "Shrub"]
+    Row = t.List["Shrub"]
+    Shrub = t.Optional[t.Union[Branch, Row, str]]
+
+class Box(t.Generic[t.TypeVar("T")]): ...
+
+@dataclass
+class Node(t.Generic[t.TypeVar("T")]): ...
+
+Boxes = Box["Json"]
+Nodes = Node["Json"]
+Rows = List["Json"]
+Pairs = Mapping[str, "Json"]
+Others = collections.abc.Sequence["Json"]
+Json = Union[Boxes, Nodes, Rows, Pairs, Others, None]
+
+if not t.TYPE_CHECKING:
+    # ty takes this for code that never runs, and knows no types in it.
+    Plain = List[int]
+```
+
+The same goes for code for another version of Python. A decorated class has no known type there, so brackets
+after it are reported as possible.
+
+```python old.py
+import sys
+import typing as t
+from dataclasses import dataclass
+from typing import Dict, List, Union
+
+if sys.version_info < (3, 0):
+    @dataclass
+    class Node(t.Generic[t.TypeVar("T")]): ...
+
+    Nodes = Node["Json"]  #! local/no-item possible
+    Rows = List["Json"]
+    Pairs = Dict[str, "Json"]
+    Json = Union[Nodes, Rows, Pairs, None]
+
+    def last(rows: list) -> object:
+        return rows[-1]  #! local/no-item
+```
+
+## Brackets of values that look like a type
+
+A name counts as a type only when everything that gives it something gives it the same class or form of `typing`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["builtins.list.__getitem__", "builtins.dict.__getitem__", "own.Shelf.__getitem__"]
+message = "No."
+```
+
+```python own.py
+class Shelf:
+    def __getitem__(self, key: str) -> int: ...
+
+class Crate:
+    def __class_getitem__(cls, item: str) -> str: ...
+
+class Meta(type):
+    def __getitem__(cls, key: str) -> int: ...
+
+class Named(metaclass=Meta): ...
+
+def swapped(cls: type) -> dict[str, int]: ...
+
+@swapped
+class Table: ...
+```
+
+```python
+import typing
+import own
+from own import Crate, Named, Shelf, Table
+from typing import List, __all__ as names
+
+class Rows: ...
+
+Shelf["a"]
+own.Shelf["a"]
+Crate["a"]
+Named["a"]
+Shelf()["a"]  #! local/no-item
+Table["a"]  #! local/no-item
+own.Table["a"]  #! local/no-item
+names[0]  #! local/no-item
+typing.__all__[0]  #! local/no-item
+
+def shadowed(List: list[int], rows: dict[str, int]) -> int:
+    Rows = [1]
+    return (
+        List[0]  #! local/no-item
+        + Rows[0]  #! local/no-item
+        + rows["a"]  #! local/no-item
+    )
+```
+
+## Brackets of a name that may be one of two classes
+
+The brackets of a class call a method of its class. ty tells which, unless the name can only be that one class.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["enum.EnumMeta.__getitem__", "new.Meta.__getitem__"]
+message = "No."
+```
+
+```python new.py
+from enum import Enum
+
+class Meta(type):
+    def __getitem__(cls, key: str) -> int: ...
+
+class Color(Enum):
+    RED = 1
+
+class Named(metaclass=Meta): ...
+```
+
+```python old.py
+from enum import Enum
+
+class Color(Enum):
+    RED = 1
+```
+
+```python
+import new
+
+try:
+    from new import Color
+except ImportError:
+    from old import Color
+
+if input():
+    class Own(metaclass=new.Meta): ...
+else:
+    class Own(metaclass=new.Meta): ...
+
+Color["RED"]  #! local/no-item
+Own["a"]  #! local/no-item
+```
+
+## Brackets of a name that something else may replace
+
+A class or an import is no proof of a type when other code, in any scope, can give the name something else.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["builtins.list.__getitem__", "own.Shelf.__getitem__"]
+message = "No."
+```
+
+```python own.py
+class Shelf:
+    def __getitem__(self, key: str) -> int: ...
+
+from collections import deque as Crate
+
+def swap() -> None:
+    global Crate
+    Crate = [1]
+```
+
+```python passed_on.py
+from own import *
+```
+
+```python __builtins__.pyi
+bytearray: list[int]
+```
+
+```python stub.pyi
+from collections import deque
+from typing import List
+```
+
+```python
+import own
+import own as plain
+from collections import deque as rows
+from passed_on import Crate
+from typing import List
+
+def load() -> None:
+    global rows, List
+    rows = [1]
+    List = [1]
+
+def first() -> int:
+    from collections import deque as Far
+    def swap() -> None:
+        nonlocal Far
+        Far = [1]
+    def read() -> int:
+        return Far[0]  #! local/no-item
+    return (
+        rows[0]  #! local/no-item
+        + List[0]  #! local/no-item
+    )
+
+Crate[0]  #! local/no-item
+own.Crate[0]  #! local/no-item
+plain.Crate[0]  #! local/no-item
+
+def give(rows: list[list[int]]) -> None:
+    global map, range, set
+    map = [1]
+    [range := [row] for row in rows]
+    for set in rows: ...
+
+class Holder:
+    global zip
+    zip = [1]
+    def give(self) -> int:
+        global filter
+        filter = [1]
+        return filter[0]  #! local/no-item
+
+map[0]  #! local/no-item
+range[0]  #! local/no-item
+set[0]  #! local/no-item
+zip[0]  #! local/no-item
+bytearray[0]  #! local/no-item
+
+import stub
+from own import Shelf as Kind
+from stub import deque as private
+
+if isinstance(own.Shelf, list):
+    own.Shelf[0]  #! local/no-item possible
+if isinstance(plain, list):
+    plain.Shelf[0]  #! local/no-item possible
+if isinstance(Kind, list):
+    Kind[0]  #! local/no-item possible
+private[0]  #! local/no-item possible
+stub.List[0]  #! local/no-item possible
+# `builtins.pyi` imports this for itself.
+Sequence[0]  #! local/no-item possible
+
+shelf = own.Shelf()
+other = own.Shelf()
+
+class Body:
+    first = shelf["a"]  #! local/no-item
+    second = other["a"]  #! local/no-item
+    class shelf: ...
+    from collections import deque as other
+```
+
 ## A function that is replaced by a decorated version of itself
 
 ```python shop/__init__.py

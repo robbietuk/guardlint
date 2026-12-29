@@ -1,5 +1,7 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
+use std::time::Instant;
+
 use serde_json::Value;
 
 use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
@@ -139,6 +141,86 @@ first('x')  # bad
 Other('x')
 ";
     check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_ban_holds_for_an_attribute_of_a_module_with_another_name() {
+    let source = r#"import socket
+import socket as net
+import compat, package.inner
+from package import inner, compat as passed
+import package.inner as deep
+try:
+    socket.error  # bad
+except (socket.error, ValueError):  # bad
+    raise net.error("x")  # bad
+def f(x: socket.error): ...  # bad
+def f(x: "net.error | None", y: "socket.timeout"): ...  # bad
+class Mine(socket.error): ...  # bad
+raise compat.Failure  # bad
+raise compat.Again  # bad
+raise compat.Failure.errno  # bad
+raise package.inner.Failure  # bad
+raise inner.Failure  # bad
+raise deep.Failure  # bad
+raise passed.Failure  # bad
+raise compat.Other
+raise compat.Late
+raise socket.timeout
+compat.Failure = ValueError
+def g(socket, compat):
+    raise socket.error
+def h():
+    compat = ValueError
+    raise compat.Failure
+def i():
+    raise ValueError
+    raise socket.error  # bad
+    raise compat.Other
+def j(socket):
+    raise ValueError
+    raise socket.error
+"#;
+    let compat = "Failure = OSError
+from builtins import OSError as Again
+Other = ValueError
+Late = OSError
+Late = ValueError
+";
+    let library = [
+        ("compat.py", compat),
+        ("package/__init__.py", ""),
+        ("package/inner.py", "from compat import Failure\n"),
+        ("package/compat.py", "from .inner import *\n"),
+    ];
+    check_marks_among("builtins.OSError", &library, source);
+    let source = "from package import *
+raise inner.Failure  # bad
+raise inner.Other
+";
+    let library = [
+        ("package/__init__.py", "from . import inner\n"),
+        ("package/inner.py", "Failure = OSError\nOther = KeyError\n"),
+    ];
+    check_marks_among("builtins.OSError", &library, source);
+}
+
+#[test]
+fn an_exception_where_a_module_renames_the_target_does_not_cover_the_uses() {
+    let compat = "fetch = getattr  # guardlint: ignore[local/dynamic] the only place for it\n";
+    let source = "import compat
+from compat import fetch
+compat.fetch(1, 'a')
+fetch(1, 'a')
+";
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", BAN),
+            ("compat.py", compat),
+            ("a.py", source),
+        ]),
+        ["3 local/dynamic", "4 local/dynamic"]
+    );
 }
 
 #[test]
@@ -2719,6 +2801,194 @@ def f(a: Text, b: Label, c: Text | None, d: int):
     }
 }
 
+/// A module that takes its names from `old.py` or `new.py`, which define the same ones.
+const BY_VERSION: &str = "import sys
+if sys.version_info >= (3, 11):
+    from new import Client, Kind
+else:
+    from old import Client, Kind
+IS_NEW = sys.version_info >= (3, 11)
+held = Client()
+def client() -> Client: ...
+def kind() -> type[Kind]: ...
+";
+const EITHER: &str = "class Client:
+    def close(self): ...
+    def __mod__(self, other): ...
+class Meta(type):
+    def __getitem__(cls, name): ...
+class Kind(metaclass=Meta): ...
+";
+
+fn bans_on_old() -> String {
+    "select = []
+[[ban]]
+id = 'old'
+names = ['old.Client.close', 'old.Client.__mod__', 'old.Meta.__getitem__']
+message = 'No.'
+"
+    .to_string()
+}
+
+#[test]
+fn code_that_ty_leaves_out_gives_no_more_findings_than_code_that_runs() {
+    // Without the version, `client()` gives either of the two. On this Python it is the new one.
+    let code = "client().close()
+compat.held.close()
+Client().close()
+client() % 1
+kind()['a']
+Kind['a']
+old.Client().close()  # bad
+old.Client() % 1  # bad
+old.Kind['a']  # bad
+def f(a: Client, b: Client | None, c: type[Kind], d: old.Client):
+    client().close()
+    client() % 1
+    kind()['a']
+    a.close()
+    b.close()
+    c['a']
+    d.close()  # bad
+class Inner(Client):
+    made = client()
+    def go(self):
+        self.close()
+        super().close()
+        self.made.close()
+        self % 1
+";
+    let start = "import os, sys, typing
+from typing import TYPE_CHECKING
+import compat, old
+from compat import *
+";
+    let hidden = [
+        "if not TYPE_CHECKING:\n",
+        "if not typing.TYPE_CHECKING:\n",
+        "if TYPE_CHECKING:\n    pass\nelse:\n",
+        "if TYPE_CHECKING and sys.version_info >= (3, 11):\n    pass\nelse:\n",
+        "if TYPE_CHECKING and compat.IS_NEW:\n    pass\nelif compat.held:\n",
+        "if not TYPE_CHECKING or sys.version_info < (3, 0):\n",
+        "if not TYPE_CHECKING and sys.version_info >= (3, 11):\n",
+        "if not TYPE_CHECKING:\n  if sys.version_info >= (3, 11):\n",
+        "if sys.version_info >= (3, 11):\n  if not TYPE_CHECKING:\n",
+        "def around():\n    if TYPE_CHECKING:\n        return\n",
+        "if False:\n",
+        "if 0:\n",
+        "while False:\n",
+        "def around():\n    return\n",
+        "def around():\n    raise ValueError\n",
+        "def around():\n    while True: pass\n",
+        "def around():\n    sys.exit()\n",
+    ];
+    let marked: Vec<usize> = (1..)
+        .zip(code.lines())
+        .filter_map(|(at, line)| line.ends_with("# bad").then_some(at))
+        .collect();
+    let body = code.trim_end().replace('\n', "\n    ");
+    let files: Vec<(String, String)> = ["if os.environ:\n"]
+        .iter()
+        .chain(&hidden)
+        .enumerate()
+        .map(|(at, before)| {
+            let source = format!("{start}{before}    {body}\nprint(sys.version_info)\n");
+            (format!("a{at}.py"), source)
+        })
+        .collect();
+    let config = bans_on_old();
+    // By default, an object with no known type gives a possible finding, as in any other code.
+    for config in [config.clone(), format!("{config}unknown = 'ignore'\n")] {
+        let mut all = vec![
+            ("guardlint.toml", config.as_str()),
+            ("compat.py", BY_VERSION),
+            ("old.py", EITHER),
+            ("new.py", EITHER),
+        ];
+        all.extend(files.iter().map(|(path, source)| (&**path, &**source)));
+        let folder = project(&all);
+        let outcome = run(folder.path(), &["check"]);
+        assert_ne!(outcome.code, 2, "{}", outcome.err);
+        let sure = |path: &str, before: &str| -> Vec<usize> {
+            let first = start.lines().count() + before.lines().count();
+            let is_sure = |line: &&str| config.contains("ignore") || !line.contains("this may be");
+            let of_file = |line: &str| {
+                let rest = line.strip_prefix(path)?.strip_prefix(':')?;
+                rest.split(':').next()?.parse().ok()
+            };
+            let found = outcome.out.lines().filter(is_sure).filter_map(of_file);
+            found.map(|line: usize| line - first).collect()
+        };
+        assert_eq!(sure("a0.py", "if os.environ:\n"), marked);
+        for ((path, _), before) in files[1..].iter().zip(hidden) {
+            let found = sure(path, before);
+            assert!(
+                found.iter().all(|line| marked.contains(line)),
+                "{before}{config}{found:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_expression_behind_type_checking_stays_possible() {
+    let source = "import sys
+from typing import TYPE_CHECKING
+from compat import client
+not TYPE_CHECKING and client().close()  # possible
+(not TYPE_CHECKING or sys.version_info < (3, 0)) and client().close()  # possible
+client().close() if not TYPE_CHECKING or sys.version_info < (3, 0) else 1  # possible
+sys.version_info < (3, 0) and client().close()  # bad
+client().close() if sys.version_info < (3, 0) else 1  # bad
+";
+    let files = [
+        ("compat.py", BY_VERSION),
+        ("old.py", EITHER),
+        ("new.py", EITHER),
+    ];
+    check_marks_among("old.Client.close", &files, source);
+}
+
+#[test]
+fn what_is_clear_in_code_for_another_python_stays_as_it_is() {
+    let code = "def f(db: old.Client, other: new.Client):
+    client().close()
+    compat.held.close()
+    client() % 1
+    kind()['a']
+    old.Client().close()  # bad
+    old.Client() % 1  # bad
+    old.Kind['a']  # bad
+    new.Client().close()
+    new.Kind['a']
+    db.close()  # bad
+    other.close()
+client().close()  # bad
+Kind['a']  # bad
+";
+    for condition in [
+        "sys.version_info < (3, 0)",
+        "sys.version_info >= (3, 99)",
+        "not compat.IS_NEW",
+    ] {
+        let code = code.trim_end().replace('\n', "\n    ");
+        let start = "import sys\nimport compat, new, old\nfrom compat import *\n";
+        let source = format!("{start}if {condition}:\n    {code}\n");
+        let found = findings(&[
+            ("guardlint.toml", &bans_on_old()),
+            ("compat.py", BY_VERSION),
+            ("old.py", EITHER),
+            ("new.py", EITHER),
+            ("a.py", &source),
+        ]);
+        let expected: Vec<String> = marked_lines(&source)
+            .iter()
+            .map(|line| format!("{line} local/old"))
+            .collect();
+        assert_eq!(found, expected, "{condition}");
+    }
+}
+
 #[test]
 fn a_module_called_version_info_is_found_in_code_for_another_python() {
     let own = [
@@ -3109,6 +3379,83 @@ fn a_long_chain_of_an_operator_takes_no_longer_for_each_part() {
     let outcome = run(folder.path(), &["check"]);
     assert!(outcome.out.contains("44995 problems"), "{}", outcome.err);
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_ban_on_the_brackets_of_typing_finds_them() {
+    // `Union` is a class of its own from Python 3.14 on.
+    for (version, forms) in [
+        ("3.13", &["3 local/ban0", "4 local/ban0"][..]),
+        ("3.14", &["4 local/ban0"]),
+    ] {
+        let python = if cfg!(windows) {
+            ".venv/Scripts/python.exe"
+        } else {
+            ".venv/bin/python"
+        };
+        let packages = if cfg!(windows) {
+            ".venv/Lib/site-packages/some.py".to_string()
+        } else {
+            format!(".venv/lib/python{version}/site-packages/some.py")
+        };
+        let environment = format!("home = .\nversion = {version}.0\n");
+        for (banned, expected) in [
+            ("typing._SpecialForm.__getitem__", forms),
+            ("compat.Form.__getitem__", forms),
+            ("typing._Alias.__getitem__", &["5 local/ban0"]),
+        ] {
+            let found = findings(&[
+                ("guardlint.toml", &bans(&[banned])),
+                (".venv/pyvenv.cfg", &environment),
+                (python, ""),
+                (&packages, ""),
+                ("compat.py", "from typing import _SpecialForm as Form\n"),
+                (
+                    "a.py",
+                    "from typing import List, Union
+import typing
+Union[int, str]
+typing.Optional[int]
+List[int]
+",
+                ),
+            ]);
+            assert_eq!(found, expected, "{banned} with Python {version}");
+        }
+    }
+}
+
+#[test]
+fn a_name_with_many_values_does_not_make_brackets_slow() {
+    const USES: usize = 2000;
+    let seconds = |values: &str, method: &str, used: &str| {
+        let uses: String = (0..USES / 2)
+            .map(|at| format!("def f{at}(): {used}\ndef g{at}():\n    global x\n    {used}\n"))
+            .collect();
+        let start = Instant::now();
+        let found = findings(&[
+            (
+                "guardlint.toml",
+                &bans(&[&format!("builtins.list.{method}")]),
+            ),
+            ("a.py", &format!("{values}{uses}")),
+        ]);
+        (found.len(), start.elapsed().as_secs_f64())
+    };
+    let values = |count: usize, value: &str| -> String {
+        (0..count)
+            .map(|at| format!("if c({at}): {value}\n"))
+            .collect()
+    };
+    let lists = values(2000, "x = [1]");
+    let classes = values(45, "from collections import deque as x");
+    for (values, expected) in [(lists, USES), (classes, 0)] {
+        // Only for brackets does guardlint first look at what the name is bound to.
+        let (_, plus) = seconds(&values, "__add__", "x + []");
+        let (found, brackets) = seconds(&values, "__getitem__", "x[0]");
+        assert_eq!(found, expected);
+        assert!(brackets < 3.0 * plus + 1.0, "{brackets} s and {plus} s");
+    }
 }
 
 #[test]

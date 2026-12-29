@@ -27,8 +27,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
   - Operators on a class itself, as in `Color["RED"]` for a ban on `enum.EnumMeta.__getitem__`.
   - Functions and classes that a module has under a name it assigned, such as `io.open` for a ban on `builtins.open`, and `error` after
-    `from socket import error` for one on `builtins.OSError`. An attribute with another name than the banned one, such as
-    `socket.error`, is still missed.
+    `from socket import error` for one on `builtins.OSError`.
+  - Attributes of a module that have another name than the banned one: `socket.error` for a ban on `builtins.OSError`, and
+    `compat.fetch(...)` where your `compat.py` says `fetch = getattr`. An exception on that line of `compat.py` does not cover
+    these uses, just as it does not cover those after `from compat import fetch`. What installed packages rename is still missed.
   - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
@@ -91,14 +93,25 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `typing/no-any` no longer suggests `object`.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
+- **`select = ["exceptions"]` and `"all"` now include the new `exceptions/no-broken-promise`,** so expect its findings, or put it in `ignore`.
+- **`exceptions/no-broken-promise`, off by default, bans catching an error that the docstring says the function raises,** unless it is raised again.
+  Logging it is not enough. It is meant for changes, as in `guardlint check --since origin/main --select exceptions/no-broken-promise`. See
+  [the configuration guide](docs/configuration.md#promises-in-docstrings).
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
   leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
   "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.
   If you had it on, remove the exceptions for those words, which are reported as unused. Phrases with them in `allow` can stay.
   Findings for them that are in the record make `--exact-baseline` fail until you run `guardlint baseline`.
 
+### New
+
+- **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
+  code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
+
 ### Fixed
 
+- **`src` can name a folder of the project by an absolute path that goes through a link,** such as `/var` on macOS. It was taken for a
+  folder outside the project.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
@@ -276,6 +289,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `kind = type(value)` with `value: int | str`, `kind == other` was reported for a ban on `str.__eq__`, but Python uses the method of `type`.
 - **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
   Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
+- **The help of `exceptions/no-silent-fallback` puts the caller first:** a fallback is right only when the function's documentation promises that
+  value. Before, it could be read as asking for a log line, which ends the finding while the caller still gets a made-up value.
 - **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
   a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
   `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.
@@ -305,6 +320,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   the whole project, also when only some files are checked, so pre-commit and `guardlint hook` take longer with them. They are off by default:
   - **`structure/no-copied-function` bans functions that repeat the body of another one,** in any file, also with other names and texts.
   - **`structure/no-copied-fields` bans data classes with the same fields as another one,** and the same for `NamedTuple`, `TypedDict` and pydantic models.
+- **A ban on `builtins.list.__getitem__` and the like no longer hangs on type aliases that refer to each other**, as in
+  `Rows = List["Tree"]` and `Tree = Union[Rows, Table]`. It no longer asks for the types around the brackets when the name before them can only be
+  one class or one form from `typing`. With other names, and with any rule that asks for the type of a value in the same scope,
+  such aliases can still hang. These bans also no longer report the brackets of such names as possible in code that a type checker skips, as in
+  the `else` of `if TYPE_CHECKING:`.
 
 ## 0.4.0 (2026-12-27)
 

@@ -47,15 +47,16 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-nine built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Thirty-one built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eleven have findings that often are fine as they are.** Turn them on where they suit your code:
+**Twelve have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
 | `attributes/no-dict-access` | Code where nothing should reach attributes by name |
+| `exceptions/no-broken-promise` | Code that a change touches: see [below](#promises-in-docstrings) |
 | `structure/max-instance-attributes` | Code with few large data classes |
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
@@ -241,6 +242,74 @@ extend-select = [
 Ruff leaves out methods and classes such as `class Names(Box[T])`, and keeps the `TypeVar` after
 a fix. [Decision 47](decisions.md) has the numbers.
 
+**The plugin `changes` looks at what a change takes away.** It works only in
+[`check --since`](#checking-only-what-a-change-adds), because the code as it is now doesn't show what is missing:
+
+| Off by default | It reports |
+| --- | --- |
+| `changes/no-weaker-test` | A test that ran before, and that the change always skips or marks `xfail` |
+
+```toml
+extend-select = ["changes"]
+```
+
+- **A plain `guardlint check` can't run it,** and a note says so if you selected it by name or as `changes`, not through `all`. If no other
+  rule is selected, that is an error. `guardlint hook` doesn't run it either, without a note.
+- **It compares tests by name,** with the class around them, in the same file or one that git sees as renamed. It says nothing about a
+  test that is new, is gone or has another name.
+- **The test has to be skipped always now,** by a mark or decorator on it, its class or the file (`skip`, `xfail`, `expectedFailure`), or by `pytest.skip()`,
+  `pytest.xfail()` or `self.skipTest()` as the first thing that it does. `skipif` and `xfail` with a condition don't count, nor does `xfail` with
+  both `raises` and `strict=True`.
+- **It says nothing unless the old version is plainly a test that ran.** Any of these is enough to stay silent:
+  - The old file has a name with `skip`, `xfail` or `expectedFailure` in it, or `pytestmark`, `__test__`, `usefixtures` or `getfixturevalue`. The bodies and
+    decorators of the other tests don't count, nor do comments and texts.
+  - The test or its class had a decorator other than `mock.patch` and the marks `parametrize`, `filterwarnings`, `asyncio`, `anyio`,
+    `django_db` and `timeout`. So a mark of your own, such as `pytest.mark.network`, keeps it silent.
+  - The class had a base class other than `unittest.TestCase`.
+  - The test had no `assert` or `self.assert...()` outside an `if` or `match`, had a `return`, was itself in an `if` or a `try`, or is named elsewhere in the file, as
+    in `test_f = broken(test_f)`.
+- **It can't see a fixture or helper in another file that skips the test,** such as a fixture in `conftest.py`, unless its name says so.
+- **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.
+  Delete them then: while one stays, it also covers the next change of that kind to the test.
+
+#### Promises in docstrings
+
+`exceptions/no-broken-promise` reports a handler that catches an error which the function's docstring says it raises, unless the handler
+raises, or the function does at its end. Logging the error is not enough:
+
+```python
+def read_quantity(text: str) -> int:
+    """Read a quantity.
+
+    Raises:
+        ValueError: If the text is not a whole number.
+    """
+    try:
+        return int(text)
+    except ValueError:  # reported: the caller is promised this error, and gets 0
+        logger.exception("Bad quantity")
+        return 0
+```
+
+It reads `Raises` sections in the style of Google and NumPy, Sphinx's `:raises ValueError:`, and sentences such as "Must raise ValueError" and "KeyError
+must propagate". It compares errors by type, so `except LookupError` breaks a promise of `KeyError`. A promise of any `Exception` doesn't count.
+`with suppress(ValueError):` counts as a handler with nothing in it.
+
+A retry loop is fine when the function ends in a `raise`, or the loop has one in its `else`. The rule still reports code that collects errors and raises
+them after the loop, sets a flag that a later `if` checks, or tries a second way after the first. If that is what the code does, say so in
+[an exception](#exceptions). The [known gaps](evaluation.md#known-gaps) list the known ones, and those that it misses.
+
+**Check only changes with it.** In finished code, nearly all of its findings are fine, because the `try` is about something else. In a study where agents
+had to get rid of a warning, [all of them were right](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error). So leave it out of the settings, and
+add a second step beside your usual check:
+
+```sh
+guardlint check --since origin/main --select exceptions/no-broken-promise
+```
+
+To have `guardlint hook` tell the agent too, put the rule in `extend-select` and [record](#starting-on-code-that-already-has-violations) what it finds today.
+Deleting the promise from the docstring ends the finding as well, so look at that in a review.
+
 ### Settings for one rule
 
 These work for any rule, whichever plugin it comes from:
@@ -312,7 +381,7 @@ good = ["{}.get('key')"]
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
 other things with the same name are not. `io.open` is the same function as `builtins.open`, so a ban on `builtins.open` covers
-both. Assigning to a banned name, as in `os.environ = {}`,
+both. One on `builtins.OSError` also covers `socket.error`, its other name. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
@@ -503,7 +572,8 @@ A comment on its own line covers the statement below it, however many lines that
 function, a class or a block such as `if`, that is the decorators and the header, not the body.
 Between the lines of a statement, it covers the next line. Exceptions go by line, so other code on
 a covered line is covered too. An exception with no rule or no reason is an error, and so is one
-that no longer matches anything, while its rule runs. A reason has at least four letters, also after another tool's
+that no longer matches anything, while its rule runs. Only those for
+[`changes`](#rules-that-are-off-by-default) may stay. A reason has at least four letters, also after another tool's
 comment such as `# noqa: E501`. `guardlint exceptions`
 lists them all with their reasons, for review.
 
@@ -681,6 +751,7 @@ guardlint reads the old version of each file that has findings, and compares the
 - When a submodule changes, a warning says that findings that depend on it may be judged wrongly.
 - Findings in a git submodule, or in a file that git ignores, are always new.
 - Settings in a file that git ignores are taken to be unchanged.
+- [`changes/no-weaker-test`](#rules-that-are-off-by-default) works only here. It reports tests that the change skips.
 
 Recorded violations are left out as well. A change that weakens the settings shows no findings, so have a
 person review those.

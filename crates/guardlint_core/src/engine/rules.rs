@@ -26,6 +26,11 @@ impl RuleEntry {
         self.rule.info()
     }
 
+    /// See [`Rule::compares_versions`].
+    pub fn compares_versions(&self) -> bool {
+        self.rule.compares_versions()
+    }
+
     pub(crate) fn compares_files(&self) -> bool {
         self.rule.compares_files()
     }

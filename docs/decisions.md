@@ -71,9 +71,18 @@ Where the file also assigns to that name, as in `print = partial(print)`, what t
 at each use decides. An import stops counting once something surely takes its name over: a function or
 class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
 keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
-**What this misses:** a target reached through an attribute with a different name, such as
-`compat.read` where `compat` renamed `getattr`. The place that created the other name is
-flagged when it is an assignment.
+An attribute of a module with another name than the target, such as `socket.error` for `OSError`, is resolved only if the text of
+that module, and of those it leads to, says that it may be one.
+**Why not every attribute:** measured on 29 December 2026, on 331 files of Python's library. Resolving every one took about 10
+times as long as a whole run with the default rules, and only asking ty which of the imported names are modules about 6 times.
+Reading the text of the modules costs about 1%.
+**Why not through classes and objects,** as in `Shop.fetch` or `self.fetch` after `fetch = getattr` in the class: it was built
+and measured on the same day, and left out. It gave 3 of the 36 new findings, one of them doubtful, against 33 through modules, for
+most of the lost time. The assignment itself is already reported, and an exception there would stop covering the uses in
+the class. A subclass may also put something else there, so a finding would not be certain.
+**What this misses:** those, names that an installed package made, because reading those takes time and seldom finds any (see
+decision 10), and the other cases under "Known gaps" in [the evaluation](evaluation.md). The place that created the other name
+is flagged when it is an assignment.
 **To change:** easy, at the cost of speed.
 
 ## 10. A ban that names something that does not exist is an error
@@ -1018,6 +1027,29 @@ one half did not change, and would call an exception for it unused.
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** harder now that three rules in `structure` depend on it.
 
+## 74. A rule can compare two versions, only in `check --since`
+
+**Why:** a rule that sees only today's code can't tell a test that a change switched off from one that never ran. `check --since` can already
+read the older version, without checking it out. Each file sets aside what a rule needs to know about it, in both versions, and the rule compares
+the two when all files are read.
+
+- **A plain check says that it can't run such a rule,** unless only `all` selected it, and fails if there is no other. To pass
+  without a word would look as if nothing had been taken away. Comparing with the last commit by itself would give another answer after each commit.
+- **Test by test, by name.** Going by file, as AgentLint does, misses a test that is skipped beside others that still run.
+- **An exception goes on the line of the `def`, and is never unused.** The next check has nothing to compare it with, so it would
+  otherwise fail as soon as the change is merged. The price is that an old one stays until someone deletes it.
+- **Only tests that are skipped now.** Removed error handling, removed tests and removed assertions were tried too, and left out: see
+  [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time, and there is no end to the
+  ways in which something else can check the same.
+- **The old version has to be plainly a test that ran.** Looking for the ways in which it may have been skipped had no end: each review found another, such as
+  a decorator, a fixture or a base class. So the rule knows a few things that never skip a test, and anything else keeps it silent. That misses
+  half of the skipped tests that were found by hand, but false alarms weigh more.
+- **Off by default,** in a plugin of its own, so that `select = ["tests"]` stays as it is.
+- **Not for rules in Python yet,** and not in the hook, which sees one edit at a time.
+
+**What this misses:** a test that is removed or renamed, or that checks less than before.
+**To change:** easy, except the name of the rule. It says "weaker" and not "skipped" so that other ways to weaken a test can be added.
+
 ## 75. Layers say which part of a project may import which
 
 **Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
@@ -1098,9 +1130,20 @@ they import. In a debug build, one small file took 0.56 seconds of processor tim
 ban on 3 methods that no such code uses cost nothing that could be measured, and one on `dict.items`, `dict.get` and `str.join`, which 9 of the
 files use in code that ty says never runs, about 7%.
 
+**It settles doubts, and nothing else.** What the first look is sure of, a finding or none, stays as it is, also below a check of the version. The
+second look comes only for an object with no known type, or with a type that ty knows a part of, such as a class with an unknown base.
+**Code that ty hides for another reason gets no second look,** also in a file that names `version_info`: below `if not TYPE_CHECKING:` or
+`if False:`, and after a `return`. Such code may well run on this Python, and other versions say nothing about it. An object
+in it that ty gives no type is reported as possible, as before, and `unknown = "ignore"` leaves it out. The same goes for code behind a
+condition that names both `TYPE_CHECKING` and the version. Brackets after a name that is no variable of a function, as in `Nodes["Tree"]`,
+get none for bans such as `builtins.list.__getitem__`: the name may well be a type, and ty can hang on types that refer to each other.
+
 **What this misses:** a constant such as `six.PY2` from an installed package, and notebooks. Code after a `return` still has no types.
-A name that is imported from one place for old versions and from another for new ones can be either in the second look. So a method that
-only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
+A name that is imported from one place for old versions and from another for new ones can be either in the second look. So where the first
+look knows no type, a method that only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
+That is so too after `if TYPE_CHECKING and sys.version_info >= (3, 11): return`, and where a condition gives `TYPE_CHECKING` another
+name, or combines the two in a constant, an `assert`, a `while` or a `match`. A class that inherits from such a name has the methods
+of both, and if both have the method, only that of the first counts, as in code that runs. So a banned one of the other is missed.
 **To change:** easy.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
@@ -1192,3 +1235,25 @@ rules. Copied code was thought to be hard, but rules can compare files now, and 
 - **Both are off by default:** a project may well have copies on purpose, and comparing files makes a check of one file as slow as one of the whole project.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list. Whether agents copy less after reading the messages has not been measured.
+
+## 87. A promise in the docstring counts, but only in a rule that is off by default
+
+**Why:** in [a study](https://arxiv.org/abs/2612.02421), agents cleared the warning about a handler and still swallowed the error. Logging it or catching less was
+enough for the linters. Only the docstring says that the caller needs the error.
+
+- **Off by default,** because in finished code 1 of 54 findings was right, and in the study's repairs 153 of 153.
+- **No setting that runs it only with `--since`.** `check --since --select` does that already. A rule that is silent in a plain `check` would surprise
+  those who turn it on.
+- **Errors are compared by type,** so a project's own errors, aliases and base classes count. If a type is not known, as for a package that is not installed, the
+  last part of the name has to be the same.
+- **Any raise in the handler is enough,** also of another error, since the caller then hears that something failed.
+- **Hardly anything that happens after the handler is followed,** only a raise at the end of the function or in the `else` of the loop. A version that also followed
+  flags, lists of errors, conditions and nested blocks was built, in commit `c07f7d8`. It took 1,086 lines instead of 392. Both report 153 of the 162 wrong
+  repairs in the study and none of the 269 right ones. In finished code the long version made 45 findings and the short one makes 54, and in both 1 is right.
+  Nine false alarms fewer are not worth the upkeep in a rule that is meant for changes.
+- **Sentences count only if they promise,** such as "Raise ValueError if" at the start of one, or "must raise". Docstrings often mention an error that something else raises.
+- **`print` still counts as a record in `no-silent-fallback`.** Of 22 handlers that only print, 5 should change. See
+  [how well it works](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error).
+
+**What this misses:** a change that deletes the promise too, and the shapes in [Known gaps](evaluation.md#known-gaps).
+**To change:** easy.

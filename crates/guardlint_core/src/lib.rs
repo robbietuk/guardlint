@@ -36,13 +36,13 @@ pub use config::{
 };
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};
-pub use examples::{ExampleFailure, ExampleReport};
+pub use examples::{CHANGE, ExampleFailure, ExampleReport, before_and_after};
 pub use files::{PathMatcher, is_python};
 pub use finding::{Finding, Span};
 pub use git::Trust;
 pub use pattern::{Match, Pattern};
 pub use rule::{
-    Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use,
+    Catch, Decision, Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use,
 };
 
 pub use source::STACK_SIZE;
