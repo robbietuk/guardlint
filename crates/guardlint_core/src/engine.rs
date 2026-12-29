@@ -690,18 +690,24 @@ impl Engine {
             let Some(only_in) = &rule.only_in else {
                 continue;
             };
+            let layers = &self.config.layer;
+            let setting = if layers.iter().any(|it| it.rule_id() == rule.id) {
+                "`paths` of the layer"
+            } else {
+                "`only-in`"
+            };
             // Only files that were checked count. The rule is off everywhere else, so a folder that is
             // empty or excluded must not look as if the rule had found nothing in it.
             if !checked.iter().any(|path| rule.applies_to(path)) {
                 bail!(
-                    "`{}` would never run: `only-in` and `allow-in` leave it none of the files that \
+                    "`{}` would never run: {setting} and `allow-in` leave it none of the files that \
                      are checked. Look at both, and at `include` and `exclude`.",
                     rule.id
                 );
             }
             notes.extend(only_in.unmatched().map(|pattern| {
                 format!(
-                    "`only-in` for `{}` has `{pattern}`, which matches none of the files that are \
+                    "{setting} for `{}` has `{pattern}`, which matches none of the files that are \
                      checked.",
                     rule.id
                 )
@@ -3022,6 +3028,7 @@ fn build_rules(
             environment,
             read: BTreeSet::new(),
             notes: Vec::new(),
+            missing_starts: BTreeSet::new(),
         };
         let rules = plugin
             .rules(&mut options)

@@ -284,6 +284,13 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`guardlint setup claude` puts the hook into `.claude/settings.json`** and leaves the rest of the file as it is. It also adds what an
   older hook lacks for shell commands. `--check` shows whether the hook is set up, whether its program is found, which settings it uses and when it last ran.
   [How to use it](docs/configuration.md#telling-an-agent-after-each-edit).
+- **`[[layer]]` says which part of a project may import which,** as between the model, view model and view in MVVM. Name the folders of each part and
+  the parts that it may import. A folder that does not exist is an error. See
+  [the configuration guide](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#layers-which-part-may-import-which).
+- **`select = ["structure"]` and `"all"` now include two new rules,** so expect their findings, or put them in `ignore`. Both read
+  the whole project, also when only some files are checked, so pre-commit and `guardlint hook` take longer with them. They are off by default:
+  - **`structure/no-copied-function` bans functions that repeat the body of another one,** in any file, also with other names and texts.
+  - **`structure/no-copied-fields` bans data classes with the same fields as another one,** and the same for `NamedTuple`, `TypedDict` and pydantic models.
 
 ## 0.4.0 (2026-12-27)
 
