@@ -2089,7 +2089,11 @@ impl<'a, 'db> Walk<'a, 'db> {
                 continue;
             };
             // That would be a method of the class of the class.
-            if self.open.is_class(object) {
+            if method == "__getitem__"
+                && !candidates.iter().any(|&id| self.resolver.is_of_form(id))
+                && self.open.surely_names_type(object)
+                || self.open.is_class(object)
+            {
                 continue;
             }
             // ty looks attributes up from code, so ask as if the method were named.
