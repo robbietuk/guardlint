@@ -146,6 +146,13 @@ def test_none():
     if page.owner is None:
         assert page.title == "Free"
 
+def test_number():
+    page = render("a")
+    if page.size >= 10:
+        assert page.title == "Long"
+    if page.size < 10:
+        assert page.title == "Short"
+
 def test_one_only_prints():
     page = render("a")
     if page.is_draft:  #! tests/no-guarded-assert
