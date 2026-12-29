@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-eight built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Thirty built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Ten have findings that often are fine as they are.** Turn them on where they suit your code:
+**Twelve have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -63,6 +63,8 @@ are not checked.
 | `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
 | `structure/no-import-cycles` | Code whose files should depend on each other in one direction only. It [reads the whole project](#import-cycles) each time |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
+| `structure/no-copied-function` | Code that agents add to. Leave out database migrations and tests, which repeat themselves on purpose |
+| `structure/no-copied-fields` | Code that has one class for each thing, not one for each layer |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
 
@@ -72,6 +74,25 @@ extend-select = ["guesses/no-get-chain"]
 
 `max-instance-attributes` counts what methods set on `self`, and the fields of data classes, attrs classes and `NamedTuple`. It
 does not count the fields of pydantic models.
+
+`no-copied-function` and `no-copied-fields` compare all files of the project. So they read all of it, also when you check one file:
+
+- **A function is a copy when only the names of variables, functions and classes, and texts differ.** Attributes, methods, the names of
+  arguments in a call, numbers and operators have to be the same, and so do the places where a name comes back. Bodies of less than about four
+  lines don't count, nor do docstrings and comments. A function that is short without its texts, such as a table of them, is a copy only
+  when the texts are the same too.
+- **Fields are the same when their names and types are written the same,** in any order. For a `NamedTuple` the order has to be the same too. There have to be at
+  least three. A `TypedDict` with `total=False` differs from one without. Only
+  classes of one kind are compared: data classes and attrs classes with each other, and so `NamedTuple`, `TypedDict` and pydantic models that inherit
+  from `BaseModel` directly. So a pydantic model for an API can have the fields of the data class behind it.
+- **Two of one name in one file are not copies of each other,** as in the two branches of `if sys.platform == "win32"`.
+
+```toml
+extend-select = ["structure/no-copied-function"]
+
+[rules."structure/no-copied-function"]
+allow-in = ["migrations", "tests"]
+```
 
 `typing/no-object` leaves out sentinels such as `object()`, base classes, and the `other` of `__eq__` and `__ne__`, which has to be `object`. Ruff and
 Pyrefly have nothing like it. To ban `Any` and `object` together, use both rules, or Pyrefly's `explicit-any` for `Any`:
@@ -436,6 +457,62 @@ message = "Remove the banner. Split the module if it needs sections."
 - **`in = "strings"`** searches a string as it is written, with its quotes and prefix. So `^SELECT` does not find `"SELECT 1"`,
   but `^([A-Za-z]*["']+)?SELECT` does. An f-string is searched in the parts between its brackets, which have no quotes, and
   strings joined by standing side by side are searched one by one. For text around a value, as in `f"SELECT {x} FROM y"`, search the file.
+
+### Layers: which part may import which
+
+Name the parts of your project, and which others each of them may import. This keeps the model, view model and view of an MVVM
+project apart:
+
+```toml
+[[layer]]
+id = "model"
+paths = ["src/app/model"]
+may-import = []
+
+[[layer]]
+id = "viewmodel"
+paths = ["src/app/viewmodel"]
+may-import = ["model"]
+
+[[layer]]
+id = "view"
+paths = ["src/app/view"]
+may-import = ["viewmodel"]
+```
+
+An import of a layer that is not in `may-import` is then reported, however it is written: `from ..model import page` in the view, or
+`import app.model`. So is one under `if TYPE_CHECKING:`. Each layer is a rule, here `local/view`, with exceptions, `allow-in` and `message`
+like any other. A layer that may import all the others has no rule. `guardlint test` makes the examples itself: an import of each other layer.
+
+- **`paths`** takes files and folders, not patterns. One that does not exist is an error, also when only some files are checked, so
+  renaming a folder can't switch the rule off. Layers can't overlap.
+- **Imports are found by name,** counted from each folder where they start: `app.view` and `src.app.view` if those are `src` and the root, which is
+  the default. Relative ones go by the folders.
+- **Where imports start has to be certain.** Below a folder called `src`, they start in that folder. Elsewhere, guardlint goes by the packages: they start in the
+  nearest folder around the layer that has no `__init__.py`. If you have not set `src` and that is neither `src` nor the root, as in `libs/core/src`, or in `app/model` when
+  `app` has no `__init__.py`, it is an error that says what to set. Once `src` is set, guardlint takes only that, and warns if a folder where imports
+  of a layer seem to start is not in it.
+- **If the project is itself the package,** with an `__init__.py` in the root, `src = [".."]` has its imports start in the folder around it, as in `import shop.model`.
+- **A layer can't have the name of a module in the standard library,** such as `http` for `src/http`, because `import http.client` means the other one. That is an
+  error. `app.http` is no problem. If a layer has the name of an installed package, such as `docker`, imports of that package are reported: rename
+  the folder, or set `src` so that the layer has only a longer name.
+- **Code in no layer**, such as the file that starts the program, may import everything and be imported everywhere. Something that
+  every layer may use, such as shared enums, can stay out of them too. What it imports is not looked at, so a layer can still reach another through it.
+- **Only imports count.** Objects that arrive in another way are not seen, such as `self.vm.image` where the view model keeps an object of the model.
+  Nor is `from app.viewmodel.book import Page`, where `Page` comes from the model.
+
+To keep a package in one layer, such as the GUI toolkit in the view, a ban is enough:
+
+```toml
+[[ban]]
+id = "toolkit-only-in-view"
+names = ["PySide6", "pyqtgraph"]
+message = "Only the view may use the GUI toolkit."
+bad = ["from PySide6.QtWidgets import QWidget"]
+
+[rules."local/toolkit-only-in-view"]
+allow-in = ["src/app/view"]
+```
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
 

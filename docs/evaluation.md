@@ -300,15 +300,17 @@ the function that had the warning.
 
 **A handler that breaks a promise.** `no-broken-promise` was written after seeing this data, whose docstrings all say plainly what must happen, so 94% shows
 that it works and not how much it would find elsewhere. The study's own checker finds 153 and 0 too. In finished code the rule is nearly always
-wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 32. Claude read all 46, and one is
+wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 34. Claude read all 48, and one is
 a broken promise: a search tool in crewai-tools returns the text of an error where its docstring promises `ValueError`. Most of the others are about a
 `try` that has nothing to do with the promise, or try another way when the first one fails. So the rule is off by default, and
 [meant for changes](configuration.md#promises-in-docstrings).
 
-**Loops that try again.** `no-swallowed-errors` no longer reports a loop that catches a named error and is followed by a `raise`. In 14 of the
-packages, 1,773 files, that takes away 11 of its 325 findings. Claude read all 11, and in each the failure still gets out. In the
-study it takes away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`.
-Only the docstring says that this is meant.
+**Loops that try again: tried and taken out.** `no-swallowed-errors` reports a loop that catches an error, tries again, and raises when no attempt
+worked. Leaving those loops out took away 11 of 325 findings in 14 of the packages, 1,773 files. Claude read all 11, and in each the failure still
+gets out. In the study it took away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`, and
+only the docstring says that this is meant. Three reviews each found another loop where it hid an error, such as one that gives up with
+`return None` or `break` before the attempt, one where a round that worked goes on, and a broad `except` under another name. So the rule
+still reports all of these loops. It is off by default.
 
 **A `print` in the handler.** `no-silent-fallback` takes any call that is a statement of its own as a record of the error, also `print("bad")`. In the
 study, the rules that are on by default report 91 of the wrong repairs and 6 of the right ones. If a `print` that does not mention the error
@@ -320,6 +322,30 @@ while the caller gets a made-up value.
 The packages are basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, fastmcp 2.10.0, Flask 3.1.1, google-api-core 2.25.0,
 google-cloud-storage 3.0.0, httpx 0.28.1, mcp-agent 0.1.0, NetworkX 3.4.2, pip 25.1.1, pydantic 2.11.7, requests 2.32.3, Rich 14.0.0 and, not among the
 14, aider-chat 0.16.0.
+
+## Copies
+
+On December 29, 2026, two rules from [issue 13](https://github.com/robbietuk/guardlint/issues/13) ran on the wheels of aider-chat 0.16.0, basic-memory
+1.1.0, click 8.5.1, cookiecutter 2.7.1, Flask 3.1.3, httpx 0.29.0, mcp-agent 0.2.6, Nox 2026.12.24, openai-agents 0.30.0, Poetry 2.5.4, requests 2.34.2, Rich
+15.0.0 and thailint 0.25.1: 1,864 files. Claude read them and asked whether the code should change. Copies are counted in groups, because each copy is a finding.
+
+| Rule | Findings | Read | Useful | The others |
+| --- | --- | --- | --- | --- |
+| `no-copied-function` | 384, in 166 groups | 40 groups | 29 | A database migration, one function for each HTTP method, a test, examples that stand alone, and short functions that say more apart |
+| `no-copied-fields` | 36, in 18 groups | all | 11 | One class for each state or message, whose types are meant to differ |
+
+- **`no-copied-function`:** the 40 groups were picked at random. In one pair, both turn an image address into its parts, but only one of them accepts
+  types such as `svg+xml`: the copies had grown apart. It found nothing in cookiecutter, requests and Rich, and 194 of the findings are in mcp-agent and thailint.
+- **Without the texts, a function has to be long enough on its own.** Before, there were 428 findings. Of the 44 that are gone, 28 are tests,
+  database migrations and the HTTP methods of httpx. Some of the others were useful, such as two that turn a secret into YAML.
+
+Three more ideas of that issue were tried on the same files, and left out:
+
+| Idea | Found | Read | Useful | Why not |
+| --- | --- | --- | --- | --- |
+| A function that is one `if` on a boolean argument | 30 | all | about 5 | Mostly one job with a small difference, or an early `return` |
+| A function that only calls another one with its own arguments | 67 | all | about 15 | Public names, functions that a framework calls, and short names for a longer call |
+| A module's list, dictionary or set that a function changes | 31 | all | 14 | Registries, and tables that belong to the whole program, most of them with a lock |
 
 ## Import cycles
 
@@ -351,6 +377,12 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 
 ## Known gaps
 
+- `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
+  one. It takes `load(path)` and `save(path)` for the same with another name, because it can't tell which names belong to the project. It misses short
+  functions that differ only in their texts, and copies of one name in one file.
+  Of functions that only make the same calls with other texts, such as eight `print` lines, it reports copies that can't be merged.
+- `no-copied-fields` compares types as they are written, so `Optional[int]` and `int | None` differ. It misses fields without a type, inherited
+  fields, and pydantic models that inherit from a class between them and `BaseModel`.
 - `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
   that are checked under the name of a symbolic link.
   It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:
@@ -390,15 +422,13 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
-- `no-swallowed-errors` still reports an attempt in a loop when a round that works may go on with the next one, when the loop and its raise are inside a `with` or another `try`, which may drop the raise,
-  when the raise is behind an `if`, as in `if answer is None: raise`, and when the attempt is inside `contextlib.suppress`.
 - `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
   never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
   nor a sentence such as "a ValueError is raised", and it misses a promise that the change deletes. After a handler, it sees that the function raises when that is its last
   statement, or because of an `if` or `raise` with the name of a flag, a counter, the error, or a list that got the error. It doesn't follow the error into
   `self.errors`, another function, or a list that got only its text through another name, and it doesn't know `if ok: ...` with the raise in the `else`, or
-  `failures = failures + 1`, so it reports those. It misses a handler with only `pass` when the function ends in a raise that this handler never leads to.
-- `no-swallowed-errors` takes `if send(item): continue` for a test that passes over the item, so it leaves out an error in such a loop although a round that worked goes on.
+  `failures = failures + 1`, so it reports those, and a `raise` in the `else` of a loop when more code follows the loop. It misses a handler that sets no
+  names when the function ends in a raise that this handler never leads to.
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
