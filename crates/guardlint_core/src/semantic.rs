@@ -4157,7 +4157,7 @@ impl<'db> OpenFile<'db> {
         scopes
             .find(|&(id, _)| {
                 let symbol = index.place_table(id).symbol_by_name(&name.id);
-                symbol.is_some_and(|symbol| symbol.is_bound())
+                symbol.is_some_and(Symbol::is_bound)
             })
             .is_some_and(|(_, scope)| scope.kind().is_function_like())
     }
