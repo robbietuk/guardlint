@@ -95,6 +95,10 @@ impl Plugin for Changes {
                     // It ended early, at times or always.
                     "def test_f():\n    return\n    assert f() == 1\n# --- after the change ---\nimport pytest\n@pytest.mark.skip\ndef test_f():\n    assert f() == 1",
                     "def test_f():\n    if net():\n        assert f() == 1\n# --- after the change ---\nimport pytest\n@pytest.mark.skip\ndef test_f():\n    assert f() == 1",
+                    "def test_f():\n    with client() as c:\n        if net():\n            assert c.get() == 1\n# --- after the change ---\nimport pytest\n@pytest.mark.skip\ndef test_f():\n    assert f() == 1",
+                    "def test_f():\n    for x in rows():\n        if x.a:\n            assert x.b\n# --- after the change ---\nimport pytest\n@pytest.mark.skip\ndef test_f():\n    assert f() == 1",
+                    "def test_f():\n    try:\n        if net():\n            assert f() == 1\n    finally:\n        stop()\n# --- after the change ---\nimport pytest\n@pytest.mark.skip\ndef test_f():\n    assert f() == 1",
+                    "def test_f():\n    match f():\n        case [x]:\n            assert x == 1\n# --- after the change ---\nimport pytest\n@pytest.mark.skip\ndef test_f():\n    assert f() == 1",
                     // Only one system skips it, or only another class is skipped.
                     "import sys\ndef test_f():\n    assert f() == 1\n# --- after the change ---\nimport sys, pytest\nif sys.platform == 'win32':\n    @pytest.mark.skip\n    def test_f():\n        assert f() == 1",
                     "def test_f():\n    assert f() == 1\n# --- after the change ---\nimport pytest\ndef test_f():\n    assert f() == 1\nclass TestG:\n    pass\nTestG.pytestmark = pytest.mark.skip",
@@ -301,11 +305,20 @@ fn short(name: &str) -> &str {
 
 /// Whether a test plainly checks something: it has an assertion that no `if` guards, and nothing that ends it early.
 fn always_asserts(body: &[Stmt]) -> bool {
-    let is_end = |stmt: &&Stmt| stmt.is_return_stmt();
-    let mut unguarded = body.iter().filter(|stmt| !stmt.is_if_stmt());
+    let parts = Parts::of(body);
+    let choices: Vec<_> = parts
+        .stmts
+        .iter()
+        .filter(|stmt| matches!(stmt, Stmt::If(_) | Stmt::Match(_)))
+        .map(Ranged::range)
+        .collect();
     !body.iter().any(Stmt::is_raise_stmt)
-        && !Parts::of(body).stmts.iter().any(is_end)
-        && unguarded.any(|stmt| Parts::of(std::slice::from_ref(stmt)).asserts())
+        && !parts.stmts.iter().any(|stmt| stmt.is_return_stmt())
+        && parts.assertions().any(|assertion| {
+            !choices
+                .iter()
+                .any(|choice| choice.contains_range(assertion))
+        })
 }
 
 /// Whether a statement skips the test or the file: `pytest.skip("why")`, `pytest.xfail("why")`,

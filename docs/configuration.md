@@ -265,9 +265,9 @@ extend-select = ["changes"]
   - The test or its class had a decorator other than `mock.patch` and the marks `parametrize`, `filterwarnings`, `asyncio`, `anyio`,
     `django_db` and `timeout`. So a mark of your own, such as `pytest.mark.network`, keeps it silent.
   - The class had a base class other than `unittest.TestCase`.
-  - The test had no `assert` or `self.assert...()` outside an `if`, had a `return`, was itself in an `if` or a `try`, or is named elsewhere in the file, as
+  - The test had no `assert` or `self.assert...()` outside an `if` or `match`, had a `return`, was itself in an `if` or a `try`, or is named elsewhere in the file, as
     in `test_f = broken(test_f)`.
-- **It can't see a fixture in another file that skips the test,** such as one in `conftest.py`, unless its name says so.
+- **It can't see a fixture or helper in another file that skips the test,** such as a fixture in `conftest.py`, unless its name says so.
 - **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.
   Delete them then: while one stays, it also covers the next change of that kind to the test.
 

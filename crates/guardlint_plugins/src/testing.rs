@@ -336,8 +336,17 @@ impl<'a> Parts<'a> {
             .chain(calls.filter_map(|call| call.arguments.args.first()))
     }
 
-    pub(crate) fn asserts(&self) -> bool {
-        self.stmts.iter().any(|stmt| stmt.is_assert_stmt()) || self.calls().any(is_assertion)
+    fn asserts(&self) -> bool {
+        self.assertions().next().is_some()
+    }
+
+    /// Where the assertions are.
+    pub(crate) fn assertions(&self) -> impl Iterator<Item = TextRange> + '_ {
+        let stmts = self.stmts.iter().filter(|stmt| stmt.is_assert_stmt());
+        let calls = self.calls().filter(|call| is_assertion(call));
+        stmts
+            .map(Ranged::range)
+            .chain(calls.map(Ranged::range))
     }
 }
 

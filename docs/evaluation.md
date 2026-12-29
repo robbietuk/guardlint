@@ -392,7 +392,7 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - `changes/no-weaker-test` misses a test that is removed or renamed, and one that lost assertions. It also misses a skip that comes after other
   statements, one under a name of its own, as in `broken = pytest.mark.skip`, and every test whose old version is not
   [plainly one that ran](configuration.md#rules-that-are-off-by-default), such as one with a decorator or a mark of the project's own.
-  If a fixture in another file skipped the test before, a skip in the test itself is reported although nothing changed.
+  If a fixture or a helper in another file skipped the test before, a skip in the test itself is reported although nothing changed.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
