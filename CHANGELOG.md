@@ -231,6 +231,15 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
   `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
   `return self.fail("why")`.
+- **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
+  as notices in the pull request. There is `--format json` too.
+  [How to review them](docs/configuration.md#reviewing-new-exceptions).
+- **The hook from guardlint-pre-commit also finds packages in the active conda or pixi environment,** so bans on their methods can report
+  uses that it missed. That is only without `.venv` or `python` in the settings, and not for conda's `base`. What two people
+  get can differ with what is active: see [pre-commit](docs/configuration.md#pre-commit).
+- **The warning about a removed rule in the record no longer advises a command that then refuses.** When there are new violations, or files
+  that can't be checked, it says to fix those first. So does the note about recorded violations that are gone when there are both.
+- The rules in `tests` no longer hang on a generated test with deeply nested comparisons or thousands of `if`, `try` or other statements.
 
 ## 0.4.0 (2026-12-27)
 

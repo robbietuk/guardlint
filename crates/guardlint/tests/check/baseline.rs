@@ -385,6 +385,55 @@ fn a_record_of_a_removed_rule_says_what_to_use_instead() {
 }
 
 #[test]
+fn the_advice_about_a_removed_rule_works() {
+    let removed = r#""typing/no-cast": {"x = cast(int, y)": 1}"#;
+    let gone = r#""local/dynamic": {"getattr(1, 'old')": 1}"#;
+    let (new, broken) = ("getattr(1, 'a')\n", "x = (\n");
+    let ready = "guardlint. Run `guardlint baseline` and commit";
+    for (a, b, advice) in [
+        ("", "", ready),
+        (
+            new,
+            "",
+            "while there are new violations. After fixing those, run",
+        ),
+        ("", broken, "once every file can be checked"),
+        (
+            new,
+            broken,
+            "new violations, or files that can't be checked. After",
+        ),
+    ] {
+        for rules in [removed.to_string(), format!("{gone}, {removed}")] {
+            let record = format!(r#"{{"violations": {{"a.py": {{{rules}}}}}}}"#);
+            let folder = project(&[
+                ("guardlint.toml", BAN),
+                ("a.py", a),
+                ("b.py", b),
+                ("guardlint-baseline.json", &record),
+            ]);
+            for options in [
+                &["check"][..],
+                &["check", "--exact-baseline"],
+                &["check", "--format", "json"],
+                &["check", "--format", "github"],
+            ] {
+                let err = run(folder.path(), options).err;
+                assert!(err.contains("`typing/no-cast`"), "{options:?}: {err}");
+                assert!(err.contains(advice), "{options:?}: {err}");
+            }
+            let refuses = if advice == ready { 0 } else { 2 };
+            assert_eq!(run(folder.path(), &["baseline"]).code, refuses, "{advice}");
+            for name in ["a.py", "b.py"] {
+                fs::write(folder.path().join(name), "").unwrap();
+            }
+            assert_eq!(run(folder.path(), &["baseline"]).code, 0, "{advice}");
+            assert_eq!(run(folder.path(), &["check", "--exact-baseline"]).err, "");
+        }
+    }
+}
+
+#[test]
 fn a_bad_exception_is_not_recorded() {
     let source = "getattr(1, 'a')  # guardlint: ignore[local/dynamic]\n";
     let (folder, _) = recorded(BAN, source);
