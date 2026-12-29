@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
+**Nine have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -60,6 +60,7 @@ are not checked.
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
 | `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
+| `structure/no-import-cycles` | Code whose files should depend on each other in one direction only. It [reads the whole project](#import-cycles) each time |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
@@ -86,6 +87,29 @@ possible, and so is a mode that is not written in the call. Two things to know:
   loop or are made with `/`, and `subprocess`, `gzip` and `logging`. On eight packages it found 72 of the 112 findings.
 - **Python 3.15 uses UTF-8 everywhere,** unless it is started with `PYTHONUTF8=0`. So the rule does not run when the oldest Python that
   the project supports is 3.15 or newer, by `target-version` or `requires-python`, and guardlint says so.
+
+#### Import cycles
+
+`structure/no-import-cycles` reports every import that leads back to its own file, and names the shortest way there:
+
+```text
+shop/cart.py:1:1: structure/no-import-cycles: this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+```
+
+- **Each import of a cycle is a finding,** in every file that has a part in it. Often one import causes many of them, such as
+  `from . import __version__` in a module that the package's `__init__.py` imports. When that one is gone, so are the others.
+- **Only imports that run when the file is imported count.** Those in a function, under `if TYPE_CHECKING:` or
+  `if __name__ == "__main__":`, in a stub, or with `lazy` do not. Pylint's `cyclic-import` also counts imports in functions.
+- **`from shop import cart` leads to `shop/cart.py`** if there is such a file, and not to `shop/__init__.py`. So the modules of a package
+  can import each other like that, also when its `__init__.py` imports them all.
+- **A file that imports itself** is left to Ruff's `PLW0406`.
+- **It always reads the whole project,** also when it checks one file. So with this rule on, pre-commit and `guardlint hook` take about as long as
+  `guardlint check` without paths, for every commit and every edit. Try that command first. On a project with 583 files, checking one took 3 seconds
+  instead of 0.3. If that is too long, leave the rule out of the settings, and run it only in CI:
+
+```sh
+guardlint check --select structure/no-import-cycles
+```
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
@@ -266,7 +290,8 @@ good = ["{}.get('key')"]
 ```
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
-other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
+other things with the same name are not. `io.open` is the same function as `builtins.open`, so a ban on `builtins.open` covers
+both. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 

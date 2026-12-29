@@ -69,6 +69,353 @@ fn a_ban_follows_imports_through_several_files() {
 }
 
 #[test]
+fn a_ban_holds_for_a_name_that_was_assigned_the_same_function() {
+    // The type stubs say `open = builtins.open` in `io`, and `error = OSError` in `socket`.
+    let source = r#"import _io
+import io
+import io as files
+from io import open
+from io import open as look
+open("x")  # bad
+look("x")  # bad
+io.open("x")  # bad
+_io.open("x")  # bad
+files.open("x")  # bad
+read = io.open  # bad
+io.open_code("x")
+io.StringIO().read()
+class Shop:
+    def open(self): ...
+Shop().open()
+"#;
+    check_marks_among("builtins.open", &[], source);
+    let source = "import _io\ndef f(x: _io.BlockingIOError): ...  # bad\n";
+    check_marks_among("builtins.BlockingIOError", &[], source);
+    let source = r"import _io
+from socket import error, timeout
+from os import error as other
+def f(x: other): ...  # bad
+def g(x: 'other', y: 'timeout'): ...  # bad
+def i(x: _io.BlockingIOError | None): ...
+def h():
+    raise error  # bad
+    raise error('This never runs')  # bad
+raise timeout
+";
+    check_marks_among("builtins.OSError", &[], source);
+}
+
+#[test]
+fn a_ban_holds_for_a_name_that_a_module_of_the_project_assigned() {
+    let compat = r"import codecs, builtins
+if codecs:
+    open = first = builtins.open  # the plain one
+fetch = open
+typed: object = builtins.open
+Other = codecs.open
+";
+    let source = r#"import compat
+import passed
+from compat import fetch, first, typed, Other
+from passed import get
+compat.open("x")  # bad
+passed.open("x")  # bad
+fetch("x")  # bad
+first("x")  # bad
+typed("x")  # bad
+get("x")  # bad
+Other("x")
+def f():
+    from passed import open
+    open("x")  # bad
+"#;
+    let passed = "from compat import *
+from compat import fetch as get
+";
+    let library = [("compat.py", compat), ("passed.py", passed)];
+    check_marks_among("builtins.open", &library, source);
+    let source = "from passed import *
+first('x')  # bad
+Other('x')
+";
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_name_in_a_module_that_was_assigned_something_else_is_not_the_banned_one() {
+    let compat = r"import builtins, codecs
+def make(): ...
+open = codecs.open
+fetch = make
+write = builtins.open
+write = make
+read = builtins.open
+def read(): ...
+look = builtins.open
+from starred import *
+";
+    let source = r#"import io
+import compat
+from compat import fetch, look, open as other, read, write
+compat.open("x")
+read("x")
+write("x")
+other("x")
+fetch("x")
+look("x")
+io.open = compat.open
+"#;
+    let starred = "def look(): ...\n";
+    let library = [("compat.py", compat), ("starred.py", starred)];
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn the_module_that_a_function_was_assigned_from_is_the_one_imported_there() {
+    let compat = r"import sys
+if sys.version_info[0] < 3:
+    import json
+else:
+    import simple as json
+loads = json.loads
+del json
+
+import json as replaced
+class replaced:
+    loads = print
+taken = replaced.loads
+
+import json as made
+made = object()
+other = made.loads
+
+import json as again
+import simple as again
+second = again.loads
+
+try:
+    import nothere as js
+except ImportError:
+    import json as js
+found = js.loads
+
+import json as early
+before = early.loads
+import simple as early
+
+import package.json, package.other, package.real
+from package import json as own, other as mine, real
+wrong = package.json.loads
+wrong_too = own.loads
+right = package.real.loads
+right_too = real.loads
+
+import json as looped
+for again in range(2):
+    import json as inside
+    first = inside.loads
+    import simple as inside
+    last = looped.loads
+    import simple as looped
+
+if sys.version_info[0] >= 3:
+    from simple import loads as open
+opened = open
+";
+    let library = [
+        ("compat.py", compat),
+        ("simple.py", "def loads(text): ...\n"),
+        (
+            "package/__init__.py",
+            "import simple as json\nfrom . import real\n",
+        ),
+        ("package/json.py", "from json import loads\n"),
+        ("package/real.py", "from json import loads\n"),
+    ];
+    let source = r#"import compat
+from compat import before, first, found, last, loads, other, right, right_too, second, taken, wrong, wrong_too
+loads("x")
+compat.loads("x")
+taken("x")
+other("x")
+second("x")
+last("x")
+first("x")  # bad
+found("x")  # bad
+before("x")  # bad
+wrong("x")
+wrong_too("x")
+right("x")  # bad
+right_too("x")  # bad
+"#;
+    check_marks_among("json.loads", &library, source);
+    let source = "from compat import opened\nopened('x')\n";
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_name_that_is_the_banned_function_on_one_system_only_is_not_reported() {
+    // For Windows, the type stubs say `TemporaryFile = NamedTemporaryFile`.
+    let source = r#"import tempfile
+from tempfile import TemporaryFile, NamedTemporaryFile as named
+from passed import TemporaryFile as other
+TemporaryFile()
+other()
+tempfile.TemporaryFile()
+make = TemporaryFile
+def f(x: TemporaryFile, y: "TemporaryFile"): ...
+named()  # bad
+"#;
+    let passed = [("passed.py", "from tempfile import *\n")];
+    check_marks_among("tempfile.NamedTemporaryFile", &passed, source);
+    // For other systems, those of `ntpath` say `realpath = abspath`.
+    let source = r#"import ntpath, os
+from os.path import realpath, abspath
+from ntpath import realpath as other
+realpath("x")
+other("x")
+os.path.realpath("x")
+ntpath.realpath("x")
+abspath("x")  # bad
+"#;
+    check_marks_among("os.path.abspath", &[], source);
+    // The same goes for a name of the project that takes its value from one of those.
+    let compat = "import os, tempfile
+from os import path
+realpath = os.path.realpath
+again = realpath
+other = path.realpath
+TemporaryFile = tempfile.TemporaryFile
+absolute = path.abspath
+named = tempfile.NamedTemporaryFile
+";
+    let library = [("compat.py", compat)];
+    let source = r#"import compat
+from compat import TemporaryFile, absolute, again, named, other, realpath
+realpath("x")
+again("x")
+other("x")
+compat.realpath("x")
+absolute("x")  # bad
+TemporaryFile()
+named()
+"#;
+    check_marks_among("os.path.abspath", &library, source);
+    let source = "from compat import TemporaryFile, named
+TemporaryFile()
+named()  # bad
+";
+    check_marks_among("tempfile.NamedTemporaryFile", &library, source);
+    let library = r#"import builtins, sys
+if sys.platform == "win32":
+    fetch = builtins.open
+    same = builtins.open
+    if sys.version_info >= (3, 0):
+        old = builtins.open
+    else:
+        def old(): ...
+else:
+    from codecs import open as fetch
+    same = builtins.open
+"#;
+    let source = r#"from library import fetch, old, same
+fetch("x")
+same("x")  # bad
+old("x")  # bad
+"#;
+    check_marks_among("builtins.open", &[("library.pyi", library)], source);
+}
+
+#[test]
+fn a_ban_follows_names_that_were_assigned_one_after_the_other() {
+    let compat = r"import builtins, codecs, sys
+from more import *
+from more import start as begin
+import io as files
+value = builtins.open
+early = value
+value = codecs.open
+late = value
+if sys.version_info >= (3, 0):
+    chosen = builtins.open
+else:
+    chosen = codecs.open
+picked = chosen
+if sys.version_info >= (3, 0):
+    old = codecs.open
+else:
+    old = builtins.open
+unpicked = old
+passed = begin
+starred = start
+filed = files.open
+open = open
+";
+    let more = "import compat
+start = compat.early
+";
+    let source = r#"from compat import chosen, early, filed, late, old, open, passed, picked, starred, unpicked
+early("x")  # bad
+late("x")
+chosen("x")  # bad
+picked("x")  # bad
+old("x")
+unpicked("x")
+passed("x")  # bad
+starred("x")  # bad
+filed("x")  # bad
+open("x")  # bad
+"#;
+    let library = [("compat.py", compat), ("more.py", more)];
+    check_marks_among("builtins.open", &library, source);
+    // `IOError` is another name for `OSError`.
+    let library = [("compat.py", "Failure = IOError\nOther = ValueError\n")];
+    let source = "from compat import Failure, Other
+raise Failure  # bad
+raise Other
+";
+    check_marks_among("builtins.OSError", &library, source);
+    // These two take their values from each other.
+    let one = "import two
+if input():
+    a = two.b
+else:
+    a = open
+";
+    let two = "import one
+b = one.a
+";
+    let source = "from one import a
+from two import b
+a('x')  # bad
+b('x')  # bad
+";
+    let library = [("one.py", one), ("two.py", two)];
+    check_marks_among("builtins.open", &library, source);
+    // A chain may be long.
+    let mut chain = "n0 = open\n".to_string();
+    for number in 1..3000 {
+        chain += &format!("n{number} = n{}\n", number - 1);
+    }
+    let source = "from chain import n2999\nn2999('x')  # bad\n";
+    check_marks_among("builtins.open", &[("chain.py", &chain)], source);
+    let same = "same = open\n".to_string() + &"same = same\n".repeat(6000);
+    let source = "from same import same\nsame('x')  # bad\n";
+    check_marks_among("builtins.open", &[("same.py", &same)], source);
+}
+
+#[test]
+fn a_function_that_was_assigned_may_come_from_either_module() {
+    let source = r#"try:
+    import codecs as files
+except ImportError:
+    import io as files
+files.open("x")  # bad
+"#;
+    check_marks_among("builtins.open", &[], source);
+}
+
+#[test]
 fn a_ban_ends_where_two_files_import_from_each_other() {
     let found = findings(&[
         ("guardlint.toml", BAN),

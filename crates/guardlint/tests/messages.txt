@@ -1843,6 +1843,61 @@ structure/no-discarded-argument
         return a
 2:17 to 2:18 `b` is thrown away, so passing it has no effect
 
+structure/no-import-cycles
+==========================
+
+    # file: shop/cart.py
+    from shop.order import Order
+    # file: shop/order.py
+    from shop.cart import Cart
+shop/cart.py:1:1 to 1:29 this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+shop/order.py:1:1 to 1:27 this import is part of a cycle: shop/order.py -> shop/cart.py -> shop/order.py
+
+    # file: a.py
+    import b
+    # file: b.py
+    from c import x
+    # file: c.py
+    import os, a
+a.py:1:8 to 1:9 this import is part of a cycle: a.py -> b.py -> c.py -> a.py
+b.py:1:1 to 1:16 this import is part of a cycle: b.py -> c.py -> a.py -> b.py
+c.py:1:12 to 1:13 this import is part of a cycle: c.py -> a.py -> b.py -> c.py
+
+    # file: shop/__init__.py
+    from .cart import Cart
+    # file: shop/cart.py
+    from . import Cart
+shop/__init__.py:1:1 to 1:23 this import is part of a cycle: shop/__init__.py -> shop/cart.py -> shop/__init__.py
+shop/cart.py:1:1 to 1:19 this import is part of a cycle: shop/cart.py -> shop/__init__.py -> shop/cart.py
+
+    # file: shop/__init__.py
+    # file: shop/cart.py
+    from . import order, price
+    # file: shop/order.py
+    from .cart import Cart
+    # file: shop/price.py
+shop/cart.py:1:15 to 1:20 this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+shop/order.py:1:1 to 1:23 this import is part of a cycle: shop/order.py -> shop/cart.py -> shop/order.py
+
+    # file: tools/__init__.py
+    import app
+    # file: tools/text.py
+    # file: app.py
+    from tools.text import wrap
+app.py:1:1 to 1:28 this import is part of a cycle: app.py -> tools/__init__.py -> app.py
+tools/__init__.py:1:8 to 1:11 this import is part of a cycle: tools/__init__.py -> app.py -> tools/__init__.py
+
+    # file: a.py
+    class A:
+        try:
+            import b
+        except ImportError:
+            b = None
+    # file: b.py
+    from a import *
+a.py:3:16 to 3:17 this import is part of a cycle: a.py -> b.py -> a.py
+b.py:1:1 to 1:16 this import is part of a cycle: b.py -> a.py -> b.py
+
 modern/no-old-generics
 ======================
 
