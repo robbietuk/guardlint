@@ -431,6 +431,8 @@ nothing makes it look needed, so delete those first. guardlint does not work out
 | `pyright: ignore` | Pyright's `reportUnnecessaryTypeIgnoreComment` |
 
 If the project also runs Flake8, `RUF100` can call a `noqa` unused that Flake8 needs. List those codes in Ruff's `lint.external`.
+If the project runs both mypy and Pyright, each can call a `type: ignore` unused that the other needs. Delete only what both call
+unused.
 
 When many lines ignore the same code, one setting for the folder, such as Ruff's `per-file-ignores`, is better than a reason on each.
 

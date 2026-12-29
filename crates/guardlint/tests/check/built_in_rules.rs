@@ -538,7 +538,11 @@ fn the_help_for_a_bare_ignore_starts_with_deleting_it() {
     let delete = outcome.out.find("delete it if not");
     let explain = outcome.out.find("add the reason");
     assert!(delete.is_some() && delete < explain, "{}", outcome.out);
-    assert!(outcome.out.contains("`RUF100`"), "{}", outcome.out);
+    assert!(
+        outcome.out.contains("`--extend-select RUF100`"),
+        "{}",
+        outcome.out
+    );
 }
 
 #[test]
