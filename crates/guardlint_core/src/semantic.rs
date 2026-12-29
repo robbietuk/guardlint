@@ -1409,17 +1409,16 @@ impl<'db> Resolver<'db> {
         if let Some(receiver) = receiver {
             let elements = file.elements_of(receiver);
             // ty finds what a variable has that stands for a single class of objects.
-            let is_overlooked = |it: &Element| {
-                it.has_variable && (found.is_empty() || !it.is_sure || !it.others.is_empty())
-            };
+            let is_overlooked =
+                |it: &Element| found.is_empty() || !it.is_sure || !it.others.is_empty();
+            let has_variable = elements.iter().any(|it| it.has_variable);
             // ty finds the methods of a class also for an operator on it.
             let is_of_class = |it: &Element| {
                 let mut kinds = it.parts.iter().map(|part| part.kind(self.db));
                 by_operator && kinds.any(|kind| kind != Kind::Object)
             };
-            if elements
-                .iter()
-                .any(|it| is_overlooked(it) || is_of_class(it))
+            if has_variable && elements.iter().any(is_overlooked)
+                || elements.iter().any(is_of_class)
             {
                 return self.used_in_elements(
                     file,
@@ -2270,11 +2269,13 @@ impl<'db> OpenFile<'db> {
                 parts.push(Part { held, is_class });
             }
             let mut stands_for = variables.iter().map(|&it| self.in_variables(it).len());
+            // Nothing tells which method an object uses that has two classes, as after `isinstance`.
+            let is_single = !variables.is_empty() || others.is_empty();
             Element {
                 parts,
                 others,
                 has_variable: !variables.is_empty(),
-                is_sure: stands_for.all(|count| count <= 1),
+                is_sure: is_single && stands_for.all(|count| count <= 1),
             }
         };
         elements.iter().map(of_element).collect()
@@ -3195,7 +3196,7 @@ struct Element<'db> {
     /// What each of `parts` is besides, as after `isinstance`.
     others: Vec<Type<'db>>,
     has_variable: bool,
-    /// Whether it is no type variable, or one for a single type.
+    /// Whether it is a single type, or a type variable for one.
     is_sure: bool,
 }
 

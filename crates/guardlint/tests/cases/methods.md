@@ -1056,6 +1056,10 @@ def child[T: sqlite3.Connection](db: T) -> None:
 def beside(db: Db | None) -> None:
     if isinstance(db, (sqlite3.Connection, Cloud)):
         db.commit()  #! local/commit possible
+
+def both[T: Quiet](db: T | Cloud) -> None:
+    if isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/commit possible
 ```
 
 ## A result behind a decorator depends on the types of the decorator
