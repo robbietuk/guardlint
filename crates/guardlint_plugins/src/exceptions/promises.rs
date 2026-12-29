@@ -353,17 +353,12 @@ fn raises_later(
     };
     let set = names_set(handler.body);
     let end = handler.range.end();
-    // Every attempt or place to look failed. With a value that the handler made up, the function may never get there.
-    let last = function.body.last().filter(|last| last.start() >= end);
-    let raises_at_end = last.is_some_and(|last| match last {
-        Stmt::Try(attempt) => {
-            let mut others = handlers_of(attempt).peekable();
-            others.peek().is_some()
-                && others.all(|other| other.body.last().is_some_and(always_raises))
-        }
-        _ => always_raises(last),
-    });
-    if raises_at_end && set.is_empty() {
+    // Every attempt or place to look failed. A value that the handler made up may still be returned before that.
+    let is_returned = |name: &String| {
+        let last = raised.returned.get(name.as_str());
+        last.is_some_and(|&at| at >= end)
+    };
+    if raises_at_end(&function.body, end) && !set.iter().any(is_returned) {
         return true;
     }
     let is_later = |raised: &HashMap<&str, TextSize>, name: &str| {
@@ -400,14 +395,15 @@ fn raises_later(
             .target
             .as_name_expr()
             .is_some_and(|name| raised.checks.contains_key(name.id.as_str())),
-        // `errors.append(error)`
+        // `errors.append(error)`, or `failed.append(item)`
         Stmt::Expr(stmt) => stmt.value.as_call_expr().is_some_and(|call| {
             call.func.as_attribute_expr().is_some_and(|method| {
                 matches!(
                     method.attr.as_str(),
                     "append" | "add" | "extend" | "appendleft"
-                ) && call.arguments.args.iter().any(has_error)
-                    && raised.is_collected(&method.value, end)
+                ) && (raised.is_checked(&method.value, end)
+                    || (call.arguments.args.iter().any(has_error)
+                        && raised.is_collected(&method.value, end)))
             })
         }),
         _ => false,
@@ -429,12 +425,49 @@ fn raises_later(
     })
 }
 
+/// Whether the way from `end` to the end of these statements ends in a raise.
+fn raises_at_end(body: &[Stmt], end: TextSize) -> bool {
+    let Some(last) = body.last() else {
+        return false;
+    };
+    match last {
+        Stmt::With(block) => {
+            let mut calls = block
+                .items
+                .iter()
+                .filter_map(|item| item.context_expr.as_call_expr());
+            !calls.any(|call| last_name(&call.func) == Some("suppress"))
+                && raises_at_end(&block.body, end)
+        }
+        Stmt::If(branches) => {
+            let others = &branches.elif_else_clauses;
+            let has_else = others.last().is_some_and(|last| last.test.is_none());
+            let others = others.iter().map(|clause| &*clause.body);
+            let mut all = std::iter::once(&*branches.body).chain(others);
+            // A branch before `end` does not run after it.
+            has_else
+                && all.all(|body| {
+                    body.last().is_some_and(|last| last.end() < end) || raises_at_end(body, end)
+                })
+        }
+        Stmt::Try(attempt) => {
+            let mut others = handlers_of(attempt).peekable();
+            last.start() >= end
+                && others.peek().is_some()
+                && others.all(|other| other.body.last().is_some_and(always_raises))
+        }
+        _ => last.start() >= end && always_raises(last),
+    }
+}
+
 /// What a function raises, by the names in it. A name has only its last place, so that no handler has to look
 /// through the whole function.
 #[derive(Default)]
 struct Raised<'a> {
     /// `raise problem`, also `from problem`.
     alone: HashMap<&'a str, TextSize>,
+    /// `return problem`, or with more around it.
+    returned: HashMap<&'a str, TextSize>,
     /// `raise Failed(str(problem))` too.
     mentioned: HashMap<&'a str, TextSize>,
     /// `if failed:` with a raise in it.
@@ -469,6 +502,13 @@ impl<'a> Raised<'a> {
         raised
     }
 
+    /// Whether `if failed:` with a raise in it follows after `end`, for this list.
+    fn is_checked(&self, list: &Expr, end: TextSize) -> bool {
+        let name = list.as_name_expr().map(|name| name.id.as_str());
+        let found = name.and_then(|name| self.checks.get(name)?.last());
+        found.is_some_and(|check| check.start() >= end && check.test.is_name_expr())
+    }
+
     /// Whether something after `end` raises because of what is in this list or dictionary.
     fn is_collected(&self, list: &Expr, end: TextSize) -> bool {
         list.as_name_expr().is_some_and(|name| {
@@ -495,6 +535,14 @@ impl<'a> Visitor<'a> for Raised<'a> {
                     self.mentioned
                         .extend(names.map(|name| (name, stmt.start())));
                 }
+            }
+            Stmt::Return(end) => {
+                let mut names = Names(Vec::new());
+                if let Some(value) = &end.value {
+                    names.visit_expr(value);
+                }
+                let names = names.0.into_iter();
+                self.returned.extend(names.map(|name| (name, stmt.start())));
             }
             Stmt::Assign(_) | Stmt::AnnAssign(_) => {
                 if let Some((targets, value)) = assignment(stmt) {
@@ -543,12 +591,20 @@ fn leaves_function(body: &[Stmt]) -> bool {
 /// An error as docstrings write it: `ValueError`, `shop.Closed`, or either in backticks, with a role of Sphinx.
 const NAME: &str = r"(?::[\w:]+:)?[`*\[]*[~!]?((?:\w+\.)*_?[A-Z]\w*)[`*\]]*";
 
+/// The pattern for one or more of these, as in "`KeyError`, `OSError` or `ValueError`".
+fn several() -> String {
+    let and = r"(?:,\s*or\b|,\s*and\b|,|/|\||\bor\b|\band\b)";
+    format!(r"{NAME}(?:\s*{and}\s*{NAME})*")
+}
+
+static LISTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&several()).expect("the pattern is valid"));
 static NAMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(NAME).expect("the pattern is valid"));
 /// One or more errors with nothing, a colon or a condition behind them.
 static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
-    let more = format!(r"(?:\s*(?:,\s*or\b|,\s*and\b|,|/|\||\bor\b|\band\b)\s*{NAME})*");
+    let list = several();
     Regex::new(&format!(
-        r"^\s*(?:[-*]\s+)?({NAME}{more})\s*(?::|$|\b(?:if|when|for|unless)\b)"
+        r"^\s*(?:[-*]\s+)?({list})\s*(?::|$|\b(?:if|when|for|unless)\b)"
     ))
     .expect("the pattern is valid")
 });
@@ -560,6 +616,18 @@ static RAISE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static MUST_PROPAGATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\bmust\s+(?:propagate|be\s+raised)\b").expect("the pattern is valid")
+});
+
+/// "Any error except `ValueError` must propagate" promises the opposite.
+static EXCEPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:except|excluding|others?|otherwise|else|but|besides|apart|rest|not)\b")
+        .expect("the pattern is valid")
+});
+
+/// "Any other error, such as `KeyError`, must propagate" does promise that one.
+static OTHERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bother\s+\w+\s*,?\s*\(?(?:such as|for example|e\.g\.|like|including),?\s")
+        .expect("the pattern is valid")
 });
 
 /// The errors that a docstring says the function raises: in a section with or without a line below its heading, in
@@ -597,16 +665,28 @@ fn promises_in(docstring: &str) -> Vec<String> {
         // Not back to the start each time, which would be slow for a long text without a full stop.
         let before = &docstring[last_end..phrase.start()];
         last_end = phrase.end();
-        let start = [". ", ".\n", ";"]
-            .iter()
-            .filter_map(|end| before.rfind(end));
-        let clause = &before[start.max().unwrap_or(0)..];
-        let names = NAMES.captures_iter(clause);
-        let names = names.filter_map(|name| Some(name.get(1)?.as_str()));
+        let ends = [". ", ".\n", ";", "\n\n"].iter().filter_map(|end| {
+            let all = before.match_indices(end).map(|(at, _)| at);
+            all.filter(|&at| !before[..at].ends_with("e.g")).last()
+        });
+        let clause = &before[ends.max().unwrap_or(0)..];
+        let (start, clause) = OTHERS.find(clause).map_or(("", clause), |found| {
+            (&clause[..found.start()], &clause[found.end()..])
+        });
+        if EXCEPTION.is_match(start) || EXCEPTION.is_match(clause) {
+            continue;
+        }
+        let lists = LISTS.find_iter(clause).map(|list| names_in(list.as_str()));
+        let errors = lists.map(|names| {
+            let is_error = |name: &&str| name.ends_with("Error") || name.ends_with("Exception");
+            names.into_iter().filter(is_error).collect::<Vec<_>>()
+        });
         found.extend(
-            names
-                .filter(|name| name.ends_with("Error") || name.ends_with("Exception"))
-                .last(),
+            errors
+                .filter(|names| !names.is_empty())
+                .last()
+                .into_iter()
+                .flatten(),
         );
     }
     let mut promises: Vec<String> = Vec::new();
@@ -625,7 +705,11 @@ fn entry(line: &str) -> Vec<&str> {
     let Some(names) = ENTRY.captures(line).and_then(|entry| entry.get(1)) else {
         return Vec::new();
     };
-    let names = NAMES.captures_iter(names.as_str());
+    names_in(names.as_str())
+}
+
+fn names_in(text: &str) -> Vec<&str> {
+    let names = NAMES.captures_iter(text);
     names
         .filter_map(|name| Some(name.get(1)?.as_str()))
         .collect()

@@ -203,6 +203,34 @@ def outer(text):
             return 0
     return read
 
+def all_but_one(text):
+    """Find. Any error except ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def all_but_an_example(text):
+    """Find. Any error except e.g. ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def all_the_others(text):
+    """Find. ValueError returns None, everything else must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
+def all_but_others(text):
+    """Find. Any error except KeyError and other errors such as ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):
+        return None
+
 def quit_on_error(text):
     """Read.
 
@@ -358,6 +386,109 @@ def load_once(url):
             log.warning("attempt %s failed", attempt)
             return None
     raise ConnectionError(url)
+
+def load_with_backoff(url, tries):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    delay = 1
+    for attempt in range(tries):
+        try:
+            return load(url, timeout=delay)
+        except ConnectionError:
+            delay *= 2
+            wait = 2**attempt
+            time.sleep(wait)
+    raise ConnectionError(url)
+
+def load_while(url, tries):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    while tries > 0:
+        try:
+            return load(url)
+        except ConnectionError:
+            tries -= 1
+    raise ConnectionError(url)
+
+def load_under_lock(url, lock):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    with lock:
+        for wait in (1, 2):
+            try:
+                return load(url)
+            except ConnectionError:
+                time.sleep(wait)
+        raise ConnectionError(url)
+
+def load_or_explain(url):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    try:
+        return load(url)
+    except ConnectionError:
+        log.warning("no answer")
+    if url.startswith("http:"):
+        raise ConnectionError("try https")
+    else:
+        raise ConnectionError(url)
+
+def load_all(urls):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    failed = []
+    for url in urls:
+        try:
+            use(load(url))
+        except ConnectionError:
+            failed.append(url)
+    if failed:
+        raise ConnectionError(failed)
+
+def load_some(urls):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    pages = []
+    for url in urls:
+        try:
+            pages.append(load(url))
+        except ConnectionError:  #! exceptions/no-broken-promise
+            pages.append("")
+    if not pages:
+        raise ConnectionError(urls)
+    return pages
+
+def load_in_one_branch(url):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    if url:
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("no answer")
+    else:
+        raise ConnectionError(url)
 
 def read_stubborn(source):
     """Read.
@@ -551,6 +682,20 @@ def four(text):
         return int(text)
     except ValueError:
         return 0
+
+def find_either(text):
+    """Find. KeyError and ValueError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError` and `ValueError`"
+        return None
+
+def find_other(text):
+    """Find. OSError returns None; any other error (for example ValueError for a bad text) must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `ValueError`"
+        return None
 ```
 
 ## Another function called suppress

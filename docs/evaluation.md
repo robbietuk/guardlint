@@ -300,7 +300,7 @@ the function that had the warning.
 
 **A handler that breaks a promise.** `no-broken-promise` was written after seeing this data, whose docstrings all say plainly what must happen, so 94% shows
 that it works and not how much it would find elsewhere. The study's own checker finds 153 and 0 too. In finished code the rule is nearly always
-wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 34. Claude read all 48, and one is
+wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 33. Claude read all 47, and one is
 a broken promise: a search tool in crewai-tools returns the text of an error where its docstring promises `ValueError`. Most of the others are about a
 `try` that has nothing to do with the promise, or try another way when the first one fails. So the rule is off by default, and
 [meant for changes](configuration.md#promises-in-docstrings).
@@ -424,11 +424,18 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
 - `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
   never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
-  nor a sentence such as "a ValueError is raised", and it misses a promise that the change deletes. After a handler, it sees that the function raises when that is its last
-  statement, or because of an `if` or `raise` with the name of a flag, a counter, the error, or a list that got the error. It doesn't follow the error into
-  `self.errors`, another function, or a list that got only its text through another name, and it doesn't know `if ok: ...` with the raise in the `else`, or
-  `failures = failures + 1`, so it reports those, and a `raise` in the `else` of a loop when more code follows the loop. It misses a handler that sets no
-  names when the function ends in a raise that this handler never leads to.
+  a sentence such as "a ValueError is raised", or one with "must propagate" or "must be raised" after a word such as "except", "else" or "not". Of those it reads only "any other error, such as
+  KeyError, must propagate". It misses a promise that the change deletes.
+- After a handler without a `return`, `no-broken-promise` knows these ways to raise in the end:
+  - The function ends in a `raise`, also inside a `with` or in every branch of an `if`, or in a `try` whose handlers all raise. A name that the
+    handler sets must not be in a `return` after it. So it misses a made-up value that is returned under another name or earlier in a loop, a
+    `return` that only runs because of that value, and a handler that sets no names when it never leads to that raise.
+  - An `if` with a `raise` in it, or a `raise`, has the name of a flag, a counter, the error, or a list that got the error. For a list that got
+    something else, only `if failed:` counts.
+
+  It reports the others: the error kept in `self.errors`, given to another function, or put into a list as text under another name and checked with `if len(errors)`,
+  `if ok: ...` with the raise in the `else`, `failures = failures + 1` with a check that the function doesn't end in, and a `raise` in the `else` of a
+  loop when more code follows the loop.
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
