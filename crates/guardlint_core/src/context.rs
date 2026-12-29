@@ -1,11 +1,13 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use ruff_source_file::{LineIndex, UniversalNewlines};
 use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
-use crate::ast::{Expr, ModModule, PythonVersion};
+use crate::ast::{Expr, ModModule, PythonVersion, Stmt};
+use crate::files;
 use crate::finding::Span;
 use crate::ignores;
 use crate::imports::{Imported, imported, imported_names};
@@ -25,6 +27,8 @@ pub(crate) struct Types<'a> {
 
 /// Everything a rule can see about one file.
 pub struct FileContext<'a> {
+    /// The project's root folder.
+    root: &'a Path,
     path: &'a str,
     source: &'a str,
     module: &'a ModModule,
@@ -40,7 +44,9 @@ pub struct FileContext<'a> {
 }
 
 impl<'a> FileContext<'a> {
+    #[expect(clippy::too_many_arguments, reason = "each is a field")]
     pub(crate) fn new(
+        root: &'a Path,
         path: &'a str,
         source: &'a str,
         module: &'a ModModule,
@@ -50,6 +56,7 @@ impl<'a> FileContext<'a> {
         active: Vec<&'a str>,
     ) -> Self {
         Self {
+            root,
             path,
             source,
             module,
@@ -158,6 +165,27 @@ impl<'a> FileContext<'a> {
     /// and `None` for each definition in another file. Empty when nothing is known.
     pub fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>> {
         self.types.of_file.defined_at(expr)
+    }
+
+    /// The files of the project that an import statement runs, for each part of it that names some: the
+    /// place of the part, and the files, relative to the project root. The file that it asks for comes first,
+    /// and then the `__init__.py` of the packages around that one, unless this file is in them too.
+    ///
+    /// `from shop import cart` leads to `shop/cart.py` if that is there, and to `shop/__init__.py` for
+    /// what that defines. If neither is found, the `__init__.py` files are all there is. A stub never runs, so
+    /// none is in the list.
+    pub fn imported_files(&self, import: &Stmt) -> Vec<(TextRange, Vec<String>)> {
+        let shown = |found: semantic::ImportedFiles| {
+            let files = found.files.iter();
+            let files = files.filter(|file| file.starts_with(self.root));
+            let files = files.map(|file| files::display_path(self.root, file));
+            (found.range, files.collect::<Vec<_>>())
+        };
+        let found = self.types.of_file.imported_files(import).into_iter();
+        found
+            .map(shown)
+            .filter(|(_, files)| !files.is_empty())
+            .collect()
     }
 
     /// Whether `import module`, or `from module import name`, works in every Python from `oldest` on,

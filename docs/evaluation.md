@@ -285,7 +285,40 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
 
+## Import cycles
+
+On December 29, 2026, `structure/no-import-cycles` ran on 14 packages, 1,591 files, next to Pylint 4.2.1's `cyclic-import`: aiohttp, click, Flask,
+httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, pydantic, Rich and Sphinx.
+
+| Package | guardlint, imports | Pylint, cycles |
+| --- | --- | --- |
+| networkx | 838 | 265 |
+| aiohttp | 31 | 14 |
+| poetry-core | 10 | 1 |
+| Nox | 7 | 2 |
+| Sphinx | 6 | 5 |
+| click | 2 | 5 |
+| pydantic | 2 | 35 |
+| Rich, Jinja2, pip-tools, Flask, huggingface_hub | 0 | 106 |
+| httpx, MkDocs | 0 | 0 |
+
+- **A separate script found the same,** with Python's own parser and without ty, except for 8 more findings of guardlint in networkx. These
+  come through a name that `networkx/utils/__init__.py` has from a star import, which the script did not follow.
+- **What only Pylint has goes through an import in a function.** The script finds cycles there too when it counts such imports.
+- **What only guardlint has is right:** a cycle in poetry-core, which has no `__init__.py` in its outer folder, and one in Sphinx where importing
+  `sphinx.builders.latex.nodes` first runs `sphinx/builders/latex/__init__.py`.
+- **Claude read all 58 outside networkx, and 12 there.** All are cycles, in packages that work, because the order happens to be right. In click and
+  Sphinx, an import stands at the end of a file for that reason. Few imports cause most of them: without one
+  `from . import __version__`, aiohttp has none left, and without `import networkx as nx` in its own modules, networkx has 71.
+- **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
+  optimization on a busy computer with 4 cores, so take only the proportion from it.
+
 ## Known gaps
+
+- `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
+  that are checked under the name of a symbolic link.
+  It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:
+  with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,

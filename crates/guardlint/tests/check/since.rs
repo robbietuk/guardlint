@@ -209,6 +209,33 @@ fn a_finding_that_a_change_elsewhere_causes_is_new() {
 }
 
 #[test]
+fn an_import_that_closes_a_cycle_makes_all_of_it_new() {
+    let text = |name: &str, import: &str| format!("{import}{}", format!("{name} = 1\n").repeat(20));
+    let folder = repository(&[
+        (
+            "guardlint.toml",
+            "select = [\"structure/no-import-cycles\"]\n",
+        ),
+        ("shop/a.py", &text("a", "from . import b\n")),
+        ("shop/b.py", &text("b", "from . import a\n")),
+        ("shop/c.py", &text("c", "from . import d\n")),
+        ("shop/d.py", &text("d", "")),
+    ]);
+    // The cycle that was there is not new when one of its files changes or all of them move.
+    write(
+        folder.path(),
+        "shop/a.py",
+        &text("a", "import os\nfrom . import b\n"),
+    );
+    assert_new(folder.path(), &[]);
+    fs::rename(folder.path().join("shop"), folder.path().join("store")).unwrap();
+    git(folder.path(), &["add", "-A"]);
+    assert_new(folder.path(), &[]);
+    write(folder.path(), "store/d.py", &text("d", "import store.c\n"));
+    assert_new(folder.path(), &["store/c.py:1", "store/d.py:1"]);
+}
+
+#[test]
 fn old_code_is_read_with_the_modules_it_had() {
     let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
     let use_it = "import sqlite3\nfrom PACKAGE.db import connect\nconnect().commit()\n";

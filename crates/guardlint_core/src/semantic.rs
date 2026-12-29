@@ -23,7 +23,8 @@ use ruff_python_parser::Parsed;
 use ruff_source_file::LineIndex;
 use tempfile::TempDir;
 use ty_module_resolver::{
-    Db as ModuleDb, FallibleStrategy, Module, SearchPath, SearchPathSettings, file_to_module,
+    Db as ModuleDb, FallibleStrategy, Module, ModuleName, SearchPath, SearchPathSettings,
+    file_to_module, resolve_real_module,
 };
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::place::ScopedPlaceId;
@@ -3291,6 +3292,14 @@ pub(crate) trait FileTypeSource {
     fn full_names(&self, expr: &Expr) -> Vec<String>;
     /// Where this file defines what a name or attribute refers to, with `None` for another file.
     fn defined_at(&self, expr: &Expr) -> Vec<Option<TextRange>>;
+    /// See [`crate::FileContext::imported_files`].
+    fn imported_files(&self, import: &Stmt) -> Vec<ImportedFiles>;
+}
+
+/// The files that a part of an import statement runs.
+pub(crate) struct ImportedFiles {
+    pub range: TextRange,
+    pub files: Vec<PathBuf>,
 }
 
 pub(crate) type FileTypes<'a> = &'a dyn FileTypeSource;
@@ -3367,6 +3376,124 @@ impl FileTypeSource for OpenFile<'_> {
                 Some(Some(definition.full_range(db, &module).range()))
             })
             .collect()
+    }
+
+    fn imported_files(&self, import: &Stmt) -> Vec<ImportedFiles> {
+        let mut found = Vec::new();
+        match import {
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let name = alias.name.as_str();
+                    let mut files = Vec::from_iter(self.code_of(name));
+                    files.extend(self.packages_around(name));
+                    found.push((alias.range(), files));
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                let db = self.model.db();
+                let from = self.model.program_file().as_importing_file(db);
+                // Python runs the packages around a module that is not there, too.
+                let Ok(module) = ModuleName::from_import_statement(db, from, import) else {
+                    return Vec::new();
+                };
+                let module = module.as_str();
+                let code = self.code_of(module);
+                let mut needs_module = false;
+                for alias in &import.names {
+                    let name = alias.name.as_str();
+                    let submodule = (name != "*")
+                        .then(|| self.code_of(&format!("{module}.{name}")))
+                        .flatten();
+                    if submodule.is_some() {
+                        found.push((alias.range(), Vec::from_iter(submodule)));
+                    } else {
+                        needs_module |= code.is_some_and(|code| self.may_have(code, name));
+                    }
+                }
+                // That is the package around the submodules, unless it is one of what they ask for.
+                let around = code.filter(|_| !needs_module && !self.is_inside(module));
+                let around: Vec<File> = around
+                    .into_iter()
+                    .chain(self.packages_around(module))
+                    .collect();
+                if let Some(code) = code.filter(|_| needs_module) {
+                    found.insert(0, (import.range(), vec![code]));
+                }
+                match found.first_mut() {
+                    Some((_, files)) => files.extend(around),
+                    None => found.push((import.range(), around)),
+                }
+            }
+            _ => {}
+        }
+        let db = self.model.db();
+        let path = |file: File| Some(file.path(db).as_system_path()?.as_std_path().to_path_buf());
+        let found = found.into_iter().map(|(range, files)| ImportedFiles {
+            range,
+            files: files.into_iter().filter_map(path).collect(),
+        });
+        found.filter(|part| !part.files.is_empty()).collect()
+    }
+}
+
+impl OpenFile<'_> {
+    /// The file that runs when a module is imported. A stub never does, so that is the module beside it.
+    fn code_of(&self, module: &str) -> Option<File> {
+        let db = self.model.db();
+        let file = self.model.resolve_module(Some(module), 0)?.file(db)?;
+        // `None` for ty's own stubs of the standard library.
+        if file.path(db).as_system_path()?.extension() != Some("pyi") {
+            return Some(file);
+        }
+        let from = self.model.program_file().as_importing_file(db);
+        resolve_real_module(db, from, &ModuleName::new(module)?)?.file(db)
+    }
+
+    /// The `__init__.py` of each package around a module, which Python runs first. Those around this file
+    /// too are left out, because they have started already.
+    fn packages_around(&self, module: &str) -> Vec<File> {
+        let ends = module.match_indices('.').map(|(end, _)| &module[..end]);
+        ends.filter(|package| !self.is_inside(package))
+            .filter_map(|package| self.code_of(package))
+            .collect()
+    }
+
+    /// Whether this file is in the folder of a package.
+    fn is_inside(&self, package: &str) -> bool {
+        let db = self.model.db();
+        let folder_of = |file: File| Some(file.path(db).as_system_path()?.parent()?.to_path_buf());
+        let folder = self.code_of(package).and_then(folder_of);
+        folder.is_some_and(|folder| {
+            folder_of(self.model.file()).is_some_and(|here| here.starts_with(&folder))
+        })
+    }
+
+    /// Whether a module may have `name`. In an `__init__.py` that says nothing about the name, it is
+    /// a submodule that was not found, such as one that is compiled or made by a script.
+    fn may_have(&self, module: File, name: &str) -> bool {
+        let db = self.model.db();
+        let is_package = module
+            .path(db)
+            .as_system_path()
+            .and_then(SystemPath::file_stem);
+        if is_package != Some("__init__") || name == "*" {
+            return true;
+        }
+        let file = db.program_file(module);
+        let index = semantic_index(db, file);
+        let table = index.place_table(FileScopeId::global());
+        [name, "__getattr__"].iter().any(|name| {
+            let Some(symbol) = table.symbol_id(name) else {
+                return false;
+            };
+            let bindings = index
+                .use_def_map(db, FileScopeId::global())
+                .reachable_symbol_bindings(symbol);
+            bindings
+                .filter_map(|binding| binding.binding.definition())
+                // `from .a import b` gives the package an `a`, which is that submodule.
+                .any(|it| !matches!(it.kind(db), DefinitionKind::ImportFromSubmodule(_)))
+        })
     }
 }
 
