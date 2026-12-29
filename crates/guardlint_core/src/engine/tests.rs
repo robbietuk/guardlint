@@ -1,6 +1,7 @@
 use super::*;
 use crate::PluginConfig;
 use crate::ast::Expr;
+use crate::rule::RuleInfo;
 
 /// A rule that crashes on a name, and reports a number.
 struct Crashes(RuleInfo);
