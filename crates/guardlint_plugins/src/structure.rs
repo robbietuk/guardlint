@@ -166,6 +166,7 @@ impl DiscardedArgument {
                     "def f(a, b):\n    x = g(b)\n    del b\n    return x",
                     "def f(a):\n    x = a\n    del x",
                     "def f(a):\n    _ = g(a)",
+                    "def f(a, b):\n    _unused_b = b\n    return a + _unused_b",
                     "def f(a):\n    global _cache\n    _cache = a",
                     "def f(a):\n    del a.b",
                     "def f(a):\n    del a[0]",
@@ -203,12 +204,13 @@ impl Rule for DiscardedArgument {
                     names.visit_body(&function.body);
                     names.0
                 });
-                if names
-                    .iter()
-                    .filter(|other| **other == name.id.as_str())
-                    .count()
-                    == 1
-                {
+                let count = |name: &str| names.iter().filter(|other| **other == name).count();
+                // `_unused = x` keeps `x` when something reads `_unused` later.
+                let is_kept = stmt.as_assign_stmt().is_some_and(|assign| {
+                    let target = assign.targets.first().and_then(Expr::as_name_expr);
+                    target.is_some_and(|target| target.id != "_" && count(&target.id) > 1)
+                });
+                if count(&name.id) == 1 && !is_kept {
                     report.report(
                         name,
                         format!("`{}` is thrown away, so passing it has no effect", name.id),

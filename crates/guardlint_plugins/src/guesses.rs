@@ -154,6 +154,9 @@ impl Plugin for Guesses {
                         "import ssl\ndef f(e: ssl.SSLError):\n    return e.reason == 'CERTIFICATE_VERIFY_FAILED'",
                         "def test_f(self, e: OSError):\n    self.assertTrue('x' in str(e))\n    self.assertTrue(str(e).startswith('x'))",
                         "def f(e: Exception):\n    if type(e).__name__ == 'Busy':\n        g()",
+                        "import subprocess\nimport sys\ndef f(c):\n    out = subprocess.check_output(c, stderr=sys.stderr).decode().strip()\n    return 'ready' in out",
+                        "def f(self, c):\n    return 'ready' in run(c, stderr=self.stderr).strip()",
+                        "import sys\ndef f(c):\n    return 'ready' in run(c, log=sys.stderr).strip()",
                         "def f(p):\n    match (p.stdout, p.stderr):\n        case (text, _) if 'x' in text:\n            g()",
                     ],
                 ),
@@ -957,7 +960,23 @@ impl<'a> ErrorNames<'a> {
     fn is_about_error(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Call(call) => {
-                let named = call.arguments.keywords.iter().map(|each| &each.value);
+                // `check_output(command, stderr=sys.stderr)` says where a program writes to.
+                let is_stream = |value: &Expr| {
+                    value.as_attribute_expr().is_some_and(|part| {
+                        part.value
+                            .as_name_expr()
+                            .is_some_and(|from| from.id == "sys")
+                    })
+                };
+                let named = call.arguments.keywords.iter();
+                let named = named
+                    .filter(|each| {
+                        each.arg
+                            .as_ref()
+                            .is_none_or(|name| name.as_str() != "stderr")
+                    })
+                    .map(|each| &each.value)
+                    .filter(|value| !is_stream(value));
                 let mut arguments = call.arguments.args.iter().chain(named);
                 let is_known = |value: &Expr| {
                     (value.is_name_expr() || value.is_attribute_expr())

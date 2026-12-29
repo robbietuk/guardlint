@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use guardlint_core::ast::comparable::ComparableExpr;
 use guardlint_core::ast::helpers::map_callable;
-use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
+use guardlint_core::ast::visitor::{Visitor, walk_body, walk_expr, walk_stmt};
 use guardlint_core::ast::{
     BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, ExprCall, ExprCompare, Number, Stmt,
     StmtFunctionDef, StmtIf, StmtTry, UnaryOp,
@@ -287,6 +287,8 @@ fn is_decorated(function: &StmtFunctionDef, name: &str) -> bool {
 /// Everything that a block runs itself, so without the functions and classes in it.
 #[derive(Default)]
 struct Parts<'a> {
+    /// Each block in it: the test itself, the body of an `if` and so on.
+    blocks: Vec<&'a [Stmt]>,
     stmts: Vec<&'a Stmt>,
     exprs: Vec<&'a Expr>,
 }
@@ -328,12 +330,30 @@ impl<'a> Parts<'a> {
             .chain(calls.filter_map(|call| call.arguments.args.first()))
     }
 
+    /// Whether something gives one of these names a value, or a part of what it holds, as in `x.a = 1`.
+    fn sets_any(&self, names: &HashSet<&str>) -> bool {
+        self.exprs.iter().any(|expr| {
+            let is_set = match expr {
+                Expr::Name(name) => !name.ctx.is_load(),
+                Expr::Attribute(part) => !part.ctx.is_load(),
+                Expr::Subscript(part) => !part.ctx.is_load(),
+                _ => false,
+            };
+            is_set && !names_in(expr).is_disjoint(names)
+        })
+    }
+
     fn asserts(&self) -> bool {
         self.stmts.iter().any(|stmt| stmt.is_assert_stmt()) || self.calls().any(is_assertion)
     }
 }
 
 impl<'a> Visitor<'a> for Parts<'a> {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        self.blocks.push(body);
+        walk_body(self, body);
+    }
+
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
             self.stmts.push(stmt);
@@ -442,14 +462,15 @@ impl<'a> Held<'a> {
 }
 
 /// What a test is given, so what it knows before it runs any code.
-struct Given<'a> {
+struct Given<'a, 'f> {
+    file: &'f FileContext<'a>,
     arguments: HashSet<&'a str>,
     /// The arguments that `parametrize` sets, whose values are written in the file.
     cases: HashSet<&'a str>,
 }
 
-impl<'a> Given<'a> {
-    fn to(file: &FileContext<'a>, test: &'a StmtFunctionDef) -> Self {
+impl<'a, 'f> Given<'a, 'f> {
+    fn to(file: &'f FileContext<'a>, test: &'a StmtFunctionDef) -> Self {
         // `parametrize` on a class is for all of its tests.
         let mut decorators: Vec<&Expr> = Vec::new();
         let mut body = &file.module().body;
@@ -481,7 +502,17 @@ impl<'a> Given<'a> {
                 }
             }
         }
-        Self { arguments, cases }
+        Self {
+            file,
+            arguments,
+            cases,
+        }
+    }
+
+    /// Whether this is `environ` or `getenv`, imported from `os`.
+    fn is_from_os(&self, value: &Expr, name: &str) -> bool {
+        value.as_name_expr().is_some_and(|each| each.id == name)
+            && self.file.full_names(value).contains(&format!("os.{name}"))
     }
 
     /// Whether a value is a choice, or comes from a constant, a case of `parametrize`, or the settings
@@ -490,10 +521,9 @@ impl<'a> Given<'a> {
         match value {
             Expr::If(_) => true,
             Expr::Name(name) => {
-                // `environ` after `from os import environ`.
                 is_constant(&name.id)
-                    || name.id == "environ"
                     || self.cases.contains(name.id.as_str())
+                    || self.is_from_os(value, "environ")
             }
             Expr::Attribute(attribute) => {
                 let name = attribute.attr.as_str();
@@ -521,13 +551,16 @@ impl<'a> Given<'a> {
 
     fn is_known_call(&self, call: &ExprCall) -> bool {
         let Expr::Attribute(method) = &*call.func else {
-            return is_call_to(call, "getenv");
+            return self.is_from_os(&call.func, "getenv");
         };
         match &*method.value {
             // `request.config.getoption("--slow")`
-            _ if method.attr.as_str() == "getoption" => true,
+            from if method.attr.as_str() == "getoption" => {
+                matches!(last_name(from), Some("config" | "pytestconfig"))
+            }
+            from if self.is_from_os(from, "environ") => true,
             Expr::Name(from) => match from.id.as_str() {
-                "platform" | "environ" => true,
+                "platform" => true,
                 "os" => method.attr.as_str() == "getenv",
                 "shutil" => method.attr.as_str() == "which",
                 "sys" => matches!(
@@ -778,16 +811,30 @@ fn passes_without<'a>(
         format!("when this is false, the assertion about `{name}` is skipped and the test passes");
     (!is_checked_elsewhere(parts, ifs, branches, name)
         && !fails_before(ifs, branches, name)
-        && !has_opposite(ifs, branches))
+        && !has_opposite(parts, branches))
     .then_some((name, message))
 }
 
-/// Whether another `if` that is always reached with this one has the opposite test, as an `else` would.
-fn has_opposite(ifs: &[&StmtIf], branches: &StmtIf) -> bool {
-    ifs.iter().any(|other| {
-        is_opposite(&branches.test, &other.test)
-            && !only_tells(&other.body)
-            && !is_optional(ifs, branches, other.range())
+/// Whether an `if` that is always reached with this one asserts something when the opposite is true, as an
+/// `else` would. Between them, nothing may set what they ask about.
+fn has_opposite(parts: &Parts, branches: &StmtIf) -> bool {
+    let tested = names_in(&branches.test);
+    parts.blocks.iter().any(|block| {
+        // This `if`, or what is around it.
+        let is_around = |stmt: &Stmt| stmt.range().contains_range(branches.range());
+        let Some(at) = block.iter().position(is_around) else {
+            return false;
+        };
+        let end = at + usize::from(block[at].range() != branches.range());
+        block.iter().enumerate().any(|(index, stmt)| {
+            let between = if index < at { index..end } else { at..index };
+            index != at
+                && stmt.as_if_stmt().is_some_and(|other| {
+                    is_opposite(&branches.test, &other.test)
+                        && Parts::of(&other.body).asserts()
+                        && !Parts::of(&block[between]).sets_any(&tested)
+                })
+        })
     })
 }
 
@@ -811,16 +858,6 @@ fn is_opposite(one: &Expr, other: &Expr) -> bool {
                 .eq(other.operands.iter().map(ComparableExpr::from));
     }
     is_not(one, other) || is_not(other, one)
-}
-
-/// Whether what is at a place may be left out when an `if` is reached, because of another `if` around it.
-fn is_optional(ifs: &[&StmtIf], branches: &StmtIf, at: TextRange) -> bool {
-    ifs.iter().any(|other| {
-        other.range() != at
-            && other.range().contains_range(at)
-            && (other.range() == branches.range()
-                || !other.range().contains_range(branches.range()))
-    })
 }
 
 /// Whether another branch does more than say that nothing was checked.
@@ -908,7 +945,15 @@ fn is_none_of(value: &Expr, expected: &Expr) -> bool {
 /// Whether an assertion about the name runs whenever this `if` is reached, before it or after it.
 fn is_checked_elsewhere(parts: &Parts, ifs: &[&StmtIf], branches: &StmtIf, name: &str) -> bool {
     parts.checked().any(|checked| {
-        names_in(checked).contains(name) && !is_optional(ifs, branches, checked.range())
+        if !names_in(checked).contains(name) {
+            return false;
+        }
+        let is_optional = ifs.iter().any(|other| {
+            other.range().contains_range(checked.range())
+                && (other.range() == branches.range()
+                    || !other.range().contains_range(branches.range()))
+        });
+        !is_optional
     })
 }
 

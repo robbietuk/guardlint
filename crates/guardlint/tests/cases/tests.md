@@ -86,6 +86,32 @@ def test_annotated_result():
         assert page.size == 1
 ```
 
+## Names that only look like settings
+
+```python test_not_known.py
+def test_own_environ():
+    environ = make_environ("a")
+    path = environ.get("PATH")
+    if path:  #! tests/no-guarded-assert
+        assert path.size == 1
+
+def test_own_getenv(getenv):
+    path = getenv("PATH")
+    if path:  #! tests/no-guarded-assert
+        assert path.size == 1
+
+def test_own_option():
+    parser = make_parser("a")
+    size = parser.getoption("size")
+    if size:  #! tests/no-guarded-assert
+        assert size.default == 1
+
+def test_real_option(pytestconfig):
+    size = pytestconfig.getoption("--size")
+    if size:
+        assert render(size) == 1
+```
+
 ## Asserting that something is absent, in any order
 
 ```python test_absent.py
@@ -132,6 +158,64 @@ def test_one_is_deeper(verbose):
     if page.is_draft:  #! tests/no-guarded-assert
         assert page.title == "Draft"
     if verbose:
+        if not page.is_draft:
+            assert page.title == "Ready"
+
+def test_one_only_acts():
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    if not page.is_draft:
+        page.publish()
+
+def test_set_again():
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    page = render("b")
+    if not page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Ready"
+
+def test_part_is_set():
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+        page.is_draft = False
+    if not page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Ready"
+
+def test_one_is_in_a_loop(names):
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    for name in names:
+        if not page.is_draft:
+            assert page.title == name
+
+def test_a_loop_sets_it(names):
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    for name in names:
+        page.is_draft = False
+        if not page.is_draft:  #! tests/no-guarded-assert
+            assert page.title == name
+
+def test_one_is_in_a_handler():
+    page = render("a")
+    try:
+        if page.is_draft:  #! tests/no-guarded-assert
+            assert page.title == "Draft"
+    except KeyError:
+        if not page.is_draft:  #! tests/no-guarded-assert
+            assert page.title == "Ready"
+
+def test_both_in_a_block():
+    page = render("a")
+    with offline():
+        if page.is_draft:
+            assert page.title == "Draft"
+        log(page)
         if not page.is_draft:
             assert page.title == "Ready"
 
