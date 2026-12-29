@@ -4,11 +4,11 @@ use std::path::{MAIN_SEPARATOR, Path};
 
 use anyhow::Result;
 use clap::ValueEnum;
-use guardlint_core::{Compared, Finding};
+use guardlint_core::{Compared, Exception, Finding, Older, Report};
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub(crate) enum Format {
-    /// One line for each finding, then how to fix each rule once.
+    /// Text, with one line for each.
     #[default]
     Text,
     /// A JSON list.
@@ -50,22 +50,77 @@ pub(crate) fn print(
         }
         Format::Github => {
             for finding in findings {
-                // GitHub shows a finding on its line only if the path starts at the repository.
-                let full = root.join(&finding.path);
-                let path = root
-                    .ancestors()
-                    .chain(full.ancestors())
-                    .find(|folder| full.starts_with(folder) && folder.join(".git").exists())
-                    .and_then(|repository| full.strip_prefix(repository).ok())
-                    .map_or_else(
-                        || finding.path.clone(),
-                        |path| path.to_string_lossy().replace('\\', "/"),
-                    );
+                let path = in_repository(root, &finding.path);
                 writeln!(out, "{}", annotation(finding, &path))?;
             }
             summary(out, compared, files)
         }
     }
+}
+
+/// GitHub shows an annotation on its line only if the path starts at the repository.
+fn in_repository(root: &Path, path: &str) -> String {
+    let full = root.join(path);
+    root.ancestors()
+        .chain(full.ancestors())
+        .find(|folder| full.starts_with(folder) && folder.join(".git").exists())
+        .and_then(|repository| full.strip_prefix(repository).ok())
+        .map_or_else(
+            || path.to_string(),
+            |path| path.to_string_lossy().replace('\\', "/"),
+        )
+}
+
+/// Lists the exceptions. `older` says which were left out.
+pub(crate) fn exceptions(
+    out: &mut impl Write,
+    format: Format,
+    report: &Report,
+    older: Option<&Older>,
+    root: &Path,
+) -> Result<()> {
+    let found = &report.exceptions;
+    for Exception {
+        path,
+        line,
+        rules,
+        reason,
+        ..
+    } in found
+    {
+        let (rules, reason) = (visible(&rules.join(", ")), visible(reason));
+        match format {
+            Format::Text => writeln!(out, "{}:{line}: {rules}: {reason}", visible(path))?,
+            // Someone may allow it, so it is not an error.
+            Format::Github => writeln!(
+                out,
+                "::notice file={},line={line},title={}::{}",
+                property(&in_repository(root, path)),
+                property(&format!("Exception for {rules}")),
+                escape(&reason)
+            )?,
+            Format::Json => {}
+        }
+    }
+    if matches!(format, Format::Json) {
+        serde_json::to_writer_pretty(&mut *out, found)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    let new = if older.is_some() {
+        "new exception"
+    } else {
+        "exception"
+    };
+    let files = count(report.paths.len(), "file");
+    write!(out, "{} in {files}", count(found.len(), new))?;
+    let missing = report.unreadable().count();
+    if missing > 0 {
+        write!(out, ", and {} could not be checked", count(missing, "file"))?;
+    }
+    not_new(out, older)?;
+    writeln!(out)?;
+    Ok(())
 }
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
@@ -341,12 +396,17 @@ fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()
     if compared.recorded > 0 {
         write!(out, ", and {} recorded earlier", compared.recorded)?;
     }
-    if let Some(older) = &compared.older
+    not_new(out, compared.older.as_ref())?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn not_new(out: &mut impl Write, older: Option<&Older>) -> Result<()> {
+    if let Some(older) = older
         && older.count > 0
     {
         write!(out, ", and {} not new since {}", older.count, older.since)?;
     }
-    writeln!(out)?;
     Ok(())
 }
 
@@ -394,9 +454,12 @@ fn escape(text: &str) -> String {
         .replace('\n', "%0A")
 }
 
+fn property(text: &str) -> String {
+    escape(text).replace(':', "%3A").replace(',', "%2C")
+}
+
 /// See <https://docs.github.com/actions/reference/workflow-commands-for-github-actions>.
 fn annotation(finding: &Finding, path: &str) -> String {
-    let property = |text: &str| escape(text).replace(':', "%3A").replace(',', "%2C");
     let body = if finding.help.is_empty() {
         finding.message.clone()
     } else {

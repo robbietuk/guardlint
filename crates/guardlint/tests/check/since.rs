@@ -1,4 +1,4 @@
-//! `check --since`, which leaves out what was there before a change.
+//! `check --since` and `exceptions --since`, which leave out what was there before a change.
 
 use std::fs;
 use std::path::Path;
@@ -269,6 +269,237 @@ fn an_exception_that_was_unused_before_is_not_new() {
     assert_new(folder.path(), &["a.py:1"]);
 }
 
+/// Checks that the new exceptions since the first commit are at these places, given as `path:line`.
+fn assert_new_exceptions(folder: &Path, expected: &[&str]) {
+    let outcome = run(folder, &["exceptions", "--since", "main"]);
+    let found: Vec<String> = outcome
+        .out
+        .lines()
+        .filter(|line| line.contains(".py:"))
+        .map(|line| line.split(':').take(2).collect::<Vec<_>>().join(":"))
+        .collect();
+    assert_eq!(found, expected, "{}{}", outcome.out, outcome.err);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+}
+
+const IGNORE: &str = "# guardlint: ignore[local/dynamic]";
+
+#[test]
+fn only_a_new_exception_is_listed() {
+    let old = format!("getattr(1, 'a')  {IGNORE} old one\n");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &old)]);
+    let folder = folder.path();
+    let list = || run(folder, &["exceptions", "--since", "main"]);
+    assert_eq!(
+        list().out,
+        "0 new exceptions in 1 file, and 1 not new since main\n"
+    );
+    let new = format!("{IGNORE} new one\ngetattr(1, 'b')\n");
+    write(folder, "a.py", &format!("x = 1\n{new}{old}"));
+    assert_eq!(
+        list().out,
+        "a.py:3: local/dynamic: new one\n1 new exception in 1 file, and 1 not new since main\n"
+    );
+    // On the same code, with another place for the comment, layout and reason.
+    let moved = format!("{IGNORE} better words\ngetattr(\n    1, \"a\"\n)\n");
+    write(folder, "a.py", &moved);
+    assert_new_exceptions(folder, &[]);
+    // In a function, it is about other code, as for findings.
+    write(folder, "a.py", &format!("def f():\n    {old}"));
+    assert_new_exceptions(folder, &["a.py:2"]);
+    // One more on the same code.
+    write(folder, "a.py", &format!("{old}{old}"));
+    assert_new_exceptions(folder, &["a.py:1", "a.py:2"]);
+    write(folder, "a.py", &old);
+    write(folder, "b.py", &old);
+    assert_new_exceptions(folder, &["b.py:1"]);
+}
+
+#[test]
+fn an_exception_for_a_finding_that_was_there_is_new() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "getattr(1, 'a')\n")]);
+    let excepted = format!("getattr(1, 'a')  {IGNORE} needed\n");
+    write(folder.path(), "a.py", &excepted);
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn an_exception_that_silences_more_than_before_is_new() {
+    let code = |above: &str, inner: &str| {
+        format!("{above}foo(\n    getattr(1, 'a'),{inner}\n    getattr(1, 'b'),\n)\n")
+    };
+    let inner = code("", &format!("  {IGNORE} inner one"));
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &inner)]);
+    let above = code(&format!("{IGNORE} whole call\n"), "");
+    write(folder.path(), "a.py", &above);
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+    assert_new_exceptions(folder.path(), &["a.py:2"]);
+    // The other way round, it silences less.
+    commit(folder.path());
+    write(folder.path(), "a.py", &inner);
+    assert_new_exceptions(folder.path(), &[]);
+}
+
+#[test]
+fn an_exception_that_starts_to_silence_something_is_new() {
+    let code = |first: &str, second: &str| {
+        format!("foo(\n    1,{first}\n    getattr(1, 'a'),{second}\n)\n")
+    };
+    let comment = format!("  {IGNORE} stubs are old");
+    let unused = code(&comment, "");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &unused)]);
+    let folder = folder.path();
+    assert_new_exceptions(folder, &[]);
+    write(folder, "a.py", &code("", &comment));
+    assert_eq!(run(folder, &["check"]).code, 0);
+    assert_new_exceptions(folder, &["a.py:3"]);
+    // One that silences nothing any more was there too.
+    commit(folder);
+    write(folder, "a.py", &unused);
+    assert_new_exceptions(folder, &[]);
+    // A second one that silences nothing is new, and says nothing about the one that does.
+    write(folder, "a.py", &code(&comment, &comment));
+    assert_new_exceptions(folder, &["a.py:2"]);
+}
+
+#[test]
+fn two_exceptions_for_one_finding_hide_no_other() {
+    let line = format!("getattr(1, 'a')  {IGNORE} beside\n");
+    let twice = format!("{IGNORE} above\n{line}");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &twice)]);
+    let folder = folder.path();
+    assert_new_exceptions(folder, &[]);
+    write(folder, "a.py", &format!("{line}{line}"));
+    assert_new_exceptions(folder, &["a.py:1", "a.py:2"]);
+    // A second one for the same finding is seen too.
+    write(folder, "a.py", &line);
+    commit(folder);
+    write(folder, "a.py", &twice);
+    assert_new_exceptions(folder, &["a.py:2", "a.py:2"]);
+}
+
+#[test]
+fn an_exception_in_a_file_that_leaves_allow_in_is_new() {
+    let config = format!("{BAN}\n[rules.\"local/dynamic\"]\nallow-in = [\"ok\"]\n");
+    let excepted = format!("getattr(1, 'a')  {IGNORE} needed\nx = 1\n");
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("ok/a.py", &excepted),
+        ("ok/b.py", ""),
+    ]);
+    git(folder.path(), &["mv", "ok/a.py", "ok/c.py"]);
+    assert_new_exceptions(folder.path(), &[]);
+    git(folder.path(), &["mv", "ok/c.py", "a.py"]);
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn another_reason_for_a_comment_is_not_a_new_exception() {
+    let config = "select = ['comments/no-unfinished', 'typing/no-unexplained-ignore']\n";
+    let long = "x".repeat(220);
+    let ignore = |rule: &str, reason: &str| format!("# guardlint: ignore[{rule}] {reason}");
+    let typing = |reason: &str| ignore("typing/no-unexplained-ignore", reason);
+    let todo = |reason: &str| ignore("comments/no-unfinished", reason);
+    let old = format!(
+        "x: int = 'a'  # type: ignore  {}\n# TODO: fix  {}\n# TODO: {long}  {}\n",
+        typing("stubs are wrong"),
+        todo("tracked in #1"),
+        todo("tracked in #2")
+    );
+    let folder = repository(&[("guardlint.toml", config), ("a.py", &old)]);
+    let folder = folder.path();
+    assert_eq!(run(folder, &["check"]).code, 0);
+    let reworded = old.replace("wrong", "old").replace("tracked", "see");
+    write(folder, "a.py", &reworded);
+    assert_new_exceptions(folder, &[]);
+    let above = format!(
+        "{}\nx: int = 'a'  # type: ignore\n{}\n# TODO: fix\n# TODO: {long}  {}\n",
+        typing("stubs are wrong"),
+        todo("tracked in #1"),
+        todo("tracked in #2")
+    );
+    write(folder, "a.py", &above);
+    assert_eq!(run(folder, &["check"]).code, 0);
+    assert_new_exceptions(folder, &[]);
+    write(folder, "a.py", &old.replace("TODO: fix", "TODO: more"));
+    assert_new_exceptions(folder, &["a.py:2"]);
+}
+
+#[test]
+fn an_exception_for_one_more_rule_is_new() {
+    let config = BAN.replace("select = []", "select = ['typing/no-unexplained-ignore']");
+    let code = |rules: &str| {
+        format!("getattr(1, 'a')  # type: ignore # guardlint: ignore[{rules}] needed\n")
+    };
+    let folder = repository(&[
+        ("guardlint.toml", &config),
+        ("a.py", &code("local/dynamic")),
+    ]);
+    let both = code("local/dynamic, typing/no-unexplained-ignore");
+    write(folder.path(), "a.py", &both);
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn an_exception_in_a_renamed_file_is_not_new() {
+    let old = format!("getattr(1, 'a')  {IGNORE} old one\nx = 1\ny = 2\nz = 3\n");
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", &old), ("b.py", "")]);
+    git(folder.path(), &["mv", "a.py", "c.py"]);
+    assert_new_exceptions(folder.path(), &[]);
+}
+
+/// The first code changes often, and says nothing about an exception for the whole file or a comment.
+#[test]
+fn an_exception_is_compared_by_what_it_silences() {
+    let config = "select = ['structure/max-file-lines', 'comments/no-unfinished']\n\
+                  [rules.\"structure/max-file-lines\"]\nmax = 2\n";
+    let code = |todo: &str, first: &str| {
+        format!(
+            "# guardlint: ignore[structure/max-file-lines] made by a tool\n\
+             # guardlint: ignore[comments/no-unfinished] tracked in #1\n# TODO: {todo}\n{first}\n"
+        )
+    };
+    let folder = repository(&[("guardlint.toml", config), ("a.py", &code("a", "import a"))]);
+    write(folder.path(), "a.py", &code("a", "import b\nimport a"));
+    assert_new_exceptions(folder.path(), &[]);
+    write(folder.path(), "a.py", &code("b", "import a"));
+    assert_new_exceptions(folder.path(), &["a.py:4"]);
+}
+
+#[test]
+fn exceptions_for_rules_that_do_not_run_are_compared_by_their_code() {
+    let config = "select = ['comments', 'python']\n[python-plugins]\npaths = [\"rules.py\"]\n";
+    let rules = "from guardlint import file_rule\nopen('ran', 'w').close()\n\
+                 @file_rule(help='No.')\ndef no_x(file):\n    'Bans x.'\n    \
+                 for number, line in enumerate(file.lines, 1):\n        \
+                 if line.startswith('x'): yield number, 'x'\n";
+    let old = "x = 1  # guardlint: ignore[python/no-x] needed\n";
+    let folder = repository(&[
+        ("guardlint.toml", config),
+        ("rules.py", rules),
+        ("a.py", old),
+    ]);
+    let new = old.replace('1', "2");
+    write(folder.path(), "a.py", &format!("{new}{old}"));
+    let arguments = ["exceptions", "--since", "main", "--no-python-plugins"];
+    let outcome = run(folder.path(), &arguments);
+    let expected =
+        "a.py:1: python/no-x: needed\n1 new exception in 2 files, and 1 not new since main\n";
+    assert_eq!(outcome.out, expected, "{}", outcome.err);
+    assert!(!folder.path().join("ran").exists());
+    assert_new_exceptions(folder.path(), &["a.py:1"]);
+}
+
+#[test]
+fn new_exceptions_need_a_commit_to_compare_with() {
+    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+    let arguments = ["exceptions", "--since", "origin/main", "--format", "github"];
+    let outcome = run(folder.path(), &arguments);
+    assert_eq!(outcome.code, 2, "{}", outcome.out);
+    assert!(outcome.err.starts_with("::error "), "{}", outcome.err);
+    assert!(outcome.err.contains("fetch-depth: 0"), "{}", outcome.err);
+}
+
 #[test]
 fn a_file_that_cannot_be_read_is_always_reported() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", "def (\n")]);
@@ -289,6 +520,27 @@ fn recorded_violations_are_left_out_as_well() {
             .out
             .ends_with("1 problem in 2 files, and 1 recorded earlier\n")
     );
+}
+
+#[test]
+fn older_violations_keep_the_record_from_shrinking_too() {
+    let record = r#"{"violations": {"a.py": {"typing/no-cast": {"x = cast(int, y)": 1}}}}"#;
+    let folder = repository(&[
+        ("guardlint.toml", BAN),
+        ("a.py", "getattr(1, 'a')\n"),
+        ("guardlint-baseline.json", record),
+    ]);
+    let outcome = check(folder.path());
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    let advice = "while there are new violations. After fixing those, run `guardlint baseline`";
+    assert!(outcome.err.contains(advice), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 2);
+    write(folder.path(), "a.py", "x = 1\n");
+    let outcome = check(folder.path());
+    let advice = "guardlint. Run `guardlint baseline`";
+    assert!(outcome.err.contains(advice), "{}", outcome.err);
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert_eq!(check(folder.path()).err, "");
 }
 
 #[test]
@@ -868,6 +1120,26 @@ fn a_finding_that_is_now_certain_is_new() {
     commit(folder.path());
     write(folder.path(), "db.py", &connect(""));
     assert_new(folder.path(), &[]);
+}
+
+#[test]
+fn an_exception_for_a_finding_that_is_now_certain_is_new() {
+    let connect = |returns: &str| format!("import sqlite3\ndef connect(){returns}: ...\n");
+    let source = "from db import connect\n\
+                  connect().commit()  # guardlint: ignore[local/ban0] why so\n";
+    let folder = repository(&[
+        ("guardlint.toml", &bans(&["sqlite3.Connection.commit"])),
+        ("db.py", &connect("")),
+        ("a.py", source),
+    ]);
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+    assert_new_exceptions(folder.path(), &[]);
+    write(folder.path(), "db.py", &connect(" -> sqlite3.Connection"));
+    assert_new_exceptions(folder.path(), &["a.py:2"]);
+    // The other way round, it is only less clear.
+    commit(folder.path());
+    write(folder.path(), "db.py", &connect(""));
+    assert_new_exceptions(folder.path(), &[]);
 }
 
 #[test]
