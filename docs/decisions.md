@@ -71,9 +71,18 @@ Where the file also assigns to that name, as in `print = partial(print)`, what t
 at each use decides. An import stops counting once something surely takes its name over: a function or
 class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
 keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
-**What this misses:** a target reached through an attribute with a different name, such as
-`compat.read` where `compat` renamed `getattr`. The place that created the other name is
-flagged when it is an assignment.
+An attribute of a module with another name than the target, such as `socket.error` for `OSError`, is resolved only if the text of
+that module, and of those it leads to, says that it may be one.
+**Why not every attribute:** measured on 29 December 2026, on 331 files of Python's library. Resolving every one took about 10
+times as long as a whole run with the default rules, and only asking ty which of the imported names are modules about 6 times.
+Reading the text of the modules costs about 1%.
+**Why not through classes and objects,** as in `Shop.fetch` or `self.fetch` after `fetch = getattr` in the class: it was built
+and measured on the same day, and left out. It gave 3 of the 36 new findings, one of them doubtful, against 33 through modules, for
+most of the lost time. The assignment itself is already reported, and an exception there would stop covering the uses in
+the class. A subclass may also put something else there, so a finding would not be certain.
+**What this misses:** those, names that an installed package made, because reading those takes time and seldom finds any (see
+decision 10), and the other cases under "Known gaps" in [the evaluation](evaluation.md). The place that created the other name
+is flagged when it is an assignment.
 **To change:** easy, at the cost of speed.
 
 ## 10. A ban that names something that does not exist is an error

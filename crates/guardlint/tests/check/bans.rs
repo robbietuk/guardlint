@@ -144,6 +144,86 @@ Other('x')
 }
 
 #[test]
+fn a_ban_holds_for_an_attribute_of_a_module_with_another_name() {
+    let source = r#"import socket
+import socket as net
+import compat, package.inner
+from package import inner, compat as passed
+import package.inner as deep
+try:
+    socket.error  # bad
+except (socket.error, ValueError):  # bad
+    raise net.error("x")  # bad
+def f(x: socket.error): ...  # bad
+def f(x: "net.error | None", y: "socket.timeout"): ...  # bad
+class Mine(socket.error): ...  # bad
+raise compat.Failure  # bad
+raise compat.Again  # bad
+raise compat.Failure.errno  # bad
+raise package.inner.Failure  # bad
+raise inner.Failure  # bad
+raise deep.Failure  # bad
+raise passed.Failure  # bad
+raise compat.Other
+raise compat.Late
+raise socket.timeout
+compat.Failure = ValueError
+def g(socket, compat):
+    raise socket.error
+def h():
+    compat = ValueError
+    raise compat.Failure
+def i():
+    raise ValueError
+    raise socket.error  # bad
+    raise compat.Other
+def j(socket):
+    raise ValueError
+    raise socket.error
+"#;
+    let compat = "Failure = OSError
+from builtins import OSError as Again
+Other = ValueError
+Late = OSError
+Late = ValueError
+";
+    let library = [
+        ("compat.py", compat),
+        ("package/__init__.py", ""),
+        ("package/inner.py", "from compat import Failure\n"),
+        ("package/compat.py", "from .inner import *\n"),
+    ];
+    check_marks_among("builtins.OSError", &library, source);
+    let source = "from package import *
+raise inner.Failure  # bad
+raise inner.Other
+";
+    let library = [
+        ("package/__init__.py", "from . import inner\n"),
+        ("package/inner.py", "Failure = OSError\nOther = KeyError\n"),
+    ];
+    check_marks_among("builtins.OSError", &library, source);
+}
+
+#[test]
+fn an_exception_where_a_module_renames_the_target_does_not_cover_the_uses() {
+    let compat = "fetch = getattr  # guardlint: ignore[local/dynamic] the only place for it\n";
+    let source = "import compat
+from compat import fetch
+compat.fetch(1, 'a')
+fetch(1, 'a')
+";
+    assert_eq!(
+        findings(&[
+            ("guardlint.toml", BAN),
+            ("compat.py", compat),
+            ("a.py", source),
+        ]),
+        ["3 local/dynamic", "4 local/dynamic"]
+    );
+}
+
+#[test]
 fn a_name_in_a_module_that_was_assigned_something_else_is_not_the_banned_one() {
     let compat = r"import builtins, codecs
 def make(): ...

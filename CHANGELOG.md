@@ -27,8 +27,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
   - Operators on a class itself, as in `Color["RED"]` for a ban on `enum.EnumMeta.__getitem__`.
   - Functions and classes that a module has under a name it assigned, such as `io.open` for a ban on `builtins.open`, and `error` after
-    `from socket import error` for one on `builtins.OSError`. An attribute with another name than the banned one, such as
-    `socket.error`, is still missed.
+    `from socket import error` for one on `builtins.OSError`.
+  - Attributes of a module that have another name than the banned one: `socket.error` for a ban on `builtins.OSError`, and
+    `compat.fetch(...)` where your `compat.py` says `fetch = getattr`. An exception on that line of `compat.py` does not cover
+    these uses, just as it does not cover those after `from compat import fetch`. What installed packages rename is still missed.
   - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
