@@ -1104,6 +1104,7 @@ impl Checker {
             resolver.catches(&open, caught, named, docstring)
         };
         let file = FileContext::new(
+            &self.root,
             &result.path,
             source,
             parsed.syntax(),
@@ -2106,6 +2107,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 self.resolver.catches(&open, caught, named, docstring)
             };
             let file = FileContext::new(
+                &self.checker.root,
                 self.file.path(),
                 self.file.source(),
                 self.file.module(),
