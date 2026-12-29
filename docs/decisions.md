@@ -1258,6 +1258,31 @@ that was deleted, committed, or put back as it was in the last commit by a comma
 with any of this has not been measured.
 **To change:** easy: `REPEAT` in `told.rs`, `WIDTH` in `place.rs`.
 
+## 92. A ban on a name that a library removed says so, and goes by names, not by types
+
+**Why:** agents write names from memory that a library has dropped, and guardlint stopped at them as if they were misspelt.
+
+- **A setting, `removed = true`,** because nothing else tells such a name from a misspelt one. If two bans have the name, both need it.
+- **A name that is there after all is a warning, not an error.** The same settings may run with an older version of the library, and an upgrade
+  can bring a name back. The ban works in both cases.
+- **A method that is gone from a class that is still there gives a warning.** The ban finds it only where the code names the class. Finding it on an
+  object takes the type, and a type checker that has it reports the method already. An error would stop the run after an upgrade.
+
+**What this misses:** a misspelt name with `removed = true`, unless the ban has a `bad` example, and the methods of a class that is gone too, except where the
+code names the class.
+**To change:** easy.
+
+## 93. `guardlint rules --without-findings` lists a project's idle rules, and never fails
+
+**Why:** [in one company](https://arxiv.org/abs/2611.25918), 44% of the rules taken from reviews were never used. But a rule without findings may be the reason that
+nothing is there, so guardlint can't judge it.
+
+- **An option of `rules`,** not of `check`, whose output is for what has to be fixed.
+- **Code in `allow-in` counts as a match,** since a rule such as "only `storage` may commit" finds nothing anywhere else when it works.
+- **The record counts too,** also a violation that is gone, because that one shows that the rule was of use.
+- **Built-in rules are left out.** Nobody has to maintain them.
+- **No history.** When a rule last found something would say more, but guardlint keeps nothing between runs.
+
 ## 95. An unused private function is one that no file mentions, and the rule is off by default
 
 **Why:** agents leave the old helper behind when they write a new one. Ruff and Pyrefly don't report it. [All of the 51 findings](evaluation.md#private-functions-that-nothing-uses)

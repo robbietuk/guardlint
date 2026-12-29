@@ -396,7 +396,8 @@ rule is `local/` and its id.
 id = "no-direct-http"
 names = ["requests.get", "requests.Session.get"]
 unknown = "ignore"        # `get` is a common name; see below
-message = "Call `our_app.http.fetch`, which sets timeouts and retries."
+message = "Call `fetch`, which sets timeouts and retries."
+use = "our_app.http.fetch"  # optional: the advice shows how to import and call it
 bad = ["import requests as rq\nrq.get('https://example.com')"]
 good = ["{}.get('key')"]
 ```
@@ -407,6 +408,34 @@ both. One on `builtins.OSError` also covers `socket.error`, its other name. Assi
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
+- **`use` names the replacement.** The advice then ends with a line that guardlint reads from your code each time:
+
+  ```text
+  The replacement: `from our_app.http import fetch`, then `fetch(url: str, *, timeout: float = 10)`
+  ```
+
+  A name that does not exist there is an error, so the line can't go out of date. If its package is not installed, that is a warning, and
+  the advice gives only the name. For a class, the line has what is needed to make an object, and for a module only the import. A method
+  called on its class shows `self`, so it needs an object. A long list of parameters is cut down to their names, and a very long one to the first of them. When there are several ways to call
+  it, only the first is shown, and a decorator without types can hide the parameters.
+- **`removed = true` is for names that a library no longer has.** Agents write those from memory, and without this setting, a
+  name that does not exist is an error:
+
+  ```toml
+  [[ban]]
+  id = "no-old-numpy"
+  names = ["numpy.product", "numpy.in1d"]
+  removed = true
+  message = "Call `np.prod` and `np.isin`. NumPy 2 no longer has the old names."
+  bad = ["import numpy as np\nnp.product([1, 2])"]
+  ```
+
+  A type checker finds most of these too. What a ban adds is the message.
+  - It goes by what is imported, and finds a builtin such as `builtins.unicode` by its bare name. That is left out where the file gives the name another meaning, as
+    with `unicode = str` at the top level, and in a file with a star import. It does not go by types. So for a method that is gone from a class that is still there, such as
+    `pandas.DataFrame.append`, it finds only code that names the class, not `frame.append(row)`. A warning says so.
+  - guardlint can't check the spelling, so add a `bad` example. `guardlint test` fails if the name in it is another one.
+  - If the installed version still has one of the names, or has it again, the ban finds it like any other, with a warning.
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible
   when nothing says what `thing` is, or when it inherits from a class that nothing is known
   about. So is `self.commit()`, also with `cls` and `super()`, in a class that has no `commit`: in a mixin, a class that
@@ -574,6 +603,16 @@ allow-in = ["src/app/view"]
 ```
 
 For anything these can't express, [write a rule in Python](python-plugins.md).
+
+### Rules that find nothing
+
+Rules pile up. `guardlint rules --without-findings` checks the project, and lists the rules of its own that match nothing in it: bans, patterns, text
+rules, layers and rules in Python. What an exception covers counts as a match, and so do code in `allow-in` and a violation in
+[the record](#starting-on-code-that-already-has-violations), also one that is gone. Built-in rules and those that don't run are left out. The exit code is 0
+however many it lists.
+
+A rule on that list is not useless: it may be the reason that nothing is there, and for a layer, finding nothing is the aim. Take one out when what it
+is about is gone, such as a package that the project no longer uses.
 
 ## Exceptions
 
@@ -1012,7 +1051,7 @@ For all changes:
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
 | `guardlint setup claude` | Adds that hook to the settings of Claude Code. `--check` shows [whether it runs](#telling-an-agent-after-each-edit) |
-| `guardlint rules` | Lists every rule and whether it runs |
+| `guardlint rules` | Lists every rule and whether it runs. `--without-findings` lists only the project's own that [find nothing](#rules-that-find-nothing) |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |
 | `guardlint exceptions [paths]` | Lists inline exceptions with their reasons, and what the settings switch off. `--since origin/main` lists only [the new ones](#reviewing-new-exceptions). `--format json` or `github` changes the output |

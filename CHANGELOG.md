@@ -110,6 +110,14 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### New
 
+- **A ban can name its replacement, as in `use = "our_app.http.fetch"`.** The advice then shows how to import it and what it takes, read from
+  the code. A name that does not exist is an error.
+- **A ban can be about names that a library removed, with `removed = true`,** such as `numpy.product`. Before, guardlint stopped
+  because the name does not exist. It still does without the setting.
+- **`guardlint rules --without-findings` lists the project's own rules that match nothing in it,** not even where an exception, `allow-in` or the
+  record covers it. It never fails, because such a rule may be the reason that nothing is there.
+- **[The guide](docs/adding-lints.md#lints-to-copy-if-they-suit-the-project) has four more rules to copy:** for certificate checks that are switched off, a request for
+  each item of a loop, comments that name a test as the reason for the code, and new comments that switch off another checker.
 - **`guardlint hook` shows the line of code under each finding,** so that the agent need not open the file for it.
 - **`guardlint hook --since HEAD` tells the agent only what is new since the last commit,** and how many older findings it left out. Without the
   option, it still reports everything in the files that the agent changed. `guardlint setup claude` doesn't add the option.

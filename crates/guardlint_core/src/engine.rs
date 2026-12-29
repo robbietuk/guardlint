@@ -25,7 +25,7 @@ use crate::ignores::{self, Ignore, Run};
 use crate::operators;
 use crate::place::{Places, excerpt};
 use crate::rule::{Deferred, Plugin, Rule};
-use crate::semantic::{OpenFile, Project, Resolver, TargetKind, find_environment};
+use crate::semantic::{NamedFor, OpenFile, Project, Resolver, TargetKind, find_environment};
 use crate::source::STACK_SIZE;
 
 pub use report::{Exception, Report};
@@ -47,6 +47,8 @@ const UNREADABLE: [&str; 3] = [SYNTAX_ERROR, NOT_CHECKED, INTERNAL_ERROR];
 const BAD_IGNORE: &str = "guardlint/bad-ignore";
 /// What to do about a finding of a rule that takes no exceptions in comments.
 const ASK: &str = "Fix the code, or ask a person to list the file in `allow-in` for the rule.";
+const NO_FILES: &str = "there are no Python files to check. Look at `include` and `exclude` in the \
+                        configuration, and at .gitignore.";
 const UNUSED_IGNORE: &str = "guardlint/unused-ignore";
 
 /// One file to read.
@@ -105,6 +107,8 @@ struct Checker {
 #[derive(Default)]
 struct Names {
     all: Vec<String>,
+    /// By name: what it is for.
+    purposes: Vec<NamedFor>,
     /// By name: the rule, and the index of the target within the rule.
     wanted_by: Vec<Vec<(usize, usize)>>,
     /// Names by their last part, for targets compared by definition.
@@ -132,24 +136,37 @@ impl Names {
         let rules = rules.iter().enumerate();
         for (rule, entry) in rules.filter(|(rule, _)| only.is_none_or(|only| only == *rule)) {
             for (index, target) in entry.rule.targets().iter().enumerate() {
-                let id = names.add(&target.name);
+                let purpose = if target.is_removed {
+                    NamedFor::RemovedName
+                } else {
+                    NamedFor::Rule
+                };
+                let id = names.add(&target.name, purpose);
                 names.wanted_by[id].push((rule, index));
             }
             for class in entry.rule.classes() {
-                let id = names.add(class);
+                let id = names.add(class, NamedFor::Rule);
                 names.classes.insert(class.clone(), id);
             }
         }
         names
     }
 
-    fn add(&mut self, wanted: &str) -> usize {
+    fn add(&mut self, wanted: &str, purpose: NamedFor) -> usize {
         if let Some(id) = self.all.iter().position(|name| name == wanted) {
+            self.purposes[id] = self.purposes[id].max(purpose);
             return id;
         }
         self.all.push(wanted.to_string());
+        self.purposes.push(purpose);
         self.wanted_by.push(Vec::new());
         self.all.len() - 1
+    }
+
+    /// What to look up when the project is opened.
+    fn to_look_up(&self) -> Vec<(&str, NamedFor)> {
+        let names = self.all.iter().map(String::as_str);
+        names.zip(self.purposes.iter().copied()).collect()
     }
 
     fn group_by_kind(&mut self, kinds: &[TargetKind]) {
@@ -162,6 +179,8 @@ impl Names {
                 // No rule wants to hear about its uses. It is only compared with types.
                 TargetKind::Symbol { .. } | TargetKind::Module if self.wanted_by[id].is_empty() => {
                 }
+                TargetKind::ImportName
+                    if self.purposes[id] == NamedFor::Advice && self.wanted_by[id].is_empty() => {}
                 TargetKind::Symbol { .. } => {
                     self.has_operators |= last.starts_with("__") && last.ends_with("__");
                     self.symbols.entry(last).or_default().push(id);
@@ -218,7 +237,7 @@ impl Engine {
         };
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
-        let (rules, settled) = split_off_settled(rules, config.target_version);
+        let (mut rules, settled) = split_off_settled(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
             .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
         let settled_note = note_settled(&settled, config.target_version);
@@ -226,9 +245,14 @@ impl Engine {
         unselected.extend(settled);
 
         let mut names = Names::wanted(&rules, None);
-        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
+        let mut replacements = Vec::new();
+        for (rule, entry) in rules.iter().enumerate() {
+            if let Some(name) = entry.rule.replacement() {
+                replacements.push((rule, names.add(name, NamedFor::Advice)));
+            }
+        }
         let conda = packages.conda_prefix().map(Path::to_path_buf);
-        let project = Project::open(&config, packages, &borrowed, None)?;
+        let project = Project::open(&config, packages, &names.to_look_up(), None)?;
         names.group_by_kind(&project.kinds);
         if !names.classes.is_empty() {
             let resolver = project.resolver()?;
@@ -245,7 +269,12 @@ impl Engine {
             .by_import
             .keys()
             .filter(|name| {
-                let explained = [&project.hidden, &project.only_folders, &project.on_demand];
+                let explained = [
+                    &project.hidden,
+                    &project.only_folders,
+                    &project.on_demand,
+                    &project.removed,
+                ];
                 !explained.iter().any(|names| names.contains(name))
             })
             .filter_map(|name| name.split('.').next())
@@ -260,7 +289,67 @@ impl Engine {
                 conda.display()
             );
         }
-        let hidden = project.hidden.iter().map(|name| {
+        let there: Vec<(usize, &String)> = names
+            .all
+            .iter()
+            .enumerate()
+            .filter(|&(id, _)| {
+                names.purposes[id] == NamedFor::RemovedName
+                    && project.kinds[id] != TargetKind::ImportName
+            })
+            .collect();
+        // Mostly there are none, and a resolver takes time.
+        let resolver = if there.is_empty() && replacements.is_empty() {
+            None
+        } else {
+            Some(project.resolver()?)
+        };
+        let is_for_other_python =
+            |id| matches!(&resolver, Some(resolver) if resolver.is_for_other_python(id));
+        let gone_methods = project.gone_methods.iter().map(|name| {
+            let owner = name.rsplit_once('.').map_or("", |(owner, _)| owner);
+            format!(
+                "`{name}` is gone, but `{owner}` is still there. The ban finds only code that writes the whole name, as in \
+                 `{name}(...)`, and not a call on an object. A type checker reports those"
+            )
+        });
+        let still_there: Vec<String> = there
+            .into_iter()
+            .filter(|&(id, _)| !is_for_other_python(id))
+            .map(|(_, name)| {
+                format!(
+                    "`{name}` is in a ban with `removed = true`, but the version that guardlint sees still has it. The \
+                     ban finds it like any other name. If it is there to stay, take out `removed`, so that a \
+                     misspelt name is an error again"
+                )
+            })
+            .collect();
+        let mut without_replacement = Vec::new();
+        if let Some(resolver) = &resolver {
+            for (rule, id) in replacements {
+                let entry = &mut rules[rule];
+                let name = &names.all[id];
+                if is_for_other_python(id) {
+                    bail!(
+                        "`{name}`, which `{}` has in `use`, is only in other versions of Python than the one that \
+                         guardlint sees.",
+                        entry.id
+                    );
+                }
+                entry.replacement = Some(resolver.how_to_use(id, name));
+                if project.kinds[id] == TargetKind::ImportName {
+                    without_replacement.push(format!(
+                        "`{name}`, which `{}` has in `use`, was not found ({place}), so its advice shows only \
+                         that name. Check the spelling, set `python` in the configuration to the project's \
+                         environment, or add the folder that holds it to `src`.",
+                        entry.id
+                    ));
+                }
+            }
+        }
+        // What only an advice names is no target.
+        let is_target = |name: &&String| names.by_import.contains_key(*name);
+        let hidden = project.hidden.iter().filter(is_target).map(|name| {
             let module = name.split('.').next().unwrap_or(name);
             format!(
                 "the project has its own module `{module}`, which hides the one in the standard \
@@ -268,7 +357,7 @@ impl Engine {
                  fully checked"
             )
         });
-        let on_demand = project.on_demand.iter().map(|name| {
+        let on_demand = project.on_demand.iter().filter(is_target).map(|name| {
             format!(
                 "`{name}` is not defined in its module, which has a `__getattr__` that may import it, so \
                  rules about it only match by import name and miss methods. If the project defines it, \
@@ -276,7 +365,7 @@ impl Engine {
             )
         });
         let mut only_folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for name in &project.only_folders {
+        for name in project.only_folders.iter().filter(is_target) {
             let package = name.split('.').next().unwrap_or(name);
             let names = only_folders.entry(package).or_default();
             names.push(format!("`{name}`"));
@@ -332,6 +421,9 @@ impl Engine {
             .chain(only_folders)
             .chain(on_demand)
             .chain(hidden)
+            .chain(still_there)
+            .chain(gone_methods)
+            .chain(without_replacement)
             .chain(python_note)
             .chain(settled_note)
             .chain(left_out)
@@ -368,6 +460,40 @@ impl Engine {
 
     pub fn unselected_rules(&self) -> &[RuleEntry] {
         &self.unselected
+    }
+
+    /// The project's own rules that match nothing in its files, not even where an exception or `allow-in` covers it.
+    /// The report says which files could not be read.
+    pub fn rules_without_matches(&self) -> Result<(Vec<&RuleEntry>, Report)> {
+        let found = self.files_of_project()?;
+        if found.files.is_empty() {
+            bail!(NO_FILES);
+        }
+        let own: Vec<(usize, &RuleEntry)> = self
+            .checker
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.is_own())
+            .collect();
+        let jobs: Vec<Job> = found
+            .files
+            .into_iter()
+            .map(|path| {
+                let shown = files::display_path(&self.config.root, &path);
+                let here = own.iter().filter(|(_, rule)| rule.is_about(&shown));
+                Job {
+                    only: Some(here.map(|(index, _)| *index).collect()),
+                    path,
+                    purpose: Purpose::Check,
+                }
+            })
+            .collect();
+        let mut report = self.run(&jobs, None)?;
+        report.notes.extend(found.notes);
+        let silent = own.into_iter().map(|(_, rule)| rule);
+        let silent = silent.filter(|rule| !report.matched.contains(&rule.id));
+        Ok((silent.collect(), report))
     }
 
     /// What to use instead of a rule that guardlint no longer has.
@@ -478,10 +604,7 @@ impl Engine {
                 .iter()
                 .any(|path| files::absolute(root, path).is_dir())
         {
-            bail!(
-                "there are no Python files to check. Look at `include` and `exclude` in the \
-                 configuration, and at .gitignore."
-            );
+            bail!(NO_FILES);
         }
         let older = commit
             .filter(|_| self.checker.rules.iter().any(RuleEntry::compares_versions))
@@ -709,6 +832,10 @@ impl Engine {
             .map(|entry| entry.id.as_str())
             .collect();
         let paths = results.iter().map(|result| result.path.clone()).collect();
+        let found = results.iter().flat_map(|result| &result.found);
+        let matched = found
+            .map(|found| checker.rules[found.rule].id.clone())
+            .collect();
         let mut exceptions = Vec::new();
         let findings = results
             .into_iter()
@@ -722,6 +849,7 @@ impl Engine {
         Ok(Report {
             paths,
             is_whole: false,
+            matched,
             exceptions,
             notes,
             missed,
@@ -897,9 +1025,8 @@ impl Engine {
         before: Option<Arc<Before>>,
     ) -> Result<(Project, Checker)> {
         let mut names = Names::wanted(&self.checker.rules, only);
-        let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
         let (_, python) = find_environment(&self.config)?;
-        let project = Project::open(config, python, &borrowed, before)?;
+        let project = Project::open(config, python, &names.to_look_up(), before)?;
         names.group_by_kind(&project.kinds);
         let rules = self.checker.rules.clone();
         Ok((project, Checker::new(config.root.clone(), rules, names)))
