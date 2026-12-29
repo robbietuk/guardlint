@@ -948,6 +948,31 @@ fn a_huge_cycle_is_read_quickly() {
 }
 
 #[test]
+fn a_function_is_not_called_unused_while_a_file_can_not_be_read() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"structure/no-unused-private-function\"]\n",
+        ),
+        ("cart.py", "def _total():\n    return 1\n"),
+        ("main.py", "from cart import _total\nprint(_total()\n"),
+    ]);
+    let whole = run(folder.path(), &["check"]);
+    assert!(
+        whole.out.contains("guardlint/syntax-error"),
+        "{}",
+        whole.out
+    );
+    assert!(!whole.out.contains("no-unused"), "{}", whole.out);
+    let one = run(folder.path(), &["check", "cart.py"]);
+    assert_eq!(one.code, 0, "{}", one.out);
+    assert!(one.err.contains("could not read `main.py`"), "{}", one.err);
+    fs::write(folder.path().join("main.py"), "print(1)\n").unwrap();
+    let whole = run(folder.path(), &["check"]);
+    assert!(whole.out.contains("uses `_total`"), "{}", whole.out);
+}
+
+#[test]
 fn rules_that_seldom_lead_to_a_change_are_off_until_asked_for() {
     let source = r"class Row:
     def __init__(self):

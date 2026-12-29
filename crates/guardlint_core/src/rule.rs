@@ -176,6 +176,12 @@ pub trait Rule: Send + Sync {
         false
     }
 
+    /// Whether a rule that [compares files](Rule::compares_files) reports that something is nowhere. That may be in a
+    /// file that can't be read, so then nothing is reported.
+    fn needs_every_file(&self) -> bool {
+        false
+    }
+
     /// Names to resolve. Each use is sent to [`Rule::on_use`].
     fn targets(&self) -> &[Target] {
         &[]

@@ -1190,8 +1190,9 @@ read outside of test data should go.
 
 - **It looks for the name, not for what the name means.** Any mention in a string or as an attribute is a use, whatever it is about. That misses some, and hardly
   ever reports a function that something does use. Following every name through ty would find a few more and take much longer.
-- **A bare name in another file is no use,** because that file can't have the function without an import. Without this, 17 of 110 would be missed, such as
-  functions that were moved and left a copy behind.
+- **A bare name in another file is no use,** because that file can't have the function without an import. Without this, 17 of the 110 findings in the source packages
+  would be missed, such as functions that were moved and left a copy behind. (The 96 in the evaluation are fewer, because hermes-agent counts there with all its tests.)
+- **Nothing is reported while a file can't be read.** The only use may be in there, and the advice is to delete the function.
 - **A function that only tests use is not reported.** There were 14, and 7 of them only reset something between tests.
 - **Methods are left out.** Whether something uses one depends on classes that inherit from it, and on frameworks.
 - **Off by default, although its findings are right.** One rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to) makes every

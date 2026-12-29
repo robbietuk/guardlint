@@ -150,7 +150,8 @@ guardlint check --select structure/no-unused-private-function
   counts for every name that begins with `_run_`. A comment does not count, and neither does what the function says about itself. In another file, only an import, an
   attribute or a string counts, since a bare name there is something else.
 - **Let `include` cover the tests.** Otherwise a function that only they use is reported.
-- **Functions with a decorator are left out,** and so are names such as `_`, `__getattr__` and `_repr_`, and those with `jupyter` in them, which Jupyter looks for. For another
+- **When a file can't be read, this rule reports nothing,** because the use may be in there. The error in that file is reported, or a warning names it.
+- **Functions with a decorator are left out,** and so are names that start with two underscores or end with one, such as `_`, `__helper` and `_repr_`, and those with `jupyter` in them, which Jupyter looks for. For another
   tool that finds functions by name, use `allow-in` or an exception.
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for

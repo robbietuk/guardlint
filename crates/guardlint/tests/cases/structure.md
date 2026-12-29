@@ -910,3 +910,28 @@ def wait():
 def test_print(monkeypatch):
     monkeypatch.setattr("app.cli._print", None)
 ```
+
+## A notebook whose commands use a helper
+
+```toml
+select = ["structure/no-unused-private-function"]
+include = ["notes.ipynb"]
+```
+
+```json notes.ipynb
+{
+ "cells": [
+  {"cell_type": "code", "metadata": {}, "execution_count": 1, "outputs": [],
+   "source": ["def _load(): ...\n", "def _name(): ...\n", "def _old(): ..."]},
+  {"cell_type": "code", "metadata": {}, "execution_count": 2, "outputs": [],
+   "source": ["%time _load()\n", "x = !echo {_name()}"]}
+ ],
+ "metadata": {},
+ "nbformat": 4,
+ "nbformat_minor": 2
+}
+```
+
+```expected
+notes.ipynb:3 structure/no-unused-private-function
+```

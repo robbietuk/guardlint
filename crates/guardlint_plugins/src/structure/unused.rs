@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::copies::{Definitions, decision};
 use crate::{describe, off_by_default};
 
-/// A name with an underscore in front, in the text of a string. The one in `"\n_total()"` is no part of `n_total`.
+/// A name with an underscore in front, in the text of a string or a notebook command. The one in `"\n_total()"` is no part of `n_total`.
 static PRIVATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|\W|\\[abfnrtv])(_\w+)").expect("the pattern is valid"));
 
@@ -92,6 +92,10 @@ impl Rule for UnusedPrivateFunction {
     }
 
     fn compares_files(&self) -> bool {
+        true
+    }
+
+    fn needs_every_file(&self) -> bool {
         true
     }
 
@@ -204,7 +208,11 @@ impl<'a> Mentions<'a> {
                         found.add(name, token.start(), in_import || before == TokenKind::Dot);
                     }
                 }
-                TokenKind::String | TokenKind::FStringMiddle | TokenKind::TStringMiddle => {
+                // The last is a line of a notebook such as `%time _total()`.
+                TokenKind::String
+                | TokenKind::FStringMiddle
+                | TokenKind::TStringMiddle
+                | TokenKind::IpyEscapeCommand => {
                     for words in PRIVATE.captures_iter(file.text(token)) {
                         found.add(words.extract::<1>().1[0], token.start(), true);
                     }

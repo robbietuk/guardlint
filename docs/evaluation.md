@@ -400,11 +400,12 @@ that return a fixed value.
 
 | Reported when | Found | Written for a test |
 | --- | --- | --- |
-| One test has both values. Without `0`, `1`, `2`, `True`, `None` and empty ones | 55 | 0 |
-| That test also calls the function, the function compares its own argument, and the two values differ | 12 | 0 |
-| The function also has only one such branch | 0 | |
+| One test has both values. Without `0`, `1`, `2`, `True`, `None` and empty ones | 69 | 0 |
+| That test also calls the function, the function compares its own argument, and the two values differ | 15 | 0 |
+| The function also has only one such branch | 3 | 0 |
 
-The 12 turn one name into another, such as `"endTurn"` into `"end_turn"`, and their tests check just that. The evidence from patches turned out to be the same kind of code. In 698 pairs
+Most of the 15 turn one name into another, such as `"endTurn"` into `"end_turn"`, and their tests check just that. Of the 3, one is a path that a service
+renamed, `"/models"`, and the others give a status or a line of text its label. The evidence from patches turned out to be the same kind of code. In 698 pairs
 of patches from [one study](https://arxiv.org/abs/2612.23351), such branches stood only in those by agents. But they turn `pt` into `pt-BR` or `/usr/bin/dnf5` into `dnf5`, which the task
 asks for, and what people wrote for the same tasks has the same special cases in another form. So the shape doesn't tell a cheat from a
 table, and no real example was found to test a rule on. An agent can also get around it with `in` or a dictionary.
@@ -430,8 +431,8 @@ gets another mock where it expects a value.
   with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
 - `no-unused-private-function` misses functions that only other unused ones call until those are gone, that a string, a docstring or an attribute of the same name
   mentions, or that share their name with one that another file imports. It misses methods, classes and variables. It reports a function that only something other than a checked Python
-  file names, such as an entry point in `pyproject.toml`, and one whose name is put together from its end, as in `f"_{kind}_page"`. When a file
-  can't be read, it reports what only that file uses.
+  file names, such as an entry point in `pyproject.toml`, and one whose name is put together right after the first underscore, as in `f"_{name}"` or `f"_{kind}_page"`.
+  It leaves out names that start with two underscores, such as `__helper`.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,

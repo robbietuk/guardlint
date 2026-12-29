@@ -1266,6 +1266,10 @@ impl Checker {
         }
         for (rule, (files, items)) in waiting {
             let entry = &self.rules[rule];
+            // In old code that `--since` compares with, what is not reported would look new.
+            if !goes_on && entry.rule.needs_every_file() && !unread[&rule].is_empty() {
+                continue;
+            }
             let found = entry
                 .rule
                 .finish(&items)

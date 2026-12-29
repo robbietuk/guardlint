@@ -236,6 +236,20 @@ fn an_import_that_closes_a_cycle_makes_all_of_it_new() {
 }
 
 #[test]
+fn an_unused_function_is_not_new_when_an_old_file_could_not_be_read() {
+    let folder = repository(&[
+        (
+            "guardlint.toml",
+            "select = [\"structure/no-unused-private-function\"]\n",
+        ),
+        ("a.py", "def _old():\n    return 1\n"),
+        ("b.py", "def f(:\n"),
+    ]);
+    write(folder.path(), "b.py", "def _new():\n    return 1\n");
+    assert_new(folder.path(), &["b.py:1"]);
+}
+
+#[test]
 fn old_code_is_read_with_the_modules_it_had() {
     let config = bans(&["sqlite3.Connection.commit"]) + "unknown = \"ignore\"\n";
     let use_it = "import sqlite3\nfrom PACKAGE.db import connect\nconnect().commit()\n";
