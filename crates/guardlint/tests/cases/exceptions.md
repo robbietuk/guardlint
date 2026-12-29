@@ -1190,6 +1190,174 @@ def capture(job):
         return kind, value, trace
 ```
 
+## The error is kept under a name that nothing reads
+
+A loop that tries several addresses keeps the last error, and then forgets to raise it. Outside a function, or with `global`, other code may
+read the name.
+
+```python
+def connect(hosts):
+    last: Exception | None = None
+    for host in hosts:
+        try:
+            return dial(host)
+        except OSError as error:  #! exceptions/no-silent-fallback "`OSError` may be replaced by a fallback"
+            last = error
+    return None
+
+def connect_or_fail(hosts):
+    last = None
+    for host in hosts:
+        try:
+            return dial(host)
+        except OSError as error:
+            last = error
+    raise ConnectionError(hosts) from last
+
+def typed(host):
+    try:
+        return dial(host)
+    except OSError as error:  #! exceptions/no-silent-fallback
+        why: OSError = error
+        return None
+
+def two_names(host, state):
+    try:
+        return dial(host)
+    except OSError as error:
+        state.last = last = error
+        return None
+
+def read_inside(host):
+    problem = None
+    def report():
+        print(problem)
+    try:
+        return dial(host)
+    except OSError as error:
+        problem = error
+    report()
+
+def for_all(host):
+    global latest
+    try:
+        return dial(host)
+    except OSError as error:
+        latest = error
+
+def shown(host):
+    try:
+        return dial(host)
+    except OSError as error:
+        why = error
+        return "{why}".format(**locals())
+
+def by_name(host):
+    try:
+        return dial(host)
+    except OSError as error:
+        why = error
+        return eval("why")
+
+def one_of_two(host):
+    try:
+        return dial(host)
+    except OSError as error:  #! exceptions/no-silent-fallback
+        first = error
+    except ValueError as error:
+        second = error
+    def inner():
+        try:
+            return dial(host)
+        except OSError as error:  #! exceptions/no-silent-fallback
+            third = error
+    return inner() or second
+
+def raises_next(host):
+    failed = False
+    try:
+        answer = dial(host)
+    except OSError as error:
+        failed = True
+        why = error
+    if failed:
+        raise ConnectionError(host)
+    return answer
+
+def raises_later(host, strict):
+    failed = False
+    try:
+        answer = dial(host)
+    except OSError as error:  #! exceptions/no-silent-fallback
+        failed = True
+        why = error
+    if failed and strict:
+        raise ConnectionError(host)
+
+def counts(host):
+    tries = 0
+    while True:
+        try:
+            return dial(host)
+        except OSError as error:
+            tries += 1
+            last = error
+            if tries > 9:
+                raise ConnectionError(host) from last
+
+def counts_and_forgets(host):
+    tries = 0
+    while True:
+        try:
+            return dial(host)
+        except OSError as error:
+            last = error
+            tries += 1
+            if tries > 9:
+                raise
+
+def raises_the_last(host):
+    for attempt in range(5):
+        try:
+            return dial(host)
+        except OSError as error:
+            last = error
+            if attempt == 4:
+                raise
+
+def raises_or_keeps(host):
+    for attempt in range(5):
+        try:
+            return dial(host)
+        except OSError as error:
+            if attempt == 4:
+                raise
+            else:
+                last = error
+
+def makes_something_up(host, strict):
+    try:
+        answer = dial(host)
+    except OSError as error:  #! exceptions/no-silent-fallback
+        last = error
+        answer = None
+        if strict:
+            raise
+    return answer
+
+class Settings:
+    problem = None
+    try:
+        port = read_port()
+    except ValueError as error:
+        problem = error
+
+try:
+    import plots
+except ImportError as error:
+    missing = error
+```
+
 ## The name of the error is deleted or used by something else
 
 ```python

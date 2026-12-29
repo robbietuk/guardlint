@@ -6,10 +6,11 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use guardlint_core::{Config, Engine, RuleEntry};
+use guardlint_core::{Config, Engine, RuleEntry, before_and_after};
 use serde_json::Value;
 use tempfile::TempDir;
 
+use super::since::repository;
 use super::{built_in, findings, project, run};
 
 #[test]
@@ -64,14 +65,16 @@ fn what_the_built_in_rules_say() -> String {
     let engine = Engine::new(config, &guardlint_plugins::all(), &all).unwrap();
 
     // Each snippet is seen by its own rule only, as in `guardlint test`. One for a rule that compares files is a
-    // project of its own.
-    let is_about_files = |rule: &RuleEntry| rule.info().bad.iter().all(|it| it.starts_with(FILE));
-    let alone = engine.rules().iter().filter(|rule| is_about_files(rule));
+    // project of its own, and one for a rule that compares versions a repository.
+    let is_alone = |rule: &RuleEntry| {
+        rule.compares_versions() || rule.info().bad.iter().all(|it| it.starts_with(FILE))
+    };
+    let alone = engine.rules().iter().filter(|rule| is_alone(rule));
     let alone: Vec<&str> = alone.map(|rule| rule.id.as_str()).collect();
     let mut settings = format!("select = [\"all\"]\nignore = {alone:?}\n");
     let path = |rule: usize, snippet: usize| format!("example_{rule}_{snippet}.py");
     for (index, rule) in engine.rules().iter().enumerate() {
-        if is_about_files(rule) {
+        if is_alone(rule) {
             continue;
         }
         settings += &format!(
@@ -109,6 +112,8 @@ fn what_the_built_in_rules_say() -> String {
             let is_project = snippet.starts_with(FILE);
             let alone = if is_project {
                 findings_in_project(&rule.id, snippet)
+            } else if rule.compares_versions() {
+                findings_of_change(&rule.id, snippet)
             } else {
                 Vec::new()
             };
@@ -136,6 +141,17 @@ fn what_the_built_in_rules_say() -> String {
         }
     }
     said
+}
+
+/// What a rule that compares says about a snippet with both versions of a file.
+fn findings_of_change(rule: &str, snippet: &str) -> Vec<Value> {
+    let (before, after) = before_and_after(snippet).unwrap();
+    let folder = repository(&[("guardlint.toml", ""), ("a.py", before)]);
+    fs::write(folder.path().join("a.py"), after).unwrap();
+    let options = ["--select", rule, "--since", "HEAD", "--format", "json"];
+    let outcome = run(folder.path(), &[&["check"], &options[..]].concat());
+    assert_eq!(outcome.code, 1, "{}", outcome.err);
+    serde_json::from_str(&outcome.out).unwrap()
 }
 
 /// Starts each file in a snippet that has several.
@@ -738,6 +754,19 @@ fn a_flag_counts_only_where_its_raise_gets_out() {
         let far = format!("{before}{}{after}{check}", inside(hides));
         assert_eq!(lines(&far), 1, "{far}");
     }
+}
+
+#[test]
+fn many_handlers_that_keep_the_error_are_read_quickly() {
+    let each = "    try:\n        a()\n    except OSError as error:\n        last = error\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"exceptions/no-silent-fallback\"]\n",
+        ),
+        ("a.py", &format!("def f():\n{}", each.repeat(12_000))),
+    ]);
+    assert_eq!(check_quickly(&folder), Some(1));
 }
 
 #[test]

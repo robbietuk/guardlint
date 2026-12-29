@@ -59,7 +59,7 @@ judgement explicit. So:
 ## 8. Built-in plugins see Ruff's syntax tree, but never ty
 
 **Why:** wrapping the whole syntax tree in our own types would be thousands of lines to keep
-in step. ty is the part that changes most, so it stays behind one file, `semantic.rs`.
+in step. ty is the part that changes most, so it stays behind one module, `semantic`.
 Built-in rules ask questions through `FileContext` instead.
 **To change:** moderate.
 
@@ -71,9 +71,18 @@ Where the file also assigns to that name, as in `print = partial(print)`, what t
 at each use decides. An import stops counting once something surely takes its name over: a function or
 class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
 keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
-**What this misses:** a target reached through an attribute with a different name, such as
-`compat.read` where `compat` renamed `getattr`. The place that created the other name is
-flagged when it is an assignment.
+An attribute of a module with another name than the target, such as `socket.error` for `OSError`, is resolved only if the text of
+that module, and of those it leads to, says that it may be one.
+**Why not every attribute:** measured on 29 December 2026, on 331 files of Python's library. Resolving every one took about 10
+times as long as a whole run with the default rules, and only asking ty which of the imported names are modules about 6 times.
+Reading the text of the modules costs about 1%.
+**Why not through classes and objects,** as in `Shop.fetch` or `self.fetch` after `fetch = getattr` in the class: it was built
+and measured on the same day, and left out. It gave 3 of the 36 new findings, one of them doubtful, against 33 through modules, for
+most of the lost time. The assignment itself is already reported, and an exception there would stop covering the uses in
+the class. A subclass may also put something else there, so a finding would not be certain.
+**What this misses:** those, names that an installed package made, because reading those takes time and seldom finds any (see
+decision 10), and the other cases under "Known gaps" in [the evaluation](evaluation.md). The place that created the other name
+is flagged when it is an assignment.
 **To change:** easy, at the cost of speed.
 
 ## 10. A ban that names something that does not exist is an error
@@ -1019,6 +1028,29 @@ one half did not change, and would call an exception for it unused.
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** harder now that three rules in `structure` depend on it.
 
+## 74. A rule can compare two versions, only in `check --since`
+
+**Why:** a rule that sees only today's code can't tell a test that a change switched off from one that never ran. `check --since` can already
+read the older version, without checking it out. Each file sets aside what a rule needs to know about it, in both versions, and the rule compares
+the two when all files are read.
+
+- **A plain check says that it can't run such a rule,** unless only `all` selected it, and fails if there is no other. To pass
+  without a word would look as if nothing had been taken away. Comparing with the last commit by itself would give another answer after each commit.
+- **Test by test, by name.** Going by file, as AgentLint does, misses a test that is skipped beside others that still run.
+- **An exception goes on the line of the `def`, and is never unused.** The next check has nothing to compare it with, so it would
+  otherwise fail as soon as the change is merged. The price is that an old one stays until someone deletes it.
+- **Only tests that are skipped now.** Removed error handling, removed tests and removed assertions were tried too, and left out: see
+  [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time, and there is no end to the
+  ways in which something else can check the same.
+- **The old version has to be plainly a test that ran.** Looking for the ways in which it may have been skipped had no end: each review found another, such as
+  a decorator, a fixture or a base class. So the rule knows a few things that never skip a test, and anything else keeps it silent. That misses
+  half of the skipped tests that were found by hand, but false alarms weigh more.
+- **Off by default,** in a plugin of its own, so that `select = ["tests"]` stays as it is.
+- **Not for rules in Python yet,** and not in the hook, which sees one edit at a time.
+
+**What this misses:** a test that is removed or renamed, or that checks less than before.
+**To change:** easy, except the name of the rule. It says "weaker" and not "skipped" so that other ways to weaken a test can be added.
+
 ## 75. Layers say which part of a project may import which
 
 **Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
@@ -1119,6 +1151,21 @@ not found, and if one is active on top of conda's, the hook looks in conda's.
 - **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
 
 **To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.
+
+## 82. A Protocol does not hide a banned method, when the class of that method fits it
+
+**Why:** the advice against `getattr` is to write a Protocol, and with one, `db.commit()` was the Protocol's own method. The ban on
+`sqlite3.Connection.commit` then said nothing, although a `Connection` is what gets passed.
+
+- **Only when the whole class fits,** names and types, as a type checker sees it. Going by the name of the method alone would report
+  `store.get(...)` for a ban on `dict.get`.
+- **Always as possible,** because the object may be of any other class that fits. `unknown` in the ban decides, as for objects with no known
+  type. A setting of its own would answer the same question twice.
+- **Not after a test that rules the class out,** as in the `else` of `if isinstance(db, sqlite3.Connection):`.
+- **Rare:** bans on 56 common methods, such as `Logger.info`, `dict.get` and `socket.close`, gave 25 more findings in 2,350 files of 20
+  packages, beside 17,658 others. All 25 were on objects that can be of the banned class, such as a `Closable`.
+
+**What this misses:** a subclass that fits when the class itself does not, and `self` inside the Protocol.
 
 ## 84. An import cycle is what runs in a circle when a file is imported
 

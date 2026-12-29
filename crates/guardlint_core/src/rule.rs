@@ -46,7 +46,9 @@ pub struct RuleInfo {
     /// older one, the rule does not run.
     pub until_python: Option<PythonVersion>,
     /// Snippets the rule must flag. For a rule that [compares files](Rule::compares_files), one can hold
-    /// several files, each after a line such as `# file: shop/cart.py`.
+    /// several files, each after a line such as `# file: shop/cart.py`. For one that
+    /// [compares versions](Rule::compares_versions), each has the code before and after a change, with the
+    /// line [`crate::CHANGE`] between them.
     pub bad: Vec<String>,
     /// Snippets the rule must leave alone.
     pub good: Vec<String>,
@@ -57,13 +59,14 @@ pub struct RuleInfo {
 pub struct Target {
     /// The full name, such as `builtins.getattr` or `sqlite3.Connection.commit`.
     pub name: String,
-    /// What to do with an attribute of the same name on an object with no known type.
+    /// What to do with an attribute of the same name on an object with no known type, or with a Protocol as
+    /// its type.
     pub unknown: UnknownObject,
     /// Whether the settings say that a library removed it, so that it is no mistake when it isn't there.
     pub is_removed: bool,
 }
 
-/// Which attributes of an object with no known type are sent to a rule.
+/// Which attributes of an object that may be something else are sent to a rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum UnknownObject {
     #[default]
@@ -93,6 +96,8 @@ pub enum Resolution {
     ImportName,
     /// The object has no known type. See [`Target::unknown`].
     Unknown,
+    /// The object is typed as a Protocol that the target's class fits. This also follows [`Target::unknown`].
+    Protocol,
     /// The object is `self`, `cls` or `super()` in a class that doesn't have this, but a class that
     /// inherits from it may. This also follows [`Target::unknown`].
     MixedIn,
@@ -217,6 +222,24 @@ pub trait Rule: Send + Sync {
     fn on_expr(&self, _file: &FileContext, _expr: &Expr, _report: &mut Reporter) {}
 
     fn on_file(&self, _file: &FileContext, _report: &mut Reporter) {}
+
+    /// Whether the rule is about what a change does, and so works only when there is an older version to
+    /// compare with. [`Rule::compare`] is then called in place of [`Rule::finish`]. Nothing says later
+    /// that the change was made, so its exceptions are never reported as unused.
+    fn compares_versions(&self) -> bool {
+        false
+    }
+
+    /// Called once after every file, with what the rule set aside in every file that it checks (`now`), and in
+    /// the older version of those that changed (`before`). The items of a renamed file have its new path in both.
+    /// Decisions are about the items in `now`.
+    ///
+    /// A file in `now` that is not in `before` need not be new: it may be unchanged, or the rule set nothing
+    /// aside in its older version. Files that are gone are in neither, nor are files outside the paths that
+    /// guardlint was given. When the rule sets nothing aside in `now`, this is not called.
+    fn compare(&self, _before: &[Deferred], _now: &[Deferred]) -> Result<Vec<Decision>> {
+        Ok(Vec::new())
+    }
 
     /// Called once after every file, with what the rule set aside through [`Reporter::defer`].
     fn finish(&self, _deferred: &[Deferred]) -> Result<Vec<Decision>> {

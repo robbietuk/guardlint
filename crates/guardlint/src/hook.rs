@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
-use crate::output::{AGENT_SEES, ForAgent, Format, for_agent, some_of};
+use crate::output::{AGENT_SEES, ForAgent, Format, for_agent, some_of, visible_lines};
 use crate::told::{Told, whole_path};
 use crate::{Shared, because_of_option, compare};
 
@@ -68,7 +68,10 @@ pub(crate) fn run(here: &Path, options: Options) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(TELL_AGENT),
         Err(error) => {
-            eprintln!("error: guardlint could not check the edited files: {error:#}");
+            eprintln!(
+                "error: guardlint could not check the edited files: {}",
+                visible_lines(&format!("{error:#}"))
+            );
             ExitCode::from(TELL_PERSON)
         }
     }
@@ -745,7 +748,8 @@ impl Outcome {
         if let Some(error) = self.problem {
             writeln!(
                 text,
-                "warning: guardlint had a problem with the changed files: {error:#}"
+                "warning: guardlint had a problem with the changed files: {}",
+                visible_lines(&format!("{error:#}"))
             )?;
         }
         if let Some(gone) = gone {
