@@ -70,16 +70,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`typing/no-object`, off by default, bans `object` as a type,** as in `x: object`, `dict[str, object]` and `cast(object, x)`, also in quotes or
   under another name. It leaves out sentinels such as `object()`, base classes, and what `__eq__` and `__ne__` compare with. The advice of
   `typing/no-any` no longer suggests `object`.
-- **A ban on a module also finds `import_module(".etree", "xml")` and `__import__("xml", fromlist=["etree"])`.**
-- **Some exceptions for `exceptions/no-silent-fallback` and `typing/no-unexplained-ignore` fail the check now, so delete them:**
-  - On an `except` whose handler has `return self.fail("why")`, `return sys.exit(1)` or `sys.exception()`, which is no longer reported.
-  - On a `# pyright:` setting for the whole file, such as `# pyright: basic`, that has a reason on the line above.
-- **`.wsgi` and `.tac` files are now checked, and `.cgi` files whose first line runs Python.** So are scripts that start with
-  `env -Spython3`, a program in quotes, or `platform-python`. pre-commit names most of these, but a run on the whole project skipped them.
-- **`typing/no-unexplained-ignore` reads more settings of Pyright and Pylint as settings and not as a reason,** as in
-  `# pyright: basic, reportMissingImports=false` and `# pylint: disable=no-member disable=no-name-in-module`. Such comments are now reported.
-- **`exceptions/no-silent-fallback` also finds a handler that only mentions the error,** as in `_: object = error`, `_ = error, 1` or
-  `error.args`, and then goes on with a fallback. It already found `_ = error`.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
@@ -92,22 +82,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 - **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
   Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
-- **`typing/no-unexplained-ignore` accepts a reason above a `# pyright:` setting for the whole file.** Pyright refuses one on the same line.
-- **A script that starts with a shell, such as `#!/usr/bin/env -S bash python-setup`, no longer counts as Python.**
-- **A file that may be Python but could not be read gives a warning.** That is one without an extension, or one that git tracks although it
-  ignores it and whose name is not valid Unicode. Both were skipped without a word.
-- **`guardlint check tests tests/a.py` no longer says that a file was not checked,** when the folder had it.
-- **`guardlint exceptions` lists `include` too,** since it leaves out files as `exclude` does. With `--select`, it no longer says that the
-  selected rules are not running.
-- **A `pyproject.toml` that can't be read beside a `guardlint.toml` gives a note,** because its `requires-python` is not used. An empty `match`
-  in a `[[pattern]]` gives a warning, because it never finds anything.
-- **A ban on a misspelt name in the project's own package no longer advises adding a folder to `src` that it already has.**
-- **A pattern such as `build/gen_*.py` is no longer said to match nothing** when git ignores `build`, because nobody looked in there.
-- **`structure/max-file-lines` counts lines that end with only a carriage return.**
-- **Two folders of rules in Python can each have a folder of helpers with the same name and without an `__init__.py`.** The second got the
-  first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.
-- **A comment with thousands of opening brackets no longer takes minutes.**
-- **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
@@ -180,8 +154,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
 - **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
-  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
-  `return self.fail("why")`.
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
 - **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
   and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
   lambda inside.
@@ -225,6 +198,40 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **An action for GitHub:** `uses: robbietuk/guardlint@v0.5.0` in a workflow checks the project and shows the findings in the
   pull request. With `since: auto` it reports only what the change adds, without fetching the older commits yourself.
   [How to use it](docs/configuration.md#github-actions).
+- **A ban on a module also finds `import_module(".etree", "xml")` and `__import__("xml", fromlist=["etree"])`.**
+- **Some exceptions for `exceptions/no-silent-fallback` and `typing/no-unexplained-ignore` fail the check now, so delete them:**
+  - On an `except` whose handler has `return self.fail("why")`, `return sys.exit(1)` or `sys.exception()`, which is no longer reported.
+  - On a `# pyright:` setting for the whole file, such as `# pyright: basic`, that has a reason on the line above.
+- **`.wsgi` and `.tac` files are now checked, and `.cgi` files whose first line runs Python.** So are scripts that start with
+  `env -Spython3`, a program in quotes, or `platform-python`. pre-commit names most of these, but a run on the whole project skipped them.
+- **`typing/no-unexplained-ignore` reads more settings of Pyright and Pylint as settings and not as a reason,** as in
+  `# pyright: basic, reportMissingImports=false` and `# pylint: disable=no-member disable=no-name-in-module`. Such comments are now reported.
+- **`exceptions/no-silent-fallback` also finds a handler that only mentions the error,** as in `_: object = error`, `_ = error, 1` or
+  `error.args`, and then goes on with a fallback. It already found `_ = error`.
+- **`typing/no-unexplained-ignore` accepts a reason above a `# pyright:` setting for the whole file.** Pyright refuses one on the same line.
+- **A script that starts with a shell, such as `#!/usr/bin/env -S bash python-setup`, no longer counts as Python.**
+- **A file that may be Python but could not be read gives a warning.** That is one without an extension, or one that git tracks although it
+  ignores it and whose name is not valid Unicode. Both were skipped without a word.
+- **`guardlint check tests tests/a.py` no longer says that a file was not checked,** when the folder had it.
+- **`guardlint exceptions` lists `include` too,** since it leaves out files as `exclude` does. With `--select`, it no longer says that the
+  selected rules are not running.
+- **A `pyproject.toml` that can't be read beside a `guardlint.toml` gives a note,** because its `requires-python` is not used. An empty `match`
+  in a `[[pattern]]` gives a warning, because it never finds anything.
+- **A ban on a misspelt name in the project's own package no longer advises adding a folder to `src` that it already has.**
+- **A pattern such as `build/gen_*.py` is no longer said to match nothing** when git ignores `build`, because nobody looked in there.
+- **`structure/max-file-lines` counts lines that end with only a carriage return.**
+- **Two folders of rules in Python can each have a folder of helpers with the same name and without an `__init__.py`.** The second got the
+  first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.
+- **A comment with thousands of opening brackets no longer takes minutes.**
+- **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
+  `return self.fail("why")`.
+- **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
+  as notices in the pull request. There is `--format json` too.
+  [How to review them](docs/configuration.md#reviewing-new-exceptions).
+- **The hook from guardlint-pre-commit also finds packages in the active conda or pixi environment,** so bans on their methods can report
+  uses that it missed. That is only without `.venv` or `python` in the settings, and not for conda's `base`. What two people
+  get can differ with what is active: see [pre-commit](docs/configuration.md#pre-commit).
 
 ## 0.4.0 (2026-12-27)
 

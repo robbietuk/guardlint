@@ -75,6 +75,13 @@ enum Command {
     /// List every inline exception with its reason, so that they can be reviewed.
     Exceptions {
         paths: Vec<PathBuf>,
+        /// How to print them. Always with exit code 0, since an exception is allowed.
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
+        /// List only what is new since this commit, such as origin/main. That is where the current
+        /// branch left it, so what others did there later does not count.
+        #[arg(long, value_name = "COMMIT")]
+        since: Option<String>,
         #[command(flatten)]
         shared: Shared,
     },
@@ -119,6 +126,18 @@ impl Shared {
         let engine = Engine::new(config, &guardlint_plugins::all(), &self.select)?;
         warn(format, engine.notes());
         Ok(engine)
+    }
+
+    /// The commit that `--since` names.
+    fn commit(&self, engine: &Engine, since: Option<String>) -> Result<Option<Commit>> {
+        let trust = if self.no_python_plugins {
+            Trust::Untrusted
+        } else {
+            Trust::Trusted
+        };
+        since
+            .map(|name| Commit::find(engine.root(), &name, trust))
+            .transpose()
     }
 
     fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
@@ -170,7 +189,7 @@ fn main() -> ExitCode {
         Err(error) => error.exit(),
     };
     let format = match &cli.command {
-        Command::Check { format, .. } => *format,
+        Command::Check { format, .. } | Command::Exceptions { format, .. } => *format,
         _ => Format::Text,
     };
     // The first thread reads code too, and its own stack is small on some systems.
@@ -205,14 +224,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
             let engine = shared.engine(&here, &paths, format)?;
-            let trust = if shared.no_python_plugins {
-                Trust::Untrusted
-            } else {
-                Trust::Trusted
-            };
-            let since = since
-                .map(|name| Commit::find(engine.root(), &name, trust))
-                .transpose()?;
+            let since = shared.commit(&engine, since)?;
             let report = engine.check(&paths)?;
             warn(format, &report.notes);
             let files = report.paths.len();
@@ -284,44 +296,40 @@ fn run(cli: Cli) -> Result<ExitCode> {
             config,
             no_python_plugins,
         } => return Ok(hook::run(&here, config, no_python_plugins)),
-        Command::Exceptions { paths, shared } => {
+        Command::Exceptions {
+            paths,
+            format,
+            since,
+            shared,
+        } => {
             let paths: Vec<PathBuf> = paths.iter().map(|path| here.join(path)).collect();
-            let engine = shared.engine(&here, &paths, Format::Text)?;
-            let report = engine.check(&paths)?;
-            warn(Format::Text, &report.notes);
-            for found in &report.exceptions {
-                let rules = output::visible(&found.rules.join(", "));
-                writeln!(
-                    out,
-                    "{}:{}: {rules}: {}",
-                    output::visible(&found.path),
-                    found.line,
-                    output::visible(&found.reason)
-                )?;
+            let engine = shared.engine(&here, &paths, format)?;
+            let since = shared.commit(&engine, since)?;
+            let mut report = engine.check(&paths)?;
+            warn(format, &report.notes);
+            let older = since
+                .map(|commit| report.take_out_older_exceptions(&engine, &commit))
+                .transpose()?;
+            if let Some(older) = &older {
+                warn(format, &older.notes);
             }
-            let count = output::count(report.exceptions.len(), "exception");
-            write!(
-                out,
-                "{count} in {}",
-                output::count(report.paths.len(), "file")
-            )?;
-            let settings = engine.exceptions_in_settings();
-            let mut missing = 0;
-            for path in report.unreadable() {
-                eprintln!(
-                    "warning: {path} could not be checked, so some of its exceptions may be missing. See \
-                     `guardlint check`."
-                );
-                missing += 1;
-            }
-            if missing > 0 {
-                write!(
-                    out,
-                    ", and {} could not be checked",
-                    output::count(missing, "file")
-                )?;
-            }
-            writeln!(out)?;
+            let missing: Vec<String> = report
+                .unreadable()
+                .map(|path| {
+                    format!(
+                        "{path} could not be checked, so some of its exceptions may be missing. See \
+                         `guardlint check`."
+                    )
+                })
+                .collect();
+            warn(format, &missing);
+            output::exceptions(&mut out, format, &report, older.as_ref(), engine.root())?;
+            // These are not compared, and are not about a line.
+            let settings = if older.is_some() || matches!(format, Format::Json) {
+                Vec::new()
+            } else {
+                engine.exceptions_in_settings()
+            };
             if !settings.is_empty() {
                 writeln!(out, "\nIn the settings:")?;
                 for line in settings {

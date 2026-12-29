@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::before::Commit;
 use crate::config::picks;
-use crate::engine::{Engine, Report, could_not_check};
+use crate::engine::{Engine, Exception, Report, Silenced, could_not_check};
 use crate::finding::Finding;
 use crate::place::key;
 
@@ -60,14 +60,14 @@ impl Compared {
     /// Takes out what was found at an earlier commit too, in the same way as recorded violations.
     pub fn since(mut self, engine: &Engine, commit: &Commit) -> Result<Self> {
         let paths: BTreeSet<&str> = self.new.iter().map(|found| found.path.as_str()).collect();
-        // Most runs find nothing, and then there is no need to read anything twice.
-        let (old, notes) = if paths.is_empty() {
-            Default::default()
-        } else {
-            engine
-                .check_before(commit, &paths)
-                .with_context(|| format!("while checking the code at `{}`", commit.name))?
-        };
+        let mut old = before(
+            engine,
+            commit,
+            &paths,
+            "What such a rule finds is reported as new.",
+        )?;
+        let notes = std::mem::take(&mut old.notes);
+        let old = old.into_findings();
         let (before, now) = (places(&old), places(&self.new));
         let is_new: Vec<bool> = self
             .new
@@ -93,6 +93,99 @@ impl Compared {
         });
         Ok(self)
     }
+}
+
+impl Report {
+    /// Takes out the exceptions that were there at an earlier commit too. They are compared by what they
+    /// silence, in the same way as findings, so another reason alone does not make one new.
+    pub fn take_out_older_exceptions(&mut self, engine: &Engine, commit: &Commit) -> Result<Older> {
+        let all = std::mem::take(&mut self.exceptions);
+        let paths: BTreeSet<&str> = all.iter().map(|found| found.path.as_str()).collect();
+        let old = before(
+            engine,
+            commit,
+            &paths,
+            "Exceptions for such a rule may be listed as new when they are old.",
+        )?;
+        let silenced_before = sum(old.exceptions.iter().flat_map(silenced));
+        let silenced_now = sum(all.iter().flat_map(silenced));
+        let about_before = sum(old.exceptions.iter().flat_map(commented));
+        let about_now = sum(all.iter().flat_map(commented));
+        let (new, older): (Vec<_>, Vec<_>) = all.iter().partition(|exception| {
+            // One that starts to silence something is new, although the comment was there.
+            silenced(exception).any(|(place, _)| has_more(&place, &silenced_before, &silenced_now))
+                || commented(exception).any(|(place, _)| {
+                    !exception.silences.contains_key(place.1)
+                        && has_more(&place, &about_before, &about_now)
+                })
+        });
+        let count = older.len();
+        self.exceptions = new.into_iter().cloned().collect();
+        Ok(Older {
+            since: commit.name.clone(),
+            count,
+            notes: old.notes,
+        })
+    }
+}
+
+/// What `paths` had at an earlier commit. See [`Engine::check_before`].
+fn before(
+    engine: &Engine,
+    commit: &Commit,
+    paths: &BTreeSet<&str>,
+    if_failed: &str,
+) -> Result<Report> {
+    // Most runs find nothing, and then there is no need to read anything twice.
+    if paths.is_empty() {
+        return Ok(Report::default());
+    }
+    engine
+        .check_before(commit, paths, if_failed)
+        .with_context(|| format!("while checking the code at `{}`", commit.name))
+}
+
+type ByPlace<'a> = ((&'a str, &'a str, String), Silenced);
+
+/// Each file, rule and place, and what the exception silences there.
+fn silenced(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
+    exception.silences.iter().flat_map(|(rule, places)| {
+        places.iter().map(|(place, &silenced)| {
+            let place = (exception.path.as_str(), rule.as_str(), key(place));
+            (place, silenced)
+        })
+    })
+}
+
+/// Each file and rule, and the code that the exception is about, whether or not it silences anything.
+fn commented(exception: &Exception) -> impl Iterator<Item = ByPlace<'_>> {
+    exception.rules.iter().map(|rule| {
+        let place = (exception.path.as_str(), rule.as_str(), key(&exception.code));
+        let one = Silenced {
+            matches: 1,
+            ..Silenced::default()
+        };
+        (place, one)
+    })
+}
+
+type Sums<'a> = BTreeMap<(&'a str, &'a str, String), Silenced>;
+
+fn sum<'a>(places: impl Iterator<Item = ByPlace<'a>>) -> Sums<'a> {
+    let mut sums = Sums::new();
+    for (place, silenced) in places {
+        let sum = sums.entry(place).or_default();
+        sum.matches += silenced.matches;
+        sum.findings += silenced.findings;
+        sum.certain += silenced.certain;
+    }
+    sums
+}
+
+fn has_more(place: &(&str, &str, String), before: &Sums, now: &Sums) -> bool {
+    let at = |sums: &Sums| sums.get(place).copied().unwrap_or_default();
+    let (before, now) = (at(before), at(now));
+    now.matches > before.matches || now.findings > before.findings || now.certain > before.certain
 }
 
 /// The file, the rule, what is wrong if that is with an exception, and [`key`] of the place.
