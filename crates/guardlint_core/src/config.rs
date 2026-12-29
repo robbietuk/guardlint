@@ -327,8 +327,7 @@ impl Config {
     }
 
     /// Writes absolute paths that lead into the project through a link, such as `/var` on macOS, the way the
-    /// root is written. Otherwise they look like they are outside it. `include` stays, since a file that is named on
-    /// the command line has to match it as written.
+    /// root is written. Otherwise they look like they are outside it. [`Self::included`] does it for `include`.
     fn leave_links(&mut self) {
         for path in &mut self.src {
             if let Some(inside) = crate::files::through_link(&self.root, path) {
@@ -379,12 +378,19 @@ impl Config {
     pub fn included(&self) -> impl Iterator<Item = PathBuf> {
         self.include
             .iter()
-            .map(|entry| crate::files::absolute(&self.root, entry))
+            .map(|entry| crate::files::as_in(&self.root, entry))
+    }
+
+    /// The absolute path of a file, written the way the paths in [`Self::included`] are.
+    #[must_use]
+    pub fn as_in_project(&self, path: &Path) -> PathBuf {
+        crate::files::as_in(&self.root, path)
     }
 
     /// Fails when `include` leaves `path` out and has an entry that does not exist, which may be the one
     /// that was meant for it. What `exclude` covers is left out whatever `include` says.
     pub fn check_left_out(&self, path: &Path) -> Result<()> {
+        let path = &self.as_in_project(path);
         let include: Vec<PathBuf> = self.included().collect();
         if include.iter().any(|entry| path.starts_with(entry)) {
             return Ok(());

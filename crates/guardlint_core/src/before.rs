@@ -606,9 +606,9 @@ impl Before {
                 || self.follow(path).starts_with(self.follow(&config.root));
         }
         let path = self.follow(path);
-        let folders = &config.include;
-        let mut folders = folders.iter().map(|to| files::absolute(&config.root, to));
-        folders.any(|folder| path.starts_with(self.follow(&folder)))
+        config
+            .included()
+            .any(|folder| path.starts_with(self.follow(&folder)))
     }
 
     /// Whether a file that is checked at `new` was checked at `old`, going by the settings then.

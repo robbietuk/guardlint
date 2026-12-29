@@ -114,6 +114,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### Fixed
 
+- **Files that are named through a link to the project count as part of it with `--config`,** as on macOS in `/tmp` and `/var`, which are links.
+  With `include`, they were skipped with a warning, and without it, `exclude`, `[[layer]]`, `only-in`, `allow-in` and the record didn't apply to
+  them. They are now shown by their path in the project. An absolute path in `include` may go through a link too; if yours does, run
+  `guardlint baseline` again, since the record named those files by that path.
 - **`src` can name a folder of the project by an absolute path that goes through a link,** such as `/var` on macOS. It was taken for a
   folder outside the project.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,

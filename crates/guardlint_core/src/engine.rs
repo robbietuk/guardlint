@@ -602,10 +602,7 @@ impl Engine {
         let default = self.include();
         let is_whole = paths.is_empty();
         let root = &self.config.root;
-        let shows_all = is_whole
-            || paths
-                .iter()
-                .any(|path| files::absolute(root, path) == *root);
+        let shows_all = is_whole || paths.iter().any(|path| files::as_in(root, path) == *root);
         let paths = if is_whole { &default } else { paths };
         let found = files::find(root, paths, &self.config.include, &self.exclude)?;
         let mut jobs: Vec<Job> = found
@@ -710,7 +707,7 @@ impl Engine {
             .into_iter()
             .partition(|path| files::absolute(root, path).exists());
         let mut found = files::find(root, &there, &config.include, &self.exclude)?;
-        let gone = gone.iter().map(|path| files::absolute(root, path));
+        let gone = gone.iter().map(|path| files::as_in(root, path));
         found.files.extend(gone);
         Ok(found)
     }

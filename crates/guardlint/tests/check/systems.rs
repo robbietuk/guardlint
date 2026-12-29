@@ -1,6 +1,7 @@
 //! What Linux, macOS and Windows do differently: line endings, names of files, and links.
 
 use std::fs;
+use std::path::Path;
 
 use super::hook::{COMMAND, commit, edit, hook};
 use super::{BAN, PLUGIN, git, project, run};
@@ -247,7 +248,7 @@ fn paths_may_be_written_with_either_slash() {
 
     // Git Bash and some tools write whole paths like this too.
     let slashes = folder.path().to_str().unwrap().replace('\\', "/");
-    let slashes = std::path::Path::new(&slashes);
+    let slashes = Path::new(&slashes);
     for project in [folder.path(), slashes] {
         for start in [folder.path(), slashes] {
             let input = edit(&start.join("src/a.py"));
@@ -280,6 +281,161 @@ fn a_junction_is_skipped_like_any_link() {
         outcome.out.ends_with("1 problem in 2 files\n"),
         "{}{}",
         outcome.out,
+        outcome.err
+    );
+}
+
+/// Makes `link` lead to the folder `to`. Windows lets everyone make a junction, unlike a symbolic link.
+fn link_folder(to: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut make = std::process::Command::new("cmd");
+        make.args(["/C", "mklink", "/J"]).arg(link).arg(to);
+        let done = make.output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+}
+
+/// With `--config`, the root is written as in there, and the files as they were named.
+#[test]
+fn files_can_be_named_through_a_link_to_the_project() {
+    let folder = project(&[
+        ("real/src/app/__init__.py", ""),
+        ("real/src/app/model/__init__.py", ""),
+        ("real/src/app/model/page.py", ""),
+        ("real/src/app/view/__init__.py", ""),
+        ("real/src/app/view/old.py", "getattr(1, 'a')\n"),
+        ("real/src/app/view/tool.py", "getattr(1, 'a')\n"),
+        ("real/src/app/view/window.py", "import app.model.page\n"),
+    ]);
+    let (real, link) = (folder.path().join("real"), folder.path().join("link"));
+    link_folder(&real, &link);
+    let src = link.join("src");
+    let settings = "exclude = ['src/app/view/old.py']\n\
+                    [[layer]]\nid = 'model'\npaths = ['src/app/model']\nmay-import = []\n\
+                    [[layer]]\nid = 'view'\npaths = ['src/app/view']\nmay-import = []\n\
+                    [rules.'local/dynamic']\nallow-in = ['src/app/view/tool.py']\n";
+    let includes = [
+        String::new(),
+        "include = ['src']\n".to_string(),
+        format!("include = ['{}']\n", src.display()),
+    ];
+    let view = Path::new("src/app/view");
+    let named = [
+        vec![view.join("window.py")],
+        vec![
+            view.join("old.py"),
+            view.join("tool.py"),
+            view.join("window.py"),
+        ],
+        vec![view.to_path_buf()],
+        vec![Path::new("src").to_path_buf()],
+        vec![Path::new("").to_path_buf()],
+    ];
+    for include in includes {
+        fs::write(
+            real.join("guardlint.toml"),
+            format!("{include}{settings}{BAN}").replace("select = []\n", ""),
+        )
+        .unwrap();
+        for paths in &named {
+            // The settings and the files, by either way.
+            for (config, through) in [(&real, &link), (&link, &real), (&link, &link)] {
+                let config = config.join("guardlint.toml");
+                let mut args = vec!["check", "--select", "local", "--config"];
+                args.push(config.to_str().unwrap());
+                let paths: Vec<_> = paths.iter().map(|path| through.join(path)).collect();
+                args.extend(paths.iter().map(|path| path.to_str().unwrap()));
+                let outcome = run(&real, &args);
+                assert!(
+                    outcome.out.starts_with("src/app/view/window.py:1:8: ")
+                        && outcome.out.contains("\n1 problem in ")
+                        && outcome.err.is_empty(),
+                    "{args:?} {include}: {}{}",
+                    outcome.out,
+                    outcome.err
+                );
+            }
+        }
+    }
+
+    // The record and the older version have the paths in the project.
+    commit(folder.path());
+    let file = link.join("src/app/view/window.py");
+    let check = [
+        "check",
+        "--config",
+        "guardlint.toml",
+        file.to_str().unwrap(),
+    ];
+    let outcome = run(&real, &[&check[..], &["--since", "HEAD"]].concat());
+    assert!(
+        outcome.out.contains("0 problems in 1 file, and 1 not new"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+    let outcome = run(&real, &["baseline", "--allow-more"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    let outcome = run(&real, &check);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+}
+
+/// Only the way to the project is another one. What links inside it lead to stays a file of its own.
+#[test]
+fn links_inside_the_project_keep_their_names_through_a_link() {
+    let folder = project(&[
+        ("real/guardlint.toml", &format!("include = ['src']\n{BAN}")),
+        ("real/src/a.py", "getattr(1, 'a')\n"),
+        ("outside/b.py", "getattr(1, 'a')\n"),
+    ]);
+    let (real, link) = (folder.path().join("real"), folder.path().join("link"));
+    link_folder(&real, &link);
+    link_folder(&folder.path().join("outside"), &real.join("src/out"));
+    link_folder(&real, &real.join("src/back"));
+    for name in ["src/out/b.py", "src/back/src/a.py"] {
+        for start in [&real, &link] {
+            let file = start.join(name);
+            let args = [
+                "check",
+                "--config",
+                "guardlint.toml",
+                file.to_str().unwrap(),
+            ];
+            let outcome = run(&real, &args);
+            assert!(
+                outcome.out.starts_with(&format!("{name}:1:1: ")),
+                "{args:?}: {}{}",
+                outcome.out,
+                outcome.err
+            );
+        }
+    }
+    let outside = folder.path().join("outside/b.py");
+    let args = [
+        "check",
+        "--config",
+        "guardlint.toml",
+        outside.to_str().unwrap(),
+    ];
+    let outcome = run(&real, &args);
+    assert!(
+        outcome.err.contains("1 file was named but not checked"),
+        "{}{}",
+        outcome.out,
+        outcome.err
+    );
+    // An error has the path as it was named.
+    let missing = link.join("src/missing.py");
+    let missing = missing.to_str().unwrap();
+    let outcome = run(&real, &["check", "--config", "guardlint.toml", missing]);
+    assert!(
+        outcome
+            .err
+            .contains(&format!("no such file or folder: {missing}")),
+        "{}",
         outcome.err
     );
 }
