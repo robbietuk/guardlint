@@ -1978,10 +1978,23 @@ impl<'a, 'db> Walk<'a, 'db> {
             };
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
-            let again = self.resolver.for_any_version(self.open, object, candidates);
-            let (resolver, open) = again.unwrap_or((self.resolver, self.open));
-            if open.is_class(object) {
-                let found = resolver.metaclass_attribute_is(open, &question, candidates);
+            let mut is_class = self.open.is_class(object);
+            let mut found = AttributeUse::default();
+            if is_class {
+                found = self
+                    .resolver
+                    .metaclass_attribute_is(self.open, &question, candidates);
+            }
+            if found.targets.is_empty()
+                && let Some((resolver, open)) =
+                    self.resolver.for_any_version(self.open, object, candidates)
+            {
+                is_class = open.is_class(object);
+                if is_class {
+                    found = resolver.metaclass_attribute_is(open, &question, candidates);
+                }
+            }
+            if is_class {
                 for &id in &found.targets {
                     self.send(id, at.range(), Resolution::Definition, None);
                 }
@@ -2388,55 +2401,62 @@ impl<'a, 'db> Walk<'a, 'db> {
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        if !found.targets.is_empty() && found.in_types.is_empty() {
-            return;
-        }
-        let (possible, mut doubt) = self
-            .resolver
-            .may_also_be(self.open, attribute, &found, candidates);
-        // In code for another version of Python, that is all ty knows of `kind: type[Color] | None`.
-        let is_unknown_class = possible.is_empty() && self.open.may_be_unknown_class(object);
-        if possible.is_empty() && !is_unknown_class {
-            return;
-        }
-        // ty gives code that never runs no type, but its imports still say what it means. The same
-        // goes for `unittest.mock.patch` when this file only imports `unittest`.
-        let dotted = if self.open.is_unreachable(object) || self.may_be_in_module(object) {
-            Dotted::read(expr)
+        let is_sure = !found.targets.is_empty() && found.in_types.is_empty();
+        let (mut possible, mut doubt) = if is_sure {
+            (Vec::new(), Resolution::Definition)
         } else {
-            None
+            self.resolver
+                .may_also_be(self.open, attribute, &found, candidates)
         };
-        let (imported, mut possible): (Vec<usize>, Vec<usize>) =
-            possible.iter().partition(|&&id| {
-                let name = &self.checker.names.all[id];
-                dotted
-                    .as_ref()
-                    .is_some_and(|dotted| self.is_imported(dotted, name))
-            });
-        for id in imported {
-            self.send(id, expr.range(), Resolution::ImportName, call);
+        let is_ruled_out = possible.is_empty();
+        let mut left = candidates.to_vec();
+        left.retain(|id| !found.targets.contains(id));
+        if !possible.is_empty() {
+            // ty gives code that never runs no type, but its imports still say what it means. The same
+            // goes for `unittest.mock.patch` when this file only imports `unittest`.
+            let dotted = if self.open.is_unreachable(object) || self.may_be_in_module(object) {
+                Dotted::read(expr)
+            } else {
+                None
+            };
+            let imported: Vec<usize> = possible
+                .extract_if(.., |id| {
+                    let name = &self.checker.names.all[*id];
+                    dotted
+                        .as_ref()
+                        .is_some_and(|dotted| self.is_imported(dotted, name))
+                })
+                .collect();
+            left.retain(|id| !imported.contains(id));
+            for id in imported {
+                self.send(id, expr.range(), Resolution::ImportName, call);
+            }
         }
-        // This comes last, so that it can't take away what is certain.
-        let asked = if is_unknown_class {
-            candidates
-        } else {
-            &possible
-        };
-        if !asked.is_empty()
-            && found.targets.is_empty()
+        // This comes last, so that it can't take away what is certain. It is not only for objects with no
+        // known type: of a class with the base `Db`, after `Db = sqlite3.Connection`, ty knows all but that
+        // base.
+        if !left.is_empty()
             && !self.in_string
-            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, asked)
+            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, &left)
         {
-            found = resolver.attribute_is(open, attribute, asked, by_operator);
+            let sent = std::mem::take(&mut found.targets);
+            found = resolver.attribute_is(open, attribute, &left, by_operator);
             for &id in &found.targets {
                 self.send(id, expr.range(), Resolution::Definition, call);
             }
-            if !found.targets.is_empty() && found.in_types.is_empty() {
+            if is_sure || !found.targets.is_empty() && found.in_types.is_empty() {
                 return;
             }
-            (possible, doubt) = resolver.may_also_be(open, attribute, &found, asked);
+            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &left);
+            // Knowing less there is no reason to doubt what was clear here.
+            if is_ruled_out && doubt == Resolution::Unknown {
+                return;
+            }
+            found.targets.extend(sent);
         }
-        self.send_possible(&possible, doubt, object, &found, expr.range(), call);
+        if !possible.is_empty() {
+            self.send_possible(&possible, doubt, object, &found, expr.range(), call);
+        }
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be

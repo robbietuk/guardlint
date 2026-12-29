@@ -2549,6 +2549,177 @@ if sys.version_info < (3, 0):
 }
 
 #[test]
+fn code_for_another_python_gives_the_same_findings_as_code_that_runs() {
+    let compat = "import enum
+import sqlite3
+import sys
+from dataclasses import dataclass
+OLD = sys.version_info < (3, 0)
+class Color(enum.Enum):
+    RED = 1
+@dataclass
+class Money: ...
+class Mine:
+    def commit(self): ...
+class Holder:
+    held: sqlite3.Connection
+    def __init__(self): self.made = give()
+def give() -> sqlite3.Connection: ...
+Conn = sqlite3.Connection
+Maybe = sqlite3.Connection | None
+Hue = Color
+Cash = Money
+Text = str
+";
+    let start = "import enum
+import sqlite3
+import sys
+import compat
+from compat import *
+from typing import Any, Self
+Local = sqlite3.Connection
+type MaybeKind = type[Color] | None
+";
+    let commit = "class Base(Conn):
+    def save(self):
+        self.commit()  # bad
+        super().commit()  # bad
+        def inner(): self.commit()  # bad
+        with self as same: same.commit()  # bad
+    @classmethod
+    def new(cls) -> Self: ...
+class Child(Base):
+    def commit(self): super().commit()  # bad
+    def save(self): super(Child, self).commit()  # bad
+class ByModule(compat.Conn):
+    def save(self): self.commit()  # bad
+class ByLocal(Local):
+    def save(self): self.commit()  # bad
+Inner = Conn
+class ByInner(Inner):
+    class Nested(Conn):
+        def save(self): self.commit()  # bad
+    def save(self): self.commit()  # bad
+class First(Conn, Mine):
+    def save(self): self.commit()  # bad
+class Second(Mine, Conn):
+    def save(self):
+        self.commit()
+        super().commit()
+class Attributes(Holder):
+    typed: Conn
+    def __init__(self, conn: Conn):
+        self.given = conn
+        self.pair, self.one = give(), 1
+    def save(self):
+        self.typed.commit()  # bad
+        self.given.commit()  # bad
+        self.pair.commit()  # bad
+        self.held.commit()  # bad
+        self.made.commit()  # bad
+class NotOne:
+    def commit(self): ...
+    def save(self, other: Mine | None):
+        self.commit()
+        other.commit()
+type Alias = Conn | None
+def names(a: Conn, b: compat.Conn, c: Local, d: 'Conn', e: Inner, f: Any):
+    a.commit()  # bad
+    b.commit()  # bad
+    c.commit()  # bad
+    d.commit()  # bad
+    e.commit()  # bad
+    f.commit()  # possible
+    if isinstance(f, Conn): f.commit()  # bad
+def unions(a: Conn | None, b: Maybe, c: Conn | Mine, d: Alias, e: Mine | None):
+    a.commit()  # bad
+    b.commit()  # bad
+    c.commit()  # bad
+    d.commit()  # bad
+    e.commit()
+def classes(a: type[Conn], b: type[Conn] | None, c: type[Base]):
+    a.commit  # bad
+    b.commit  # bad
+    c.commit  # bad
+    Base.new().commit()  # bad
+def objects(a: Base, b: ByModule, c: ByLocal, d: Holder, e: Attributes, f: list[Conn]):
+    a.commit()  # bad
+    b.commit()  # bad
+    c.commit()  # bad
+    d.held.commit()  # bad
+    d.made.commit()  # bad
+    e.typed.commit()  # bad
+    e.given.commit()  # bad
+    f[0].commit()  # bad
+def variable[T: Conn, U: (Conn, Mine)](a: T, b: U):
+    a.commit()  # bad
+    b.commit()  # possible
+give().commit()  # bad
+";
+    let equal = "class Coins(Cash):
+    def same(self):
+        self == 1  # bad
+        super().__eq__(1)  # bad
+class Notes(Money):
+    def same(self): self == 1  # bad
+class Own(Cash):
+    def __eq__(self, other): ...
+    def same(self):
+        self == 1
+        super().__eq__(1)  # bad
+def f(a: Cash, b: Coins, c: Notes, d: Own, e: Cash | None, g: Mine):
+    a == 1  # bad
+    b == 1  # bad
+    c == 1  # bad
+    d == 1
+    e == 1  # bad
+    g == 1
+";
+    let bracket = "class Shade(enum.Enum):
+    DARK = 1
+    @classmethod
+    def named(cls, name): return cls[name]  # bad
+type InnerKind = MaybeKind | type[Shade]
+Hue['RED']  # bad
+def f(a: type[Hue], b: type[Hue] | None, c: MaybeKind, d: InnerKind, e: type[Mine] | None):
+    Shade['DARK']  # bad
+    compat.Hue['RED']  # bad
+    a['RED']  # bad
+    b['RED']  # bad
+    c['RED']  # bad
+    d['RED']  # bad
+    e['RED']
+";
+    let percent = "class Label(Text):
+    def show(self):
+        self % 1  # bad
+        super().__mod__(1)  # bad
+def f(a: Text, b: Label, c: Text | None, d: int):
+    a % 1  # bad
+    b % 1  # bad
+    c % 1  # bad
+    d % 1
+";
+    for (target, code) in [
+        ("sqlite3.Connection.commit", commit),
+        ("compat.Money.__eq__", equal),
+        ("enum.EnumMeta.__getitem__", bracket),
+        ("builtins.str.__mod__", percent),
+    ] {
+        for condition in [
+            "sys.version_info >= (3, 0)",
+            "sys.version_info < (3, 0)",
+            "sys.version_info[0] == 2",
+            "compat.OLD",
+        ] {
+            let body = code.replace('\n', "\n    ");
+            let source = format!("{start}if {condition}:\n    {}\n", body.trim_end());
+            check_marks_among(target, &[("compat.py", compat)], &source);
+        }
+    }
+}
+
+#[test]
 fn a_module_called_version_info_is_found_in_code_for_another_python() {
     let own = [
         ("own/__init__.py", "from .version_info import A as Known\n"),

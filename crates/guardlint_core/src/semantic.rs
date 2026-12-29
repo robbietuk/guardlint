@@ -3119,6 +3119,7 @@ impl<'db> OpenFile<'db> {
         let db = self.model.db();
         let elements = match held {
             Type::Union(union) => union.elements(db).to_vec(),
+            Type::TypeAlias(alias) => return self.elements_of(alias.value_type(db)),
             _ => vec![held],
         };
         let of_element = |&element: &Type<'db>| {
@@ -3751,17 +3752,15 @@ impl<'db> OpenFile<'db> {
         Some((inside, file))
     }
 
-    /// Whether ty may know no type for `object` only because the code is for another version of Python.
+    /// Whether ty may know less about `object` than it could, only because the code is for another version of
+    /// Python.
     fn may_be_for_another_version(&self, object: &Expr) -> bool {
         let is_never = self.is_unreachable(object);
-        // In a function inside such code, types are unknown instead.
-        if !is_never && !self.is_unknown(object) && !self.may_be_unknown_class(object) {
-            return false;
-        }
         let known = &self.known.names_version;
         if *known.get_or_init(|| self.source.contains("version_info")) && is_never {
             return true;
         }
+        // In a function inside such code, ty gives types. They may lack what comes from around the function.
         if !is_never && !self.is_defined_on_condition(object) {
             return false;
         }
@@ -3773,13 +3772,6 @@ impl<'db> OpenFile<'db> {
                 known.get() == Some(&true) || dead.kind == UnreachableKind::CurrentAnalysis;
             may_be_version && dead.range.contains_range(object.range())
         })
-    }
-
-    /// Whether an expression may be a class of which nothing is known, as `type[Color]` is when `Color` has
-    /// no known type.
-    pub(crate) fn may_be_unknown_class(&self, expr: &Expr) -> bool {
-        let held = expr.inferred_type(&self.model);
-        held.is_some_and(|held| holds_unknown_class(&self.model, held))
     }
 
     /// Whether a function or class around `object` is defined where a condition, or a call before it that may
@@ -4091,19 +4083,6 @@ fn may_be_dynamic<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
             .iter()
             .any(|&part| may_be_dynamic(db, part)),
         Type::Intersection(both) => both.iter_positive(db).any(|part| may_be_dynamic(db, part)),
-        _ => false,
-    }
-}
-
-/// See [`OpenFile::may_be_unknown_class`].
-fn holds_unknown_class<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> bool {
-    let db = model.db();
-    let is_one = |&part: &Type<'db>| holds_unknown_class(model, part);
-    match held {
-        Type::TypeAlias(alias) => is_one(&alias.value_type(db)),
-        Type::Union(union) => union.elements(db).iter().any(is_one),
-        Type::Intersection(both) => both.iter_positive(db).any(|part| is_one(&part)),
-        Type::SubclassOf(_) => held.definition(db, &model.program_environment()).is_none(),
         _ => false,
     }
 }
