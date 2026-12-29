@@ -193,6 +193,37 @@ Not in capitals, `# todo` counts with a colon, `(`, a dash or nothing behind it.
 Ruff's `FIX` rules, which are off by default, report comments that start with one of the four words, in any case, also behind another
 comment on the line. In the packages from PyPI, they miss 410 of the 1,483 findings: all the phrases, and to-dos in docstrings and in the middle of comments.
 
+## The first run on six packages
+
+On December 28, 2026, guardlint, built from `main` after 0.4.0, ran with its default settings on the packages (wheels, so nearly without tests) of requests 2.34.2, click 8.5.1,
+httpx 0.29.0, Rich 15.0.0, openai-agents 0.30.0 and AgentLint 2.16.4. Of the 184 commits in AgentLint's repository, 109 name Claude as co-author.
+
+| Rule | requests | click | httpx | Rich | openai-agents | AgentLint | All |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `no-dynamic-access` | 46 | 32 | 31 | 49 | 1,065 | 34 | 1,257 |
+| `no-silent-fallback` | 34 | 31 | 22 | 37 | 307 | 91 | 522 |
+| `no-unexplained-ignore` | 71 | 41 | 22 | 24 | 128 | 9 | 295 |
+| `no-compat` | 10 | 4 | 0 | 11 | 74 | 15 | 114 |
+| `max-file-lines` | 2 | 3 | 2 | 6 | 41 | 1 | 55 |
+| `no-change-notes` | 3 | 1 | 2 | 2 | 39 | 2 | 49 |
+| `no-unfinished` | 10 | 1 | 1 | 2 | 11 | 12 | 37 |
+| The other nine | 0 | 0 | 0 | 0 | 29 | 1 | 30 |
+| **All** | **176** | **113** | **80** | **131** | **1,694** | **165** | **2,359** |
+
+Version 0.1.0 made 2,511 there: 167 in requests and 137 in click. `no-swallowed-errors`, with 296, is off by default since, and `no-change-notes`
+went from 15 to 1 in click, because it leaves out `.. versionchanged::` blocks. The three rules at the top make 88% of what is left.
+
+Claude read 15 findings of each of those three, picked at random, two or three from each package, and asked whether the code should change:
+
+| Rule | Useful | The rest |
+| --- | --- | --- |
+| `no-unexplained-ignore` | 7 of 15 | Right as they are, such as an import without types. Only the reason is missing |
+| `no-dynamic-access` | 6 of 15 | Names known only at run time, and attributes that only some systems or versions have |
+| `no-silent-fallback` | 3 of 15 | Optional packages, or an answer that says what the error means, such as `return False` in a function that asks whether something works |
+
+In AgentLint, 7 of the 9 findings of `no-unexplained-ignore` were `# noqa: BLE001` comments that suppress nothing, because
+that rule of Ruff is not on there. Ruff's `RUF100` finds these.
+
 ## Banning `object` as a type
 
 On December 28, 2026, `typing/no-object` made 1,474 findings in the newest versions of ten packages: 909 in openai, 458 in anthropic, 41 in
@@ -265,7 +296,9 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   type hints gets more findings to judge.
 - Type aliases that lead back to each other through `Union` or `Optional` can still make guardlint hang when a rule asks for the type of a
   value in the same scope, because ty then works out the whole scope and hangs on them. With a ban on `builtins.dict.__getitem__`,
-  `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that stands for a type only by an assignment, as after
-  `L = list` or `Pair = Dict[str, T]`. See [issue 314](https://github.com/robbietuk/guardlint/issues/314).
+  `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that may be more than a class or a form from `typing`:
+  one that stands for a type only by an assignment, as after `L = list` or `Pair = Dict[str, T]`, a class of the project with a decorator,
+  such as `@dataclass`, and a name that a class body or a function with `global` gives a value. See
+  [issue 314](https://github.com/robbietuk/guardlint/issues/314).
 - The comment rules match wording in English, and will have false alarms.
 - Memory and speed on a repository much larger than the standard library are not measured.

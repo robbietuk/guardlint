@@ -147,13 +147,64 @@ impl SemanticDb for Database {
     }
 }
 
+/// Where to look for the packages that the project uses.
+#[derive(Default)]
+pub(crate) struct Packages {
+    python: Option<PythonEnvironment>,
+    /// The active conda environment, for what is not in `python`, when that is pre-commit's own.
+    conda: Option<PythonEnvironment>,
+}
+
+impl Packages {
+    /// The folder of the conda environment that is used besides the first one.
+    pub(crate) fn conda_prefix(&self) -> Option<&Path> {
+        let conda = self.conda.as_ref()?;
+        Some(conda.sys_prefix().as_std_path())
+    }
+}
+
+/// The conda environment that was active when pre-commit started guardlint in one of its own.
+///
+/// Conda's `base` does not count, because it is often active by chance.
+fn conda_behind_pre_commit(
+    own: &PythonEnvironment,
+    system: &OsSystem,
+) -> Option<PythonEnvironment> {
+    if *own.origin() != SysPrefixPathOrigin::VirtualEnvVar
+        || std::env::var_os("PRE_COMMIT").is_none()
+    {
+        return None;
+    }
+    // A hook can also run in an environment that the user activated or that `uv run` chose. That is
+    // the right one. pre-commit gives its own this name, and prek, which does the same, this file.
+    let folder = own.sys_prefix().as_std_path();
+    let made_for_hook = folder
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("py_env-"))
+        || folder.join(".prek-hook.json").is_file();
+    if !made_for_hook {
+        return None;
+    }
+    let prefix = system.env_var("CONDA_PREFIX").ok()?;
+    let is = |variable, value: &str| system.env_var(variable).is_ok_and(|found| found == value);
+    if prefix.is_empty()
+        || is("_CONDA_ROOT", &prefix)
+        || is("CONDA_DEFAULT_ENV", "base")
+        || is("CONDA_DEFAULT_ENV", "root")
+    {
+        return None;
+    }
+    let conda = PythonEnvironment::new(prefix, SysPrefixPathOrigin::CondaPrefixVar, system).ok()?;
+    // One without Python only holds tools.
+    conda.site_packages_paths(system).ok()?;
+    Some(conda)
+}
+
 /// Finds the project's Python environment.
 ///
 /// The project's own `.venv` comes before an activated one, because pre-commit runs its
 /// hooks inside an activated environment that holds only the hook.
-pub(crate) fn find_environment(
-    config: &Config,
-) -> Result<(Environment, Option<PythonEnvironment>)> {
+pub(crate) fn find_environment(config: &Config) -> Result<(Environment, Packages)> {
     let system = OsSystem::new(utf8(&config.root)?);
     let open = |path: PathBuf, origin| -> Result<PythonEnvironment> {
         PythonEnvironment::new(utf8(&path)?, origin, &system)
@@ -189,7 +240,14 @@ pub(crate) fn find_environment(
             .map(|python| crate::files::absolute(&config.root, python))
             .filter(|python| python.is_file()),
     };
-    Ok((environment, found))
+    let conda = found
+        .as_ref()
+        .and_then(|own| conda_behind_pre_commit(own, &system));
+    let packages = Packages {
+        python: found,
+        conda,
+    };
+    Ok((environment, packages))
 }
 
 /// What Python calls on the result of a call for `await`, `async with` and `async for`.
@@ -241,7 +299,7 @@ impl Project {
     /// With `before`, this is the project as it was then. A name that did not exist yet is no error.
     pub(crate) fn open(
         config: &Config,
-        environment: Option<PythonEnvironment>,
+        packages: Packages,
         names: &[&str],
         before: Option<Arc<Before>>,
     ) -> Result<Self> {
@@ -280,17 +338,26 @@ impl Project {
         }
         let mut search = SearchPathSettings::new(roots);
         let mut version = PythonVersionWithSource::default();
+        let Packages {
+            python: environment,
+            conda,
+        } = packages;
         if let Some(environment) = &environment
-            && let Ok(packages) = environment.site_packages_paths(&system)
+            && let Ok(folders) = environment.site_packages_paths(&system)
         {
             if let Some(found) = environment
                 .python_version_from_metadata()
                 .cloned()
-                .or_else(|| packages.python_version_from_layout())
+                .or_else(|| folders.python_version_from_layout())
             {
                 version = found;
             }
-            search.site_packages_paths = packages.into_vec();
+            search.site_packages_paths = folders.into_vec();
+        }
+        if let Some(conda) = conda
+            && let Ok(folders) = conda.site_packages_paths(&system)
+        {
+            search.site_packages_paths.extend(folders.into_vec());
         }
         let search_paths = search
             .to_search_paths(&system, &vendored, &FallibleStrategy)
@@ -755,8 +822,6 @@ struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
-    /// See [`OpenFile::names_type`].
-    names_type: RefCell<HashMap<(Option<FileScopeId>, String), bool>>,
 }
 
 /// What [`OpenFile::bound`] gives.
@@ -2296,70 +2361,50 @@ impl<'db> OpenFile<'db> {
         }
     }
 
-    /// Whether this names a class, or a form such as `List` or `Union` from `typing`. Goes by the
-    /// names only, because asking ty for a type works out all others around it.
-    pub(crate) fn names_type(&self, expr: &Expr) -> bool {
-        let mut root = expr;
-        while let Expr::Attribute(attribute) = root {
-            root = &attribute.value;
-        }
-        let Expr::Name(name) = root else {
-            return false;
+    /// Whether this surely names a class, or a form such as `List` or `Union` from `typing`. Goes by
+    /// what the code binds only, because asking ty for a type works out all others around it. `false`
+    /// means that ty has to tell.
+    pub(crate) fn surely_names_type(&self, expr: &Expr) -> bool {
+        let db = self.model.db();
+        let (name, attribute) = match expr {
+            Expr::Name(name) => (name, None),
+            Expr::Attribute(attribute) => match &*attribute.value {
+                Expr::Name(module) => (module, Some(&attribute.attr.id)),
+                _ => return false,
+            },
+            _ => return false,
         };
-        let index = semantic_index(self.model.db(), self.model.program_file());
+        let file = self.model.program_file();
+        let index = semantic_index(db, file);
         let Some(start) = self.model.scope(AnyNodeRef::ExprName(name)) else {
             return false;
         };
-        // The answer is the same for all uses that get the name from there.
-        let scope = index
-            .visible_ancestor_scopes(start)
-            .map(|(scope, _)| scope)
-            .find(|&scope| {
-                let table = index.place_table(scope);
-                table.symbol_id(name.id.as_str()).is_some_and(|id| {
-                    let symbol = table.symbol(id);
-                    symbol.is_bound() || symbol.is_declared() || symbol.has_scope_declaration()
-                })
-            });
-        let key = (scope, self.source.as_str()[expr.range()].to_string());
-        if let Some(&known) = self.known.names_type.borrow().get(&key) {
-            return known;
-        }
-        let answer = self.look_up_type_by_name(expr, name);
-        self.known.names_type.borrow_mut().insert(key, answer);
-        answer
-    }
-
-    fn look_up_type_by_name(&self, expr: &Expr, root: &ExprName) -> bool {
-        let db = self.model.db();
-        // A name that holds a module in one place may hold an object in another.
-        let is_module = || {
-            matches!(
-                self.bindings(root),
-                Bindings::Known {
-                    only_modules: true,
-                    ..
-                }
-            )
-        };
-        if expr.is_attribute_expr() && !is_module() {
-            return false;
-        }
-        let found = definitions_by_name(&self.model, expr);
-        let definitions: Option<Vec<Definition>> =
-            found.iter().map(ResolvedDefinition::definition).collect();
-        match definitions.as_deref() {
-            None | Some([]) => false,
-            Some([one]) if let Some(class) = one.kind(db).as_class() => {
-                // Another decorator may make something else of it.
-                let module = parsed_module(db, one.python_file(db)).load(db);
-                standard_module(db, one.program_file(db)).is_some()
-                    || class.node(&module).decorator_list.is_empty()
+        let scope = index.visible_ancestor_scopes(start).find(|&(scope, _)| {
+            let table = index.place_table(scope);
+            table.symbol_id(name.id.as_str()).is_some_and(|id| {
+                let symbol = table.symbol(id);
+                symbol.is_bound() || symbol.is_declared() || symbol.has_scope_declaration()
+            })
+        });
+        let place = match scope {
+            // Until a class binds a name, code in its body gets the one from outside.
+            Some((_, scope)) if scope.kind() == ScopeKind::Class => return false,
+            Some((scope, _)) => (file, scope, name.id.clone()),
+            None => {
+                let module = self.model.resolve_module(Some("builtins"), 0);
+                let Some(builtins) = module.and_then(|module| module.file(db)) else {
+                    return false;
+                };
+                let builtins = db.program_file(builtins);
+                (builtins, FileScopeId::global(), name.id.clone())
             }
-            Some(all) => all.iter().all(|&definition| {
-                is_in_typing(&self.model, definition) && is_special_form(db, definition)
-            }),
-        }
+        };
+        let place = match attribute {
+            None => Some(place),
+            Some(attribute) => only_module(db, &place)
+                .map(|module| (module, FileScopeId::global(), attribute.clone())),
+        };
+        place.is_some_and(|place| holds_only_types(db, place))
     }
 
     /// The type of an expression, unless ty knows nothing about it.
@@ -2891,13 +2936,10 @@ fn base_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Ancestor<
     }
 }
 
-/// What a name, or a name in a module, refers to, going by the imports and not by types.
-fn definitions_by_name<'db>(
-    model: &SemanticModel<'db>,
-    expr: &Expr,
-) -> Vec<ResolvedDefinition<'db>> {
+/// Like [`base_of`], but going by the names in the code and not by types.
+fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor<'db>> {
     let db = model.db();
-    match expr {
+    let found = match expr {
         Expr::Name(name) => definitions_of_name(model, name),
         Expr::Attribute(attribute) => {
             module_by_name(model, &attribute.value).map_or_default(|module| {
@@ -2910,47 +2952,9 @@ fn definitions_by_name<'db>(
                 )
             })
         }
+        Expr::Subscript(generic) => return base_by_name(model, &generic.value),
         _ => Vec::new(),
-    }
-}
-
-fn is_in_typing<'db>(model: &SemanticModel<'db>, definition: Definition<'db>) -> bool {
-    ["typing", "typing_extensions"].iter().any(|name| {
-        model
-            .resolve_module(Some(name), 0)
-            .and_then(|module| module.file(model.db()))
-            == Some(definition.file(model.db()))
-    })
-}
-
-/// Whether the stub of `typing` defines a form that takes types in brackets, such as `Union` or
-/// `List`, and not a value such as `__all__`.
-fn is_special_form<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool {
-    let module = parsed_module(db, definition.python_file(db)).load(db);
-    let is_named = |expr: &Expr, name: &str| expr.as_name_expr().is_some_and(|it| it.id == name);
-    match definition.kind(db) {
-        DefinitionKind::Class(_) => true,
-        DefinitionKind::AnnotatedAssignment(form) => match form.annotation(&module) {
-            // `Generic: type[_Generic]`
-            Expr::Subscript(held) => is_named(&held.value, "type"),
-            held => is_named(held, "_SpecialForm"),
-        },
-        // `List = _Alias()`
-        DefinitionKind::Assignment(form) => form
-            .value(&module)
-            .as_call_expr()
-            .is_some_and(|call| is_named(&call.func, "_Alias")),
-        _ => false,
-    }
-}
-
-/// Like [`base_of`], but going by the names in the code and not by types.
-fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor<'db>> {
-    let db = model.db();
-    if let Expr::Subscript(generic) = expr {
-        return base_by_name(model, &generic.value);
-    }
-    let found = definitions_by_name(model, expr);
+    };
     let mut definitions = found.iter().filter_map(ResolvedDefinition::definition);
     if let Some(class) = definitions
         .clone()
@@ -2959,7 +2963,136 @@ fn base_by_name<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Ancestor
         return Some(Ancestor::Known(class));
     }
     // `Generic` and `Protocol` are not classes there.
-    (!definitions.any(|definition| is_in_typing(model, definition))).then_some(Ancestor::Unknown)
+    let is_typing = |definition: Definition<'db>| {
+        ["typing", "typing_extensions"].iter().any(|name| {
+            model
+                .resolve_module(Some(name), 0)
+                .and_then(|module| module.file(db))
+                == Some(definition.file(db))
+        })
+    };
+    (!definitions.any(is_typing)).then_some(Ancestor::Unknown)
+}
+
+/// A name in a scope of a file.
+type Place<'db> = (ProgramFile<'db>, FileScopeId, Name);
+
+/// Everything that may give a name its value, also a function that does so with `global`. `None`
+/// when nothing does, when there are too many to look at, or when the name is another scope's.
+fn all_definitions<'db>(
+    db: &'db dyn SemanticDb,
+    (file, scope, name): &Place<'db>,
+) -> Option<Vec<Definition<'db>>> {
+    let index = semantic_index(db, *file);
+    let table = index.place_table(*scope);
+    let id = table.symbol_id(name.as_str())?;
+    if table.symbol(id).has_scope_declaration() {
+        return None;
+    }
+    let uses = index.use_def_map(db, *scope);
+    let bindings = uses.reachable_symbol_bindings(id);
+    let declarations = uses.reachable_symbol_declarations(id);
+    let found: Vec<_> = bindings
+        .filter_map(|binding| binding.binding.definition())
+        .chain(declarations.filter_map(|declaration| declaration.declaration.definition()))
+        .take(MOST_DEFINITIONS + 1)
+        .collect();
+    (!found.is_empty() && found.len() <= MOST_DEFINITIONS).then_some(found)
+}
+
+/// The module that a name holds, if only `import module` or `import module as name` binds it.
+fn only_module<'db>(db: &'db dyn SemanticDb, place: &Place<'db>) -> Option<ProgramFile<'db>> {
+    let file = place.0;
+    let parsed = parsed_module(db, file.python_file(db)).load(db);
+    let mut modules = all_definitions(db, place)?.into_iter().map(|definition| {
+        let DefinitionKind::Import(import) = definition.kind(db) else {
+            return None;
+        };
+        let alias = import.alias(&parsed);
+        let full_name = alias.name.id.as_str();
+        // `import a.b` binds `a`.
+        let package = full_name.split('.').next()?;
+        Some(alias.asname.as_ref().map_or(package, |_| full_name))
+    });
+    let module = modules.next()??;
+    if !modules.all(|other| other == Some(module)) {
+        return None;
+    }
+    let module = SemanticModel::new(db, file).resolve_module(Some(module), 0)?;
+    Some(db.program_file(module.file(db)?))
+}
+
+/// Whether a name can hold nothing but classes and forms of `typing`, wherever the imports lead.
+fn holds_only_types<'db>(db: &'db dyn SemanticDb, place: Place<'db>) -> bool {
+    let mut seen = HashSet::from([place.clone()]);
+    let mut left = vec![place];
+    let mut has_type = false;
+    while let Some(place) = left.pop() {
+        let Some(definitions) = all_definitions(db, &place) else {
+            return false;
+        };
+        let (file, _, name) = place;
+        let parsed = parsed_module(db, file.python_file(db)).load(db);
+        let module = standard_module(db, file);
+        for definition in definitions {
+            let kind = definition.kind(db);
+            let (import, name) = match kind {
+                DefinitionKind::ImportFrom(import) => {
+                    let alias = import.alias(&parsed);
+                    (import.import(&parsed), alias.name.id.clone())
+                }
+                DefinitionKind::StarImport(import) => (import.import(&parsed), name.clone()),
+                DefinitionKind::Class(class)
+                    // A decorator may make something else of it.
+                    if module.is_some() || class.node(&parsed).decorator_list.is_empty() =>
+                {
+                    has_type = true;
+                    continue;
+                }
+                _ if matches!(module, Some("typing" | "typing_extensions"))
+                    && is_special_form(kind, &parsed) =>
+                {
+                    has_type = true;
+                    continue;
+                }
+                _ => return false,
+            };
+            let model = SemanticModel::new(db, file);
+            let source = model
+                .resolve_module(import.module.as_deref(), import.level)
+                .and_then(|module| module.file(db));
+            let Some(source) = source else {
+                return false;
+            };
+            let place = (db.program_file(source), FileScopeId::global(), name);
+            if seen.insert(place.clone()) {
+                left.push(place);
+            }
+        }
+        if seen.len() > MOST_DEFINITIONS {
+            return false;
+        }
+    }
+    has_type
+}
+
+/// Whether the stub of `typing` defines a form that takes types in brackets here, such as `Union` or
+/// `List`, and not a value such as `__all__`.
+fn is_special_form(kind: &DefinitionKind, module: &ParsedModuleRef) -> bool {
+    let is_named = |expr: &Expr, name: &str| expr.as_name_expr().is_some_and(|it| it.id == name);
+    match kind {
+        DefinitionKind::AnnotatedAssignment(form) => match form.annotation(module) {
+            // `Generic: type[_Generic]`
+            Expr::Subscript(held) => is_named(&held.value, "type"),
+            held => is_named(held, "_SpecialForm"),
+        },
+        // `List = _Alias()`
+        DefinitionKind::Assignment(form) => form
+            .value(module)
+            .as_call_expr()
+            .is_some_and(|call| is_named(&call.func, "_Alias")),
+        _ => false,
+    }
 }
 
 /// The targets that `first` leads to, when `onward` tells the next step from each name. `known` has

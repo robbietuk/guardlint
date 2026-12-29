@@ -1,8 +1,8 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use super::{BAN, bans, check_marks_among, findings, marked_lines, project, run};
+use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
 
 #[test]
 fn a_ban_follows_the_name_through_aliases_but_not_look_alikes() {
@@ -274,6 +274,126 @@ fn a_ban_on_a_package_in_the_project_environment_follows_types() {
         ]),
         ["2 local/web"]
     );
+}
+
+/// The path of a module in an environment made by `venv`, or by conda.
+fn installed(environment: &str, module: &str) -> String {
+    let packages = if cfg!(windows) {
+        "Lib/site-packages"
+    } else {
+        "lib/python3.12/site-packages"
+    };
+    format!("{environment}/{packages}/{module}")
+}
+
+#[test]
+fn a_hook_of_pre_commit_also_finds_packages_in_the_active_conda_environment() {
+    let config = |more: &str| {
+        format!(
+            "{more}\nselect = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n"
+        )
+    };
+    let library = "class Session:\n    def get(self): ...\ndef open() -> Session: ...\n";
+    // One where the ban's method is found in no use, to see which package counts.
+    let other = "class Session:\n    def get(self): ...\ndef open() -> int: ...\n";
+    let venv = "home = .\nversion = 3.12.0\n";
+    let hook = "cache/py_env-python3.12";
+    let prek = "cache/python-abc";
+    let conda = "conda/envs/work";
+    let files = [
+        ("a.py", "import webby\nwebby.open().get()\n".to_string()),
+        ("cache/py_env-python3.12/pyvenv.cfg", venv.to_string()),
+        ("cache/python-abc/pyvenv.cfg", venv.to_string()),
+        ("cache/python-abc/.prek-hook.json", "{}".to_string()),
+        ("mine/pyvenv.cfg", venv.to_string()),
+    ];
+    let check = |settings: &str, more: &[(String, &str)], variables: &[(&str, &str)]| {
+        let settings = config(settings);
+        let empty = ["cache/py_env-python3.12", "cache/python-abc", "mine"]
+            .map(|environment| (installed(environment, "other.py"), ""));
+        let mut all: Vec<(&str, &str)> = vec![("guardlint.toml", &settings)];
+        all.extend(files.iter().map(|(path, text)| (*path, text.as_str())));
+        all.extend(empty.iter().map(|(path, text)| (path.as_str(), *text)));
+        all.extend(more.iter().map(|(path, text)| (path.as_str(), *text)));
+        let folder = project(&all);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"));
+        command.args(["check", "a.py"]).current_dir(folder.path());
+        for name in [
+            "VIRTUAL_ENV",
+            "CONDA_PREFIX",
+            "CONDA_DEFAULT_ENV",
+            "_CONDA_ROOT",
+            "PRE_COMMIT",
+        ] {
+            command.env_remove(name);
+        }
+        for (name, value) in variables {
+            if ["VIRTUAL_ENV", "CONDA_PREFIX", "_CONDA_ROOT"].contains(name) {
+                command.env(name, folder.path().join(value));
+            } else {
+                command.env(name, value);
+            }
+        }
+        let output = command.output().unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        (out.contains("a.py:2:"), err)
+    };
+    let in_conda = [(installed(conda, "webby/__init__.py"), library)];
+    let started = [
+        ("PRE_COMMIT", "1"),
+        ("VIRTUAL_ENV", hook),
+        ("CONDA_PREFIX", conda),
+        ("CONDA_DEFAULT_ENV", "work"),
+    ];
+    // What differs from that, and whether the package in conda is found.
+    let cases: [(&[(&str, &str)], bool); 7] = [
+        (&[], true),
+        (&[("VIRTUAL_ENV", prek)], true),
+        // An environment that the user chose, as with `language: system`.
+        (&[("VIRTUAL_ENV", "mine")], false),
+        (&[("CONDA_DEFAULT_ENV", "base")], false),
+        (&[("_CONDA_ROOT", conda)], false),
+        (&[("CONDA_PREFIX", "nowhere")], false),
+        // One that holds only tools.
+        (&[("CONDA_PREFIX", "cache")], false),
+    ];
+    for (changed, expected) in cases {
+        let variables = [&started, changed].concat();
+        let (found, err) = check("", &in_conda, &variables);
+        assert_eq!(found, expected, "{changed:?}: {err}");
+        assert_eq!(err.contains("is not installed"), !expected, "{err}");
+        assert!(!err.contains("conda environment"), "{err}");
+    }
+    let (found, _) = check("", &in_conda, &started[1..]);
+    assert!(!found, "pre-commit did not start it");
+
+    // It says where it looked.
+    let (_, err) = check("", &[(installed(conda, "other.py"), "")], &started);
+    assert!(
+        err.contains("py_env-python3.12 and in the active conda environment "),
+        "{err}"
+    );
+
+    // What pre-commit installed for the hook comes first, and the project's own environment before both.
+    let both = [
+        &in_conda[..],
+        &[(installed(hook, "webby/__init__.py"), other)],
+    ]
+    .concat();
+    assert!(!check("", &both, &started).0);
+    let own = [
+        &in_conda[..],
+        &[
+            (".venv/pyvenv.cfg".to_string(), venv),
+            (installed(".venv", "other.py"), ""),
+        ],
+    ]
+    .concat();
+    let (found, err) = check("", &own, &started);
+    assert!(!found && err.contains(".venv), so"), "{err}");
+    let (found, err) = check("python = 'mine'", &in_conda, &started);
+    assert!(!found && err.contains("mine), so"), "{err}");
 }
 
 #[test]
@@ -1835,24 +1955,38 @@ Union[int, str]  # bad
 typing.Optional[int]  # bad
 ";
     check_marks("typing._SpecialForm.__getitem__", "", source);
+    let source = "from typing import List, Union
+List[int]  # bad
+Union[int, str]
+";
+    check_marks("typing._Alias.__getitem__", "", source);
 }
 
 #[test]
 fn a_name_with_many_values_does_not_make_brackets_slow() {
-    const MANY: usize = 4000;
+    const MANY: usize = 2000;
     let values: String = (0..MANY)
         .map(|value| format!("if c({value}): x = [{value}]\n"))
         .collect();
-    let uses: String = (0..MANY)
-        .map(|use_| format!("def f{use_}(): x[0]\n"))
-        .collect();
-    let start = Instant::now();
-    let found = findings(&[
-        ("guardlint.toml", &bans(&["builtins.list.__getitem__"])),
-        ("a.py", &format!("{values}{uses}")),
-    ]);
-    assert_eq!(found.len(), MANY);
-    assert!(start.elapsed() < Duration::from_secs(20));
+    let seconds = |method: &str, used: &str| {
+        let uses: String = (0..MANY / 2)
+            .map(|at| format!("def f{at}(): {used}\ndef g{at}():\n    global x\n    {used}\n"))
+            .collect();
+        let start = Instant::now();
+        let found = findings(&[
+            (
+                "guardlint.toml",
+                &bans(&[&format!("builtins.list.{method}")]),
+            ),
+            ("a.py", &format!("{values}{uses}")),
+        ]);
+        assert_eq!(found.len(), MANY);
+        start.elapsed().as_secs_f64()
+    };
+    // Only for brackets does guardlint first look at what the name is bound to.
+    let plus = seconds("__add__", "x + []");
+    let brackets = seconds("__getitem__", "x[0]");
+    assert!(brackets < 3.0 * plus + 1.0, "{brackets} s and {plus} s");
 }
 
 #[test]

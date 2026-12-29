@@ -317,6 +317,7 @@ message = "No."
 
 ```python
 import typing as t
+from collections.abc import Mapping
 from typing import Dict, List, Union
 
 def in_function() -> None:
@@ -335,7 +336,8 @@ class Box(t.Generic[t.TypeVar("T")]): ...
 
 Boxes = Box["Json"]
 Rows = List["Json"]
-Json = Union[Boxes, Rows, None]
+Pairs = Mapping[str, "Json"]
+Json = Union[Boxes, Rows, Pairs, None]
 ```
 
 ## Brackets of values that look like a type
@@ -394,6 +396,72 @@ def shadowed(List: list[int], rows: dict[str, int]) -> int:
         + Rows[0]  #! local/no-item
         + rows["a"]  #! local/no-item
     )
+```
+
+## Brackets of a name that something else may replace
+
+A class or an import is no proof of a type when a function, a class body or another module can give the name something else.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-item"
+names = ["builtins.list.__getitem__", "own.Shelf.__getitem__"]
+message = "No."
+```
+
+```python own.py
+class Shelf:
+    def __getitem__(self, key: str) -> int: ...
+
+from collections import deque as Crate
+
+def swap() -> None:
+    global Crate
+    Crate = [1]
+```
+
+```python passed_on.py
+from own import *
+```
+
+```python
+import own
+import own as plain
+from collections import deque as rows
+from passed_on import Crate
+from typing import List
+
+def load() -> None:
+    global rows, List
+    rows = [1]
+    List = [1]
+
+def first() -> int:
+    from collections import deque as Far
+    def swap() -> None:
+        nonlocal Far
+        Far = [1]
+    def read() -> int:
+        return Far[0]  #! local/no-item
+    return (
+        rows[0]  #! local/no-item
+        + List[0]  #! local/no-item
+    )
+
+Crate[0]  #! local/no-item
+own.Crate[0]  #! local/no-item
+plain.Crate[0]  #! local/no-item
+
+shelf = own.Shelf()
+other = own.Shelf()
+
+class Body:
+    first = shelf["a"]  #! local/no-item
+    second = other["a"]  #! local/no-item
+    class shelf: ...
+    from collections import deque as other
 ```
 
 ## A function that is replaced by a decorated version of itself
