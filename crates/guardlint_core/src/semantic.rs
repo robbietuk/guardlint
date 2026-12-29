@@ -3388,8 +3388,6 @@ pub(crate) trait FileTypeSource {
     /// Whether ty decided that this code never runs, and so gives it no type.
     fn is_unreachable(&self, expr: &Expr) -> bool;
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool>;
-    /// See [`crate::FileContext::catches_every_error`].
-    fn catches_every_error(&self, kind: &Expr) -> bool;
     /// The full names of what a name or attribute refers to, where it is defined.
     fn full_names(&self, expr: &Expr) -> Vec<String>;
     /// Where this file defines what a name or attribute refers to, with `None` for another file.
@@ -3431,19 +3429,6 @@ impl FileTypeSource for OpenFile<'_> {
 
     fn is_unreachable(&self, expr: &Expr) -> bool {
         matches!(expr.inferred_type(&self.model), Some(Type::Never))
-    }
-
-    fn catches_every_error(&self, kind: &Expr) -> bool {
-        let db = self.model.db();
-        let mut classes = Vec::new();
-        add_classes_in(&self.model, kind, MOST_STEPS, &mut classes);
-        classes.into_iter().any(|class| {
-            standard_module(db, class.program_file(db)) == Some("builtins")
-                && matches!(
-                    class.name(db).as_deref(),
-                    Some("Exception" | "BaseException")
-                )
-        })
     }
 
     fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
@@ -3952,14 +3937,15 @@ fn add_classes_in<'db>(
         _ => {}
     }
     let db = model.db();
-    let parts = match expr.inferred_type(model) {
-        Some(Type::Union(union)) => union.elements(db).to_vec(),
-        held => held.into_iter().collect(),
-    };
     let known = classes.len();
-    classes.extend(parts.iter().filter_map(|&part| class_of(model, part)));
+    add_classes_of(db, &definitions(model, expr), steps, classes);
+    // Last, because this is slow in a long function: ty then works out the types of all of it.
     if classes.len() == known {
-        add_classes_of(db, &definitions(model, expr), steps, classes);
+        let parts = match expr.inferred_type(model) {
+            Some(Type::Union(union)) => union.elements(db).to_vec(),
+            held => held.into_iter().collect(),
+        };
+        classes.extend(parts.iter().filter_map(|&part| class_of(model, part)));
     }
 }
 

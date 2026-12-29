@@ -60,17 +60,12 @@ impl Swallowed {
                     "for x in y:\n    try:\n        a()\n    except (OSError, ValueError) as error:\n        continue",
                     "try:\n    a()\nexcept* ValueError:\n    'why not'",
                     "from contextlib import suppress\nwith suppress(OSError):\n    a()",
-                    "def f():\n    for x in y:\n        try:\n            return a()\n        except OSError:\n            continue\n    return None",
-                    "def f():\n    for x in y:\n        try:\n            return a()\n        except Exception:\n            continue\n    raise ValueError",
-                    "def f():\n    for x in y:\n        try:\n            a()\n        except OSError:\n            pass\n        if b:\n            return x\n    raise ValueError",
                 ],
                 &[
                     "try:\n    a()\nexcept Exception:\n    raise",
                     "try:\n    a()\nexcept Exception as error:\n    log(error)",
                     "try:\n    a()\nfinally:\n    pass",
                     "for x in y:\n    continue",
-                    "def f():\n    for x in y:\n        try:\n            return a()\n        except OSError:\n            continue\n    raise ValueError",
-                    "for x in y:\n    try:\n        z = a()\n        break\n    except OSError:\n        pass\nelse:\n    raise ValueError",
                 ],
             )),
             targets: vec![Target::new("contextlib.suppress")],
@@ -91,13 +86,13 @@ impl Rule for Swallowed {
         report.report(found.range, "`contextlib.suppress` hides the error");
     }
 
-    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
-        if !file.mentions("except") {
-            return;
-        }
-        let quiet = QuietHandlers::of(file);
-        for handler in quiet.found {
-            if !quiet.retried.contains(&handler.range()) {
+    fn wants_stmts(&self) -> bool {
+        true
+    }
+
+    fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        for handler in handlers(stmt) {
+            if does_nothing(&handler.body) {
                 let caught = caught(file, handler);
                 report.report(
                     header(file, handler),
@@ -106,252 +101,6 @@ impl Rule for Swallowed {
             }
         }
     }
-}
-
-/// The handlers of a file that do nothing, and which of them only lead to another attempt.
-struct QuietHandlers<'a, 'f> {
-    file: &'f FileContext<'a>,
-    found: Vec<&'a ExceptHandlerExceptHandler>,
-    /// Those in a loop that tries again and raises when no attempt worked.
-    retried: HashSet<TextRange>,
-    /// Inside a `with` or a `try`, which may drop a raise.
-    may_drop: bool,
-}
-
-impl<'a, 'f> QuietHandlers<'a, 'f> {
-    fn of(file: &'f FileContext<'a>) -> Self {
-        let mut quiet = Self {
-            file,
-            found: Vec::new(),
-            retried: HashSet::new(),
-            may_drop: false,
-        };
-        quiet.visit_body(&file.module().body);
-        quiet
-    }
-}
-
-impl<'a> Visitor<'a> for QuietHandlers<'a, '_> {
-    fn visit_body(&mut self, body: &'a [Stmt]) {
-        for (index, stmt) in body.iter().enumerate() {
-            let (each, otherwise) = match stmt {
-                Stmt::For(each) => (&each.body, &each.orelse),
-                // `while True:` never gives up.
-                Stmt::While(each) if !is_always_true(&each.test) => (&each.body, &each.orelse),
-                _ => {
-                    self.visit_stmt(stmt);
-                    continue;
-                }
-            };
-            let mut retried = Vec::new();
-            if !self.may_drop {
-                add_retried(each, Rest::NONE, &mut retried);
-            }
-            if !retried.is_empty()
-                && (raises_next(self.file, otherwise)
-                    || (otherwise.is_empty() && raises_next(self.file, &body[index + 1..])))
-            {
-                let named = retried.into_iter().filter(|handler| {
-                    let kind = handler.type_.as_deref();
-                    kind.is_some_and(|kind| !self.file.catches_every_error(kind))
-                });
-                self.retried.extend(named.map(Ranged::range));
-            }
-            self.visit_stmt(stmt);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let quiet = handlers(stmt).filter(|handler| does_nothing(&handler.body));
-        self.found.extend(quiet);
-        let outer = self.may_drop;
-        self.may_drop = may_drop_inside(stmt, outer);
-        walk_stmt(self, stmt);
-        self.may_drop = outer;
-    }
-
-    // No statement is inside an expression.
-    fn visit_expr(&mut self, _: &'a Expr) {}
-}
-
-/// How a round of a loop goes on when nothing goes wrong.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Round {
-    /// It always ends the loop.
-    Ends,
-    /// It may get to what comes next.
-    GoesOn,
-    /// It may start the next round although it did something already, so the rounds are not attempts at one thing.
-    StartsNext,
-}
-
-/// What comes after a statement in the same round.
-#[derive(Clone, Copy)]
-struct Rest {
-    round: Round,
-    may_leave: bool,
-}
-
-impl Rest {
-    const NONE: Self = Self {
-        round: Round::GoesOn,
-        may_leave: false,
-    };
-
-    /// The same, seen from before these statements.
-    fn after(self, body: &[Stmt]) -> Self {
-        Self {
-            round: match round_of(body, &mut true) {
-                Round::GoesOn => self.round,
-                round => round,
-            },
-            may_leave: self.may_leave || leaves_loop(body),
-        }
-    }
-}
-
-/// Adds the handlers in the body of a loop that do nothing but start the next round, if a round in which
-/// nothing goes wrong always ends the loop. Otherwise the raise after the loop says nothing about the error.
-fn add_retried<'a>(
-    body: &'a [Stmt],
-    mut rest: Rest,
-    retried: &mut Vec<&'a ExceptHandlerExceptHandler>,
-) {
-    // Backwards, to know what comes after each statement.
-    for stmt in body.iter().rev() {
-        let mut add = |body: &'a [Stmt]| add_retried(body, rest, retried);
-        match stmt {
-            // Then the round ends the same way whatever goes wrong.
-            Stmt::Try(attempt) if leaves_loop(&attempt.finalbody) => {}
-            Stmt::Try(attempt) => {
-                add_retried(&attempt.body, rest.after(&attempt.orelse), retried);
-                let mut add = |body: &'a [Stmt]| add_retried(body, rest, retried);
-                add(&attempt.orelse);
-                for handler in handlers_of(attempt) {
-                    add(&handler.body);
-                }
-                let inside = match round_of(&attempt.body, &mut false) {
-                    Round::GoesOn => round_of(&attempt.orelse, &mut true),
-                    round => round,
-                };
-                let quiet = handlers_of(attempt).filter(|handler| does_nothing(&handler.body));
-                retried.extend(quiet.filter(|handler| {
-                    if handler.body.iter().any(Stmt::is_continue_stmt) {
-                        inside == Round::Ends
-                            || (inside == Round::GoesOn && rest.round == Round::Ends)
-                    } else {
-                        // The rest of the round runs after the error, so it must not end the loop.
-                        inside == Round::Ends && !rest.may_leave
-                    }
-                }));
-            }
-            Stmt::With(block) => add(&block.body),
-            Stmt::If(branches) => {
-                add(&branches.body);
-                for clause in &branches.elif_else_clauses {
-                    add(&clause.body);
-                }
-            }
-            Stmt::Match(choice) => {
-                for case in &choice.cases {
-                    add(&case.body);
-                }
-            }
-            // `continue` in another loop is about something else.
-            _ => {}
-        }
-        rest = rest.after(std::slice::from_ref(stmt));
-    }
-}
-
-/// How the round goes on from these statements. `has_acted` says whether something but a test ran before.
-fn round_of(body: &[Stmt], has_acted: &mut bool) -> Round {
-    let one_of =
-        |bodies: &mut dyn Iterator<Item = &[Stmt]>, is_complete: bool, has_acted: &mut bool| {
-            let before = *has_acted;
-            let mut found = if is_complete {
-                Round::Ends
-            } else {
-                Round::GoesOn
-            };
-            for body in bodies {
-                let mut acted = before;
-                match round_of(body, &mut acted) {
-                    Round::StartsNext => return Round::StartsNext,
-                    Round::GoesOn => found = Round::GoesOn,
-                    Round::Ends => {}
-                }
-                *has_acted |= acted;
-            }
-            found
-        };
-    for stmt in body {
-        let round = match stmt {
-            Stmt::Continue(_) if *has_acted => Round::StartsNext,
-            // Otherwise `continue` only passes over something, before anything was done with it.
-            Stmt::Return(_) | Stmt::Break(_) | Stmt::Raise(_) | Stmt::Continue(_) => Round::Ends,
-            Stmt::If(branches) => {
-                let others = &branches.elif_else_clauses;
-                let is_complete = others.last().is_some_and(|last| last.test.is_none());
-                let others = others.iter().map(|clause| &*clause.body);
-                let mut all = std::iter::once(&*branches.body).chain(others);
-                one_of(&mut all, is_complete, has_acted)
-            }
-            Stmt::Match(choice) => {
-                let last = choice.cases.last();
-                let is_complete =
-                    last.is_some_and(|case| case.guard.is_none() && case.pattern.is_irrefutable());
-                one_of(
-                    &mut choice.cases.iter().map(|case| &*case.body),
-                    is_complete,
-                    has_acted,
-                )
-            }
-            Stmt::With(block) => round_of(&block.body, has_acted),
-            Stmt::Try(attempt) => match round_of(&attempt.body, has_acted) {
-                Round::GoesOn => round_of(&attempt.orelse, has_acted),
-                round => round,
-            },
-            Stmt::Pass(_) => Round::GoesOn,
-            _ => {
-                *has_acted = true;
-                Round::GoesOn
-            }
-        };
-        if round != Round::GoesOn {
-            return round;
-        }
-    }
-    Round::GoesOn
-}
-
-/// Whether these statements may end the loop that they are in, with `break` or `return`.
-fn leaves_loop(body: &[Stmt]) -> bool {
-    #[derive(Default)]
-    struct Exits {
-        in_other_loop: bool,
-        found: bool,
-    }
-    impl<'a> Visitor<'a> for Exits {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            let outer = self.in_other_loop;
-            match stmt {
-                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
-                Stmt::Return(_) => self.found = true,
-                Stmt::Break(_) => self.found |= !outer,
-                Stmt::For(_) | Stmt::While(_) => self.in_other_loop = true,
-                _ => {}
-            }
-            walk_stmt(self, stmt);
-            self.in_other_loop = outer;
-        }
-
-        // No statement is inside an expression.
-        fn visit_expr(&mut self, _: &'a Expr) {}
-    }
-    let mut exits = Exits::default();
-    exits.visit_body(body);
-    exits.found
 }
 
 struct SilentFallback {
@@ -514,23 +263,18 @@ impl<'a> Visitor<'a> for Attempts<'a> {
 
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let outer = self.may_drop;
-        self.may_drop = may_drop_inside(stmt, outer);
+        self.may_drop = match stmt {
+            Stmt::With(_) | Stmt::Try(_) => true,
+            // This runs when it is called, somewhere else.
+            Stmt::FunctionDef(_) => false,
+            _ => outer,
+        };
         walk_stmt(self, stmt);
         self.may_drop = outer;
     }
 
     // No statement is inside an expression.
     fn visit_expr(&mut self, _: &'a Expr) {}
-}
-
-/// Whether something around the statements in `stmt` may drop a raise: a `with` or a `try`.
-fn may_drop_inside(stmt: &Stmt, outer: bool) -> bool {
-    match stmt {
-        Stmt::With(_) | Stmt::Try(_) => true,
-        // This runs when it is called, somewhere else.
-        Stmt::FunctionDef(_) => false,
-        _ => outer,
-    }
 }
 
 /// Whether a handler only sets names, and the statement after the `try` surely fails because of one of
@@ -666,18 +410,6 @@ fn surely_fails(file: &FileContext, body: &[Stmt]) -> bool {
     false
 }
 
-/// Whether a block surely fails with a raise. This is quick for a block that has none.
-fn raises_next(file: &FileContext, body: &[Stmt]) -> bool {
-    let is_simple = |stmt: &&Stmt| {
-        matches!(
-            stmt,
-            Stmt::Expr(_) | Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_)
-        )
-    };
-    let next = body.iter().find(|stmt| !is_simple(stmt));
-    next.is_some_and(always_raises) && surely_fails(file, body)
-}
-
 /// Whether `sys.exit(...)`, `SystemExit(...)` or `Exit(code=...)` surely says that something went wrong: with
 /// a text, or a number that is not 0. Systems keep only the last byte of the number.
 fn exits_with_error(call: &ExprCall) -> bool {
@@ -694,11 +426,6 @@ fn exits_with_error(call: &ExprCall) -> bool {
         },
         _ => false,
     }
-}
-
-/// Whether a condition is a constant that is true, as in `while True:`.
-fn is_always_true(test: &Expr) -> bool {
-    Truthiness::from_expr(test, |_| false).into_bool() == Some(true)
 }
 
 /// Whether a statement can do nothing but raise. People write `assert False` for that, too.

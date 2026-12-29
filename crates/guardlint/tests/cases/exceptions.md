@@ -315,6 +315,50 @@ def read_kind(kind, text):
         return number
     raise ValueError(kind)
 
+def load_patiently(url):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    for attempt in range(3):
+        try:
+            return load(url)
+        except ConnectionError:
+            log.warning("attempt %s failed", attempt)
+            time.sleep(1)
+    raise ConnectionError(url)
+
+def load_from_any(mirrors):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    for mirror in mirrors:
+        try:
+            page = load(mirror)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("%s failed", mirror)
+            page = ""
+        if not page.startswith("moved"):
+            return page
+    raise ConnectionError(mirrors)
+
+def load_once(url):
+    """Load.
+
+    Raises:
+        ConnectionError: If no attempt worked.
+    """
+    for attempt in range(3):
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("attempt %s failed", attempt)
+            return None
+    raise ConnectionError(url)
+
 def read_stubborn(source):
     """Read.
 
@@ -757,254 +801,6 @@ async def tell(queue, item):
     except RuntimeError:
         await report("the queue is closed")
         return False
-```
-
-## Trying again, and raising when no attempt worked
-
-Nothing is hidden when the loop is followed by a raise. A broad `except` may still hide a mistake in the code.
-
-```toml
-select = ["exceptions/no-swallowed-errors"]
-```
-
-```python
-import time
-
-Anything = Exception
-
-def fetch(url: str) -> str:
-    for _ in range(3):
-        try:
-            return load(url)
-        except ConnectionError:
-            continue
-    raise RuntimeError("no connection")
-
-def fetch_later(url: str) -> str:
-    attempts = 0
-    while attempts < 3:
-        attempts += 1
-        try:
-            answer = load(url)
-        except (ConnectionError, TimeoutError):
-            continue
-        return answer
-    log("gave up")
-    raise RuntimeError("no connection")
-
-def first_open(ports):
-    for port in ports:
-        try:
-            server = serve(port)
-            break
-        except OSError:
-            pass
-        time.sleep(1)
-    else:
-        raise RuntimeError("no free port")
-    return server
-
-def fetch_or_none(url):
-    for _ in range(3):
-        try:
-            return load(url)
-        except ConnectionError:  #! exceptions/no-swallowed-errors "`ConnectionError` is caught and ignored"
-            continue
-    return None
-
-def fetch_or_raise_if_strict(url, strict):
-    for _ in range(3):
-        try:
-            return load(url)
-        except ConnectionError:  #! exceptions/no-swallowed-errors
-            continue
-    if strict:
-        raise RuntimeError("no connection")
-
-def fetch_anyhow(url):
-    for _ in range(3):
-        try:
-            return load(url)
-        except Anything:  #! exceptions/no-swallowed-errors
-            continue
-    for _ in range(3):
-        try:
-            return load(url)
-        except (OSError, Exception):  #! exceptions/no-swallowed-errors
-            continue
-    for _ in range(3):
-        try:
-            return load(url)
-        except:  #! exceptions/no-swallowed-errors
-            continue
-    raise RuntimeError("no connection")
-
-def fetch_forever(url):
-    while True:
-        try:
-            return load(url)
-        except ConnectionError:  #! exceptions/no-swallowed-errors
-            continue
-    raise RuntimeError("never")
-```
-
-## A loop that ends in a raise and still ignores an error
-
-The error has to start the next attempt, and the raise has to get out.
-
-```python
-def first_ready(pumps):
-    for pump in pumps:
-        try:
-            pump.wake()
-        except OSError:  #! exceptions/no-swallowed-errors
-            pass
-        if pump.ready:
-            return pump
-    raise RuntimeError("no pump is ready")
-
-def fetch_all(urls):
-    for url in urls:
-        for _ in range(3):
-            try:
-                save(load(url))
-                break
-            except ConnectionError:  #! exceptions/no-swallowed-errors
-                continue
-    raise SystemExit(0)
-
-def fetch_in_a_block(url, lock):
-    with lock:
-        for _ in range(3):
-            try:
-                return load(url)
-            except ConnectionError:  #! exceptions/no-swallowed-errors
-                continue
-        raise RuntimeError("no connection")
-```
-
-## A loop that goes on after a round that worked
-
-One round is not another attempt at the same thing here, so the error of a middle item is lost.
-
-```toml
-select = ["exceptions/no-swallowed-errors"]
-```
-
-```python
-def send_all(items):
-    for item in items:
-        try:
-            send(item)
-            if item.last:
-                return
-        except OSError:  #! exceptions/no-swallowed-errors
-            continue
-    raise ValueError("no last item")
-
-def send_all_then_look(items):
-    for item in items:
-        try:
-            send(item)
-        except OSError:  #! exceptions/no-swallowed-errors
-            continue
-        if not item.last:
-            continue
-        return
-    raise ValueError("no last item")
-
-def send_or_leave(items):
-    for item in items:
-        if item.ready:
-            try:
-                return send(item)
-            except OSError:  #! exceptions/no-swallowed-errors
-                pass
-        if item.last:
-            return
-    raise ValueError("no last item")
-
-def send_with_an_else(items):
-    for item in items:
-        try:
-            try:
-                return send(item)
-            except OSError:  #! exceptions/no-swallowed-errors
-                pass
-        except ValueError:
-            continue
-        else:
-            return None
-    raise ValueError("no item")
-
-def send_with_a_finally(items):
-    for item in items:
-        try:
-            return send(item)
-        except OSError:  #! exceptions/no-swallowed-errors
-            pass
-        finally:
-            return None
-    raise ValueError("no item")
-
-def ask_servers(servers, name):
-    for server in servers:
-        try:
-            if server.prefix:
-                if name.startswith(server.prefix):
-                    name = name.removeprefix(server.prefix)
-                else:
-                    continue
-            answer = server.ask(name)
-            return answer.text
-        except LookupError:
-            continue
-    raise LookupError(name)
-```
-
-## Every error under another name
-
-```toml
-select = ["exceptions/no-swallowed-errors"]
-```
-
-```python
-ALL = (Exception,)
-BROAD = (OSError, Exception)
-AnyError = Exception
-MORE = (OSError,) + ALL
-SOME = (OSError, KeyError)
-
-def fetch(url, kind):
-    for _ in range(3):
-        try:
-            return load(url)
-        except ALL:  #! exceptions/no-swallowed-errors
-            continue
-    for _ in range(3):
-        try:
-            return load(url)
-        except BROAD:  #! exceptions/no-swallowed-errors
-            continue
-    for _ in range(3):
-        try:
-            return load(url)
-        except AnyError:  #! exceptions/no-swallowed-errors
-            continue
-    for _ in range(3):
-        try:
-            return load(url)
-        except MORE:  #! exceptions/no-swallowed-errors
-            continue
-    raise RuntimeError("no connection")
-
-def fetch_some(url):
-    for _ in range(3):
-        try:
-            return load(url)
-        except SOME:
-            continue
-    raise RuntimeError("no connection")
 ```
 
 ## A stream that ends when the other side hangs up

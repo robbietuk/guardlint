@@ -11,8 +11,8 @@ use guardlint_core::{Catch, FileContext, Ranged, Reporter, Rule, RuleInfo, TextR
 use regex::Regex;
 
 use super::{
-    Names, QuietHandlers, SetNames, always_raises, assignment, caught, does_nothing, handlers_of,
-    header, holds, is_every_error, is_singleton, raises,
+    Names, SetNames, always_raises, assignment, caught, handlers_of, header, holds, is_every_error,
+    is_singleton, raises,
 };
 use crate::{describe, last_name, off_by_default};
 
@@ -66,26 +66,20 @@ impl Rule for BrokenPromise {
         if !file.mentions("except") && !file.mentions("suppress") {
             return;
         }
-        let mut functions = Functions {
-            file,
-            retried: &QuietHandlers::of(file).retried,
-            report,
-        };
+        let mut functions = Functions { file, report };
         functions.visit_body(&file.module().body);
     }
 }
 
 struct Functions<'f, 'a> {
     file: &'f FileContext<'a>,
-    /// See [`QuietHandlers`].
-    retried: &'f HashSet<TextRange>,
     report: &'f mut Reporter,
 }
 
 impl<'a> Visitor<'a> for Functions<'_, 'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if let Stmt::FunctionDef(function) = stmt {
-            check(self.file, function, self.retried, self.report);
+            check(self.file, function, self.report);
         }
         walk_stmt(self, stmt);
     }
@@ -94,12 +88,7 @@ impl<'a> Visitor<'a> for Functions<'_, 'a> {
     fn visit_expr(&mut self, _: &'a Expr) {}
 }
 
-fn check(
-    file: &FileContext,
-    function: &StmtFunctionDef,
-    retried: &HashSet<TextRange>,
-    report: &mut Reporter,
-) {
+fn check(file: &FileContext, function: &StmtFunctionDef, report: &mut Reporter) {
     let Some(docstring) = docstring_of(function) else {
         return;
     };
@@ -112,8 +101,7 @@ fn check(
         may_suppress: file.mentions("suppress"),
     };
     attempts.visit_body(&function.body);
-    let mut raised = Raised::default();
-    raised.visit_body(&function.body);
+    let raised = Raised::of(function);
     for attempt in attempts.found {
         let mut open = promises.clone();
         for handler in attempt.handlers(file) {
@@ -127,7 +115,6 @@ fn check(
                 catch != Catch::Always
             });
             if swallowed.is_empty()
-                || retried.contains(&handler.range)
                 || may_raise(file, handler.body)
                 || raises_later(function, &raised, attempt.body(), &handler)
             {
@@ -359,8 +346,16 @@ fn raises_later(
     if leaves_function(handler.body) {
         return false;
     }
+    let names_set = |body: &[Stmt]| -> HashSet<String> {
+        let mut set = SetNames(HashSet::new());
+        set.visit_body(body);
+        set.0.into_iter().map(ToString::to_string).collect()
+    };
+    let set = names_set(handler.body);
+    let end = handler.range.end();
     // Every attempt or place to look failed. With a value that the handler made up, the function may never get there.
-    let raises_at_end = function.body.last().is_some_and(|last| match last {
+    let last = function.body.last().filter(|last| last.start() >= end);
+    let raises_at_end = last.is_some_and(|last| match last {
         Stmt::Try(attempt) => {
             let mut others = handlers_of(attempt).peekable();
             others.peek().is_some()
@@ -368,25 +363,16 @@ fn raises_later(
         }
         _ => always_raises(last),
     });
-    if raises_at_end && does_nothing(handler.body) {
+    if raises_at_end && set.is_empty() {
         return true;
     }
-    let end = handler.range.end();
     let is_later = |raised: &HashMap<&str, TextSize>, name: &str| {
         raised.get(name).is_some_and(|&at| at >= end)
     };
-    // `if name:` with a raise in it, when `name` has this value.
     let is_raised_for = |name: &str, value: &Expr| {
-        let checks = raised.checks.get(name).into_iter().flatten().rev();
-        let mut later = checks.take_while(|check| check.start() >= end);
-        later.any(|check| holds(&check.test, &[(name, value)]) == Some(true))
+        let last = raised.last_holding.get(&(name, truth(value)));
+        last.is_some_and(|&at| at >= end)
     };
-    let names_set = |body: &[Stmt]| -> HashSet<String> {
-        let mut set = SetNames(HashSet::new());
-        set.visit_body(body);
-        set.0.into_iter().map(ToString::to_string).collect()
-    };
-    let set = names_set(handler.body);
     if set.iter().any(|name| is_later(&raised.alone, name)) {
         return true;
     }
@@ -455,9 +441,34 @@ struct Raised<'a> {
     checks: HashMap<&'a str, Vec<&'a StmtIf>>,
     /// Where each name gets a value, and the value if it is `True`, `False` or `None`.
     values: HashMap<&'a str, Vec<(TextSize, Option<&'a Expr>)>>,
+    /// The checks that hold when the name has this value, see [`truth`].
+    last_holding: HashMap<(&'a str, Option<bool>), TextSize>,
 }
 
-impl Raised<'_> {
+/// `None` for the value `None`.
+fn truth(value: &Expr) -> Option<bool> {
+    value.as_boolean_literal_expr().map(|value| value.value)
+}
+
+impl<'a> Raised<'a> {
+    fn of(function: &'a StmtFunctionDef) -> Self {
+        let mut raised = Self::default();
+        raised.visit_body(&function.body);
+        for (&name, checks) in &raised.checks {
+            let values = raised.values.get(name).into_iter().flatten();
+            let values: HashMap<_, _> = values
+                .filter_map(|(_, value)| value.map(|value| (truth(value), value)))
+                .collect();
+            for (truth, value) in values {
+                let mut last = checks.iter().rev();
+                let last = last.find(|check| holds(&check.test, &[(name, value)]) == Some(true));
+                let last = last.map(|check| ((name, truth), check.start()));
+                raised.last_holding.extend(last);
+            }
+        }
+        raised
+    }
+
     /// Whether something after `end` raises because of what is in this list or dictionary.
     fn is_collected(&self, list: &Expr, end: TextSize) -> bool {
         list.as_name_expr().is_some_and(|name| {
