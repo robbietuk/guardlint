@@ -578,6 +578,7 @@ impl Project {
         });
         Ok(Resolver {
             db: &self.db,
+            program: Program::from_settings(&*self.db, &self.db.settings),
             probe: model,
             calls: self.db.model(&self.calls)?,
             kinds: &self.kinds,
@@ -588,6 +589,7 @@ impl Project {
             imported: RefCell::default(),
             assigned: RefCell::default(),
             may_hold: RefCell::default(),
+            renaming_modules: RefCell::default(),
             builtins: RefCell::default(),
             held: RefCell::default(),
             re_exported: RefCell::default(),
@@ -708,6 +710,8 @@ impl Database {
 /// One thread's view of the project, with every target already resolved.
 pub(crate) struct Resolver<'db> {
     db: &'db Database,
+    /// The settings that go with every file. Making it from them for each file takes time.
+    program: Program<'db>,
     probe: SemanticModel<'db>,
     calls: SemanticModel<'db>,
     kinds: &'db [TargetKind],
@@ -725,6 +729,8 @@ pub(crate) struct Resolver<'db> {
     assigned: RefCell<HashMap<ProgramFile<'db>, HashMap<Name, Vec<Name>>>>,
     /// The answers of [`Self::may_hold_target`] so far.
     may_hold: RefCell<HashMap<(ProgramFile<'db>, Name), bool>>,
+    /// The answers of [`Self::renaming_module`] so far, for each file that asked.
+    renaming_modules: RefCell<HashMap<ProgramFile<'db>, HashMap<String, Option<ProgramFile<'db>>>>>,
     /// What each builtin is, once it was asked for.
     builtins: RefCell<HashMap<Name, Rc<[ResolvedDefinition<'db>]>>>,
     /// The answers of [`Self::held_in`] so far.
@@ -1235,13 +1241,13 @@ impl<'db> Resolver<'db> {
         let file_of = |module: Option<&str>, level: u32| {
             // Without a file, the name can only be a module, and no target is one.
             let module = model.resolve_module(module, level)?;
-            Some(self.db.program_file(module.file(self.db)?))
+            Some(self.program_file(module.file(self.db)?))
         };
         let mut found = Vec::new();
         for value in self.values_of(file, name) {
             let Some((module, name)) = value.rsplit_once('.') else {
                 let builtins = self.file_of_module("builtins");
-                found.extend(builtins.map(|file| (self.db.program_file(file), value.clone())));
+                found.extend(builtins.map(|file| (self.program_file(file), value.clone())));
                 found.push((file, value));
                 continue;
             };
@@ -1387,7 +1393,7 @@ impl<'db> Resolver<'db> {
             return None;
         }
         Some(Export {
-            module: self.db.program_file(module.file(self.db)?),
+            module: self.program_file(module.file(self.db)?),
             name: name.to_string(),
             by_star,
         })
@@ -2042,6 +2048,10 @@ impl<'db> Resolver<'db> {
         })
     }
 
+    fn program_file(&self, file: File) -> ProgramFile<'db> {
+        self.program.program_file(self.db, file)
+    }
+
     fn file_of_module(&self, name: &str) -> Option<File> {
         self.probe.resolve_module(Some(name), 0)?.file(self.db)
     }
@@ -2059,7 +2069,7 @@ impl<'db> Resolver<'db> {
             .resolve_module(import.module.as_deref(), import.level)
             .and_then(|module| module.file(self.db));
         if !module.is_some_and(|module| {
-            self.may_hold_target(self.db.program_file(module), &Name::new(symbol))
+            self.may_hold_target(self.program_file(module), &Name::new(symbol))
         }) {
             return Vec::new();
         }
@@ -2070,6 +2080,47 @@ impl<'db> Resolver<'db> {
             ImportAliasResolution::ResolveAliases,
         );
         self.matching_or_held(file, &found, targets)
+    }
+
+    /// The targets that the module with this full name holds under `name`, if it belongs to the project or
+    /// the standard library and does not define a target under that name itself.
+    pub(crate) fn held_by_module(
+        &self,
+        file: &OpenFile<'db>,
+        module: &str,
+        name: &str,
+    ) -> Rc<[usize]> {
+        let Some(module) = self.renaming_module(file, module) else {
+            return Rc::default();
+        };
+        let place = (module, Name::new(name));
+        // Most of the names that lead to a target are where it is defined. The engine finds those by name.
+        let homes = self.homes.as_ref();
+        if homes.is_some_and(|homes| homes.contains(&place))
+            || !self.may_hold_target(place.0, &place.1)
+        {
+            return Rc::default();
+        }
+        self.held_in(&Origin::Global(place.0, place.1))
+    }
+
+    /// The file of a module that may give a target another name. Following the names in installed packages
+    /// takes too much time.
+    fn renaming_module(&self, file: &OpenFile<'db>, module: &str) -> Option<ProgramFile<'db>> {
+        let importing = file.model.program_file();
+        let mut known = self.renaming_modules.borrow_mut();
+        let known = known.entry(importing).or_default();
+        if let Some(&found) = known.get(module) {
+            return found;
+        }
+        let found = file.model.resolve_module(Some(module), 0);
+        let found = found.filter(|found| {
+            let path = found.search_path(self.db);
+            path.is_none_or(|path| path.is_first_party() || path.is_standard_library())
+        });
+        let found = found.and_then(|found| Some(self.program_file(found.file(self.db)?)));
+        known.insert(module.to_string(), found);
+        found
     }
 
     /// Like [`Self::matching`], but also finds what a module holds under a name that it assigned, as
@@ -2185,7 +2236,7 @@ impl<'db> Resolver<'db> {
         let module = parsed_module(db, file.python_file(db)).load(db);
         let in_module = |from: &StmtImportFrom, name: &Name| {
             let module = model.resolve_module(from.module.as_deref(), from.level)?;
-            let file = db.program_file(module.file(db)?);
+            let file = self.program_file(module.file(db)?);
             Some(Origin::Global(file, name.clone()))
         };
         let onward = match definition.kind(db) {
@@ -2208,7 +2259,7 @@ impl<'db> Resolver<'db> {
                     .modules_at_use(&model, &attribute.value)
                     .into_iter()
                     .filter_map(|module| module.file(db))
-                    .map(|file| Origin::Global(db.program_file(file), attribute.attr.id.clone()))
+                    .map(|file| Origin::Global(self.program_file(file), attribute.attr.id.clone()))
                     .collect(),
                 _ => Vec::new(),
             },
@@ -2310,7 +2361,7 @@ impl<'db> Resolver<'db> {
     fn module_in(&self, package: Module<'db>, name: &str) -> Option<Module<'db>> {
         let db = self.db;
         if let Some(file) = package.file(db) {
-            let file = db.program_file(file);
+            let file = self.program_file(file);
             let table = semantic_index(db, file).place_table(FileScopeId::global());
             let is_bound = table
                 .symbol_id(name)
@@ -3651,7 +3702,7 @@ pub(crate) fn attribute_of(expr: &Expr, name: &str) -> ExprAttribute {
 }
 
 /// The name that an expression starts with, such as `self` for `self.parts[0]`.
-fn first_name(expr: &Expr) -> Option<&ExprName> {
+pub(crate) fn first_name(expr: &Expr) -> Option<&ExprName> {
     match expr {
         Expr::Name(name) => Some(name),
         Expr::Attribute(attribute) => first_name(&attribute.value),
