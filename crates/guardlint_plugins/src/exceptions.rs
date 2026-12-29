@@ -1,18 +1,20 @@
 //! Errors that are caught and then hidden.
 
+use std::collections::HashSet;
+
 use anyhow::{Result, bail};
 use guardlint_core::ast::helpers::map_callable;
 use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprLambda,
+    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprLambda, Identifier,
     InterpolatedStringElement, Operator, Stmt, StmtFunctionDef, StmtTry,
 };
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
 };
 
-use crate::{describe, last_name, off_by_default, size, statements_around};
+use crate::{describe, last_name, off_by_default, size};
 
 pub(crate) struct Exceptions;
 
@@ -172,6 +174,22 @@ impl SilentFallback {
         Ok(Self { info, allow })
     }
 
+    /// The names that a handler keeps the error under when it does nothing else with it, or `None` when
+    /// it is fine.
+    fn forgets<'a>(&self, handler: &'a ExceptHandlerExceptHandler) -> Option<Vec<&'a str>> {
+        let kind = handler.type_.as_deref();
+        // Doing nothing at all is the other rule.
+        if does_nothing(&handler.body)
+            || only_raises(&handler.body)
+            || kind.is_some_and(|kind| self.allows(kind))
+        {
+            return None;
+        }
+        let mut reader = Reaction::to(handler);
+        reader.visit_body(&handler.body);
+        (!reader.found && !reader.raises).then_some(reader.kept)
+    }
+
     /// Whether this can only catch errors that are allowed.
     fn allows(&self, caught: &Expr) -> bool {
         match caught {
@@ -194,31 +212,43 @@ impl Rule for SilentFallback {
     }
 
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let report_one = |handler: &ExceptHandlerExceptHandler, report: &mut Reporter| {
+            let caught = caught(file, handler);
+            let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
+                "ends the loop"
+            } else {
+                "may be replaced by a fallback"
+            };
+            report.report(
+                header(file, handler),
+                format!("{caught} {result}, and nothing records it"),
+            );
+        };
+        // Outside a function, other code can read the names, so there they count as read.
         for handler in handlers(stmt) {
-            // Doing nothing at all is the other rule.
-            if does_nothing(&handler.body)
-                || only_raises(&handler.body)
-                || handler
-                    .type_
-                    .as_deref()
-                    .is_some_and(|kind| self.allows(kind))
-            {
-                continue;
+            if self.forgets(handler).is_some_and(|kept| kept.is_empty()) {
+                report_one(handler, report);
             }
-            let mut reader = Reaction::to(handler);
-            reader.visit_body(&handler.body);
-            if !reader.found && !reader.raises && !is_any_read(file, handler, &reader.kept) {
-                let caught = caught(file, handler);
-                let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
-                    "ends the loop"
-                } else {
-                    "may be replaced by a fallback"
-                };
-                report.report(
-                    header(file, handler),
-                    format!("{caught} {result}, and nothing records it"),
-                );
-            }
+        }
+        let Stmt::FunctionDef(function) = stmt else {
+            return;
+        };
+        let mut own = OwnHandlers(Vec::new());
+        own.visit_body(&function.body);
+        let mut keeping: Vec<_> = own
+            .0
+            .into_iter()
+            .filter_map(|handler| Some((handler, self.forgets(handler)?)))
+            .filter(|(_, kept)| !kept.is_empty())
+            .collect();
+        if keeping.is_empty() {
+            return;
+        }
+        let mut read = ReadNames::default();
+        read.visit_body(&function.body);
+        keeping.retain(|(_, kept)| !read.any && !kept.iter().any(|name| read.names.contains(name)));
+        for (handler, _) in keeping {
+            report_one(handler, report);
         }
     }
 }
@@ -946,56 +976,49 @@ fn names_given_to<'a>(stmt: &'a Stmt, error: &str) -> Option<Vec<&'a str>> {
     is_error.then(|| names.collect()).flatten()
 }
 
-/// Whether the function around a handler reads one of `names` anywhere. Outside a function, other code
-/// can read them too, so there they count as read.
-fn is_any_read(file: &FileContext, handler: &ExceptHandlerExceptHandler, names: &[&str]) -> bool {
-    struct Finder<'n> {
-        names: &'n [&'n str],
-        found: bool,
-    }
-    impl<'a> Visitor<'a> for Finder<'_> {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            let shared = match stmt {
-                Stmt::Global(shared) => &*shared.names,
-                Stmt::Nonlocal(shared) => &*shared.names,
-                _ => &[],
-            };
-            self.found |= shared
-                .iter()
-                .any(|name| self.names.contains(&name.as_str()));
-            if !self.found {
-                walk_stmt(self, stmt);
-            }
-        }
+/// The handlers of a function, without those of functions and classes inside it.
+struct OwnHandlers<'a>(Vec<&'a ExceptHandlerExceptHandler>);
 
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            self.found |= expr.as_name_expr().is_some_and(|name| {
-                let name_is = name.id.as_str();
-                name.ctx.is_load()
-                    && (self.names.contains(&name_is) || matches!(name_is, "locals" | "vars"))
-            });
-            if !self.found {
-                walk_expr(self, expr);
-            }
+impl<'a> Visitor<'a> for OwnHandlers<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+            self.0.extend(handlers(stmt));
+            walk_stmt(self, stmt);
         }
     }
-    if names.is_empty() {
-        return false;
-    }
-    let around = statements_around(file, handler.range());
-    let scope = around.iter().rev().find_map(|stmt| match stmt {
-        Stmt::FunctionDef(function) => Some(Some(function)),
-        Stmt::ClassDef(_) => Some(None),
-        _ => None,
-    });
-    scope.flatten().is_none_or(|function| {
-        let mut finder = Finder {
-            names,
-            found: false,
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// The names that a function reads anywhere, or shares with code outside it.
+#[derive(Default)]
+struct ReadNames<'a> {
+    names: HashSet<&'a str>,
+    /// Something such as `locals()` can read any of them.
+    any: bool,
+}
+
+impl<'a> Visitor<'a> for ReadNames<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let shared = match stmt {
+            Stmt::Global(shared) => &*shared.names,
+            Stmt::Nonlocal(shared) => &*shared.names,
+            _ => &[],
         };
-        finder.visit_body(&function.body);
-        finder.found
-    })
+        self.names.extend(shared.iter().map(Identifier::as_str));
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(name) = expr
+            && name.ctx.is_load()
+        {
+            self.any |= matches!(name.id.as_str(), "locals" | "vars" | "eval" | "exec");
+            self.names.insert(&name.id);
+        }
+        walk_expr(self, expr);
+    }
 }
 
 /// `error` or `error.args` on a line of its own, or `_ = error`. All mention a name and do nothing with it.

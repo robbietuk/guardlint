@@ -316,6 +316,27 @@ def shown(host):
         why = error
         return "{why}".format(**locals())
 
+def by_name(host):
+    try:
+        return dial(host)
+    except OSError as error:
+        why = error
+        return eval("why")
+
+def one_of_two(host):
+    try:
+        return dial(host)
+    except OSError as error:  #! exceptions/no-silent-fallback
+        first = error
+    except ValueError as error:
+        second = error
+    def inner():
+        try:
+            return dial(host)
+        except OSError as error:  #! exceptions/no-silent-fallback
+            third = error
+    return inner() or second
+
 class Settings:
     problem = None
     try:

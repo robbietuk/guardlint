@@ -40,7 +40,9 @@ use ty_python_core::{
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
-use ty_python_semantic::types::{KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind};
+use ty_python_semantic::types::{
+    KnownClass, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind,
+};
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
     PythonVersionWithSource, ResolvedDefinition, SemanticModel, SysPrefixPathOrigin,
@@ -1443,7 +1445,7 @@ impl<'db> Resolver<'db> {
     ) -> Vec<usize> {
         let mut protocols = Vec::new();
         if let Some(held) = attribute.value.inferred_type(&file.model) {
-            add_protocols(self.db, held, &mut protocols);
+            add_protocols(&file.model, held, &mut protocols);
         }
         if protocols.is_empty() {
             return Vec::new();
@@ -1451,10 +1453,14 @@ impl<'db> Resolver<'db> {
         let environment = file.model.program_environment();
         let is_one = |&target: &usize| {
             self.object_with(target).is_some_and(|object| {
-                protocols.iter().any(|parts| {
-                    parts
-                        .iter()
-                        .all(|&part| object.is_assignable_to(self.db, &environment, part))
+                let class = class_definition(&self.calls, object);
+                let classes = class.map(|class| self.ancestors(class));
+                protocols.iter().any(|held| {
+                    let mut fits = held.fits.iter();
+                    fits.all(|&part| object.is_assignable_to(self.db, &environment, part))
+                        && !classes.iter().flat_map(|classes| classes.iter()).any(|class| {
+                            matches!(class, Ancestor::Known(class) if held.is_not.contains(class))
+                        })
                 })
             })
         };
@@ -1467,10 +1473,12 @@ impl<'db> Resolver<'db> {
         let function = module.syntax().body[target].as_function_def_stmt()?;
         let holder = function.body.last()?.as_function_def_stmt()?;
         let object = holder.body.first()?.as_expr_stmt()?;
-        object
-            .value
-            .inferred_type(&self.calls)
-            .filter(|held| matches!(held, Type::NominalInstance(_)))
+        let held = match object.value.inferred_type(&self.calls)? {
+            // The hint `float` also takes an `int`, and `complex` both. The class itself comes last.
+            Type::Union(union) => *union.elements(self.db).last()?,
+            held => held,
+        };
+        matches!(held, Type::NominalInstance(_)).then_some(held)
     }
 
     /// Adds the definitions in the classes that ty's own lookup passes over.
@@ -3244,29 +3252,64 @@ fn own_definitions<'db>(
         .collect()
 }
 
-/// Adds the Protocols that a value of the type `held` may be, each with what else is known of the value.
+/// What is known of a value that is typed as a Protocol.
+struct HeldProtocol<'db> {
+    /// The Protocol, and what else the value is.
+    fits: Vec<Type<'db>>,
+    /// The classes that it is no object of, as after `if isinstance(db, Connection): return`.
+    is_not: Vec<Definition<'db>>,
+}
+
+/// Adds the Protocols that a value of the type `held` may be.
 fn add_protocols<'db>(
-    db: &'db dyn SemanticDb,
+    model: &SemanticModel<'db>,
     held: Type<'db>,
-    protocols: &mut Vec<Vec<Type<'db>>>,
+    protocols: &mut Vec<HeldProtocol<'db>>,
 ) {
+    let db = model.db();
     let is_protocol = |part: &Type| matches!(part, Type::ProtocolInstance(_));
     match held {
         Type::Union(union) => {
             for &part in union.elements(db) {
-                add_protocols(db, part, protocols);
+                add_protocols(model, part, protocols);
             }
         }
         Type::Intersection(both) => {
-            let parts: Vec<Type> = both.iter_positive(db).collect();
-            if parts.iter().any(is_protocol) {
-                protocols.push(parts);
+            let fits: Vec<Type> = both.iter_positive(db).collect();
+            if fits.iter().any(is_protocol) {
+                let is_not = ruled_out(model, held);
+                protocols.push(HeldProtocol { fits, is_not });
             }
         }
-        Type::TypeAlias(alias) => add_protocols(db, alias.value_type(db), protocols),
-        _ if is_protocol(&held) => protocols.push(vec![held]),
+        Type::TypeAlias(alias) => add_protocols(model, alias.value_type(db), protocols),
+        _ if is_protocol(&held) => protocols.push(HeldProtocol {
+            fits: vec![held],
+            is_not: Vec::new(),
+        }),
         _ => {}
     }
+}
+
+/// The classes behind a `~` in an intersection such as `Store & ~Connection`. ty gives these to other
+/// programs only with the text for people. A generic class is `~Top[list[Unknown]]` there.
+fn ruled_out<'db>(model: &SemanticModel<'db>, both: Type<'db>) -> Vec<Definition<'db>> {
+    let environment = model.program_environment();
+    let shown = both.display(model.db(), &environment).to_string_parts();
+    let parts = shown.targets.iter().zip(&shown.details);
+    parts
+        .filter_map(|(range, detail)| {
+            let before = &shown.label[..range.start().to_usize()];
+            let before = before.strip_suffix("Top[").unwrap_or(before);
+            // In brackets, it is about what the Protocol holds: `Box[A & ~B]`.
+            let is_inside = before.matches('[').count() > before.matches(']').count();
+            match detail {
+                TypeDetail::Type(held) if before.ends_with('~') && !is_inside => {
+                    class_definition(model, *held)
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Whether a definition is an assignment such as `self.name = value`.

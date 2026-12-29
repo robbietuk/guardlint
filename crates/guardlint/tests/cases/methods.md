@@ -1117,6 +1117,109 @@ async def leave(pushing: Pushing, git: Git, waiting: Waiting, memory: Memory, fa
 save(sqlite3.connect("app.db"), None, sqlite3.connect("app.db"), [])
 ```
 
+## An object typed as a Protocol, after a test for a class
+
+What the test rules out is not what the object is, and neither is what inherits from that.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["app.db.Connection.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "no-count"
+names = ["builtins.list.count"]
+message = "Use `Counter`."
+```
+
+```python app/db.py
+class Base: ...
+
+class Connection(Base):
+    def commit(self) -> None: ...
+
+class Pooled(Connection): ...
+```
+
+```python
+from typing import Protocol
+from app.db import Base, Connection, Pooled
+
+class Store(Protocol):
+    def commit(self) -> None: ...
+
+class Counts(Protocol):
+    def count(self, value: object, /) -> int: ...
+
+def early(db: Store) -> None:
+    if isinstance(db, Connection):
+        return
+    db.commit()
+
+def branches(db: Store) -> None:
+    if isinstance(db, Connection):
+        db.commit()  #! local/no-commit "`app.db.Connection.commit` is banned"
+    else:
+        db.commit()
+
+def negated(db: Store | None) -> None:
+    if db and not isinstance(db, (Connection, str)):
+        db.commit()
+
+def matched(db: Store) -> None:
+    match db:
+        case Base():
+            pass
+        case _:
+            db.commit()
+
+def another_class(db: Store) -> None:
+    if not isinstance(db, Pooled):
+        db.commit()  #! local/no-commit possible
+    if db:
+        db.commit()  #! local/no-commit possible
+    if not isinstance(db, str):
+        db.commit()  #! local/no-commit possible
+
+def generic(names: Counts) -> int:
+    if isinstance(names, list):
+        return 0
+    return names.count("a")
+
+def generic_too(names: Counts) -> int:
+    return names.count("a")  #! local/no-count possible
+```
+
+## An object typed as a Protocol that `float` fits
+
+As a type hint, `float` also stands for `int`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-hex"
+names = ["builtins.float.hex", "builtins.complex.conjugate"]
+message = "Use `format`."
+```
+
+```python
+from typing import Protocol
+
+class Hex(Protocol):
+    def hex(self) -> str: ...
+
+class Conjugate(Protocol):
+    def conjugate(self) -> complex: ...
+
+def show(value: Hex, other: Conjugate) -> None:
+    value.hex()  #! local/no-hex possible
+    other.conjugate()  #! local/no-hex possible
+```
+
 ## An object typed as a Protocol, when objects of no known type are left out
 
 The same setting is for both.

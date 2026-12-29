@@ -1028,6 +1028,7 @@ not found, and if one is active on top of conda's, the hook looks in conda's.
   `store.get(...)` for a ban on `dict.get`.
 - **Always as possible,** because the object may be of any other class that fits. `unknown` in the ban decides, as for objects with no known
   type. A setting of its own would answer the same question twice.
+- **Not after a test that rules the class out,** as in the `else` of `if isinstance(db, sqlite3.Connection):`.
 - **Rare:** bans on 56 common methods, such as `Logger.info`, `dict.get` and `socket.close`, gave 25 more findings in 2,350 files of 20
   packages, beside 17,658 others. All 25 were on objects that can be of the banned class, such as a `Closable`.
 
