@@ -2943,9 +2943,7 @@ impl<'db> OpenFile<'db> {
 
     /// The type that an import or a class gives its name.
     fn type_from(&self, definition: Definition<'db>) -> Option<Type<'db>> {
-        if definition.place(self.model.db()).as_symbol().is_none() {
-            return None;
-        }
+        definition.place(self.model.db()).as_symbol()?;
         match definition.kind(self.model.db()) {
             DefinitionKind::Import(import) => import.alias(&self.module).inferred_type(&self.model),
             DefinitionKind::ImportFrom(import) => {
