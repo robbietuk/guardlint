@@ -1053,3 +1053,19 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
 **To change:** easy.
+
+## 82. A Protocol does not hide a banned method, when the class of that method fits it
+
+**Why:** the advice against `getattr` is to write a Protocol, and with one, `db.commit()` was the Protocol's own method. The ban on
+`sqlite3.Connection.commit` then said nothing, although a `Connection` is what gets passed.
+
+- **Only when the whole class fits,** names and types, as a type checker sees it. Going by the name of the method alone would report
+  `store.get(...)` for a ban on `dict.get`.
+- **Always as possible,** because the object may be of any other class that fits. `unknown` in the ban decides, as for objects with no known
+  type. A setting of its own would answer the same question twice.
+- **Not after a test that rules the class out,** as in the `else` of `if isinstance(db, sqlite3.Connection):`.
+- **Rare:** bans on 56 common methods, such as `Logger.info`, `dict.get` and `socket.close`, gave 25 more findings in 2,350 files of 20
+  packages, beside 17,658 others. All 25 were on objects that can be of the banned class, such as a `Closable`.
+
+**What this misses:** a subclass that fits when the class itself does not, and `self` inside the Protocol.
+**To change:** easy.

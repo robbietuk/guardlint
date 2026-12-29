@@ -283,6 +283,8 @@ from where it surely replaces the import. Some details:
   - `"report"` leaves out nothing.
 
   `check` prints the first 20 of these for each rule, and how many more there are.
+- **Objects typed as a Protocol.** With `def save(db: Store)`, where `Store` is a Protocol, `db.commit()` is reported as
+  possible when the class with the banned method fits all of `Store`. `unknown` counts for these too.
 - **Names that a package imports only when needed**, with a `__getattr__` in the module. guardlint warns, and matches
   by import name only. To find every use, ban both names, such as `shop.Box` and `shop.box.Box`, where it is defined.
 - **Packages that are not installed.** guardlint warns, and matches by import name only. It follows

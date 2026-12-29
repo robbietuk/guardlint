@@ -1683,7 +1683,7 @@ def end(charts): charts.close()  #! local/no-close possible
 
 ## An object with the type `object` after hasattr
 
-`hasattr` makes the call right for a type checker, and says nothing about the class. A type that says more is taken at its word.
+`hasattr` makes the call right for a type checker, and says nothing about the class. A class that says more is taken at its word.
 
 ```toml
 select = []
@@ -1695,13 +1695,9 @@ message = "Use `with db:`."
 ```
 
 ```python
-from typing import Protocol
-
 class Repo: ...
-class Commits(Protocol):
-    def commit(self) -> None: ...
 
-def save(thing: object, maybe: object | None, repo: Repo, own: Commits) -> None:
+def save(thing: object, maybe: object | None, repo: Repo) -> None:
     if hasattr(thing, "commit"):
         thing.commit()  #! local/no-commit possible
     if not isinstance(thing, str) and hasattr(thing, "commit"):
@@ -1710,7 +1706,252 @@ def save(thing: object, maybe: object | None, repo: Repo, own: Commits) -> None:
         maybe.commit()  #! local/no-commit possible
     if hasattr(repo, "commit"):
         repo.commit()
-    own.commit()
+```
+
+## An object typed as a Protocol
+
+It may be of any class that fits the Protocol, so also of the one with the banned method. A Protocol that asks for something else
+rules that class out.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+```
+
+```python app/stores.py
+from typing import Protocol
+
+class Store(Protocol):
+    def commit(self) -> None: ...
+
+class Undoing(Store, Protocol):
+    def rollback(self) -> None: ...
+
+class Pushing(Store, Protocol):
+    def push(self) -> None: ...
+
+class Git(Protocol):
+    def commit(self, message: str) -> str: ...
+
+class Waiting(Protocol):
+    async def commit(self) -> None: ...
+
+class Memory:
+    def commit(self) -> None: ...
+
+class Fake(Store):
+    def commit(self) -> None: ...
+```
+
+```python
+import sqlite3
+from app.stores import Fake, Git, Memory, Pushing, Store, Undoing, Waiting
+
+def save(db: Store, maybe: Store | None, undoing: Undoing, several: list[Store]) -> None:
+    db.commit()  #! local/no-commit possible "`sqlite3.Connection.commit`, which is banned: its class fits the Protocol"
+    if maybe is not None:
+        maybe.commit()  #! local/no-commit possible
+    undoing.commit()  #! local/no-commit possible
+    for each in several:
+        each.commit()  #! local/no-commit possible
+
+async def leave(pushing: Pushing, git: Git, waiting: Waiting, memory: Memory, fake: Fake) -> None:
+    pushing.commit()
+    git.commit("first")
+    await waiting.commit()
+    memory.commit()
+    fake.commit()
+
+save(sqlite3.connect("app.db"), None, sqlite3.connect("app.db"), [])
+```
+
+## An object typed as a Protocol, after a test for a class
+
+What the test rules out is not what the object is, and neither is what inherits from that.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["app.db.Connection.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "no-count"
+names = ["builtins.list.count"]
+message = "Use `Counter`."
+```
+
+```python app/db.py
+class Base: ...
+
+class Connection(Base):
+    def commit(self) -> None: ...
+
+class Pooled(Connection): ...
+```
+
+```python
+from typing import Protocol
+from app.db import Base, Connection, Pooled
+
+class Store(Protocol):
+    def commit(self) -> None: ...
+
+class Counts(Protocol):
+    def count(self, value: object, /) -> int: ...
+
+def early(db: Store) -> None:
+    if isinstance(db, Connection):
+        return
+    db.commit()
+
+def branches(db: Store) -> None:
+    if isinstance(db, Connection):
+        db.commit()  #! local/no-commit "`app.db.Connection.commit` is banned"
+    else:
+        db.commit()
+
+def negated(db: Store | None) -> None:
+    if db and not isinstance(db, (Connection, str)):
+        db.commit()
+
+def matched(db: Store) -> None:
+    match db:
+        case Base():
+            pass
+        case _:
+            db.commit()
+
+def another_class(db: Store) -> None:
+    if not isinstance(db, Pooled):
+        db.commit()  #! local/no-commit possible
+    if db:
+        db.commit()  #! local/no-commit possible
+    if not isinstance(db, str):
+        db.commit()  #! local/no-commit possible
+
+def generic(names: Counts) -> int:
+    if isinstance(names, list):
+        return 0
+    return names.count("a")
+
+def generic_too(names: Counts) -> int:
+    return names.count("a")  #! local/no-count possible
+```
+
+## A type variable that may stand for a Protocol
+
+The banned class may be behind the Protocol, so a use is possible, also when another type has a `commit` of its own.
+Code for another version of Python follows the same rules.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+```
+
+```python
+import sqlite3
+import sys
+from typing import Literal, Protocol
+
+class Store(Protocol):
+    def commit(self) -> None: ...
+
+class Git(Protocol):
+    def commit(self, message: str) -> str: ...
+
+class Holds[T](Protocol):
+    def commit(self) -> None: ...
+
+class Cloud:
+    def commit(self) -> None: ...
+
+def bound[T: Store](db: T) -> None:
+    db.commit()  #! local/no-commit possible "fits the Protocol"
+    if isinstance(db, sqlite3.Connection):
+        db.commit()  #! local/no-commit
+        return
+    db.commit()
+
+def several[T: (Store, Cloud)](db: T) -> None: db.commit()  #! local/no-commit possible "fits the Protocol"
+def beside[T: (Store, sqlite3.Connection)](db: T) -> None: db.commit()  #! local/no-commit possible "not every type"
+def other[T: (Git, Cloud)](db: T) -> None: db.commit("first")
+def union[T: (sqlite3.Connection, Cloud)](db: T | Store) -> None: db.commit()  #! local/no-commit possible
+
+def old(db: Store, git: Git) -> None:
+    if sys.version_info < (3, 0):
+        db.commit()  #! local/no-commit possible "fits the Protocol"
+        git.commit("first")
+        if not isinstance(db, sqlite3.Connection):
+            db.commit()
+
+def bracket_in_text(db: Holds[Literal["["]], other: Holds[Literal["]"]]) -> None:
+    if not isinstance(db, sqlite3.Connection):
+        db.commit()
+    if not isinstance(other, sqlite3.Connection):
+        other.commit()
+```
+
+## An object typed as a Protocol that `float` fits
+
+As a type hint, `float` also stands for `int`.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-hex"
+names = ["builtins.float.hex", "builtins.complex.conjugate"]
+message = "Use `format`."
+```
+
+```python
+from typing import Protocol
+
+class Hex(Protocol):
+    def hex(self) -> str: ...
+
+class Conjugate(Protocol):
+    def conjugate(self) -> complex: ...
+
+def show(value: Hex, other: Conjugate) -> None:
+    value.hex()  #! local/no-hex possible
+    other.conjugate()  #! local/no-hex possible
+```
+
+## An object typed as a Protocol, when objects of no known type are left out
+
+The same setting is for both.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+unknown = "ignore"
+message = "Use `with db:`."
+```
+
+```python
+from typing import Protocol
+
+class Store(Protocol):
+    def commit(self) -> None: ...
+
+def save(db: Store, thing) -> None:
+    db.commit()
+    thing.commit()
 ```
 
 ## A subclass of a named tuple that calls `super().__new__`

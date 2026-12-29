@@ -242,6 +242,7 @@ impl Rule for OldName {
             Resolution::MixedIn => {
                 "this class doesn't define it, but one that inherits from it may have it"
             }
+            Resolution::Protocol => "its loop fits the Protocol that the object is typed as",
             Resolution::SomeTypes => "it may be of another type",
             _ => "the object has no known type",
         };
