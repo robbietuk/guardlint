@@ -1,5 +1,7 @@
 //! Guesses that the code presents as facts.
 
+mod encoding;
+
 use std::collections::HashSet;
 use std::slice;
 
@@ -228,6 +230,7 @@ impl Plugin for Guesses {
                     ],
                 )),
             }),
+            Box::new(encoding::DefaultEncoding::new()),
         ])
     }
 }
