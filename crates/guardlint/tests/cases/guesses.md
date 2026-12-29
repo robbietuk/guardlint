@@ -522,3 +522,127 @@ def failed(future: Future):
     error = future.exception()
     return "busy" in str(error)  #! guesses/no-cause-from-error-text
 ```
+
+## Text files opened without an encoding
+
+A path is mostly an argument, an attribute, or made from another path, and seldom made where it is read.
+
+```toml
+select = ["guesses/no-default-encoding"]
+```
+
+```python
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+
+@dataclass
+class Store:
+    folder: Path
+
+    def load(self) -> str:
+        return (self.folder / "a.txt").read_text()  #! guesses/no-default-encoding
+
+    def files(self) -> list[str]:
+        return [path.read_text() for path in self.folder.glob("*")]  #! guesses/no-default-encoding
+
+    def rows(self, name: str | None) -> None:
+        with self.folder.joinpath("a.csv").open(newline="") as file:  #! guesses/no-default-encoding
+            csv.reader(file)
+        with open(self.folder / "b.csv", "a", newline="") as file:  #! guesses/no-default-encoding
+            csv.writer(file)
+        with open(self.folder / "c.csv", "a", newline="", encoding=name) as file:
+            csv.writer(file)
+
+class Zip:
+    def open(self, name: str) -> None: ...
+    def read_text(self) -> str: ...
+
+Zip().open("a.txt")
+Zip().read_text()
+```
+
+## A `read_text` that a mixin or a type variable may have from a path
+
+A class that joins `Loaded` with a path brings the method, and only one of the types of `Source` is a path.
+
+```toml
+select = ["guesses/no-default-encoding"]
+```
+
+```python
+from pathlib import Path
+from typing import TypeVar
+
+class Page:
+    def read_text(self) -> str: ...
+
+Source = TypeVar("Source", Path, Page)
+
+class Loaded:
+    def load(self, source: Source) -> str:
+        return self.read_text() + source.read_text()  #! guesses/no-default-encoding possible #! guesses/no-default-encoding possible
+```
+
+## An encoding or a mode that is given by position or is not written there
+
+Settings and wrappers often pass on a mode, or everything they were given.
+
+```toml
+select = ["guesses/no-default-encoding"]
+```
+
+```python
+import gzip, io, lzma, os
+from pathlib import Path
+
+def load(path: Path, mode: str, *rest: str, **options: str) -> None:
+    path.open("r", -1, "utf-8")
+    path.open("r", -1, None)  #! guesses/no-default-encoding
+    path.write_text("a", "utf-8")
+    path.read_text(None)  #! guesses/no-default-encoding
+    path.read_text(errors="replace")  #! guesses/no-default-encoding
+    path.read_text(*rest)  #! guesses/no-default-encoding possible "unless the unpacked arguments"
+    path.open(mode)  #! guesses/no-default-encoding possible "if it handles text"
+    path.open(mode, encoding="utf-8")
+    path.open("rb", **options)
+    path.open("r", **options)  #! guesses/no-default-encoding possible
+    path.open(encoding="utf-8", **options)
+    io.open(path, mode="r" "b")
+    io.open(path)  #! guesses/no-default-encoding
+    os.fdopen(3, "w", 1)  #! guesses/no-default-encoding
+    gzip.open(path, "rt", 9, "utf-8")
+    gzip.open(path, mode)  #! guesses/no-default-encoding possible
+    lzma.open(path, "wt")  #! guesses/no-default-encoding
+    io.TextIOWrapper(io.BytesIO(), "utf-8")
+```
+
+## The output of other programs, temporary files and logs
+
+These open a file or a pipe without a call to `open`.
+
+```toml
+select = ["guesses/no-default-encoding"]
+```
+
+```python
+import logging
+import subprocess
+import tempfile
+from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
+from subprocess import check_output
+
+subprocess.run(["ls"], text=False, universal_newlines=None)
+subprocess.Popen(["ls"], universal_newlines=True)  #! guesses/no-default-encoding
+check_output(["ls"], errors="replace")  #! guesses/no-default-encoding
+check_output(["ls"], text=True, encoding="utf-8")
+tempfile.TemporaryFile()
+tempfile.TemporaryFile("w+")  #! guesses/no-default-encoding
+tempfile.SpooledTemporaryFile(100, "w")  #! guesses/no-default-encoding
+tempfile.SpooledTemporaryFile(100, "wb")
+logging.FileHandler("a.log", "a", "utf-8")
+RotatingFileHandler("a.log", "a", 100, 3)  #! guesses/no-default-encoding
+TimedRotatingFileHandler("a.log", "D", 1, 3, "utf-8")
+logging.basicConfig(filename="a.log")  #! guesses/no-default-encoding
+logging.basicConfig(filename=None)
+```

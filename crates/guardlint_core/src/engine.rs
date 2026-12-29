@@ -317,9 +317,12 @@ impl Engine {
         let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
+        let (rules, settled) = split_off_settled(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
             .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
+        let settled_note = note_settled(&settled, config.target_version);
         unselected.extend(too_new);
+        unselected.extend(settled);
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
@@ -429,6 +432,7 @@ impl Engine {
             .chain(on_demand)
             .chain(hidden)
             .chain(python_note)
+            .chain(settled_note)
             .chain(left_out)
             .chain(unseen)
             .chain(plugin_notes)
@@ -1647,13 +1651,13 @@ impl<'a, 'db> Walk<'a, 'db> {
 
     /// Sends an attribute that may be any of the targets `ids`. `found` has those in each of the types
     /// that a type variable stands for, and those that were sent already, whose rules need no more.
-    /// `is_unknown` says that the object may be something with no known type.
+    /// `doubt` says why it may be something else.
     fn send_possible(
         &mut self,
         ids: &[usize],
+        doubt: Resolution,
         object: &Expr,
         found: &AttributeUse,
-        is_unknown: bool,
         range: TextRange,
         call: Option<&'a ExprCall>,
     ) {
@@ -1696,10 +1700,8 @@ impl<'a, 'db> Walk<'a, 'db> {
         for (rule, candidates) in wanted {
             let resolution = if is_certain(rule) {
                 Resolution::Definition
-            } else if is_unknown {
-                Resolution::Unknown
             } else {
-                Resolution::SomeTypes
+                doubt
             };
             for target in &candidates {
                 let found = Use {
@@ -2143,11 +2145,12 @@ impl<'a, 'db> Walk<'a, 'db> {
             || found.may_be_inherited
             || self.open.is_unknown(&attribute.value)
             || self.open.is_known_by_hasattr(&attribute.value);
+        let may_be_any = is_unknown || found.may_be_mixed_in;
         let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
         let candidates: Vec<usize> = candidates
             .iter()
             .copied()
-            .filter(|&id| is_unknown || is_in_types(id))
+            .filter(|&id| may_be_any || is_in_types(id))
             .collect();
         if candidates.is_empty() {
             return;
@@ -2168,11 +2171,18 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
+        let doubt = if found.may_be_mixed_in && !found.may_be_inherited {
+            Resolution::MixedIn
+        } else if is_unknown {
+            Resolution::Unknown
+        } else {
+            Resolution::SomeTypes
+        };
         self.send_possible(
             &unknown,
+            doubt,
             &attribute.value,
             &found,
-            is_unknown,
             expr.range(),
             call,
         );
@@ -2767,6 +2777,37 @@ fn note_too_new(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<St
         "the project supports Python {python}, so these rules do not run, because what they ask for \
          needs a newer one: {}. The version comes from `target-version`, or else from \
          `requires-python`.",
+        names.join(", ")
+    ))
+}
+
+/// Splits off the rules that ask for what every supported Python does by itself.
+fn split_off_settled(
+    rules: Vec<RuleEntry>,
+    python: Option<PythonVersion>,
+) -> (Vec<RuleEntry>, Vec<RuleEntry>) {
+    rules
+        .into_iter()
+        .partition(|entry| match (python, entry.info().until_python) {
+            (Some(python), Some(settled)) => python < settled,
+            _ => true,
+        })
+}
+
+/// One line about all the selected rules that the project's Python has made needless.
+fn note_settled(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<String> {
+    let python = python?;
+    let names: Vec<String> = rules
+        .iter()
+        .filter_map(|entry| Some(format!("{} ({})", entry.id, entry.info().until_python?)))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the project supports no Python before {python}, so these rules do not run, because Python does what \
+         they ask for by itself since the version in brackets: {}. The version comes from \
+         `target-version`, or else from `requires-python`.",
         names.join(", ")
     ))
 }

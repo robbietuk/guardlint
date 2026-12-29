@@ -468,6 +468,175 @@ class AuditedDb(Audited, sqlite3.Connection):
         self.commit()  #! local/no-commit
 ```
 
+## A mixin that calls what another class brings
+
+Nothing in `Audited` says where `commit` comes from, so it is only possible. A class with `@final`, or an enum with
+members, has no subclass that could bring it.
+
+```python
+import sqlite3
+from enum import Enum
+from typing import Any, final
+
+class Audited:
+    def note(self) -> None:
+        self.commit()  #! local/no-commit possible
+        super().commit()  #! local/no-commit possible
+        type(self).commit(self)  #! local/no-commit possible
+        if self:
+            self.commit()  #! local/no-commit possible
+        done = [self.commit() for _ in range(2)]  #! local/no-commit possible
+        if hasattr(self, "commit"):
+            self.commit()  #! local/no-commit possible
+        if hasattr(self, "commit") or hasattr(self, "save"):
+            self.commit()  #! local/no-commit possible
+        if not hasattr(self, "commit"):
+            return
+        self.commit()  #! local/no-commit possible
+
+    @classmethod
+    def make(cls) -> None:
+        cls.commit  #! local/no-commit possible
+        if hasattr(cls, "commit"):
+            cls.commit  #! local/no-commit possible
+
+    def other(self, one: "Audited") -> None:
+        one.commit()
+        Audited().commit()
+        self.commits()
+
+class AuditedDb(Audited, sqlite3.Connection): ...
+
+class Log:
+    def commit(self) -> None: ...
+
+class Named(Log):
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+        if hasattr(self, "commit"):
+            self.commit()
+
+class Made:
+    def __init__(self) -> None:
+        self.commit = print
+
+    def note(self) -> None:
+        self.commit()
+
+class Partly(Log):
+    def rollback(self) -> None:
+        super().rollback()
+        self.commit = print
+
+class Loose(Any):
+    def note(self) -> None:
+        if hasattr(self, "save"):
+            self.commit()
+
+@final
+class Alone:
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+
+class Color(Enum):
+    RED = 1
+
+    def note(self) -> None:
+        self.commit()
+        super().commit()
+
+class Shown(Enum):
+    def note(self) -> None:
+        self.commit()  #! local/no-commit possible
+```
+
+## A mixin whose `self` is also a type variable
+
+`self` stands for the class that joins the mixin, and `Db` for one of its types. In a value that may be either, a method
+that no type has may still come from another class, and one that only some types have is possible for that reason. An
+operator on `cls` needs a method of its metaclass, which no other class brings. With a type variable as its own type
+hint, `self` follows the types of that.
+
+```toml
+select = []
+
+[[ban]]
+id = "no-commit"
+names = ["sqlite3.Connection.commit"]
+message = "Use `with db:`."
+
+[[ban]]
+id = "no-add"
+names = ["a.Total.__add__"]
+message = "Use `sum`."
+```
+
+```python
+import sqlite3
+from typing import TypeVar, final
+
+class Total:
+    def __add__(self, other: int) -> int: ...
+
+@final
+class Cloud: ...
+
+@final
+class Disk: ...
+
+Db = TypeVar("Db", sqlite3.Connection, Cloud)
+Store = TypeVar("Store", Disk, Cloud)
+One = TypeVar("One", bound=Cloud)
+
+class Audited:
+    def note(self, db: Db, store: Store, one: One, own: bool) -> None:
+        self.commit()  #! local/no-commit possible
+        self + 1  #! local/no-add possible
+        some = self if own else db
+        some.commit()  #! local/no-commit possible
+        none = self if own else store
+        none.commit()  #! local/no-commit possible
+        none + 1  #! local/no-add possible
+        if hasattr(none, "commit"):
+            none.commit()  #! local/no-commit possible
+        single = self if own else one
+        single.commit()  #! local/no-commit possible
+        store.commit()
+
+    @classmethod
+    def make(cls, db: type[Db], store: type[Store], own: bool) -> None:
+        some = cls if own else db
+        some.commit  #! local/no-commit possible
+        none = cls if own else store
+        none.commit  #! local/no-commit possible
+        none + 1
+        cls + 1
+
+    def typed(self: Db) -> None:
+        self.commit()  #! local/no-commit possible
+
+    def typed_without(self: Store) -> None:
+        self.commit()
+
+class Log:
+    def commit(self) -> None: ...
+
+    def note(self, store: Store, own: bool) -> None:
+        (self if own else store).commit()
+
+    @classmethod
+    def make(cls, store: type[Store], own: bool) -> None:
+        (cls if own else store).commit
+
+@final
+class Alone:
+    def note(self, db: Db, store: Store, own: bool) -> None:
+        (self if own else db).commit()  #! local/no-commit possible
+        (self if own else store).commit()
+```
+
 ## Type parameters with an upper bound, new types and aliases
 
 All of these are ways to give one class another name in a type hint.
