@@ -32,6 +32,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
     rules in `modern`.
   - Code for another version of Python, such as below `if sys.version_info < (3, 11):`. `unknown = "ignore"` left it out, and without that
     it was only reported as possible.
+- **Bans on methods look through a Protocol.** With `sqlite3.Connection.commit` banned, `db.commit()` is reported as possible when `db` has a
+  Protocol as its type and a `Connection` fits it. `unknown = "ignore"` leaves these out, as it does for objects with no known type. `modern/no-manual-event-loop` and
+  `modern/no-default-executor` do the same for a Protocol that asyncio's event loop fits.
+- **`exceptions/no-silent-fallback` finds `last = error` when nothing in the function reads `last`,** as in a loop over several servers that forgets to
+  raise the last error.
+- **`typing/no-unexplained-ignore` finds `@no_type_check` without a comment that says why.** Write the reason beside the decorator or above it.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
   - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
   - `@area.setter` and the like on the function `area`, which is part of defining a banned property.

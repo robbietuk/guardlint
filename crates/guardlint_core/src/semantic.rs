@@ -43,7 +43,8 @@ use ty_python_semantic::types::ide_support::{
     UnreachableKind, static_member_type_for_attribute, unreachable_ranges,
 };
 use ty_python_semantic::types::{
-    IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeVarKind, UnionType,
+    IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind,
+    UnionType,
 };
 use ty_python_semantic::{
     AnalysisSettings, Db as SemanticDb, HasType, ImportAliasResolution, PythonEnvironment,
@@ -449,6 +450,10 @@ impl Project {
                 calls += &format!("import {}\n", parts[..module_parts].join("."));
                 for method in WAITED_FOR {
                     calls += &format!("    {name}(...).{method}\n");
+                }
+                if parts.len() > module_parts + 1 {
+                    let class = parts[..parts.len() - 1].join(".");
+                    calls += &format!("    def _(object_with: {class}): object_with\n");
                 }
             }
             kinds.push(if module_parts == 0 {
@@ -1575,7 +1580,15 @@ impl<'db> Resolver<'db> {
         {
             return (targets.to_vec(), Resolution::Unknown);
         }
-        (found.in_some_types(targets), Resolution::SomeTypes)
+        let in_types = found.in_some_types(targets);
+        let behind_protocol = self.through_protocol(file, attribute, targets);
+        let doubt = if in_types.is_empty() {
+            Resolution::Protocol
+        } else {
+            Resolution::SomeTypes
+        };
+        let either = |id: &usize| in_types.contains(id) || behind_protocol.contains(id);
+        (targets.iter().copied().filter(either).collect(), doubt)
     }
 
     /// Which targets are among what defines an attribute.
@@ -1631,6 +1644,52 @@ impl<'db> Resolver<'db> {
                 .without_twins(targets_here, || twins_of_attribute(&file.model, attribute)),
             ..AttributeUse::default()
         }
+    }
+
+    /// The targets that an attribute may be because the object is typed as a Protocol that their class
+    /// fits, as in `db.commit()` with `db: Store`.
+    fn through_protocol(
+        &self,
+        file: &OpenFile<'db>,
+        attribute: &ExprAttribute,
+        targets: &[usize],
+    ) -> Vec<usize> {
+        let mut protocols = Vec::new();
+        if let Some(held) = attribute.value.inferred_type(&file.model) {
+            file.add_protocols(held, &mut protocols);
+        }
+        if protocols.is_empty() {
+            return Vec::new();
+        }
+        let environment = file.model.program_environment();
+        let is_one = |&target: &usize| {
+            self.object_with(target).is_some_and(|object| {
+                let class = class_definition(&self.calls, object);
+                let classes = class.map(|class| self.ancestors(class));
+                protocols.iter().any(|held| {
+                    let mut fits = held.fits.iter();
+                    fits.all(|&part| object.is_assignable_to(self.db, &environment, part))
+                        && !classes.iter().flat_map(|classes| classes.iter()).any(|class| {
+                            matches!(class, Ancestor::Known(class) if held.is_not.contains(class))
+                        })
+                })
+            })
+        };
+        targets.iter().copied().filter(is_one).collect()
+    }
+
+    /// The type of an object of the class that has the target, such as `sqlite3.Connection`.
+    fn object_with(&self, target: usize) -> Option<Type<'db>> {
+        let module = parsed_module(self.db, self.calls.python_file()).load(self.db);
+        let function = module.syntax().body[target].as_function_def_stmt()?;
+        let holder = function.body.last()?.as_function_def_stmt()?;
+        let object = holder.body.first()?.as_expr_stmt()?;
+        let held = match object.value.inferred_type(&self.calls)? {
+            // The hint `float` also takes an `int`, and `complex` both. The class itself comes last.
+            Type::Union(union) => *union.elements(self.db).last()?,
+            held => held,
+        };
+        matches!(held, Type::NominalInstance(_)).then_some(held)
     }
 
     /// Adds the definitions in the classes that ty's own lookup passes over.
@@ -2674,6 +2733,50 @@ impl<'db> OpenFile<'db> {
             }
         };
         elements.iter().map(of_element).collect()
+    }
+
+    /// Adds the Protocols that a value of the type `held` may be, also when a type variable stands for one.
+    fn add_protocols(&self, held: Type<'db>, protocols: &mut Vec<HeldProtocol<'db>>) {
+        let db = self.model.db();
+        match held {
+            Type::Union(union) => {
+                for &part in union.elements(db) {
+                    self.add_protocols(part, protocols);
+                }
+            }
+            Type::Intersection(both) => {
+                let (variables, others): (Vec<_>, Vec<_>) = both
+                    .iter_positive(db)
+                    .partition(|&part| variable_definition(&self.model, part).is_some());
+                let all = if variables.is_empty() {
+                    vec![others]
+                } else {
+                    let parts = self.in_variables(held).into_iter();
+                    parts
+                        .filter(|part| !part.is_class)
+                        .map(|part| [&[part.held], &*others].concat())
+                        .collect()
+                };
+                for fits in all {
+                    if fits.iter().any(|&part| is_protocol(part)) {
+                        let is_not = ruled_out(&self.model, held);
+                        protocols.push(HeldProtocol { fits, is_not });
+                    }
+                }
+            }
+            Type::TypeAlias(alias) => self.add_protocols(alias.value_type(db), protocols),
+            _ if is_protocol(held) => protocols.push(HeldProtocol {
+                fits: vec![held],
+                is_not: Vec::new(),
+            }),
+            _ => {
+                for part in self.in_variables(held) {
+                    if !part.is_class {
+                        self.add_protocols(part.held, protocols);
+                    }
+                }
+            }
+        }
     }
 
     /// Leaves out the types that `isinstance` and the like rule out. `parts` is what a variable in
@@ -4230,6 +4333,41 @@ fn made_by_dataclass<'db>(
         let file = class.file(db);
         ResolvedDefinition::FileWithRange(FileRange::new(file, decorator.range()))
     })
+}
+
+/// What is known of a value that is typed as a Protocol.
+struct HeldProtocol<'db> {
+    /// The Protocol, and what else the value is.
+    fits: Vec<Type<'db>>,
+    /// The classes that it is no object of, as after `if isinstance(db, Connection): return`.
+    is_not: Vec<Definition<'db>>,
+}
+
+fn is_protocol(held: Type) -> bool {
+    matches!(held, Type::ProtocolInstance(_))
+}
+
+/// The classes behind a `~` in an intersection such as `Store & ~Connection`. ty gives these to other
+/// programs only with the text for people. A generic class is `~Top[list[Unknown]]` there.
+fn ruled_out<'db>(model: &SemanticModel<'db>, both: Type<'db>) -> Vec<Definition<'db>> {
+    let environment = model.program_environment();
+    let shown = both.display(model.db(), &environment).to_string_parts();
+    let parts = shown.targets.iter().zip(&shown.details);
+    parts
+        .filter_map(|(range, detail)| {
+            let before = &shown.label[..range.start().to_usize()];
+            let before = before.strip_suffix("Top[").unwrap_or(before);
+            // In brackets, it is about what the Protocol holds: `Box[A & ~B]`.
+            let outside_text = QUOTED.replace_all(before, "");
+            let is_inside = outside_text.matches('[').count() > outside_text.matches(']').count();
+            match detail {
+                TypeDetail::Type(held) if before.ends_with('~') && !is_inside => {
+                    class_definition(model, *held)
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Whether a definition is an assignment such as `self.name = value`.

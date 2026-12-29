@@ -13,8 +13,9 @@ mod structure;
 mod testing;
 mod typing;
 
-use guardlint_core::ast::Expr;
-use guardlint_core::{Plugin, RuleInfo, TextRange, TextSize};
+use guardlint_core::ast::visitor::{Visitor, walk_stmt};
+use guardlint_core::ast::{Expr, Stmt};
+use guardlint_core::{FileContext, Plugin, Ranged, RuleInfo, TextRange, TextSize};
 
 /// Every plugin, in the order their rules are listed.
 pub fn all() -> Vec<Box<dyn Plugin>> {
@@ -70,6 +71,34 @@ fn last_name(expr: &Expr) -> Option<&str> {
         Expr::Attribute(attribute) => Some(attribute.attr.as_str()),
         _ => None,
     }
+}
+
+/// The statements that a place in a file is in, from the outside in.
+fn statements_around<'a>(file: &FileContext<'a>, range: TextRange) -> Vec<&'a Stmt> {
+    struct Finder<'a> {
+        range: TextRange,
+        found: Vec<&'a Stmt>,
+    }
+    impl<'a> Visitor<'a> for Finder<'a> {
+        fn visit_body(&mut self, body: &'a [Stmt]) {
+            let at = body.partition_point(|stmt| stmt.end() < self.range.end());
+            if let Some(stmt) = body.get(at)
+                && stmt.range().contains_range(self.range)
+            {
+                self.found.push(stmt);
+                walk_stmt(self, stmt);
+            }
+        }
+
+        // No statement is inside an expression.
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut finder = Finder {
+        range,
+        found: Vec::new(),
+    };
+    finder.visit_body(&file.module().body);
+    finder.found
 }
 
 /// Where in the file something is that was found in the text of `place`.

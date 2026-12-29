@@ -191,6 +191,9 @@ impl Rule for DefaultEncoding {
                      have it"
                 }
                 Resolution::SomeTypes => "if this is a path: it may be of another type",
+                Resolution::Protocol => {
+                    "if this is a path, which fits the Protocol that the object is typed as"
+                }
                 _ => "if this is a path: the object has no known type",
             }
         } else if encoding.is_none() {

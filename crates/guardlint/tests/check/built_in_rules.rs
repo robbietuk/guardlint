@@ -699,6 +699,19 @@ fn a_flag_counts_only_where_its_raise_gets_out() {
 }
 
 #[test]
+fn many_handlers_that_keep_the_error_are_read_quickly() {
+    let each = "    try:\n        a()\n    except OSError as error:\n        last = error\n";
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"exceptions/no-silent-fallback\"]\n",
+        ),
+        ("a.py", &format!("def f():\n{}", each.repeat(12_000))),
+    ]);
+    assert_eq!(check_quickly(&folder), Some(1));
+}
+
+#[test]
 fn deeply_nested_branches_in_a_handler_are_read_quickly() {
     let nested = |levels: &[&str], innermost: &str| {
         let mut source = "try:\n    a()\nexcept KeyError:\n".to_string();

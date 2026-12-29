@@ -323,7 +323,8 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   such as `count += 1`. It misses a raise that ends things quietly in a way of its own, such as a subclass of `StopIteration`.
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
-  `[error for error in old]` for a use of the caught error.
+  `[error for error in old]` for a use of the caught error. After `last = error`, it takes any place in the function that reads
+  `last` for a use, also one that never runs after the handler.
 - `no-silent-fallback` doesn't report `if missing_ok: return None` with a `raise` below it, but does report the reverse, `if strict: raise`
   with a `return None` below it.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It takes a name
@@ -361,6 +362,9 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   another version in a notebook, and in a project whose own path has a folder called `site-packages` or `dist-packages`.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
+- A banned method on an object typed as a Protocol is reported as possible only if the class that the ban names fits the Protocol. It is missed when
+  only a subclass fits, and on `self` inside the Protocol. After
+  `if isinstance(db, Connection): return` it is left out, but not when the test names another Protocol that a `Connection` fits.
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.
