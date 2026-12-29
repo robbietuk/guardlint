@@ -3,6 +3,7 @@
 mod hook;
 mod output;
 mod setup;
+mod told;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -72,6 +73,10 @@ enum Command {
         /// Leave out the project's rules in Python, so that none of its code is run.
         #[arg(long)]
         no_python_plugins: bool,
+        /// Report only what is new since this commit, such as HEAD for the last one. When the files can't be
+        /// compared with it, everything is reported.
+        #[arg(long, value_name = "COMMIT")]
+        since: Option<String>,
     },
     /// Add `guardlint hook` to the settings of a coding agent, or see whether it runs.
     ///
@@ -316,7 +321,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Hook {
             config,
             no_python_plugins,
-        } => return Ok(hook::run(&here, config, no_python_plugins)),
+            since,
+        } => {
+            let options = hook::Options {
+                config,
+                no_python_plugins,
+                since,
+            };
+            return Ok(hook::run(&here, options));
+        }
         Command::Setup {
             agent: Agent::Claude,
             uv,

@@ -34,7 +34,7 @@ pub struct Baseline {
 type Counts<'a> = BTreeMap<(&'a str, &'a str, String), usize>;
 
 /// What is left after recorded violations are taken out.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Compared {
     pub new: Vec<Finding>,
     /// How many findings were recorded before.
@@ -49,7 +49,7 @@ pub struct Compared {
     pub how_to_shrink: &'static str,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Older {
     /// The commit, as the user wrote it.
     pub since: String,
@@ -499,6 +499,7 @@ mod tests {
                 certain: true,
                 help: String::new(),
                 place: "f: g()".into(),
+                code: String::new(),
                 can_except: true,
             })
             .collect()

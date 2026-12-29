@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use ruff_python_parser::{Mode, parse_parenthesized_expression_range};
+use ruff_source_file::UniversalNewlines;
 use serde::Serialize;
 
 use crate::ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
@@ -23,7 +24,7 @@ use crate::finding::{Finding, Span};
 use crate::ignores::{self, Ignore, Run};
 use crate::imports::{ImportFinder, binding, names_that_may_be_bound, words};
 use crate::operators::{self, Called};
-use crate::place::Places;
+use crate::place::{Places, excerpt};
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
@@ -1279,6 +1280,10 @@ impl Checker {
                 "Correct the syntax. If the file is not meant to be Python that runs, such as a \
                  template, ask a person to list it in `exclude`.",
             );
+            if let Some(problem) = result.problems.last_mut() {
+                let code = source.universal_newlines().nth(line - 1);
+                problem.code = code.map_or_else(String::new, |code| excerpt(&code, 1));
+            }
             return Ok(());
         }
 
@@ -1346,10 +1351,10 @@ impl Checker {
         if !found.is_empty() || !result.deferred.is_empty() || !result.ignores.is_empty() {
             let mut places = Places::of(&file);
             for (rule, span, reported) in found {
-                let place = if span.is_whole_file() {
-                    WHOLE_FILE.to_string()
+                let (place, code) = if span.is_whole_file() {
+                    (WHOLE_FILE.to_string(), String::new())
                 } else {
-                    places.describe(&span)
+                    (places.describe(&span), places.first_line(&span))
                 };
                 result.found.push(Found {
                     rule,
@@ -1357,6 +1362,7 @@ impl Checker {
                     message: reported.message,
                     certain: reported.certain,
                     place,
+                    code,
                 });
             }
             result.places = Some(places);
@@ -1457,14 +1463,17 @@ impl Checker {
                 }
                 // A Python rule that names line 1 may mean that line or the whole file, so the
                 // line is recorded in both cases.
-                let places = result.places.as_mut();
-                let place = places.map_or_else(String::new, |places| places.describe(&span));
+                let (place, code) = match &mut result.places {
+                    Some(places) => (places.describe(&span), places.first_line(&span)),
+                    None => Default::default(),
+                };
                 result.found.push(Found {
                     rule,
                     span,
                     message: decision.message,
                     certain: decision.certain,
                     place,
+                    code,
                 });
             }
         }
@@ -1574,6 +1583,7 @@ impl Checker {
                     certain: found.certain,
                     help: entry.help(),
                     place: found.place.clone(),
+                    code: found.code.clone(),
                     can_except: entry.can_except,
                 });
             }
@@ -1607,9 +1617,12 @@ impl Checker {
                     code: code.unwrap_or_default(),
                 });
             }
-            let code = match &mut result.places {
-                Some(places) => places.describe(&ignore.span),
-                None => String::new(),
+            let (place, code) = match &mut result.places {
+                Some(places) => (
+                    places.describe(&ignore.span),
+                    places.first_line(&ignore.span),
+                ),
+                None => Default::default(),
             };
             let mut report = |rule: &str, message: String, help: &str| {
                 findings.push(Finding {
@@ -1619,7 +1632,8 @@ impl Checker {
                     message,
                     certain: true,
                     help: help.to_string(),
-                    place: code.clone(),
+                    place: place.clone(),
+                    code: code.clone(),
                     can_except: false,
                 });
             };
@@ -1695,6 +1709,8 @@ struct Found {
     certain: bool,
     /// See [`Finding::place`].
     place: String,
+    /// See [`Finding::code`].
+    code: String,
 }
 
 /// What reading one file produced, before exceptions are applied.
@@ -1731,6 +1747,7 @@ impl FileResult {
             certain: true,
             help: help.to_string(),
             place: String::new(),
+            code: String::new(),
             can_except: false,
         });
     }

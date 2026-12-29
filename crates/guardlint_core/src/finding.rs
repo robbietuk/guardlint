@@ -1,4 +1,8 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
+
+use crate::place;
 
 /// Where something is in a file. Lines and columns start at 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,7 +40,21 @@ pub struct Finding {
     /// exception too. Empty for a file that could not be checked.
     #[serde(skip)]
     pub place: String,
+    /// The line of code where it starts, or a part of that when it is very long. Empty for what is about a
+    /// whole file or one that could not be read.
+    #[serde(skip)]
+    pub code: String,
     /// Whether a comment can make an exception for it. `help` says so when it can't.
     #[serde(skip)]
     pub can_except: bool,
+}
+
+impl Finding {
+    /// A number for its rule and [`place`](Self::place), which stays the same when lines move or a formatter runs.
+    /// Not to be kept for long, since another version of guardlint may give another one.
+    pub fn id(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (&self.rule, place::key(&self.place)).hash(&mut hasher);
+        hasher.finish()
+    }
 }
