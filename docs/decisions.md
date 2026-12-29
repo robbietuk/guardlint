@@ -1020,12 +1020,14 @@ checking it out. Each file sets aside what a rule needs to know about it, in bot
   otherwise fail as soon as the change is merged. The price is that an old one stays until someone deletes it.
 - **Only a test's last assertion, and tests that are skipped now.** Removed error handling, fewer assertions and removed tests were tried too, and most
   findings were wrong: see [how well it works](evaluation.md#what-a-change-takes-away). People move and drop those on purpose all the time.
-- **Anything new in the test counts as a replacement.** There is no end to the ways to assert: a fixture, a decorator, a helper that is passed on. A rule
-  that lists them reports the ones it doesn't know. So it asks only whether something was added. This misses some, but false alarms weigh more.
+- **Anything new in the test, or around it, counts as a replacement.** There is no end to the ways to assert: a fixture, a decorator, `check=True`, a helper
+  that now raises. A rule that lists them reports the ones it doesn't know. So it asks only whether something was added to the test, the rest of its
+  file, or the helpers, fixtures and `conftest.py` that it uses. This misses many, but false alarms weigh more.
 - **Off by default,** in a plugin of its own, so that `select = ["tests"]` stays as it is.
 - **Not for rules in Python yet,** and not in the hook, which sees one edit at a time: a test may be without assertions halfway through.
 
-**What this misses:** a removed or renamed test, and an assertion that was replaced by a weaker one or by anything else that is new.
+**What this misses:** a removed or renamed test, and an assertion that was replaced by a weaker one, and one that was
+removed while anything new came into the test or what it uses.
 **To change:** easy, except the name of the rule.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it

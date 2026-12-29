@@ -84,8 +84,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 ### New
 
 - **`changes/no-weaker-test`, off by default, reports a test whose last assertion a change removed, or that it skips.** A removed
-  assertion counts only if nothing new is in its place. The rule compares the code with an older version, so it works only in
-  `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
+  assertion counts only if nothing new came into the test, its file, or the helpers and fixtures that it uses. The rule compares the
+  code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
 
 ### Fixed
 

@@ -380,6 +380,83 @@ fn a_new_fixture_for_a_folder_may_check_its_tests() {
     assert!(outcome.out.contains("test_a.py:3"), "{}", outcome.out);
 }
 
+/// Nothing new is in the test itself, nor in its file.
+#[test]
+fn something_new_in_another_file_that_a_test_uses_may_check_it() {
+    let test = "from tests.helpers import run\n\ndef test_load(client):\n    r = run(client)\n    assert r == 2\n";
+    let untested = test.replace(
+        "    r = run(client)\n    assert r == 2\n",
+        "    run(client)\n",
+    );
+    let helper = "from tests import net\n\ndef run(x):\n    return net.send(x)\n";
+    let net = "def send(x):\n    return x.send()\n";
+    let fixture = "import pytest\n\n@pytest.fixture\ndef client():\n    c = C()\n    yield c\n";
+    let plugin = "import pytest\n\n@pytest.fixture(autouse=True)\ndef log():\n    yield Log()\n";
+    let fixtures = format!("pytest_plugins = [\"tests.plugin\"]\n{fixture}");
+    let excluded = "exclude = [\"tests/net.py\", \"tests/helpers.py\", \"tests/plugin.py\"]\n";
+    // As pre-commit does it, which names only the files that changed, and as a person may.
+    for (settings, paths) in [("", &[][..]), (excluded, &["tests/test_a.py"])] {
+        let folder = repository(&[
+            ("guardlint.toml", &format!("{CHANGES}{settings}")),
+            ("tests/test_a.py", test),
+            ("tests/helpers.py", helper),
+            ("tests/net.py", net),
+            ("tests/conftest.py", &fixtures),
+            ("tests/plugin.py", plugin),
+            ("tests/other.py", "def other(x):\n    return x\n"),
+        ]);
+        let folder = folder.path();
+        write(folder, "tests/test_a.py", &untested);
+        let is_reported = || {
+            let outcome = run(folder, &[&["check", "--since", "HEAD"], paths].concat());
+            assert_ne!(outcome.code, 2, "{}", outcome.err);
+            outcome.code == 1
+        };
+        assert!(is_reported());
+        // Nothing uses this.
+        write(
+            folder,
+            "tests/other.py",
+            "def other(x):\n    x.strict()\n    return x\n",
+        );
+        assert!(is_reported());
+        for (path, before, after) in [
+            (
+                "tests/helpers.py",
+                helper,
+                helper.replace(
+                    "return net.send(x)",
+                    "r = net.send(x)\n    r.raise_for_status()",
+                ),
+            ),
+            (
+                "tests/net.py",
+                net,
+                net.replace("x.send()", "x.send(strict=True)"),
+            ),
+            (
+                "tests/conftest.py",
+                &fixtures,
+                fixtures.replace("    c = C()\n", "    c = C(strict=True)\n"),
+            ),
+            (
+                "tests/conftest.py",
+                &fixtures,
+                format!("{fixtures}    c.raise_errors()\n"),
+            ),
+            (
+                "tests/plugin.py",
+                plugin,
+                plugin.replace("Log()", "Log(strict=True)"),
+            ),
+        ] {
+            write(folder, path, &after);
+            assert!(!is_reported(), "{settings}{path}");
+            write(folder, path, before);
+        }
+    }
+}
+
 #[test]
 fn an_assertion_in_the_code_that_is_tested_does_not_count() {
     let code = "def load(x):\n    assert x > 0\n    return x * 2\n";

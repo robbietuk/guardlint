@@ -394,12 +394,14 @@ extend-select = ["changes"]
   rule is selected, that is an error. `guardlint hook` doesn't run it either, without a note.
 - **It compares tests by name,** with the class around them, in the same file or one that git sees as renamed. It says nothing about a
   test that is new, is gone or has another name.
-- **A removed assertion counts only if nothing may have taken its place.** If the test has any name, call, argument or decorator that it did not have
-  before, it is left out, because that may check something. So is one whose class, `setUp`, `tearDown`, `pytestmark` or automatic fixtures
-  got something new. Other literals, `print(...)` and the `x` in `x = ...` don't count as new.
-- **A test that still uses a helper, fixture or class that asserts something is left out too.** These count, by name, if they are in a file
-  with tests or for them, such as `tests/helpers.py`. A call counts also if it has a word such as `check` or `assert` in its name. guardlint
-  reads such files also when they are not checked, because they are in `exclude` or were not named.
+- **A removed assertion counts only if nothing new may have taken its place.** The rule says nothing if the test has a name, call, argument,
+  literal or kind of statement that it did not have before, or not as often. It also says nothing if something like that came into the rest of the test's file, a
+  `conftest.py` for its folder, or a helper, fixture or file that it uses, also through others. A docstring, `print("...")`, a type and the
+  `x` in `x = ...` don't count as new.
+- **A test that still uses a helper, fixture or class that asserts something is left out too.** A call counts also if it has a word such as
+  `check` or `assert` in its name.
+- **Helpers go by name, and count if they are in a file with tests or for them,** such as `tests/helpers.py`. guardlint reads such files also
+  when they are not checked, because they are in `exclude` or were not named. A change to the code that is tested doesn't count.
 - **It also leaves out** a test with fewer assertions than before, `skipif`, `xfail` with a condition or with both `raises` and `strict=True`, and a test
   that skips itself only after it checked something or could have ended.
 - **Exceptions** go on the line of the `def`. Once the change is merged, nothing is left to report, so they are never reported as unused.

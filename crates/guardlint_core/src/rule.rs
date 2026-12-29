@@ -210,8 +210,8 @@ pub trait Rule: Send + Sync {
     /// and after the change. The items of a renamed file have its new path in both. A file that is gone has
     /// none, nor does one that could not be read. Decisions are about the items in `now`.
     ///
-    /// When it reports something, it is called once more, with what it sets aside in the files that it does
-    /// not check, as they are now, in `elsewhere`. What it says then counts.
+    /// When it reports something, it is called once more, also with what it sets aside in the files that it
+    /// does not check: as they are now in `elsewhere`, and as they were in `before`. What it says then counts.
     fn compare(
         &self,
         _before: &[Deferred],

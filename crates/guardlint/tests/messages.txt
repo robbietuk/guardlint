@@ -2291,6 +2291,27 @@ changes/no-weaker-test
         result = f()
 1:5 to 1:11 this change removed the last assertion in `test_f`
 
+    def run(x):
+        return f(x)
+    def test_f():
+        x = run(1)
+        assert x == 1
+    # --- after the change ---
+    def run(x):
+        return f(x)
+    def test_f():
+        x = run(1)
+        print('result', x)
+3:5 to 3:11 this change removed the last assertion in `test_f`
+
+    def test_f():
+        assert f() == 1
+    # --- after the change ---
+    def test_f():
+        'It only has to finish.'
+        f()
+1:5 to 1:11 this change removed the last assertion in `test_f`
+
     import sys
     if sys.platform != 'win32':
         def test_f():
