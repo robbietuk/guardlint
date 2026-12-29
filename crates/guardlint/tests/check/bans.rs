@@ -243,7 +243,7 @@ old("x")  # bad
 
 #[test]
 fn a_ban_follows_names_that_were_assigned_one_after_the_other() {
-    let compat = r#"import builtins, codecs, sys
+    let compat = r"import builtins, codecs, sys
 from more import *
 from more import start as begin
 import io as files
@@ -265,7 +265,7 @@ passed = begin
 starred = start
 filed = files.open
 open = open
-"#;
+";
     let more = "import compat
 start = compat.early
 ";
