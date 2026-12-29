@@ -1078,6 +1078,22 @@ avoid that. Rules in Python can't import packages from conda in the hook. An act
 not found, and if one is active on top of conda's, the hook looks in conda's.
 **To change:** easy.
 
+## 81. A monthly workflow proposes the newest Ruff and ty libraries
+
+**Why:** they are pinned (decision 2), so without a reminder nothing upgrades them, and it gets harder the longer it waits.
+**Instead of** Dependabot, which doesn't know that `salsa` must be the version that Ruff asks for, and doesn't write the licences.
+
+- **Failing tests still give a pull request,** because the upgrade is then mostly done and its branch is the place to go on. Only a
+  failed build gives an issue.
+- **No secret.** CI on a pull request that a workflow opens with its own token waits for approval and covers only Linux, so
+  the workflow also starts `ci.yml` itself, on every system.
+- **Two jobs.** The new libraries run code while they are built and tested, so that job can only read. The
+  job that can write never runs them, and refuses a patch for any file but `Cargo.toml`, `Cargo.lock` and the licences.
+  The libraries could still alter the patch within those files, so a person reads it before merging.
+- **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
+
+**To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.
+
 ## 84. An import cycle is what runs in a circle when a file is imported
 
 **Why:** Ruff can't find cycles, because it looks at one file at a time. Agents import whatever they need where they are, so files
