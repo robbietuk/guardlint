@@ -1210,3 +1210,25 @@ rules. Copied code was thought to be hard, but rules can compare files now, and 
 - **Both are off by default:** a project may well have copies on purpose, and comparing files makes a check of one file as slow as one of the whole project.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list. Whether agents copy less after reading the messages has not been measured.
+
+## 87. A promise in the docstring counts, but only in a rule that is off by default
+
+**Why:** in [a study](https://arxiv.org/abs/2612.02421), agents cleared the warning about a handler and still swallowed the error. Logging it or catching less was
+enough for the linters. Only the docstring says that the caller needs the error.
+
+- **Off by default,** because in finished code 1 of 54 findings was right, and in the study's repairs 153 of 153.
+- **No setting that runs it only with `--since`.** `check --since --select` does that already. A rule that is silent in a plain `check` would surprise
+  those who turn it on.
+- **Errors are compared by type,** so a project's own errors, aliases and base classes count. If a type is not known, as for a package that is not installed, the
+  last part of the name has to be the same.
+- **Any raise in the handler is enough,** also of another error, since the caller then hears that something failed.
+- **Hardly anything that happens after the handler is followed,** only a raise at the end of the function or in the `else` of the loop. A version that also followed
+  flags, lists of errors, conditions and nested blocks was built, in commit `c07f7d8`. It took 1,086 lines instead of 392. Both report 153 of the 162 wrong
+  repairs in the study and none of the 269 right ones. In finished code the long version made 45 findings and the short one makes 54, and in both 1 is right.
+  Nine false alarms fewer are not worth the upkeep in a rule that is meant for changes.
+- **Sentences count only if they promise,** such as "Raise ValueError if" at the start of one, or "must raise". Docstrings often mention an error that something else raises.
+- **`print` still counts as a record in `no-silent-fallback`.** Of 22 handlers that only print, 5 should change. See
+  [how well it works](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error).
+
+**What this misses:** a change that deletes the promise too, and the shapes in [Known gaps](evaluation.md#known-gaps).
+**To change:** easy.

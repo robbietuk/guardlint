@@ -62,7 +62,7 @@ use crate::ast::token::Tokens;
 use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprBinOp, ExprContext, ExprName,
-    ExprNoneLiteral, ExprStringLiteral, Identifier, ModExpression, PythonVersion, Stmt,
+    ExprNoneLiteral, ExprStringLiteral, Identifier, ModExpression, Operator, PythonVersion, Stmt,
     StmtImportFrom,
 };
 use crate::before::Before;
@@ -70,7 +70,7 @@ use crate::config::{Config, Environment};
 use crate::imports::{
     Sources, binding, is_identifier, names_assigned_names, words, words_in_imports,
 };
-use crate::rule::Resolution;
+use crate::rule::{Catch, Resolution};
 use crate::source::PythonFiles;
 use crate::{Ranged, TextRange, TextSize, standard_library};
 
@@ -2957,6 +2957,105 @@ impl<'db> Resolver<'db> {
         })
     }
 
+    /// See [`crate::FileContext::catches`].
+    pub(crate) fn catches(
+        &self,
+        file: &OpenFile<'db>,
+        caught: Option<&Expr>,
+        named: &str,
+        docstring: &ExprStringLiteral,
+    ) -> Catch {
+        let named = self.classes_named(file, named, docstring);
+        if named.is_empty() {
+            return Catch::Unknown;
+        }
+        let base = self.builtin(&Name::new_static("BaseException"));
+        let every_error: Vec<_> = base
+            .iter()
+            .filter_map(ResolvedDefinition::definition)
+            .collect();
+        let is_error = self.any_inherits(&named, &every_error);
+        if is_error == Some(false) {
+            return Catch::Never;
+        }
+        let Some(caught) = caught else {
+            return is_error.map_or(Catch::Unknown, |_| Catch::Always);
+        };
+        let mut classes = Vec::new();
+        add_classes_in(&file.model, caught, MOST_STEPS, &mut classes);
+        if classes.is_empty() {
+            return Catch::Unknown;
+        }
+        match (
+            self.any_inherits(&named, &classes),
+            self.any_inherits(&classes, &named),
+        ) {
+            (Some(true), _) => Catch::Always,
+            (_, Some(true)) => Catch::Sometimes,
+            (Some(false), Some(false)) => Catch::Never,
+            _ => Catch::Unknown,
+        }
+    }
+
+    /// Whether one of these classes is, or inherits from, one of `bases`. `None` when that is not known.
+    fn any_inherits(&self, classes: &[Definition<'db>], bases: &[Definition<'db>]) -> Option<bool> {
+        let mut is_sure = true;
+        for &class in classes {
+            for ancestor in self.ancestors(class).iter() {
+                match ancestor {
+                    Ancestor::Known(class) if bases.contains(class) => return Some(true),
+                    Ancestor::Known(_) => {}
+                    Ancestor::Unknown => is_sure = false,
+                }
+            }
+        }
+        is_sure.then_some(false)
+    }
+
+    /// The classes that a name in a docstring means there: `Closed`, `errors.Closed` or `shop.errors.Closed`, whether or not
+    /// the file imports `shop`.
+    fn classes_named(
+        &self,
+        file: &OpenFile<'db>,
+        named: &str,
+        docstring: &ExprStringLiteral,
+    ) -> Vec<Definition<'db>> {
+        let in_module = |module: ProgramFile<'db>, name: &str| {
+            let parsed = parsed_module(self.db, module.python_file(self.db)).load(self.db);
+            definitions_for_name(
+                &SemanticModel::new(self.db, module),
+                name,
+                AnyNodeRef::from(parsed.syntax()),
+                ImportAliasResolution::ResolveAliases,
+            )
+        };
+        let mut parts = named.split('.');
+        // ty knows the docstring, but not the names in it, so the docstring says where to look from.
+        let mut found = definitions_for_name(
+            &file.model,
+            parts.next().unwrap_or(named),
+            AnyNodeRef::ExprStringLiteral(docstring),
+            ImportAliasResolution::ResolveAliases,
+        );
+        for part in parts {
+            let modules = found.iter().filter_map(|found| match found {
+                ResolvedDefinition::Module(module) => Some(*module),
+                _ => None,
+            });
+            found = modules.flat_map(|module| in_module(module, part)).collect();
+        }
+        if found.is_empty()
+            && let Some((module, name)) = named.rsplit_once('.')
+            && let Some(module) = file.model.resolve_module(Some(module), 0)
+            && let Some(module) = module.file(self.db)
+        {
+            found = in_module(self.db.program_file(module), name);
+        }
+        let mut classes = Vec::new();
+        add_classes_of(self.db, &found, MOST_STEPS, &mut classes);
+        classes
+    }
+
     fn matching(&self, found: &[ResolvedDefinition<'db>], targets: &[usize]) -> Vec<usize> {
         targets
             .iter()
@@ -4681,6 +4780,63 @@ fn class_of<'db>(model: &SemanticModel<'db>, held: Type<'db>) -> Option<Definiti
     is_class(held)
         .then(|| class_definition(model, held))
         .flatten()
+}
+
+/// How many names in a row are followed to what they were given.
+const MOST_STEPS: usize = 5;
+
+/// Adds the classes that an expression after `except` stands for, also through a name such as
+/// `ERRORS = (OSError, ValueError)`.
+fn add_classes_in<'db>(
+    model: &SemanticModel<'db>,
+    expr: &Expr,
+    steps: usize,
+    classes: &mut Vec<Definition<'db>>,
+) {
+    let mut add = |expr: &Expr| add_classes_in(model, expr, steps, classes);
+    match expr {
+        Expr::Tuple(each) => return each.iter().for_each(add),
+        Expr::Starred(more) => return add(&more.value),
+        // `ERRORS + (KeyError,)`
+        Expr::BinOp(joined) if joined.op == Operator::Add => {
+            add(&joined.left);
+            return add(&joined.right);
+        }
+        _ => {}
+    }
+    let db = model.db();
+    let known = classes.len();
+    add_classes_of(db, &definitions(model, expr), steps, classes);
+    // Last, because this is slow in a long function: ty then works out the types of all of it.
+    if classes.len() == known {
+        let parts = match expr.inferred_type(model) {
+            Some(Type::Union(union)) => union.elements(db).to_vec(),
+            held => held.into_iter().collect(),
+        };
+        classes.extend(parts.iter().filter_map(|&part| class_of(model, part)));
+    }
+}
+
+/// Adds the classes that these define, or that they were given.
+fn add_classes_of<'db>(
+    db: &'db dyn SemanticDb,
+    found: &[ResolvedDefinition<'db>],
+    steps: usize,
+    classes: &mut Vec<Definition<'db>>,
+) {
+    for definition in found.iter().filter_map(ResolvedDefinition::definition) {
+        if definition.kind(db).as_class().is_some() {
+            classes.push(definition);
+            continue;
+        }
+        let module = parsed_module(db, definition.python_file(db)).load(db);
+        if let Some(steps) = steps.checked_sub(1)
+            && let Some(value) = assigned_value(db, definition, &module)
+        {
+            let model = SemanticModel::new(db, definition.program_file(db));
+            add_classes_in(&model, value, steps, classes);
+        }
+    }
 }
 
 /// Whether a value of this type is a class, also after a check or behind a type alias. For a type

@@ -109,6 +109,18 @@ impl Resolution {
     }
 }
 
+/// Whether an `except` catches the error that a text names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catch {
+    /// Always, because it names this class or one that it inherits from.
+    Always,
+    /// Only when the error is of a class that inherits from it, such as `json.JSONDecodeError` for `ValueError`.
+    Sometimes,
+    Never,
+    /// The type of one of them is not known.
+    Unknown,
+}
+
 /// One use of a [`Target`] in the code.
 #[derive(Debug, Clone, Copy)]
 pub struct Use<'a> {

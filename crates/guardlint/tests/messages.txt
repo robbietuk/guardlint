@@ -564,6 +564,97 @@ exceptions/no-error-as-result
                 raise
 8:24 to 8:49 `error` is returned as if it were a result
 
+exceptions/no-broken-promise
+============================
+
+    def f(x):
+        """Read.
+
+        Raises:
+            ValueError: If it is no number.
+        """
+        try:
+            return int(x)
+        except ValueError:
+            log.exception("bad")
+            return 0
+9:5 to 9:22 `ValueError` is caught and not raised again, but the docstring of `f` promises `ValueError`
+
+    def f(x):
+        """Read.
+
+        Raises
+        ------
+        KeyError, ValueError
+            If it is missing.
+        """
+        try:
+            return y[x]
+        except Exception as error:
+            print(error)
+            return 0
+11:5 to 11:30 `Exception` is caught and not raised again, but the docstring of `f` promises `KeyError` and `ValueError`
+
+    import json
+    def f(x):
+        """Read.
+
+        :raises ValueError: If it is no JSON.
+        """
+        try:
+            return json.loads(x)
+        except json.JSONDecodeError:
+            return {}
+9:5 to 9:32 `json.JSONDecodeError` is caught and not raised again, but the docstring of `f` promises `ValueError`
+
+    def f(x):
+        """Read. A missing key must raise KeyError."""
+        try:
+            return y[x]
+        except LookupError:
+            pass
+5:5 to 5:23 `LookupError` is caught and not raised again, but the docstring of `f` promises `KeyError`
+
+    def f(x):
+        """Send. Any other error, such as ValueError, must propagate."""
+        try:
+            return send(x)
+        except:
+            return None
+5:5 to 5:11 every error is caught and not raised again, but the docstring of `f` promises `ValueError`
+
+    from contextlib import suppress
+    def f(x):
+        """Read. A missing key must raise KeyError."""
+        with suppress(KeyError):
+            return y[x]
+4:10 to 4:28 `KeyError` is caught and not raised again, but the docstring of `f` promises `KeyError`
+
+    class Closed(Exception): ...
+    class Locked(Closed): ...
+    def f(x):
+        """Read; raise Closed if it is not open."""
+        try:
+            return x.read()
+        except Locked:
+            return ""
+7:5 to 7:18 `Locked` is caught and not raised again, but the docstring of `f` promises `Closed`
+
+    def f(x):
+        """Read.
+
+        Raises:
+            ValueError: If it is no number.
+        """
+        try:
+            n = int(x)
+        except ValueError:
+            n = 0
+        if n < 0:
+            raise ValueError(n)
+        return n
+9:5 to 9:22 `ValueError` is caught and not raised again, but the docstring of `f` promises `ValueError`
+
 guesses/no-unproven-import
 ==========================
 
