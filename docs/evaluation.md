@@ -309,6 +309,30 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
 
+## Copies
+
+On December 29, 2026, two rules from [issue 13](https://github.com/robbietuk/guardlint/issues/13) ran on the wheels of aider-chat 0.16.0, basic-memory
+1.1.0, click 8.5.1, cookiecutter 2.7.1, Flask 3.1.3, httpx 0.29.0, mcp-agent 0.2.6, Nox 2026.12.24, openai-agents 0.30.0, Poetry 2.5.4, requests 2.34.2, Rich
+15.0.0 and thailint 0.25.1: 1,864 files. Claude read them and asked whether the code should change. Copies are counted in groups, because each copy is a finding.
+
+| Rule | Findings | Read | Useful | The others |
+| --- | --- | --- | --- | --- |
+| `no-copied-function` | 384, in 166 groups | 40 groups | 29 | A database migration, one function for each HTTP method, a test, examples that stand alone, and short functions that say more apart |
+| `no-copied-fields` | 36, in 18 groups | all | 11 | One class for each state or message, whose types are meant to differ |
+
+- **`no-copied-function`:** the 40 groups were picked at random. In one pair, both turn an image address into its parts, but only one of them accepts
+  types such as `svg+xml`: the copies had grown apart. It found nothing in cookiecutter, requests and Rich, and 194 of the findings are in mcp-agent and thailint.
+- **Without the texts, a function has to be long enough on its own.** Before, there were 428 findings. Of the 44 that are gone, 28 are tests,
+  database migrations and the HTTP methods of httpx. Some of the others were useful, such as two that turn a secret into YAML.
+
+Three more ideas of that issue were tried on the same files, and left out:
+
+| Idea | Found | Read | Useful | Why not |
+| --- | --- | --- | --- | --- |
+| A function that is one `if` on a boolean argument | 30 | all | about 5 | Mostly one job with a small difference, or an early `return` |
+| A function that only calls another one with its own arguments | 67 | all | about 15 | Public names, functions that a framework calls, and short names for a longer call |
+| A module's list, dictionary or set that a function changes | 31 | all | 14 | Registries, and tables that belong to the whole program, most of them with a lock |
+
 ## Import cycles
 
 On December 29, 2026, `structure/no-import-cycles` ran on 14 packages, 1,591 files, next to Pylint 4.2.1's `cyclic-import`: aiohttp, click, Flask,
@@ -339,6 +363,12 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 
 ## Known gaps
 
+- `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
+  one. It takes `load(path)` and `save(path)` for the same with another name, because it can't tell which names belong to the project. It misses short
+  functions that differ only in their texts, and copies of one name in one file.
+  Of functions that only make the same calls with other texts, such as eight `print` lines, it reports copies that can't be merged.
+- `no-copied-fields` compares types as they are written, so `Optional[int]` and `int | None` differ. It misses fields without a type, inherited
+  fields, and pydantic models that inherit from a class between them and `BaseModel`.
 - `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
   that are checked under the name of a symbolic link.
   It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:

@@ -31,7 +31,9 @@ mod standard_library;
 pub use baseline::{Baseline, Compared, Older, replace};
 pub use before::Commit;
 pub use changes::{Changes, Repository, Standing, content};
-pub use config::{Config, Discovered, Environment, PluginConfig, RuleOptions, uses_settings_in};
+pub use config::{
+    Config, Discovered, Environment, Importable, Layer, PluginConfig, RuleOptions, uses_settings_in,
+};
 pub use context::{FileContext, Reporter};
 pub use engine::{Engine, Exception, Report, RuleEntry};
 pub use examples::{CHANGE, ExampleFailure, ExampleReport, before_and_after};

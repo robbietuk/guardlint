@@ -1017,7 +1017,33 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** `structure/no-import-cycles` depends on it.
+**To change:** harder now that three rules in `structure` depend on it.
+
+## 75. Layers say which part of a project may import which
+
+**Why:** issue #163 asks for a check that keeps the model, view model and view apart. A ban with `only-in` can already do it, but takes a ban and
+a table for each layer, which name each folder again as a module. A misspelt folder in `only-in` then goes unnoticed when only
+some files are checked, as in pre-commit. `[[layer]]` names each folder once, and one that does not exist is always an error.
+
+- **Any layers, not only MVVM.** The project that the issue names has five. A `[mvvm]` table would have fitted three of them, and would need as
+  much explaining.
+- **Each layer lists what it may import,** and there is no order from top to bottom. In MVVM the view may not reach past the view model, which an
+  order would allow.
+- **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
+- **Imports are compared with every name that a layer's folder has from the folders in `src`, and relative ones with the folder.** One name was not
+  enough: it missed `import src.app.model` without a word.
+- **No guess about where imports start.** Below a folder called `src`, they start there, also when a folder on the way has no `__init__.py`. Elsewhere,
+  where the packages and the default of `src` don't agree, guardlint stops and says what to set. A guess missed imports without a warning in
+  some projects, and reported those of other packages in others. The cost is one line of settings in a project with `app/model` and no `app/__init__.py`.
+- **A set `src` that seems to lack a folder is a warning,** not an error, because the packages are only a hint: in `packages/org/app/model`, `org` can be
+  a namespace package. Adding the folder ends the warning, and does no harm if nothing is imported that way.
+- **A layer with a name from the standard library is an error,** because `import http.client` in the view is not about the project's `http`.
+- **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
+- **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
+  have to prove themselves in that project first.
+
+**What this misses:** a name that an allowed layer passes on, as in `from app.viewmodel.book import Page`, and what is reached through code in no layer.
+**To change:** hard once projects use it, because it is a setting.
 
 ## 74. A rule can compare two versions, only in `check --since`
 
@@ -1099,6 +1125,22 @@ avoid that. Rules in Python can't import packages from conda in the hook. An act
 not found, and if one is active on top of conda's, the hook looks in conda's.
 **To change:** easy.
 
+## 81. A monthly workflow proposes the newest Ruff and ty libraries
+
+**Why:** they are pinned (decision 2), so without a reminder nothing upgrades them, and it gets harder the longer it waits.
+**Instead of** Dependabot, which doesn't know that `salsa` must be the version that Ruff asks for, and doesn't write the licences.
+
+- **Failing tests still give a pull request,** because the upgrade is then mostly done and its branch is the place to go on. Only a
+  failed build gives an issue.
+- **No secret.** CI on a pull request that a workflow opens with its own token waits for approval and covers only Linux, so
+  the workflow also starts `ci.yml` itself, on every system.
+- **Two jobs.** The new libraries run code while they are built and tested, so that job can only read. The
+  job that can write never runs them, and refuses a patch for any file but `Cargo.toml`, `Cargo.lock` and the licences.
+  The libraries could still alter the patch within those files, so a person reads it before merging.
+- **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
+
+**To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.
+
 ## 84. An import cycle is what runs in a circle when a file is imported
 
 **Why:** Ruff can't find cycles, because it looks at one file at a time. Agents import whatever they need where they are, so files
@@ -1119,3 +1161,23 @@ soon depend on each other. `structure/no-import-cycles` is the first built-in ru
 
 **What this misses:** `importlib.import_module`, and files behind a symbolic link.
 **To change:** easy.
+
+## 85. Copies are found by the shape of a body, and what is left of the first ideas is not built
+
+**Why:** [issue 13](https://github.com/robbietuk/guardlint/issues/13) lists 24 ideas, and names a flag that switches between two functions, a function that only calls another one,
+and state in a module as the first to try. The first two were counted again, and most of what they found is fine as it is, so they are not
+rules. Copied code was thought to be hard, but rules can compare files now, and it had the most useful findings of all that were tried.
+
+- **Names of variables, functions and classes may differ, attributes and methods may not.** With attributes free too, `items.sort()` and `items.reverse()` are the
+  same, and there are about a third more groups. Texts may differ, because a copy nearly always has its own error messages. But they don't count
+  for the size, and when little is left without them, they have to be the same: two tables of texts are no copy because both are tables.
+- **Whole functions only.** Comparing any few lines finds more, and what to do about it is less clear.
+- **The size is fixed, and in nodes of the syntax tree,** at 30. Lines depend on the formatter. A setting can come when someone needs one.
+- **Fields are compared within one kind of class.** A pydantic model beside a data class with the same fields is usually the check on what comes in. The issue
+  itself names that as a false alarm.
+- **State in a module was built and taken out again.** Only 14 of its 31 findings were useful: the others were registries, and tables that belong to
+  the whole program. It also reported functions that run only while the module is imported, and changes to an object that a dictionary holds. To
+  leave those out takes the type of every changed object, which was slow, and following the calls.
+- **Both are off by default:** a project may well have copies on purpose, and comparing files makes a check of one file as slow as one of the whole project.
+
+**What this misses:** [Known gaps](evaluation.md#known-gaps) has the list. Whether agents copy less after reading the messages has not been measured.
