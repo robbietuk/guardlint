@@ -57,6 +57,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   also matches an `elif` with the branches after it. Name the `as` in the pattern to match only those that have one.
 - **Code that fits several patterns of one rule is one finding.** It could be two that were the same. If your record has both,
   run `guardlint baseline`, or `check --exact-baseline` fails.
+- **If `include` has an absolute path that goes through a link to the project, run `guardlint baseline --allow-more` once.** The record named
+  the files there by that path, and now they go by their path in the project, so the recorded violations count as new until then.
 - **A `[[text]]` rule reports where the text starts,** not the empty line above it, for a regex such as `^\s*print`. Violations of
   such a rule that are in your record may then count as new. If so, record them again.
 - **A `*` or `/` among the parameters of a pattern counts.** `def $F($$$_, *, $X=True, **$$$_): $$$_` now finds only flags that must be given by
@@ -119,6 +121,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### Fixed
 
+- **Files that are named through a link to the project count as part of it with `--config`,** as on macOS in `/tmp` and `/var`, which are links.
+  With `include`, they were skipped with a warning, and without it, `exclude`, `[[layer]]`, `only-in`, `allow-in` and the record didn't apply to
+  them. They are now shown by their path in the project, which is the folder of the settings. A file outside that folder, as with
+  `include = ["../src"]`, is still skipped when it is named through a link.
 - **`src` can name a folder of the project by an absolute path that goes through a link,** such as `/var` on macOS. It was taken for a
   folder outside the project.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
