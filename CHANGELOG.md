@@ -170,8 +170,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   around the check.
 - **`guesses/no-cause-from-error-text`** no longer takes punctuation for words, as in `message.endswith(".")`.
 - **`tests/no-guarded-assert` has fewer false alarms.** It knows more that a test is given: a value with a type or `:=`, `parametrize` on a class
-  or with `argnames=`, `environ` and `getenv` imported from `os`, `getoption(...)` and `shutil.which(...)`. It leaves out two `if`s with opposite tests that both
-  check something, and more ways to say that nothing is there, such as `0 == len(x)`, `text.count("a") == 0` and `frozenset()`.
+  or with `argnames=`, `environ` and `getenv` imported from `os`, `getoption(...)` and `shutil.which(...)`. It leaves out two `if`s right after one another
+  with opposite tests that both check something, and more ways to say that nothing is there, such as `0 == len(x)`, `text.count("a") == 0` and `frozenset()`.
 - **`tests/no-either-or-assert`** leaves out Python's own encodings, as in `sys.getdefaultencoding() in ("utf-8", "ascii")`.
 - **`exceptions/no-error-hiding-helper`** sees that a helper raises when the result it kept with `:=` is missing.
 - **`structure/no-discarded-argument`** also finds `_: int = x` and `_unused = x`.

@@ -1246,7 +1246,7 @@ tests/no-skip-on-error
             assert x == 1
         except AssertionError:
             pytest.skip('no')
-6:5 to 6:26 this also catches the assertion above it, so the test is skipped when that fails
+6:5 to 6:26 this also catches the assertion above it, so the test does not fail when that does
 
 tests/no-existence-test
 =======================

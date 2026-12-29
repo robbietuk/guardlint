@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use guardlint_core::ast::comparable::ComparableExpr;
-use guardlint_core::ast::helpers::map_callable;
+use guardlint_core::ast::helpers::{any_over_expr, map_callable};
 use guardlint_core::ast::visitor::{Visitor, walk_body, walk_expr, walk_stmt};
 use guardlint_core::ast::{
     BoolOp, CmpOp, ExceptHandlerExceptHandler, Expr, ExprCall, ExprCompare, Number, Stmt,
@@ -188,6 +188,7 @@ impl Plugin for Testing {
                         "import pytest\ndef test_f():\n    try:\n        f()\n    except Exception as e:\n        if not is_offline(e):\n            raise\n        pytest.skip('offline')",
                         "import pytest\nnumpy = pytest.importorskip('numpy')",
                         "import pytest\ndef test_f():\n    try:\n        f()\n    except AssertionError:\n        pytest.skip('no')",
+                        "import pytest\ndef test_f():\n    r = f()\n    try:\n        assert r.ok\n    except AssertionError:\n        assert 'no network' in r.text\n        pytest.skip('no network')",
                         "def f(parser):\n    try:\n        g()\n    except Exception:\n        parser.skip()",
                         "import os\nimport pytest\ndef test_f():\n    try:\n        f()\n    except Exception as e:\n        if os.environ.get('CI'):\n            pytest.fail(str(e))\n        pytest.skip('no server')",
                     ],
@@ -358,16 +359,6 @@ impl<'a> Visitor<'a> for Parts<'a> {
         if !expr.is_lambda_expr() {
             walk_expr(self, expr);
         }
-    }
-}
-
-/// Whether this is given a value, as `x`, `x.a` and `x[0]` are by `=`.
-fn is_set(expr: &Expr) -> bool {
-    match expr {
-        Expr::Name(name) => !name.ctx.is_load(),
-        Expr::Attribute(part) => !part.ctx.is_load(),
-        Expr::Subscript(part) => !part.ctx.is_load(),
-        _ => false,
     }
 }
 
@@ -787,7 +778,7 @@ impl Rule for GuardedAssert {
                 .filter_map(|stmt| stmt.as_if_stmt())
                 .collect();
             let mentions = LazyCell::new(|| Mentions::of(&parts, &ifs));
-            let opposites = LazyCell::new(|| Opposites::of(&parts));
+            let opposites = LazyCell::new(|| opposites(&parts));
             let mut last: Option<(TextRange, &str)> = None;
             for (index, branches) in ifs.iter().enumerate() {
                 // An `if` inside one that was reported for the same name is the same finding.
@@ -808,44 +799,11 @@ impl Rule for GuardedAssert {
     }
 }
 
-/// Pieces of a file, in its order, of which one can be inside another.
-#[derive(Default)]
-struct Nest {
-    ranges: Vec<TextRange>,
-    /// For each, the one right around it.
-    around: Vec<Option<usize>>,
-}
-
-impl Nest {
-    fn of(ranges: impl Iterator<Item = TextRange>) -> Self {
-        let mut nest = Self::default();
-        for range in ranges {
-            let around = nest.innermost(range);
-            nest.ranges.push(range);
-            nest.around.push(around);
-        }
-        nest
-    }
-
-    /// The last one that contains this. If the last that starts before it does not, one around that may.
-    fn innermost(&self, range: TextRange) -> Option<usize> {
-        let started = self
-            .ranges
-            .partition_point(|other| other.start() <= range.start());
-        self.around(started.checked_sub(1))
-            .find(|index| self.ranges[*index].contains_range(range))
-    }
-
-    /// This one, the one around it, and so on.
-    fn around(&self, first: Option<usize>) -> impl Iterator<Item = usize> {
-        std::iter::successors(first, |index| self.around[*index])
-    }
-}
-
 /// Where the assertions and the `if`s of a test mention each name. Each `if` asks for this, and a test can
 /// have thousands, so it is collected once.
 struct Mentions<'a> {
-    ifs: Nest,
+    /// For each `if`, the one right around it.
+    around: Vec<Option<usize>>,
     /// The names in assertions, each with the `if` right around the assertion.
     checked: HashSet<(Option<usize>, &'a str)>,
     /// Where the first assertion about each ends.
@@ -859,15 +817,30 @@ struct Mentions<'a> {
 impl<'a> Mentions<'a> {
     /// The `if`s are in the order of the file.
     fn of(parts: &Parts<'a>, ifs: &[&'a StmtIf]) -> Self {
-        let nest = Nest::of(ifs.iter().map(Ranged::range));
+        let mut around: Vec<Option<usize>> = Vec::with_capacity(ifs.len());
+        // The last of the first few `if`s that contains this. If the last one does not, one around it may.
+        let innermost = |around: &[Option<usize>], range: TextRange| {
+            let started =
+                ifs[..around.len()].partition_point(|other| other.start() <= range.start());
+            let mut inside = started.checked_sub(1);
+            while let Some(index) = inside
+                && !ifs[index].range().contains_range(range)
+            {
+                inside = around[index];
+            }
+            inside
+        };
+        for branches in ifs {
+            around.push(innermost(&around, branches.range()));
+        }
         let mut checked = HashSet::new();
         for asserted in parts.checked() {
-            let inside = nest.innermost(asserted.range());
+            let inside = innermost(&around, asserted.range());
             checked.extend(names_in(asserted).into_iter().map(|name| (inside, name)));
         }
         let failing = ifs.iter().filter(|branches| fails(&branches.body));
         Self {
-            ifs: nest,
+            around,
             checked,
             first_checked: places(parts.checked().map(|expr| (expr, expr.end())), Ord::min),
             last_present: places(present(parts), Ord::max),
@@ -880,118 +853,40 @@ impl<'a> Mentions<'a> {
 
     /// Whether an assertion about the name runs whenever this `if` is reached, before it or after it.
     fn is_checked_around(&self, index: usize, name: &str) -> bool {
-        self.ifs
-            .around(self.ifs.around[index])
-            .any(|inside| self.checked.contains(&(Some(inside), name)))
-            || self.checked.contains(&(None, name))
-    }
-}
-
-/// The `if`s that assert something, by what they ask, and where names are set. Like [`Mentions`], this is
-/// collected once for a test.
-struct Opposites<'a> {
-    blocks: Vec<&'a [Stmt]>,
-    nest: Nest,
-    /// For each condition, where the `if`s start that ask it, or its opposite, in each block.
-    asked: HashMap<Condition<'a>, HashMap<(usize, bool), Vec<TextSize>>>,
-    /// Where each name is given a value, or a part of what it holds.
-    set: HashMap<&'a str, Vec<TextSize>>,
-}
-
-impl<'a> Opposites<'a> {
-    #[expect(
-        clippy::mutable_key_type,
-        reason = "only the number of a node can change, and comparing leaves it out"
-    )]
-    fn of(parts: &Parts<'a>) -> Self {
-        // An `else` that is not there is an empty block.
-        let blocks = parts.blocks.iter().filter(|block| !block.is_empty());
-        let blocks: Vec<&[Stmt]> = blocks.copied().collect();
-        let nest = Nest::of(blocks.iter().map(|block| {
-            let start = block[0].start();
-            TextRange::new(start, block[block.len() - 1].end())
-        }));
-        let mut asked: HashMap<_, HashMap<_, Vec<_>>> = HashMap::new();
-        for (index, block) in blocks.iter().enumerate() {
-            for branches in block.iter().filter_map(Stmt::as_if_stmt) {
-                if Parts::of(&branches.body).asserts() {
-                    let (condition, is_true) = Condition::of(&branches.test);
-                    let places = asked.entry(condition).or_default();
-                    let places = places.entry((index, is_true)).or_default();
-                    places.push(branches.start());
-                }
+        let mut inside = self.around[index];
+        while let Some(index) = inside {
+            if self.checked.contains(&(inside, name)) {
+                return true;
             }
+            inside = self.around[index];
         }
-        let mut set: HashMap<_, Vec<_>> = HashMap::new();
-        for expr in parts.exprs.iter().filter(|expr| is_set(expr)) {
-            for name in names_in(expr) {
-                set.entry(name).or_default().push(expr.start());
-            }
-        }
-        // `x = (y := 1)` is read from the right.
-        for places in set.values_mut() {
-            places.sort_unstable();
-        }
-        Self {
-            blocks,
-            nest,
-            asked,
-            set,
-        }
-    }
-
-    /// Whether an `if` that is always reached with this one asserts something when the opposite is true, as
-    /// an `else` would. Between them, nothing may set the names that they ask about.
-    fn has_one(&self, branches: &'a StmtIf, tested: &HashSet<&str>) -> bool {
-        let (condition, is_true) = Condition::of(&branches.test);
-        let Some(asked) = self.asked.get(&condition) else {
-            return false;
-        };
-        let is_unset = |start: TextSize, end: TextSize| {
-            !tested.iter().any(|name| {
-                self.set.get(name).is_some_and(|places| {
-                    let next = places.partition_point(|place| *place < start);
-                    places.get(next).is_some_and(|place| *place < end)
-                })
-            })
-        };
-        let inside = self.nest.innermost(branches.range());
-        self.nest.around(inside).any(|index| {
-            let Some(places) = asked.get(&(index, !is_true)) else {
-                return false;
-            };
-            // This `if`, or what is around it.
-            let block = self.blocks[index];
-            let at = &block[block.partition_point(|stmt| stmt.end() <= branches.start())];
-            let end = if at.range() == branches.range() {
-                at.start()
-            } else {
-                at.end()
-            };
-            // The nearest on each side will do: from one further away, there is only more in between.
-            let before = places.partition_point(|place| *place < at.start());
-            let after = places.partition_point(|place| *place <= at.start());
-            before
-                .checked_sub(1)
-                .is_some_and(|last| is_unset(places[last], end))
-                || places
-                    .get(after)
-                    .is_some_and(|next| is_unset(at.start(), *next))
-        })
+        self.checked.contains(&(None, name))
     }
 }
 
-/// What an `if` asks, written so that its opposite is the same: `x` for `not x`, `x is None` for
-/// `x is not None`, and `x < 1` for `x >= 1`.
-#[derive(PartialEq, Eq, Hash)]
-struct Condition<'a> {
-    operator: Option<CmpOp>,
-    operands: Vec<ComparableExpr<'a>>,
+/// Where the `if`s start that stand right after one another in twos, ask the opposite and both assert
+/// something, as an `if` with an `else` would. Between them, nothing can change what they ask or leave.
+fn opposites(parts: &Parts) -> HashSet<TextSize> {
+    let mut starts = HashSet::new();
+    for pair in parts.blocks.iter().flat_map(|block| block.windows(2)) {
+        if let [Stmt::If(first), Stmt::If(second)] = pair
+            && first.elif_else_clauses.is_empty()
+            && is_opposite(&first.test, &second.test)
+            // `if x := f():` may be about another value each time.
+            && !any_over_expr(&second.test, &|part: &Expr| part.is_named_expr())
+            && Parts::of(&first.body).asserts()
+            && Parts::of(&second.body).asserts()
+        {
+            starts.extend([first.start(), second.start()]);
+        }
+    }
+    starts
 }
 
-impl<'a> Condition<'a> {
-    /// The condition, and whether it has to be true for the test to be.
-    fn of(mut test: &'a Expr) -> (Self, bool) {
+/// Whether one of two conditions is true whenever the other is not: `x` and `not x`, `x is None` and
+/// `x is not None`, or `x < 1` and `x >= 1`.
+fn is_opposite(first: &Expr, second: &Expr) -> bool {
+    fn without_not(mut test: &Expr) -> (&Expr, bool) {
         let mut is_true = true;
         while let Expr::UnaryOp(not) = test
             && not.op == UnaryOp::Not
@@ -999,33 +894,29 @@ impl<'a> Condition<'a> {
             is_true = !is_true;
             test = &not.operand;
         }
-        let (operator, operands) = match test {
-            Expr::Compare(compare) if compare.ops.len() == 1 => {
-                let operator = compare.ops[0];
-                let is_opposite = matches!(
-                    operator,
-                    CmpOp::NotEq | CmpOp::IsNot | CmpOp::NotIn | CmpOp::Gt | CmpOp::GtE
-                );
-                is_true ^= is_opposite;
-                let operator = if is_opposite {
-                    operator.negate()
-                } else {
-                    operator
-                };
-                (Some(operator), &*compare.operands)
-            }
-            _ => (None, std::slice::from_ref(test)),
-        };
-        let operands = operands.iter().map(ComparableExpr::from).collect();
-        (Self { operator, operands }, is_true)
+        (test, is_true)
     }
+    let (first, first_is_true) = without_not(first);
+    let (second, second_is_true) = without_not(second);
+    if first_is_true != second_is_true {
+        return ComparableExpr::from(first) == ComparableExpr::from(second);
+    }
+    let (Expr::Compare(first), Expr::Compare(second)) = (first, second) else {
+        return false;
+    };
+    matches!((&*first.ops, &*second.ops), ([one], [other]) if *one == other.negate())
+        && first
+            .operands
+            .iter()
+            .map(ComparableExpr::from)
+            .eq(second.operands.iter().map(ComparableExpr::from))
 }
 
 /// The name whose assertion an `if` can leave out, and how.
 fn passes_without<'a>(
     held: &Held,
     mentions: &Mentions,
-    opposites: &LazyCell<Opposites<'a>, impl FnOnce() -> Opposites<'a>>,
+    opposites: &LazyCell<HashSet<TextSize>, impl FnOnce() -> HashSet<TextSize>>,
     index: usize,
     branches: &'a StmtIf,
 ) -> Option<(&'a str, String)> {
@@ -1062,7 +953,7 @@ fn passes_without<'a>(
     let fails_before = first.is_some_and(|end| *end < branches.start());
     (!mentions.is_checked_around(index, name)
         && !fails_before
-        && !opposites.has_one(branches, &names_in(&branches.test)))
+        && !opposites.contains(&branches.start()))
     .then_some((name, message))
 }
 
@@ -1353,14 +1244,18 @@ impl Rule for SkipOnError {
             return;
         };
         for handler in handlers_of(attempt) {
+            let parts = Parts::of(&handler.body);
             let message = if catches(handler, is_every_error) {
                 "any error skips the test, also one in the code that it tests"
-            } else if catches(handler, is_failed_assertion) && Parts::of(&attempt.body).asserts() {
-                "this also catches the assertion above it, so the test is skipped when that fails"
+            } else if catches(handler, is_failed_assertion)
+                && Parts::of(&attempt.body).asserts()
+                // An assertion about the reason still fails for any other.
+                && !parts.asserts()
+            {
+                "this also catches the assertion above it, so the test does not fail when that does"
             } else {
                 continue;
             };
-            let parts = Parts::of(&handler.body);
             let skips = parts.exprs.iter().any(|expr| is_skip(file, expr));
             // `raise` for the errors that are not the expected one.
             let fails = parts.calls().any(|call| is_call_to(call, "fail"));

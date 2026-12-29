@@ -308,7 +308,7 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   argument from `parametrize`, even with `indirect=True`, where a fixture makes it.
 - `no-either-or-assert` can't tell an answer that nobody decided from one that depends on the system or the date.
 - `no-guarded-assert` takes any other assertion about the same name that always runs as enough, whatever it says. Of several `if`s that
-  cover every case together, it knows only two with opposite tests, such as `if x.a:` and `if not x.a:`.
+  cover every case together, it knows only two with opposite tests, one right after the other, such as `if x.a:` and `if not x.a:`.
 - `no-unfailing-assert` leaves out a loop that tries an assertion several times and never fails, if any other assertion follows the loop,
   because that one may be about the same thing.
 - `no-error-as-result` leaves out functions with a decorator, except common ones such as `staticmethod`, `property` and `cache`.

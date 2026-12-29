@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use guardlint_core::ast::helpers::{map_callable, map_subscript};
 use guardlint_core::ast::visitor::{Visitor, walk_expr, walk_stmt};
-use guardlint_core::ast::{Expr, ExprName, Stmt, StmtClassDef, StmtFunctionDef};
+use guardlint_core::ast::{Expr, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize,
     TokenKind,
@@ -167,6 +167,8 @@ impl DiscardedArgument {
                     "def f(a):\n    x = a\n    del x",
                     "def f(a):\n    _ = g(a)",
                     "def f(a, b):\n    _unused_b = b\n    return a + _unused_b",
+                    "def f(a):\n    _unused: int = a\n    return _unused + 1",
+                    "def f(a):\n    global _unused_a\n    _unused_a = a",
                     "def f(a):\n    global _cache\n    _cache = a",
                     "def f(a):\n    del a.b",
                     "def f(a):\n    del a[0]",
@@ -206,10 +208,14 @@ impl Rule for DiscardedArgument {
                 });
                 let count = |name: &str| names.iter().filter(|other| **other == name).count();
                 // `_unused = x` keeps `x` when something reads `_unused` later.
-                let is_kept = stmt.as_assign_stmt().is_some_and(|assign| {
-                    let target = assign.targets.first().and_then(Expr::as_name_expr);
-                    target.is_some_and(|target| target.id != "_" && count(&target.id) > 1)
-                });
+                let target = match stmt {
+                    Stmt::Assign(assign) => assign.targets.first(),
+                    Stmt::AnnAssign(assign) => Some(&*assign.target),
+                    _ => None,
+                };
+                let is_kept = target
+                    .and_then(Expr::as_name_expr)
+                    .is_some_and(|target| target.id != "_" && count(&target.id) > 1);
                 if count(&name.id) == 1 && !is_kept {
                     report.report(
                         name,
@@ -249,6 +255,14 @@ fn discarded(stmt: &Stmt) -> Vec<&ExprName> {
 struct Names<'a>(Vec<&'a str>);
 
 impl<'a> Visitor<'a> for Names<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Global(outer) => self.0.extend(outer.names.iter().map(Identifier::as_str)),
+            Stmt::Nonlocal(outer) => self.0.extend(outer.names.iter().map(Identifier::as_str)),
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
     fn visit_expr(&mut self, expr: &'a Expr) {
         self.0
             .extend(expr.as_name_expr().map(|name| name.id.as_str()));

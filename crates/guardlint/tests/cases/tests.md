@@ -165,7 +165,7 @@ def test_one_is_deeper(verbose):
     if page.is_draft:  #! tests/no-guarded-assert
         assert page.title == "Draft"
     if verbose:
-        if not page.is_draft:
+        if not page.is_draft:  #! tests/no-guarded-assert
             assert page.title == "Ready"
 
 def test_one_only_acts():
@@ -183,20 +183,12 @@ def test_set_again():
     if not page.is_draft:  #! tests/no-guarded-assert
         assert page.title == "Ready"
 
-def test_part_is_set():
-    page = render("a")
-    if page.is_draft:  #! tests/no-guarded-assert
-        assert page.title == "Draft"
-        page.is_draft = False
-    if not page.is_draft:  #! tests/no-guarded-assert
-        assert page.title == "Ready"
-
 def test_one_is_in_a_loop(names):
     page = render("a")
     if page.is_draft:  #! tests/no-guarded-assert
         assert page.title == "Draft"
     for name in names:
-        if not page.is_draft:
+        if not page.is_draft:  #! tests/no-guarded-assert
             assert page.title == name
 
 def test_a_loop_sets_it(names):
@@ -222,9 +214,69 @@ def test_both_in_a_block():
     with offline():
         if page.is_draft:
             assert page.title == "Draft"
-        log(page)
         if not page.is_draft:
             assert page.title == "Ready"
+
+def test_first_sets_it():
+    page = render("a")
+    if page.is_draft:
+        assert page.title == "Draft"
+        page.is_draft = False
+    if not page.is_draft:
+        assert page.title == "Ready"
+
+def test_leaves_between():
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    if page.size > 10:
+        return
+    if not page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Ready"
+
+def test_leaves_in_a_handler():
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    try:
+        page.publish()
+    except OSError:
+        return
+    if not page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Ready"
+
+def test_leaves_a_loop(names):
+    page = render("a")
+    for name in names:
+        if page.is_draft:  #! tests/no-guarded-assert
+            assert page.title == "Draft"
+        if name == "last":
+            break
+        if not page.is_draft:  #! tests/no-guarded-assert
+            assert page.title == "Ready"
+
+def test_leaves_in_else():
+    page = render("a")
+    if page.is_draft:
+        assert page.title == "Draft"
+    elif page.size > 10:
+        return
+    if not page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Ready"
+
+def test_a_call_between():
+    page = render("a")
+    if page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    page.publish()
+    if not page.is_draft:  #! tests/no-guarded-assert
+        assert page.title == "Ready"
+
+def test_asks_anew():
+    if page := render("a"):  #! tests/no-guarded-assert
+        assert page.title == "Draft"
+    if not (page := render("a")):  #! tests/no-guarded-assert
+        assert page.title == "Ready"
 
 def test_different():
     page = render("a")
@@ -242,8 +294,31 @@ import pytest
 def test_speed():
     try:
         assert measure() < 1
-    except AssertionError:  #! tests/no-skip-on-error "so the test is skipped when that fails"
+    except AssertionError:  #! tests/no-skip-on-error "so the test does not fail when that does"
         pytest.skip("slow machine")
+
+def test_expected_failure():
+    try:
+        assert measure() < 1
+    except AssertionError:  #! tests/no-skip-on-error "so the test does not fail when that does"
+        pytest.xfail("slow machine")
+
+def test_reason_is_asserted():
+    r = fetch("a")
+    try:
+        assert r.ok
+    except AssertionError:
+        assert "no network" in r.text
+        pytest.skip("no network")
+
+def test_other_reasons_fail():
+    r = fetch("a")
+    try:
+        assert r.ok
+    except AssertionError:
+        if "closed" in r.text:
+            pytest.skip("closed")
+        assert r.ok
 
 def test_other_error():
     try:
