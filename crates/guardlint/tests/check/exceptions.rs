@@ -47,7 +47,7 @@ fn exceptions_can_be_listed_with_their_reasons() {
 #[test]
 fn any_finding_can_be_excepted() {
     let config = r#"
-select = ["comments/no-unfinished", "structure"]
+select = ["comments/no-unfinished", "structure/max-file-lines"]
 [rules."structure/max-file-lines"]
 max = 3
 "#;
