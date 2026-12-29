@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::UNREADABLE;
+use super::{RuleEntry, UNREADABLE};
 use crate::finding::Finding;
 
 /// Rules by id, each with a note for the user if there is something to say.
@@ -19,6 +19,8 @@ pub struct Report {
     pub(crate) is_whole: bool,
     /// The rules that matched something, also when an exception covers it.
     pub(crate) matched: BTreeSet<String>,
+    /// The rules that met what they are about. See [`crate::Rule::is_about`].
+    pub(crate) met: BTreeSet<String>,
     /// Every inline exception that names a rule and gives a reason.
     pub exceptions: Vec<Exception>,
     /// Things the user should know that are not findings.
@@ -56,6 +58,13 @@ pub(crate) struct Silenced {
 }
 
 impl Report {
+    /// What the rule [is about](crate::Rule::is_about), if none of the files has that.
+    pub fn never_met<'a>(&self, rule: &'a RuleEntry) -> Option<&'a str> {
+        rule.rule
+            .is_about()
+            .filter(|_| !self.met.contains(&rule.id))
+    }
+
     /// Every finding, in order of path and position.
     pub fn findings(&self) -> impl Iterator<Item = &Finding> {
         self.findings.iter().flatten()

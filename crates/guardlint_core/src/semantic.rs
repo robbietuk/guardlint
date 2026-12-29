@@ -50,7 +50,7 @@ use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprBinOp, ExprContext, ExprName,
     ExprNoneLiteral, ExprStringLiteral, Identifier, ModExpression, Operator, PythonVersion, Stmt,
-    StmtImportFrom,
+    StmtClassDef, StmtImportFrom,
 };
 use crate::imports::{Sources, binding, names_assigned_names, words_in_imports};
 use crate::rule::{Catch, Resolution};
@@ -2241,6 +2241,37 @@ impl<'db> Resolver<'db> {
                 Ancestor::Known(class) => targets.contains(class),
                 Ancestor::Unknown => false,
             })
+        })
+    }
+
+    /// See [`crate::FileContext::inherits`].
+    pub(crate) fn inherits(
+        &self,
+        file: &OpenFile<'db>,
+        class: &StmtClassDef,
+        targets: &[usize],
+    ) -> Option<bool> {
+        let index = semantic_index(self.db, file.model.program_file());
+        let defined = index.expect_single_definition(self.db, class);
+        let wanted: Vec<Definition> = targets
+            .iter()
+            .flat_map(|&target| self.classes_of(target).to_vec())
+            .collect();
+        let inherits = self.any_inherits(&[defined], &wanted)?;
+        // `Base: Any = ...` may be anything. For a class of a library, as `Mock`, it is not worth a doubt.
+        let is_any =
+            |base: &Expr| matches!(base.inferred_type(&file.model), Some(Type::Dynamic(_)));
+        (inherits || !class.bases().iter().any(is_any)).then_some(inherits)
+    }
+
+    /// See [`crate::FileContext::defines`].
+    pub(crate) fn defines(&self, file: &OpenFile<'db>, name: &Identifier, target: usize) -> bool {
+        let mut definitions = self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition);
+        definitions.any(|definition| {
+            definition.program_file(self.db) == file.model.program_file()
+                && definition.focus_range(self.db, &file.module).range() == name.range()
         })
     }
 

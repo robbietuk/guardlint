@@ -15,7 +15,7 @@ use ruff_source_file::UniversalNewlines;
 
 use crate::Ranged;
 use crate::ast::visitor::Visitor;
-use crate::ast::{Expr, ExprStringLiteral};
+use crate::ast::{Expr, ExprName, ExprStringLiteral, Identifier, StmtClassDef};
 use crate::before::{Before, Commit};
 use crate::config::{Config, PYTHON, picked, picks};
 use crate::context::{FileContext, Reporter, Types};
@@ -25,7 +25,7 @@ use crate::ignores::{self, Ignore, Run};
 use crate::operators;
 use crate::place::{Places, excerpt};
 use crate::rule::{Deferred, Plugin, Rule};
-use crate::semantic::{NamedFor, OpenFile, Project, Resolver, TargetKind, find_environment};
+use crate::semantic::{NamedFor, OpenFile, Project, Read, Resolver, TargetKind, find_environment};
 use crate::source::STACK_SIZE;
 
 pub use report::{Exception, Report};
@@ -835,6 +835,8 @@ impl Engine {
         let matched = found
             .map(|found| checker.rules[found.rule].id.clone())
             .collect();
+        let met = results.iter().flat_map(|result| &result.met);
+        let met = met.map(|&rule| checker.rules[rule].id.clone()).collect();
         let mut exceptions = Vec::new();
         let findings = results
             .into_iter()
@@ -849,6 +851,7 @@ impl Engine {
             paths,
             is_whole: false,
             matched,
+            met,
             exceptions,
             notes,
             missed,
@@ -1164,6 +1167,22 @@ impl Checker {
         let catches = |caught: Option<&Expr>, named: &str, docstring: &ExprStringLiteral| {
             resolver.catches(&open, caught, named, docstring)
         };
+        let inherits = |class: &StmtClassDef, from: &[String]| {
+            let from = from.iter().filter_map(|name| self.names.classes.get(name));
+            let from: Vec<usize> = from.copied().collect();
+            resolver.inherits(&open, class, &from)
+        };
+        let target_called = |target: &str| self.names.all.iter().position(|name| name == target);
+        let defines = |name: &Identifier, target: &str| {
+            target_called(target).is_some_and(|target| resolver.defines(&open, name, target))
+        };
+        let holds = |name: &ExprName, target: &str| {
+            let target = target_called(target);
+            target.is_some_and(|target| {
+                let found = resolver.name_is(&open, name, &[target], Read::Here, || true);
+                !found.is_empty()
+            })
+        };
         let file = FileContext::new(
             &self.root,
             &result.path,
@@ -1175,6 +1194,9 @@ impl Checker {
                 of_file: &open,
                 may_be: &may_be,
                 catches: &catches,
+                inherits: &inherits,
+                defines: &defines,
+                holds: &holds,
             },
             active_ids.collect(),
         );
@@ -1241,6 +1263,9 @@ impl Checker {
         }
         let mut found = Vec::new();
         for (rule, reporter) in reporters.into_iter().enumerate() {
+            if reporter.has_met {
+                result.met.push(rule);
+            }
             if !result.dropped.contains(&rule) {
                 for reported in reporter.findings {
                     found.push((rule, file.span(reported.range), reported));
@@ -1671,6 +1696,8 @@ struct FileResult {
     /// The rules that compare files and may not report on this one, but read it for the others.
     dropped: Vec<usize>,
     found: Vec<Found>,
+    /// See [`Reporter::meet`].
+    met: Vec<usize>,
     deferred: Vec<(usize, Span, serde_json::Value)>,
     ignores: Vec<Ignore>,
     runs: Vec<Run>,

@@ -591,6 +591,10 @@ impl<'a, 'db> Walk<'a, 'db> {
                     of_file: &open,
                     may_be: &may_be,
                     catches: &catches,
+                    // No class or function is in a string.
+                    inherits: &|_, _| None,
+                    defines: &|_, _| false,
+                    holds: &|_, _| false,
                 },
                 self.file.active(),
             );

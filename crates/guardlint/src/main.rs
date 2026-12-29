@@ -511,7 +511,21 @@ fn list_without_findings(out: &mut impl Write, engine: &Engine) -> Result<()> {
         )?;
         return Ok(());
     }
-    list(out, "The project's own rules without findings", rules)?;
+    let mut never_met = Vec::new();
+    for rule in &rules {
+        never_met.extend(report.never_met(rule).map(|about| (&rule.id, about)));
+    }
+    list(
+        out,
+        "The project's own rules without findings",
+        rules.iter().copied(),
+    )?;
+    for (id, about) in never_met {
+        writeln!(
+            out,
+            "\n`{id}` found no {about} at all, so it checks nothing. Look at the names in it, and at `only-in`."
+        )?;
+    }
     writeln!(
         out,
         "\nThat does not mean that a rule is useless: it may be the reason that nothing is there. Look at when \

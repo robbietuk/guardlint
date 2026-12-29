@@ -201,7 +201,14 @@ pub trait Rule: Send + Sync {
         None
     }
 
-    /// Full names of classes that the rule asks [`FileContext::may_be`] about.
+    /// For a rule that says what something must have: what that is, such as "function called `handle_*`". The rule tells
+    /// with [`Reporter::meet`] that a file has one, so that `guardlint rules --without-findings` can say when
+    /// none has.
+    fn is_about(&self) -> Option<&str> {
+        None
+    }
+
+    /// Full names of classes that the rule asks [`FileContext::may_be`] or [`FileContext::inherits`] about.
     fn classes(&self) -> &[String] {
         &[]
     }
