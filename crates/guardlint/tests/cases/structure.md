@@ -604,6 +604,7 @@ from tools._fast import go
 from .sub import _fast  #! structure/no-import-cycles "tools/text.py -> tools/sub/__init__.py -> tools/text.py"
 from .sub._fast import go  #! structure/no-import-cycles
 from ... import above
+```
 
 ## A helper that was copied to a second file and renamed
 

@@ -1017,8 +1017,7 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** harder now that rules in `structure` depend on it.
-**To change:** `structure/no-import-cycles` depends on it.
+**To change:** harder now that three rules in `structure` depend on it.
 
 ## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
 

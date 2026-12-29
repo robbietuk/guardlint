@@ -342,6 +342,7 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
   one. It takes `load(path)` and `save(path)` for the same with another name, because it can't tell which names belong to the project. It misses short
   functions that differ only in their texts, and copies of one name in one file.
+  Of functions that only make the same calls with other texts, such as eight `print` lines, it reports copies that can't be merged.
 - `no-copied-fields` compares types as they are written, so `Optional[int]` and `int | None` differ. It misses fields without a type, inherited
   fields, and pydantic models that inherit from a class between them and `BaseModel`.
 - `no-import-cycles` misses `importlib.import_module` and `__import__`, submodules that only `from shop import *` loads through `__all__`, and cycles through files
