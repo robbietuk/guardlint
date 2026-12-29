@@ -3,6 +3,7 @@
 //! To add one, write a module with a type that implements [`Plugin`] and list it in [`all`].
 
 mod attributes;
+mod changes;
 mod comments;
 mod exceptions;
 mod guesses;
@@ -28,6 +29,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(comments::Comments),
         Box::new(structure::Structure),
         Box::new(modern::Modern),
+        Box::new(changes::Changes),
         Box::new(local::Local),
         Box::new(python::Python),
     ]

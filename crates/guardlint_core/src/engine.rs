@@ -62,6 +62,11 @@ impl RuleEntry {
         self.rule.info()
     }
 
+    /// See [`Rule::compares_versions`].
+    pub fn compares_versions(&self) -> bool {
+        self.rule.compares_versions()
+    }
+
     pub(crate) fn compares_files(&self) -> bool {
         self.rule.compares_files()
     }
@@ -92,6 +97,10 @@ pub(crate) struct Job {
     pub purpose: Purpose,
 }
 
+/// What rules that compare versions set aside in the older version of the files that changed, each with its
+/// rule. The paths are those of today.
+type Older = Vec<(usize, Deferred)>;
+
 /// Why a file is read. This matters for the rules that [compare files](Rule::compares_files).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -103,8 +112,8 @@ pub(crate) enum Purpose {
     /// It is checked under another name too. The rules that compare files read it only there, because
     /// it is no copy of itself.
     Again,
-    /// It is an example of a rule. No other rule reads it.
-    Example,
+    /// Only the rules in [`Job::only`] read it, as with an example of a rule.
+    Alone,
 }
 
 /// Rules by id, each with a note for the user if there is something to say.
@@ -201,6 +210,8 @@ pub struct Engine {
     unselected: Vec<RuleEntry>,
     removed: Removed,
     notes: Vec<String>,
+    /// What the settings or `--select` select.
+    selectors: Vec<String>,
 }
 
 /// The part of the engine that every thread shares.
@@ -345,6 +356,12 @@ impl Engine {
         let (environment, packages) = find_environment(&config)?;
         let removed = Removed::of(plugins);
         let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
+        let selectors = if select.is_empty() {
+            let own = config.select.iter().flatten();
+            own.chain(&config.extend_select).cloned().collect()
+        } else {
+            select.to_vec()
+        };
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
         let (rules, settled) = split_off_settled(rules, config.target_version);
@@ -475,6 +492,7 @@ impl Engine {
             unselected,
             removed,
             notes,
+            selectors,
         })
     }
 
@@ -486,6 +504,12 @@ impl Engine {
     /// The rules that run.
     pub fn rules(&self) -> &[RuleEntry] {
         &self.checker.rules
+    }
+
+    /// Whether a rule was selected by its name or its plugin's, and not only through `all`.
+    pub fn is_named(&self, id: &str) -> bool {
+        let mut selectors = self.selectors.iter();
+        selectors.any(|selector| selector != "all" && picks(selector, id))
     }
 
     pub fn unselected_rules(&self) -> &[RuleEntry] {
@@ -552,8 +576,14 @@ impl Engine {
         found
     }
 
-    /// Checks `paths`, or the project when there are none.
+    /// Checks `paths`, or the project when there are none. Rules that compare find nothing.
     pub fn check(&self, paths: &[PathBuf]) -> Result<Report> {
+        self.check_after(paths, None)
+    }
+
+    /// The same, and rules that compare do so with the code at `commit`. What the others found there is
+    /// not taken out: see [`crate::Compared::since`].
+    pub fn check_after(&self, paths: &[PathBuf], commit: Option<&Commit>) -> Result<Report> {
         // Without this, one line of settings would make every check pass.
         if self.checker.rules.is_empty() {
             let why = self.config.no_python_plugins.as_deref();
@@ -598,6 +628,13 @@ impl Engine {
                  configuration, and at .gitignore."
             );
         }
+        let older = commit
+            .filter(|_| self.checker.rules.iter().any(RuleEntry::compares_versions))
+            .map(|commit| {
+                self.read_before(commit, &jobs)
+                    .with_context(|| format!("while reading the code at `{}`", commit.name))
+            })
+            .transpose()?;
         let mut other_notes = Vec::new();
         if !jobs.is_empty() && !self.checker.comparing.is_empty() {
             let mut known = self.mark_other_names(&mut jobs);
@@ -614,7 +651,7 @@ impl Engine {
                 jobs.sort_by(|one, other| one.path.cmp(&other.path));
             }
         }
-        let mut report = self.run(&jobs)?;
+        let mut report = self.run(&jobs, older.as_ref())?;
         report.is_whole = is_whole;
         other_notes.retain(|note| !found.notes.contains(note));
         report.notes.extend(found.notes);
@@ -757,8 +794,44 @@ impl Engine {
         Ok(notes)
     }
 
-    pub(crate) fn run(&self, jobs: &[Job]) -> Result<Report> {
-        self.run_on(&self.project, &self.checker, jobs, false)
+    /// Without `older`, rules that compare find nothing.
+    pub(crate) fn run(&self, jobs: &[Job], older: Option<&Older>) -> Result<Report> {
+        self.run_on(&self.project, &self.checker, jobs, older, false)
+    }
+
+    /// What rules that compare versions need to know about the code before a change.
+    fn read_before(&self, commit: &Commit, now: &[Job]) -> Result<Older> {
+        let paths: Vec<&Path> = now.iter().map(|job| job.path.as_path()).collect();
+        let before = Before::read(commit, &paths)?;
+        let rules = self.checker.rules.iter().enumerate();
+        let rules = rules.filter(|(_, rule)| rule.compares_versions());
+        let rules: Vec<usize> = rules.map(|(rule, _)| rule).collect();
+        let mut shown = Vec::new();
+        let mut jobs = Vec::new();
+        for path in paths {
+            let old = before.old_path(path, &self.config, &self.exclude);
+            if let Some(old) = old.filter(|old| old != path || !before.is_same(path)) {
+                shown.push(files::display_path(&self.config.root, path));
+                jobs.push(Job::alone(old, rules.clone()));
+            }
+        }
+        if jobs.is_empty() {
+            return Ok(Older::new());
+        }
+        let (project, checker) = self.open_other(&self.config, None, Some(Arc::new(before)))?;
+        let read = Self::read_all(&project, &checker, &jobs)?;
+        let read = shown.iter().zip(read);
+        Ok(read.flat_map(|(now, old)| set_aside(now, old)).collect())
+    }
+
+    /// What a rule sets aside in one snippet of its own, for [`Self::run`] on another one at `path`.
+    pub(crate) fn read_older(&self, job: Job, path: &Path) -> Result<Older> {
+        let now = files::display_path(&self.config.root, path);
+        let read = Self::read_all(&self.project, &self.checker, &[job])?;
+        Ok(read
+            .into_iter()
+            .flat_map(|old| set_aside(&now, old))
+            .collect())
     }
 
     /// When `goes_on`, a rule that fails is a note and not an error.
@@ -767,10 +840,11 @@ impl Engine {
         project: &Project,
         checker: &Checker,
         jobs: &[Job],
+        older: Option<&Older>,
         goes_on: bool,
     ) -> Result<Report> {
         let mut results = Self::read_all(project, checker, jobs)?;
-        let (mut notes, missed) = checker.finish(&mut results, goes_on)?;
+        let (mut notes, missed) = checker.finish(&mut results, older, goes_on)?;
         notes.extend(missed.values().flatten().cloned());
         results.retain(|result| result.purpose != Purpose::Compare);
         let known: BTreeSet<&str> = checker
@@ -923,7 +997,7 @@ impl Engine {
             });
         }
         let (project, checker) = self.open_other(&self.config, None, Some(Arc::new(before)))?;
-        let report = self.run_on(&project, &checker, &jobs, true)?;
+        let report = self.run_on(&project, &checker, &jobs, None, true)?;
         let mut old = Report::default();
         let mut excepted: HashMap<String, Vec<Exception>> = HashMap::new();
         for exception in report.exceptions {
@@ -993,9 +1067,9 @@ impl Engine {
         let (project, checker) = self.open_other(&config, Some(rule), None)?;
         let jobs: Vec<Job> = paths
             .into_iter()
-            .map(|path| Job::example(path, rule))
+            .map(|path| Job::alone(path, vec![rule]))
             .collect();
-        self.run_on(&project, &checker, &jobs, false)
+        self.run_on(&project, &checker, &jobs, None, false)
     }
 }
 
@@ -1005,11 +1079,11 @@ fn real(path: &Path) -> PathBuf {
 }
 
 impl Job {
-    pub(crate) fn example(path: PathBuf, rule: usize) -> Self {
+    pub(crate) fn alone(path: PathBuf, rules: Vec<usize>) -> Self {
         Self {
             path,
-            only: Some(vec![rule]),
-            purpose: Purpose::Example,
+            only: Some(rules),
+            purpose: Purpose::Alone,
         }
     }
 
@@ -1060,7 +1134,7 @@ impl Checker {
                 result.dropped.clone_from(&self.comparing);
             }
             Purpose::Again => active.retain(|rule| !compares(rule)),
-            Purpose::Example => {}
+            Purpose::Alone => {}
         }
         result.active = active;
         // A bug in the engine or in a rule must not hide what other files would have shown.
@@ -1243,7 +1317,12 @@ impl Checker {
 
     /// Gives each rule the chance to decide on what it set aside. Returns what the user should know, and
     /// [`Report::missed`].
-    fn finish(&self, results: &mut [FileResult], goes_on: bool) -> Result<(Vec<String>, Missed)> {
+    fn finish(
+        &self,
+        results: &mut [FileResult],
+        older: Option<&Older>,
+        goes_on: bool,
+    ) -> Result<(Vec<String>, Missed)> {
         let mut notes = Vec::new();
         // The files that each rule that compares files knows nothing about.
         let mut unread: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -1266,10 +1345,16 @@ impl Checker {
         }
         for (rule, (files, items)) in waiting {
             let entry = &self.rules[rule];
-            let found = entry
-                .rule
-                .finish(&items)
-                .with_context(|| format!("the rule `{}` failed", entry.id));
+            let found = if !entry.compares_versions() {
+                entry.rule.finish(&items)
+            } else if let Some(older) = older {
+                let before = older.iter().filter(|(of, _)| *of == rule);
+                let before: Vec<Deferred> = before.map(|(_, item)| item.clone()).collect();
+                entry.rule.compare(&before, &items)
+            } else {
+                continue;
+            };
+            let found = found.with_context(|| format!("the rule `{}` failed", entry.id));
             let found = match found {
                 Err(error) if goes_on => {
                     notes.push(format!("{error:#}"));
@@ -1527,7 +1612,11 @@ impl Checker {
                             "Take the rule out of the exception, or delete it if that is the only one. {ASK}"
                         ),
                     );
-                } else if active.contains_key(rule.as_str()) && !used.contains_key(rule.as_str()) {
+                } else if active
+                    .get(rule.as_str())
+                    .is_some_and(|entry| !entry.compares_versions())
+                    && !used.contains_key(rule.as_str())
+                {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
@@ -1539,6 +1628,23 @@ impl Checker {
         findings.sort();
         (findings, exceptions)
     }
+}
+
+/// What rules set aside in a file, as if it were at `path`.
+fn set_aside(path: &str, result: FileResult) -> Older {
+    let items = result.deferred.into_iter();
+    let items = items.map(|(rule, span, payload)| {
+        let path = path.to_string();
+        (
+            rule,
+            Deferred {
+                path,
+                span,
+                payload,
+            },
+        )
+    });
+    items.collect()
 }
 
 /// The place of a finding about the file and none of its lines.
@@ -2535,6 +2641,68 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !possible.is_empty() {
             self.send_possible(&possible, doubt, object, &found, expr.range(), call);
         }
+    }
+
+    /// Looks for targets that a module has under another name, as in `socket.error` for `OSError`.
+    /// Asking ty for every attribute would take several times as long as all the rest, so the text of the
+    /// imports has to say that it is one of a module.
+    fn look_up_renamed(
+        &mut self,
+        expr: &'a Expr,
+        attribute: &ExprAttribute,
+        call: Option<&'a ExprCall>,
+    ) {
+        let is_imported = |name: &str| self.imports.contains_key(name);
+        if self.checker.names.all_symbols.is_empty()
+            || !first_name(expr).is_some_and(|name| is_imported(&name.id) || is_imported("*"))
+        {
+            return;
+        }
+        let Some(dotted) = Dotted::read(expr) else {
+            return;
+        };
+        let unreachable = OnceCell::new();
+        let mut ids: Vec<usize> = Vec::new();
+        for (name, import) in self.imported_names(&dotted) {
+            let renamed = self.renamed(&name);
+            // ty gives code that never runs no type.
+            if !renamed.is_empty()
+                && (!unreachable.get_or_init(|| self.open.is_unreachable(&attribute.value))
+                    || self.refers_to(&dotted, import))
+            {
+                ids.extend(renamed);
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let resolution = if unreachable.get() == Some(&true) {
+            Resolution::ImportName
+        } else {
+            let found = self
+                .resolver
+                .attribute_is(self.open, attribute, &ids, false);
+            ids = found.targets;
+            Resolution::Definition
+        };
+        for id in ids {
+            self.send(id, expr.range(), resolution, call);
+        }
+    }
+
+    /// The targets that a module has under another name, for a full name such as `socket.error`.
+    fn renamed(&self, full_name: &str) -> Vec<usize> {
+        let Some((module, name)) = full_name.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let held = self.resolver.held_by_module(self.open, module, name);
+        let same_name = self.checker.names.symbols.get(name);
+        held.iter()
+            .copied()
+            .filter(|id| same_name.is_none_or(|same| !same.contains(id)))
+            .collect()
     }
 
     /// Looks for targets that a module has under another name, as in `socket.error` for `OSError`.

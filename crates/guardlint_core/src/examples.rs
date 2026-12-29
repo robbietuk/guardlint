@@ -2,11 +2,19 @@ use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
 
-use crate::engine::{Engine, Job};
+use crate::engine::{Engine, Job, Report};
 use crate::finding::Finding;
 
 /// Starts each file in an example of a rule that compares files.
 const FILE: &str = "# file: ";
+
+/// The line between the code before and after a change, in a snippet of a rule that compares the two.
+pub const CHANGE: &str = "# --- after the change ---\n";
+
+/// Both versions in such a snippet.
+pub fn before_and_after(snippet: &str) -> Option<(&str, &str)> {
+    snippet.split_once(CHANGE)
+}
 
 /// A snippet that did not behave as its rule promised.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +53,14 @@ impl Engine {
             let good = info.good.iter().map(|snippet| (snippet, false));
             for (snippet, is_bad) in bad.chain(good) {
                 report.checked += 1;
+                if entry.compares_versions() {
+                    let found = self
+                        .test_change(index, (report.checked, snippet), &base)
+                        .with_context(|| format!("in an example of `{}`", entry.id))?;
+                    let found: Vec<_> = found.findings().collect();
+                    report.add(&entry.id, snippet, is_bad, &found);
+                    continue;
+                }
                 if entry.compares_files() {
                     let found = self
                         .run_project(index, snippet)
@@ -55,16 +71,39 @@ impl Engine {
                 }
                 let path = base.join(format!("example_{}.py", jobs.len()));
                 std::fs::write(&path, snippet)?;
-                jobs.push(Job::example(path, index));
+                jobs.push(Job::alone(path, vec![index]));
                 cases.push((&entry.id, snippet, is_bad));
             }
         }
-        let found = self.run(&jobs)?;
+        let found = self.run(&jobs, None)?;
         for (index, (rule, snippet, is_bad)) in cases.into_iter().enumerate() {
             let mine: Vec<_> = found.findings_of(index).collect();
             report.add(rule, snippet, is_bad, &mine);
         }
         Ok(report)
+    }
+
+    fn test_change(
+        &self,
+        rule: usize,
+        (number, snippet): (usize, &str),
+        folder: &Path,
+    ) -> Result<Report> {
+        let (before, after) = before_and_after(snippet).with_context(|| {
+            format!(
+                "this snippet has no line `{}`:\n{snippet}",
+                CHANGE.trim_end()
+            )
+        })?;
+        let job = |name: &str, text: &str| -> Result<Job> {
+            let path = folder.join(name);
+            std::fs::write(&path, text)?;
+            Ok(Job::alone(path, vec![rule]))
+        };
+        // What is known about a file is kept, so each has a name of its own.
+        let now = job(&format!("after_{number}.py"), after)?;
+        let older = self.read_older(job(&format!("before_{number}.py"), before)?, &now.path)?;
+        self.run(&[now], Some(&older))
     }
 
     /// Runs a rule on an example that is a project of its own.

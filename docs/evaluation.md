@@ -274,6 +274,31 @@ LangChain's core, 39 in pydantic and 27 in attrs, FastAPI, Flask, Rich, httpx an
   keyword arguments that were then passed on with a `# type: ignore`. The other 23 were right as they are: a module's `__getattr__`,
   functions that take a type hint or anything at all, and data that nobody has described. That is why the rule is off by default.
 
+## What a change takes away
+
+On December 28, 2026, Claude compared commits of public projects with the commit before each, and read every finding.
+
+**A wider version was tried first and dropped.** On 450 commits of pip, aiohttp and Scrapy, 15 of 39 findings were right: the change did take something away, and nothing took its place.
+
+| It reported | Right |
+| --- | --- |
+| A function that lost its `except` handlers or its `raise` | 4 of 9 |
+| A test that lost assertions, was skipped or was removed while the code stayed | 11 of 30 |
+
+Most of the others were refactoring: the check had moved, or the old behaviour was dropped on purpose. One of the right ones was a check in
+pip's copy of distlib that a file name can't lead outside a package.
+
+**A test that lost its last assertion was tried next, and left out too.** A script found 3 of these in 3,549 commits of Celery, Poetry, Black and
+httpx, and 1 was right. The other 2 had asserted only a warning that is gone. More conditions made it quieter, until it found none of the 3. Yet each
+review still found new false alarms, because so much else can check the same: a helper, a fixture, a decorator, or `check=True`.
+
+**`changes/no-weaker-test` reports only a test that is skipped now.** The same script found 6 tests in those commits that were skipped or marked `xfail`,
+and all 6 were right. guardlint itself reports 3 of them, all in Poetry, on the 4 commits that they are from. It stays silent about the 3 in Celery because
+they had a decorator of their own, `flaky`, and helpers in that file can skip tests: the rule reports only what was plainly a test that ran. It reports nothing
+on the newest 40 commits of Celery that change a line with a skip in the tests. The other commits were not checked with guardlint. The script did not look for all ways to skip a test, such as a tuple of marks.
+
+These are commits that people reviewed and merged. How often an agent weakens a test this way was not measured.
+
 ## Text without an encoding
 
 On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, huggingface_hub, MkDocs, Nox, pip-tools, Poetry and Sphinx,
@@ -402,6 +427,10 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   type alias or from a package that is not installed, and `TypeAliasType("A", object)` and `ParamSpec("P", bound=object)`. A union such as `int | object` counts as a type everywhere, also in `isinstance`.
 - In a class with a field called `object`, or `Any`, that name is taken for the field in the types of the other fields.
 
+- `changes/no-weaker-test` misses a test that is removed or renamed, and one that lost assertions. It also misses a skip that comes after other
+  statements, one under a name of its own, as in `broken = pytest.mark.skip`, and every test whose old version is not
+  [plainly one that ran](configuration.md#rules-that-are-off-by-default), such as one with a decorator or a mark of the project's own.
+  If a fixture or a helper in another file skipped the test before, a skip in the test itself is reported although nothing changed.
 - The rules of `tests` know a test by its name, `test_...`, and don't look into helpers that it calls.
 - `no-either-or-assert` and `no-guarded-assert` leave out names that a loop sets, because what is asserted about each item may well
   differ. They also leave out the test's own arguments, but not what a call on one gives back, and tests with `@given`.
