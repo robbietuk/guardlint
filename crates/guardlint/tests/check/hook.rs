@@ -776,6 +776,8 @@ fn a_folder_in_the_input_is_not_trusted() {
     let folder = two_projects_with_python_rules();
     let (own, other) = (folder.path().join("own"), folder.path().join("other"));
     for project in [&own, &other] {
+        // git runs a filter only for a file that it knows, and that changed but is as long.
+        fs::write(project.join("a.py"), "getattr(0, 'a')\n").unwrap();
         commit(project);
         fs::write(project.join("a.py"), "getattr(1, 'a')\n").unwrap();
     }
