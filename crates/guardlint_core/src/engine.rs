@@ -435,7 +435,7 @@ impl Engine {
                 conda.display()
             );
         }
-        let still_there: Vec<String> = names
+        let there: Vec<(usize, &String)> = names
             .all
             .iter()
             .enumerate()
@@ -443,6 +443,24 @@ impl Engine {
                 names.purposes[id] == NamedFor::RemovedName
                     && project.kinds[id] != TargetKind::ImportName
             })
+            .collect();
+        // Mostly there are none, and a resolver takes time.
+        let resolver = if there.is_empty() && replacements.is_empty() {
+            None
+        } else {
+            Some(project.resolver()?)
+        };
+        let is_for_other_python =
+            |id| matches!(&resolver, Some(resolver) if resolver.is_for_other_python(id));
+        let gone_methods = project.gone_methods.iter().map(|name| {
+            format!(
+                "`{name}` is gone, but its class is still there. The ban finds only code that names the class, as in \
+                 `{name}(...)`, and not a call on an object. A type checker reports those"
+            )
+        });
+        let still_there: Vec<String> = there
+            .into_iter()
+            .filter(|&(id, _)| !is_for_other_python(id))
             .map(|(_, name)| {
                 format!(
                     "`{name}` is in a ban with `removed = true`, but the version that guardlint sees still has it. The \
@@ -452,11 +470,17 @@ impl Engine {
             })
             .collect();
         let mut without_replacement = Vec::new();
-        if !replacements.is_empty() {
-            let resolver = project.resolver()?;
+        if let Some(resolver) = &resolver {
             for (rule, id) in replacements {
                 let entry = &mut rules[rule];
                 let name = &names.all[id];
+                if is_for_other_python(id) {
+                    bail!(
+                        "`{name}`, which `{}` has in `use`, is only in other versions of Python than the one that \
+                         guardlint sees.",
+                        entry.id
+                    );
+                }
                 entry.replacement = Some(resolver.how_to_use(id, name));
                 if project.kinds[id] == TargetKind::ImportName {
                     without_replacement.push(format!(
@@ -543,6 +567,7 @@ impl Engine {
             .chain(on_demand)
             .chain(hidden)
             .chain(still_there)
+            .chain(gone_methods)
             .chain(without_replacement)
             .chain(python_note)
             .chain(settled_note)
@@ -2184,6 +2209,15 @@ impl<'a, 'db> Walk<'a, 'db> {
                 .collect();
             found.sort_unstable();
             found.dedup();
+            // A builtin that Python removed needs no import.
+            if let Expr::Name(name) = expr
+                && let Some(&id) = names.by_import.get(&format!("builtins.{}", name.id))
+                && !self.imports.contains_key("*")
+                && matches!(self.bindings(&dotted), Bindings::Unknown)
+                && !(self.open.is_unreachable(expr) && self.may_bind(name))
+            {
+                found.push(id);
+            }
             for id in found {
                 self.send(id, expr.range(), Resolution::ImportName, call);
             }

@@ -379,8 +379,8 @@ from where it surely replaces the import. Some details:
   ```
 
   A type checker finds most of these too. What a ban adds is the message.
-  - It goes by what is imported, not by types. So it can't find a method that is gone from a class that is still there, such as
-    `pandas.DataFrame.append`, and says so with an error.
+  - It goes by what is imported, not by types. So for a method that is gone from a class that is still there, such as
+    `pandas.DataFrame.append`, it finds only code that names the class, not `frame.append(row)`. A warning says so.
   - guardlint can't check the spelling, so add a `bad` example. `guardlint test` fails if the name in it is another one.
   - If the installed version still has one of the names, or has it again, the ban finds it like any other, with a warning.
 - **Objects with no known type.** A call such as `thing.commit()` is reported as possible

@@ -1190,8 +1190,8 @@ enough for the linters. Only the docstring says that the caller needs the error.
 - **A setting, `removed = true`,** because nothing else tells such a name from a misspelt one. If two bans have the name, both need it.
 - **A name that is there after all is a warning, not an error.** The same settings may run with an older version of the library, and an upgrade
   can bring a name back. The ban works in both cases.
-- **A method that is gone from a class that is still there is an error.** Finding it takes the type of the object, and a type checker that has it
-  reports the method already. To accept the setting and find nothing would be worse.
+- **A method that is gone from a class that is still there gives a warning.** The ban finds it only where the code names the class. Finding it on an
+  object takes the type, and a type checker that has it reports the method already. An error would stop the run after an upgrade.
 
 **What this misses:** a misspelt name with `removed = true`, unless the ban has a `bad` example, and the methods of a class that is gone too, except where the
 code names the class.

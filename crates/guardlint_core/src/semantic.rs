@@ -311,6 +311,8 @@ pub(crate) struct Project {
     pub on_demand: Vec<String>,
     /// Targets that are not there, as the settings say. They are compared by import name.
     pub removed: Vec<String>,
+    /// Those of them that were in a class that is still there.
+    pub gone_methods: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
 }
@@ -420,6 +422,7 @@ impl Project {
             only_folders: Vec::new(),
             on_demand: Vec::new(),
             removed: Vec::new(),
+            gone_methods: Vec::new(),
             probe_folder: Arc::new(folder),
         };
         project.write_probe(names, is_old)?;
@@ -508,6 +511,7 @@ impl Project {
         let mut only_folders = Vec::new();
         let mut on_demand = Vec::new();
         let mut removed = Vec::new();
+        let mut gone_methods = Vec::new();
         for (index, (&(name, purpose), (kind, found))) in names
             .iter()
             .zip(self.kinds.iter().zip(&resolver.targets))
@@ -530,18 +534,13 @@ impl Project {
                     continue;
                 }
                 if purpose == NamedFor::RemovedName {
+                    removed.push(index);
                     if let Some(&owner) = owners.get(&index)
                         && let Some(stmt) = module.syntax().body[owner].as_expr_stmt()
                         && !definitions(&probe, &stmt.value).is_empty()
                     {
-                        let class = name.rsplit_once('.').map_or(name, |(class, _)| class);
-                        bail!(
-                            "a ban with `removed = true` can't find `{name}`, because `{class}` is still there. Such \
-                             a ban goes by what is imported, not by the type of an object. A type checker \
-                             reports methods and attributes that are gone."
-                        );
+                        gone_methods.push(name.to_string());
                     }
-                    removed.push(index);
                     continue;
                 }
                 if self.db.may_make_on_demand(&model, name) {
@@ -577,6 +576,7 @@ impl Project {
             self.kinds[index] = TargetKind::ImportName;
             self.removed.push(names[index].0.to_string());
         }
+        self.gone_methods = gone_methods;
         Ok(())
     }
 
@@ -591,6 +591,7 @@ impl Project {
             only_folders: self.only_folders.clone(),
             on_demand: self.on_demand.clone(),
             removed: self.removed.clone(),
+            gone_methods: self.gone_methods.clone(),
             probe_folder: self.probe_folder.clone(),
         }
     }
@@ -1063,6 +1064,26 @@ impl<'db> Resolver<'db> {
             known: Rc::default(),
             model,
         })
+    }
+
+    /// Whether the stubs of the standard library have a target only for other versions of Python than the one here.
+    /// Its definitions are found all the same.
+    pub(crate) fn is_for_other_python(&self, target: usize) -> bool {
+        let TargetKind::Symbol { statement, .. } = self.kinds[target] else {
+            return false;
+        };
+        let mut definitions = self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition);
+        let is_standard = definitions
+            .any(|definition| standard_module(self.db, definition.program_file(self.db)).is_some());
+        let module = parsed_module(self.db, self.probe.python_file()).load(self.db);
+        let named = module.syntax().body[statement]
+            .as_expr_stmt()
+            .and_then(|stmt| stmt.value.as_attribute_expr());
+        is_standard
+            && named
+                .is_some_and(|named| static_member_type_for_attribute(&self.probe, named).is_none())
     }
 
     /// How to import a target and what to call it with, in one short line. `name` is its full name.
@@ -4790,7 +4811,11 @@ fn with_parameters(name: &str, way: &CallSignatureDetails) -> Option<String> {
     // After the last one, only a `/` can follow.
     let end = &rest[..=rest.find(')')?];
     whole += end;
-    names += if is_cut { ", …)" } else { end };
+    names += match (is_cut, names.is_empty()) {
+        (true, true) => "(…)",
+        (true, false) => ", …)",
+        (false, _) => end,
+    };
     let shown = if name.len() + whole.len() > LONGEST_CALL {
         names
     } else {

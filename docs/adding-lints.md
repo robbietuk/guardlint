@@ -326,7 +326,7 @@ good = ["import os\nos.getcwd()"]
 
 ## Lints to copy if they suit the project
 
-None of these four is for every project, so each says when to leave it out. Ruff 0.17.8 has none of them.
+None of these four is for every project, so each says when to leave it out. Ruff 0.17.8 finds only one form of the first.
 
 **Certificate checks switched off.** Agents do this when a certificate fails, and then every other one passes too. Ruff's
 `S501` finds the argument in `requests.get(url, verify=False)`, but not in a call on a session, nor these other ways:

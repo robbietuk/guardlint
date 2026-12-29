@@ -620,6 +620,7 @@ class Log:
     def write(self, text: str) -> None: ...
 class FileLog(Log): ...
 NAME = "app"
+def wide(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, b): ...
 def hides(function): return unknown(function)
 @hides
 def hidden(text): ...
@@ -673,6 +674,10 @@ fn a_ban_shows_where_the_replacement_is_and_what_it_takes() {
             "shop.log.many",
             "`from shop.log import many`, then `many(first_name, second_name, third_name=…, /, *, \
              fourth_name=…, fifth_name=…, sixth_name=…, …)`",
+        ),
+        (
+            "shop.log.wide",
+            "`from shop.log import wide`, then `wide(…)`",
         ),
         ("shop.log.NAME", "`from shop.log import NAME`"),
         ("shop.log", "`import shop.log`"),
@@ -795,16 +800,84 @@ fn a_removed_name_that_is_there_again_is_found_with_a_warning() {
 }
 
 #[test]
-fn a_removed_method_of_a_class_that_is_there_is_an_error() {
-    let outcome = check_removed("numbers_lib.Table.append", "removed = true", "");
-    assert_eq!(outcome.code, 2, "{}", outcome.out);
-    assert!(
-        outcome.err.contains(
-            "can't find `numbers_lib.Table.append`, because `numbers_lib.Table` is still there"
+fn a_name_that_python_removed_is_not_said_to_be_there() {
+    for (name, source) in [
+        (
+            "collections.Mapping",
+            "from collections import Mapping\nMapping()\n",
         ),
+        (
+            "asyncio.coroutine",
+            "import asyncio\nasyncio.coroutine(f)\n",
+        ),
+        (
+            "inspect.getargspec",
+            "import inspect\ninspect.getargspec(f)\n",
+        ),
+        ("ssl.wrap_socket", "import ssl\nssl.wrap_socket(s)\n"),
+        (
+            "unittest.makeSuite",
+            "import unittest\nunittest.makeSuite(C)\n",
+        ),
+    ] {
+        let outcome = check_removed(name, "removed = true", source);
+        assert_eq!(outcome.err, "", "{name}");
+        assert!(outcome.out.contains("a.py:2:1"), "{name}: {}", outcome.out);
+    }
+    let error = advice_with("asyncio.coroutine");
+    assert!(
+        error.contains("only in other versions of Python"),
+        "{error}"
+    );
+    // One that Python still has.
+    let outcome = check_removed("collections.OrderedDict", "removed = true", "");
+    assert!(outcome.err.contains("still has it"), "{}", outcome.err);
+}
+
+#[test]
+fn a_ban_finds_a_builtin_that_python_removed() {
+    for (source, lines) in [
+        (
+            "def f(s):\n    return isinstance(s, unicode)\nunicode('a')\n",
+            &["2:26", "3:1"][..],
+        ),
+        ("import builtins\nbuiltins.unicode('a')\n", &["2:1"]),
+        ("def f(unicode):\n    return unicode\n", &[]),
+        (
+            "try:\n    unicode\nexcept NameError:\n    unicode = str\nunicode('a')\n",
+            &[],
+        ),
+        ("from numbers_lib import *\nunicode('a')\n", &[]),
+        ("x = 1\nx.unicode\n", &[]),
+    ] {
+        let outcome = check_removed("builtins.unicode", "removed = true", source);
+        assert_eq!(outcome.err, "");
+        let found: Vec<_> = outcome
+            .out
+            .lines()
+            .filter(|it| it.starts_with("a.py:"))
+            .collect();
+        assert_eq!(found.len(), lines.len(), "{source}{}", outcome.out);
+        for (found, line) in found.iter().zip(lines) {
+            assert!(found.starts_with(&format!("a.py:{line}:")), "{found}");
+        }
+    }
+}
+
+#[test]
+fn a_removed_method_of_a_class_that_is_there_is_found_by_the_name_of_the_class() {
+    let source = "from numbers_lib import Table as T\nT.append(1)\nT().append(1)\n";
+    let outcome = check_removed("numbers_lib.Table.append", "removed = true", source);
+    assert!(
+        outcome
+            .err
+            .contains("`numbers_lib.Table.append` is gone, but its class is still there")
+            && outcome.err.matches("warning:").count() == 1,
         "{}",
         outcome.err
     );
+    assert!(outcome.out.contains("a.py:2:1"), "{}", outcome.out);
+    assert!(outcome.out.contains("1 problem in"), "{}", outcome.out);
     // The class may be gone too, and then its name is what the code has.
     let source = "import numbers_lib\nnumbers_lib.Old.append()\n";
     let outcome = check_removed("numbers_lib.Old.append", "removed = true", source);
