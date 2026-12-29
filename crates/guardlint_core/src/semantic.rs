@@ -30,7 +30,9 @@ use ty_python_core::{
     BindingWithConstraintsIterator, EnclosingSnapshotResult, FileScopeId, Program, ProgramFile,
     SemanticIndex, receiver_attribute_places, semantic_index,
 };
-use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
+use ty_python_semantic::types::ide_support::{
+    CallSignatureDetails, call_signature_details, static_member_type_for_attribute,
+};
 use ty_python_semantic::types::list_members::all_members;
 use ty_python_semantic::types::{
     IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind,
@@ -48,13 +50,13 @@ use crate::ast::visitor::{Visitor, walk_stmt};
 use crate::ast::{
     AnyNodeRef, AtomicNodeIndex, Decorator, Expr, ExprAttribute, ExprBinOp, ExprContext, ExprName,
     ExprNoneLiteral, ExprStringLiteral, Identifier, ModExpression, Operator, PythonVersion, Stmt,
-    StmtImportFrom,
+    StmtClassDef, StmtImportFrom,
 };
 use crate::imports::{Sources, binding, names_assigned_names, words_in_imports};
 use crate::rule::{Catch, Resolution};
 use crate::{Ranged, TextRange, TextSize, standard_library};
 
-pub(crate) use project::{Project, TargetKind, find_environment};
+pub(crate) use project::{NamedFor, Project, TargetKind, find_environment};
 
 use project::Database;
 
@@ -70,6 +72,9 @@ static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
 
 /// What Python calls on the result of a call for `await`, `async with` and `async for`.
 pub(crate) const WAITED_FOR: [&str; 3] = ["__await__", "__aenter__", "__aiter__"];
+
+/// How long a call may be that an advice shows, in bytes.
+const LONGEST_CALL: usize = 100;
 
 /// One thread's view of the project, with every target already resolved.
 pub(crate) struct Resolver<'db> {
@@ -388,6 +393,60 @@ impl<'db> Resolver<'db> {
             known: Rc::default(),
             model,
         })
+    }
+
+    /// Whether the stubs of the standard library have a target only for other versions of Python than the one here.
+    pub(crate) fn is_for_other_python(&self, target: usize) -> bool {
+        let TargetKind::Symbol { statement, .. } = self.kinds[target] else {
+            return false;
+        };
+        let mut definitions = self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition);
+        let module = parsed_module(self.db, self.probe.python_file()).load(self.db);
+        definitions
+            .any(|definition| standard_module(self.db, definition.program_file(self.db)).is_some())
+            && module.syntax().body[statement]
+                .as_expr_stmt()
+                .is_some_and(|stmt| has_no_type(&self.probe, &stmt.value))
+    }
+
+    /// How to import a target and what to call it with, in one short line. `name` is its full name.
+    pub(crate) fn how_to_use(&self, target: usize, name: &str) -> String {
+        match self.kinds[target] {
+            TargetKind::ImportName => format!("`{name}`"),
+            TargetKind::Module => format!("`import {name}`"),
+            TargetKind::Symbol { .. } => {
+                let parsed = parsed_module(self.db, self.calls.python_file()).load(self.db);
+                let function = parsed.syntax().body[target].as_function_def_stmt();
+                let mut lines = function.into_iter().flat_map(|function| &*function.body);
+                let module = lines
+                    .find_map(|line| Some(line.as_import_stmt()?.names.first()?.name.as_str()))
+                    .unwrap_or_default();
+                let call = lines.find_map(|line| {
+                    let asked = line.as_expr_stmt()?.value.as_attribute_expr()?;
+                    asked.value.as_call_expr()
+                });
+                let inside = name
+                    .strip_prefix(module)
+                    .map_or(name, |rest| rest.trim_start_matches('.'));
+                let shown = call
+                    .and_then(|call| {
+                        let ways = call_signature_details(&self.calls, call);
+                        with_parameters(inside, ways.first()?)
+                    })
+                    .unwrap_or_else(|| inside.to_string());
+                if module == "builtins" {
+                    return format!("`{shown}`");
+                }
+                let first = inside.split('.').next().unwrap_or(inside);
+                let import = format!("`from {module} import {first}`");
+                if shown == first {
+                    return import;
+                }
+                format!("{import}, then `{shown}`")
+            }
+        }
     }
 
     /// Whether what a call to a target gives is known, and does not have `method`, which is one of
@@ -2185,6 +2244,48 @@ impl<'db> Resolver<'db> {
         })
     }
 
+    /// See [`crate::FileContext::inherits`].
+    pub(crate) fn inherits(
+        &self,
+        file: &OpenFile<'db>,
+        class: &StmtClassDef,
+        targets: &[usize],
+    ) -> Option<bool> {
+        let index = semantic_index(self.db, file.model.program_file());
+        let defined = index.expect_single_definition(self.db, class);
+        let wanted: Vec<Definition> = targets
+            .iter()
+            .flat_map(|&target| self.classes_of(target).to_vec())
+            .collect();
+        let inherits = self.any_inherits(&[defined], &wanted)?;
+        // Elsewhere, an `Any` is nothing to inherit. Here it may be what is asked for, as when a decorator of the base
+        // class says that it gives an `Any`.
+        let has_any = |ancestor: &Ancestor<'db>| {
+            let Ancestor::Known(class) = ancestor else {
+                return false;
+            };
+            let model = SemanticModel::new(self.db, class.program_file(self.db));
+            let module = parsed_module(self.db, class.python_file(self.db)).load(self.db);
+            let Some(node) = class.kind(self.db).as_class() else {
+                return false;
+            };
+            let mut bases = node.node(&module).bases().iter();
+            bases.any(|base| matches!(base.inferred_type(&model), Some(Type::Dynamic(_))))
+        };
+        (inherits || !self.ancestors(defined).iter().any(has_any)).then_some(inherits)
+    }
+
+    /// See [`crate::FileContext::defines`].
+    pub(crate) fn defines(&self, file: &OpenFile<'db>, name: &Identifier, target: usize) -> bool {
+        let mut definitions = self.targets[target]
+            .iter()
+            .filter_map(ResolvedDefinition::definition);
+        definitions.any(|definition| {
+            definition.program_file(self.db) == file.model.program_file()
+                && definition.focus_range(self.db, &file.module).range() == name.range()
+        })
+    }
+
     /// See [`crate::FileContext::catches`].
     pub(crate) fn catches(
         &self,
@@ -3795,6 +3896,14 @@ fn standard_module<'db>(db: &'db dyn SemanticDb, file: ProgramFile<'db>) -> Opti
     Some(module.name(db).as_str())
 }
 
+/// Whether nothing gives an attribute a type. That is so for a name that is only defined for other versions of
+/// Python, although its definitions are found.
+fn has_no_type(model: &SemanticModel, named: &Expr) -> bool {
+    named
+        .as_attribute_expr()
+        .is_some_and(|named| static_member_type_for_attribute(model, named).is_none())
+}
+
 /// Which one of the two a module of the standard library has.
 fn twin_in<'db>(db: &'db dyn SemanticDb, file: ProgramFile<'db>) -> Option<Twin> {
     match standard_module(db, file)? {
@@ -4617,6 +4726,53 @@ fn add_definitions_of_value<'db>(
         ),
         _ => {}
     }
+}
+
+/// A call with its parameters, such as `fetch(url: str, *, retries: int = 3)`. If that is long, it has only their
+/// names, and if that is long too, only the first of them. `None` when nothing says what the parameters are.
+fn with_parameters(name: &str, way: &CallSignatureDetails) -> Option<String> {
+    // Type parameters come first, as in `[T](item: T) -> T`.
+    let start = match way.parameters.first() {
+        Some(first) => way.label[..way.label.find(&first.label)?].rfind('(')?,
+        None => way.label.find("()")?,
+    };
+    let mut rest = &way.label[start..];
+    let mut whole = String::new();
+    let mut names = String::new();
+    let mut is_cut = false;
+    for parameter in &way.parameters {
+        // What comes before it can hold the `*` or `/` between two parameters.
+        let (before, after) = rest.split_once(parameter.label.as_str())?;
+        rest = after;
+        whole += before;
+        whole += &parameter.label;
+        let optional = if parameter.label.contains('=') {
+            "=…"
+        } else {
+            ""
+        };
+        let next = format!("{before}{}{optional}", parameter.name);
+        is_cut |= name.len() + names.len() + next.len() > LONGEST_CALL;
+        if !is_cut {
+            names += &next;
+        }
+    }
+    // After the last one, only a `/` can follow.
+    let end = &rest[..=rest.find(')')?];
+    whole += end;
+    names += match (is_cut, names.is_empty()) {
+        (true, true) => "(…)",
+        (true, false) => ", …)",
+        (false, _) => end,
+    };
+    let shown = if name.len() + whole.len() > LONGEST_CALL {
+        names
+    } else {
+        whole
+    };
+    // A default can be any text.
+    let shown = shown.replace(|letter: char| letter.is_control() || letter == '`', " ");
+    Some(format!("{name}{shown}"))
 }
 
 fn utf8(path: &Path) -> Result<SystemPathBuf> {

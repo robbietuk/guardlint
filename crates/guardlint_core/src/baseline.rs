@@ -311,6 +311,13 @@ impl Baseline {
         Self { violations }
     }
 
+    /// Whether a violation of this rule is recorded, also one that is gone.
+    pub fn has(&self, rule: &str) -> bool {
+        self.violations
+            .values()
+            .any(|rules| rules.contains_key(rule))
+    }
+
     pub fn total(&self) -> usize {
         self.each().map(|(_, _, _, count)| count).sum()
     }

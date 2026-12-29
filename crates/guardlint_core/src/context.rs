@@ -6,7 +6,9 @@ use ruff_source_file::{LineIndex, UniversalNewlines};
 use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
-use crate::ast::{Expr, ExprStringLiteral, ModModule, PythonVersion, Stmt};
+use crate::ast::{
+    Expr, ExprName, ExprStringLiteral, Identifier, ModModule, PythonVersion, Stmt, StmtClassDef,
+};
 use crate::files;
 use crate::finding::Span;
 use crate::ignores;
@@ -22,12 +24,24 @@ pub(crate) type MayBe<'a> = &'a dyn Fn(&Expr, &str) -> bool;
 /// See [`FileContext::catches`].
 pub(crate) type Catches<'a> = &'a dyn Fn(Option<&Expr>, &str, &ExprStringLiteral) -> Catch;
 
+/// See [`FileContext::inherits`].
+pub(crate) type Inherits<'a> = &'a dyn Fn(&StmtClassDef, &[String]) -> Option<bool>;
+
+/// See [`FileContext::defines`].
+pub(crate) type Defines<'a> = &'a dyn Fn(&Identifier, &str) -> bool;
+
+/// See [`FileContext::holds`].
+pub(crate) type Holds<'a> = &'a dyn Fn(&ExprName, &str) -> bool;
+
 /// What answers a rule's questions about types.
 #[derive(Clone, Copy)]
 pub(crate) struct Types<'a> {
     pub of_file: FileTypes<'a>,
     pub may_be: MayBe<'a>,
     pub catches: Catches<'a>,
+    pub inherits: Inherits<'a>,
+    pub defines: Defines<'a>,
+    pub holds: Holds<'a>,
 }
 
 /// Everything a rule can see about one file.
@@ -153,6 +167,23 @@ impl<'a> FileContext<'a> {
         (self.types.catches)(caught, named, docstring)
     }
 
+    /// Whether a class of this file is one of `classes` or inherits from one, directly or not. The rule has to name
+    /// them in [`crate::Rule::classes`]. `None` when it may, because something that it inherits from has no known type.
+    pub fn inherits(&self, class: &StmtClassDef, classes: &[String]) -> Option<bool> {
+        (self.types.inherits)(class, classes)
+    }
+
+    /// Whether the function or class with this name in its header is `target`, one of [`crate::Rule::targets`].
+    pub fn defines(&self, name: &Identifier, target: &str) -> bool {
+        (self.types.defines)(name, target)
+    }
+
+    /// Whether a name may hold `target`, one of [`crate::Rule::targets`], also after `name = target` in this file.
+    /// [`crate::Rule::on_use`] only gets that assignment, and not what comes after it.
+    pub fn holds(&self, name: &ExprName, target: &str) -> bool {
+        (self.types.holds)(name, target)
+    }
+
     /// Whether a value or class has an attribute, set anywhere in it or in what it inherits
     /// from. `None` when its type is not known.
     pub fn has_attribute(&self, expr: &Expr, name: &str) -> Option<bool> {
@@ -252,6 +283,9 @@ pub struct Reporter {
     /// The places of the first findings, as many as [`Self::has_reported`] has looked at.
     places: HashSet<TextRange>,
     looked_at: usize,
+    /// See [`Self::remember`].
+    remembered: HashSet<TextRange>,
+    pub(crate) has_met: bool,
 }
 
 impl Reporter {
@@ -283,6 +317,20 @@ impl Reporter {
         self.places.extend(new.map(|found| found.range));
         self.looked_at = self.findings.len();
         self.places.contains(&at.range())
+    }
+
+    /// Keeps a place in mind, from [`crate::Rule::on_use`] for [`crate::Rule::on_file`], which comes after it.
+    pub fn remember(&mut self, at: impl Ranged) {
+        self.remembered.insert(at.range());
+    }
+
+    pub fn remembers(&self, at: impl Ranged) -> bool {
+        self.remembered.contains(&at.range())
+    }
+
+    /// Notes that the file has something that the rule [is about](crate::Rule::is_about), with or without a finding.
+    pub fn meet(&mut self) {
+        self.has_met = true;
     }
 
     /// Sets something aside for [`crate::Rule::finish`].

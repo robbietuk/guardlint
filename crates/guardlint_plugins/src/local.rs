@@ -1,8 +1,10 @@
-//! Rules written in the configuration file: `[[ban]]`, `[[pattern]]`, `[[text]]` and `[[layer]]`.
+//! Rules written in the configuration file: `[[ban]]`, `[[require]]`, `[[pattern]]`, `[[text]]` and `[[layer]]`.
 
 use anyhow::{Context, Result, bail};
-use guardlint_core::ast::Stmt;
+use guardlint_core::ast::helpers::map_callable;
 use guardlint_core::ast::token::TokenKind;
+use guardlint_core::ast::visitor::{Visitor, walk_stmt};
+use guardlint_core::ast::{Decorator, Expr, Identifier, Stmt, StmtClassDef};
 use guardlint_core::{
     FileContext, Importable, Layer, Pattern, Plugin, PluginConfig, Ranged, Reporter, Resolution,
     Rule, RuleInfo, Target, TextRange, UnknownObject, Use,
@@ -23,13 +25,19 @@ impl Plugin for Local {
     }
 
     fn sections(&self) -> &'static [&'static str] {
-        &["ban", "pattern", "text"]
+        &["ban", "require", "pattern", "text"]
     }
 
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let mut rules: Vec<Box<dyn Rule>> = Vec::new();
         for ban in config.section::<Vec<Ban>>("ban")?.unwrap_or_default() {
             rules.push(Box::new(ban.into_rule()?));
+        }
+        for require in config
+            .section::<Vec<Require>>("require")?
+            .unwrap_or_default()
+        {
+            rules.push(Box::new(require.into_rule()?));
         }
         for pattern in config
             .section::<Vec<PatternConfig>>("pattern")?
@@ -92,6 +100,12 @@ struct Ban {
     id: String,
     names: Vec<String>,
     message: String,
+    /// The full name of what to use instead.
+    #[serde(rename = "use")]
+    replacement: Option<String>,
+    /// Whether a library no longer has these names.
+    #[serde(default)]
+    removed: bool,
     /// What to do when the type of the object is not known.
     #[serde(default)]
     unknown: Unknown,
@@ -128,8 +142,13 @@ impl Ban {
             targets: self
                 .names
                 .into_iter()
-                .map(|name| Target { name, unknown })
+                .map(|name| Target {
+                    name,
+                    unknown,
+                    is_removed: self.removed,
+                })
                 .collect(),
+            replacement: self.replacement,
             info: info(self.id, summary, self.message, self.bad, self.good)?,
         })
     }
@@ -138,6 +157,7 @@ impl Ban {
 struct BanRule {
     info: RuleInfo,
     targets: Vec<Target>,
+    replacement: Option<String>,
 }
 
 impl Rule for BanRule {
@@ -147,6 +167,10 @@ impl Rule for BanRule {
 
     fn targets(&self) -> &[Target] {
         &self.targets
+    }
+
+    fn replacement(&self) -> Option<&str> {
+        self.replacement.as_deref()
     }
 
     fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
@@ -178,6 +202,254 @@ impl Rule for BanRule {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Require {
+    id: String,
+    /// The names of the functions or classes that the rule is about, one of the two.
+    functions: Option<OneOrMany>,
+    classes: Option<OneOrMany>,
+    /// The full names of what they must have, one of the two. Any of several will do.
+    decorator: Option<OneOrMany>,
+    base: Option<OneOrMany>,
+    message: String,
+    #[serde(default)]
+    bad: Vec<String>,
+    #[serde(default)]
+    good: Vec<String>,
+}
+
+impl Require {
+    fn into_rule(self) -> Result<RequireRule> {
+        check_id(&self.id)?;
+        let id = &self.id;
+        let (of_classes, chosen) = match (self.functions, self.classes) {
+            (Some(names), None) => (false, names.into_vec()),
+            (None, Some(names)) => (true, names.into_vec()),
+            _ => bail!(
+                "`{id}` needs either `functions` or `classes`, with the names that it is about"
+            ),
+        };
+        let (decorators, bases) = match (self.decorator, self.base) {
+            (Some(names), None) => (names.into_vec(), Vec::new()),
+            (None, Some(names)) => (Vec::new(), names.into_vec()),
+            _ => bail!(
+                "`{id}` needs either `decorator` or `base`, with the full name of what must be there"
+            ),
+        };
+        if !of_classes && !bases.is_empty() {
+            bail!(
+                "`{id}` asks for a `base`, which only classes can have. Use `classes` instead of `functions`"
+            );
+        }
+        if chosen.is_empty() || (decorators.is_empty() && bases.is_empty()) {
+            bail!("`{id}` has an empty list, so it would never find anything");
+        }
+        let patterns = chosen
+            .iter()
+            .map(|text| name_pattern(text))
+            .collect::<Result<_>>()
+            .with_context(|| format!("in `{id}`"))?;
+        let kind = if of_classes { "class" } else { "function" };
+        let about = format!("{kind} called `{}`", chosen.join("` or `"));
+        let missing = if bases.is_empty() {
+            let names: Vec<&str> = decorators
+                .iter()
+                .map(|name| name.strip_prefix("builtins.").unwrap_or(name))
+                .collect();
+            format!("must have the decorator `@{}`", names.join("` or `@"))
+        } else {
+            format!("must inherit from `{}`", bases.join("` or `"))
+        };
+        let summary = format!("Every {about} {missing}.");
+        // An object without a known type may have the decorator as an attribute.
+        let targets = decorators.into_iter().map(|name| Target {
+            name,
+            unknown: UnknownObject::Report,
+            is_removed: false,
+        });
+        Ok(RequireRule {
+            of_classes,
+            patterns,
+            about,
+            missing,
+            targets: targets.collect(),
+            bases,
+            info: info(self.id, summary, self.message, self.bad, self.good)?,
+        })
+    }
+}
+
+/// Reads `handle_*` or `*View.get`. A `*` at the start leaves out names that start with `_`, as a shell leaves out hidden
+/// files.
+fn name_pattern(text: &str) -> Result<Regex> {
+    let mut regex = String::from("^");
+    for (index, part) in text.split('.').enumerate() {
+        let is_name = |letter: char| letter.is_alphanumeric() || letter == '_' || letter == '*';
+        if part.is_empty() || !part.chars().all(is_name) {
+            bail!(
+                "`{text}` is not a name such as `handle_*` or `*View.get`, in which `*` stands for any part of a name"
+            );
+        }
+        if index > 0 {
+            regex.push_str(r"\.");
+        }
+        let rest = part.trim_start_matches('*');
+        if rest.len() < part.len() {
+            regex.push_str(if rest.is_empty() {
+                r"[^_.][^.]*"
+            } else {
+                r"([^_.][^.]*)?"
+            });
+        }
+        regex.push_str(&rest.replace('*', "[^.]*"));
+    }
+    regex.push('$');
+    Ok(Regex::new(&regex)?)
+}
+
+struct RequireRule {
+    info: RuleInfo,
+    /// Whether it is about classes, and not about functions.
+    of_classes: bool,
+    /// The names of what it is about, from the top level of the file down.
+    patterns: Vec<Regex>,
+    /// See [`Rule::is_about`].
+    about: String,
+    /// What is said about one that does not have it.
+    missing: String,
+    /// The decorators.
+    targets: Vec<Target>,
+    bases: Vec<String>,
+}
+
+impl RequireRule {
+    /// Whether what is required is there, or may be.
+    fn is_met(
+        &self,
+        file: &FileContext,
+        name: &Identifier,
+        decorators: &[Decorator],
+        class: Option<&StmtClassDef>,
+        report: &Reporter,
+    ) -> bool {
+        if let Some(class) = class
+            && !self.bases.is_empty()
+        {
+            return file.inherits(class, &self.bases) != Some(false);
+        }
+        let is_required = |decorator: &Decorator| {
+            // The core sent the uses of what is required before this.
+            let made_by = map_callable(&decorator.expression);
+            report.remembers(made_by)
+                || made_by
+                    .as_name_expr()
+                    .is_some_and(|name| self.targets.iter().any(|it| file.holds(name, &it.name)))
+        };
+        decorators.iter().any(is_required)
+            || decorators.iter().any(|it| is_overload(file, &it.expression))
+            // It can't decorate itself.
+            || self.targets.iter().any(|it| file.defines(name, &it.name))
+    }
+}
+
+/// `@overload` only describes one way to call the function that follows.
+fn is_overload(file: &FileContext, decorator: &Expr) -> bool {
+    file.mentions("overload")
+        && file.full_names(decorator).iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "typing.overload" | "typing_extensions.overload"
+            )
+        })
+}
+
+impl Rule for RequireRule {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn is_about(&self) -> Option<&str> {
+        Some(&self.about)
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn classes(&self) -> &[String] {
+        &self.bases
+    }
+
+    fn on_use(&self, _: &FileContext, found: &Use, report: &mut Reporter) {
+        report.remember(found.range);
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        let mut search = Definitions {
+            rule: self,
+            file,
+            report,
+            inside: String::new(),
+        };
+        search.visit_body(&file.module().body);
+    }
+}
+
+/// Goes through the functions and classes of a file, but not into functions.
+struct Definitions<'r, 'a> {
+    rule: &'r RequireRule,
+    file: &'r FileContext<'a>,
+    report: &'r mut Reporter,
+    /// The classes around this place, each with a dot after it.
+    inside: String,
+}
+
+impl Definitions<'_, '_> {
+    fn look_at(
+        &mut self,
+        name: &Identifier,
+        decorators: &[Decorator],
+        class: Option<&StmtClassDef>,
+    ) {
+        let full = format!("{}{name}", self.inside);
+        if class.is_some() != self.rule.of_classes
+            || !self.rule.patterns.iter().any(|it| it.is_match(&full))
+        {
+            return;
+        }
+        self.report.meet();
+        if !self
+            .rule
+            .is_met(self.file, name, decorators, class, self.report)
+        {
+            let message = format!("`{full}` {}", self.rule.missing);
+            self.report.report(name, message);
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for Definitions<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                self.look_at(&function.name, &function.decorator_list, None);
+            }
+            Stmt::ClassDef(class) => {
+                self.look_at(&class.name, &class.decorator_list, Some(class));
+                let before = self.inside.len();
+                self.inside.push_str(&class.name);
+                self.inside.push('.');
+                self.visit_body(&class.body);
+                self.inside.truncate(before);
+            }
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct PatternConfig {
     id: String,
     #[serde(rename = "match")]
@@ -196,13 +468,19 @@ enum OneOrMany {
     Many(Vec<String>),
 }
 
+impl OneOrMany {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(text) => vec![text],
+            Self::Many(texts) => texts,
+        }
+    }
+}
+
 impl PatternConfig {
     fn into_rule(self) -> Result<PatternRule> {
         check_id(&self.id)?;
-        let texts = match self.pattern {
-            OneOrMany::One(text) => vec![text],
-            OneOrMany::Many(texts) => texts,
-        };
+        let texts = self.pattern.into_vec();
         let patterns = texts
             .iter()
             .map(|text| Pattern::parse(text))

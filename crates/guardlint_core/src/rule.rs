@@ -62,6 +62,8 @@ pub struct Target {
     /// What to do with an attribute of the same name on an object with no known type, or with a Protocol as
     /// its type.
     pub unknown: UnknownObject,
+    /// Whether the settings say that a library removed it, so that it is no mistake when it isn't there.
+    pub is_removed: bool,
 }
 
 /// Which attributes of an object that may be something else are sent to a rule.
@@ -80,6 +82,7 @@ impl Target {
         Self {
             name: name.into(),
             unknown: UnknownObject::Ignore,
+            is_removed: false,
         }
     }
 }
@@ -192,7 +195,20 @@ pub trait Rule: Send + Sync {
         &[]
     }
 
-    /// Full names of classes that the rule asks [`FileContext::may_be`] about.
+    /// The full name of what to use instead, if the project named it. The advice then shows how to import and
+    /// call it.
+    fn replacement(&self) -> Option<&str> {
+        None
+    }
+
+    /// For a rule that says what something must have: what that is, such as "function called `handle_*`". The rule tells
+    /// with [`Reporter::meet`] that a file has one, so that `guardlint rules --without-findings` can say when
+    /// none has.
+    fn is_about(&self) -> Option<&str> {
+        None
+    }
+
+    /// Full names of classes that the rule asks [`FileContext::may_be`] or [`FileContext::inherits`] about.
     fn classes(&self) -> &[String] {
         &[]
     }
