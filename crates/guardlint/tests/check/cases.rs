@@ -248,6 +248,7 @@ areas! {
     patterns
     python_rules
     structure
+    tests
     text
     typing
 }
