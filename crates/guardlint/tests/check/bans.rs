@@ -1,5 +1,7 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
+use serde_json::Value;
+
 use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
 
 #[test]
@@ -441,6 +443,125 @@ def f(a, b=None, c: Repo | None = None):
         findings(&[("guardlint.toml", config), ("a.py", source)]),
         ["4 local/commit", "5 local/commit", "7 local/commit"]
     );
+}
+
+/// Crosses the types that a type variable stands for with the checks before a use. The use is certain if
+/// every type that is left has the banned method, possible if some have it, and nothing if none has.
+#[test]
+fn a_method_on_a_type_variable_follows_the_types_that_a_check_leaves() {
+    // One object can't have two of the classes that are final.
+    const CLASSES: &str = "
+from typing import final
+class Dog:
+    tag: str
+    def go(self) -> None: ...
+@final
+class Puppy(Dog): ...
+@final
+class Wolf(Dog):
+    def go(self) -> None: ...
+@final
+class Cat:
+    tag: str
+    def go(self) -> None: ...
+REX = Dog()
+TOM = Cat()
+";
+    const TYPES: [&str; 5] = ["Dog", "Puppy", "Wolf", "Cat", "None"];
+    const BANNED: [&str; 2] = ["Dog", "Puppy"];
+    // The code before a use, and the types that it rules out.
+    let checks: [(&str, &[&str]); 15] = [
+        ("if x.tag == 'a': USE", &[]),
+        ("if x == REX: return; USE", &[]),
+        ("if x == TOM: return; USE", &[]),
+        ("if x: USE", &["None"]),
+        ("if x is not None: USE", &["None"]),
+        ("if isinstance(x, Dog): USE", &["Cat", "None"]),
+        ("if isinstance(x, Cat): return; USE", &["Cat"]),
+        ("if not isinstance(x, Dog): USE", &["Dog", "Puppy", "Wolf"]),
+        ("if isinstance(x, (Dog, Cat)): USE", &["None"]),
+        (
+            "if isinstance(x, Dog) or isinstance(x, Cat): USE",
+            &["None"],
+        ),
+        (
+            "if not isinstance(x, (Dog, Cat)): raise ValueError; USE",
+            &["None"],
+        ),
+        (
+            "if isinstance(x, Dog): print(1); elif isinstance(x, Cat): print(2); else: return; USE",
+            &["None"],
+        ),
+        (
+            "if x is None or isinstance(x, Cat): return; USE",
+            &["Cat", "None"],
+        ),
+        ("if isinstance(x, (Wolf, Cat)): USE", &["Puppy", "None"]),
+        ("if isinstance(x, (Puppy, Cat)): USE", &["Wolf", "None"]),
+    ];
+    let mut groups = Vec::new();
+    for (at, first) in TYPES.into_iter().enumerate() {
+        for (other, second) in TYPES.into_iter().enumerate() {
+            if other != at {
+                groups.push(vec![first, second]);
+            }
+            let after = TYPES.into_iter().skip(other + 1);
+            groups.extend(
+                after
+                    .filter(|_| at < other)
+                    .map(|third| vec![first, second, third]),
+            );
+        }
+    }
+    let mut source = CLASSES.to_string();
+    for group in &groups {
+        let has_dog = group.contains(&"Dog");
+        let has_child = group.contains(&"Puppy") || group.contains(&"Wolf");
+        for (check, ruled_out) in checks {
+            // After these checks, a `Dog` may be the other kind of `Dog`.
+            let asks_for_child = check.contains("(Wolf") || check.contains("(Puppy");
+            if has_dog && asks_for_child {
+                continue;
+            }
+            let left = group.iter().filter(|name| !ruled_out.contains(name));
+            let uses: Vec<bool> = left.map(|name| BANNED.contains(name)).collect();
+            if uses.is_empty() {
+                continue;
+            }
+            let mark = match (uses.contains(&true), uses.contains(&false)) {
+                (true, false) => "  # bad",
+                (true, true) => "  # possible",
+                _ => "",
+            };
+            let body = check
+                .replace("USE", &format!("x.go(){mark}"))
+                .replace("; ", "\n    ");
+            for separator in [", ", " | "] {
+                // `Dog | Puppy` is the same as `Dog`.
+                if separator == ", " || !(has_dog && has_child) {
+                    let names = group.join(separator);
+                    source += &format!("def use[T: ({names})](x: T) -> None:\n    {body}\n");
+                }
+            }
+        }
+    }
+    let config = bans(&["a.Dog.go"]);
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
+    // The text shows only some of the possible findings.
+    let outcome = run(folder.path(), &["check", "--format", "json"]);
+    let found: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+    let found: Vec<String> = found
+        .iter()
+        .map(|it| {
+            let possible = if it["certain"] == true {
+                ""
+            } else {
+                " possible"
+            };
+            format!("{}{possible}", it["line"])
+        })
+        .collect();
+    assert_eq!(found, marked_lines(&source), "{source}");
 }
 
 #[test]
@@ -1045,6 +1166,40 @@ fn the_message_for_a_mixin_says_why_it_is_possible() {
     assert!(
         shown.contains("is banned: the object, or a class it inherits from, has no known type\n"),
         "{shown}"
+    );
+}
+
+#[test]
+fn the_message_next_to_a_type_variable_says_which_doubt_it_is() {
+    let bans = bans(&["sqlite3.Connection.commit"]);
+    let source = "import sqlite3
+class Cat: ...
+class Dog: ...
+class Mix:
+    def f[T: (sqlite3.Connection, Cat)](self, x: T, own: bool): (self if own else x).commit()
+    def g[T: (Dog, Cat)](self, x: T, own: bool): (self if own else x).commit()
+    @classmethod
+    def h[T: (Dog, Cat)](cls, x: type[T], own: bool): (cls if own else x).commit
+";
+    let project = project(&[("guardlint.toml", &bans), ("a.py", source)]);
+    let outcome = run(project.path(), &["check", "--format", "json"]);
+    let found: Vec<Value> = serde_json::from_str(&outcome.out).unwrap();
+    let found: Vec<String> = found
+        .iter()
+        .map(|it| {
+            let message = it["message"].as_str().unwrap();
+            let doubt = message.rsplit(": ").next().unwrap();
+            format!("{} {}: {doubt}", it["line"], it["certain"])
+        })
+        .collect();
+    let mixed_in = "this class doesn't define it, but one that inherits from it may have it";
+    assert_eq!(
+        found,
+        [
+            "5 false: not every type that it may be has it".to_string(),
+            format!("6 false: {mixed_in}"),
+            format!("8 false: {mixed_in}"),
+        ]
     );
 }
 

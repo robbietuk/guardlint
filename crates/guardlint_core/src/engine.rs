@@ -27,8 +27,8 @@ use crate::place::Places;
 use crate::replaced::reads_from_star;
 use crate::rule::{Deferred, Plugin, Resolution, Rule, RuleInfo, Target, UnknownObject, Use};
 use crate::semantic::{
-    Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver, TargetKind,
-    attribute_of, find_environment,
+    AttributeUse, Bindings, Brackets, FileTypeSource, OpenFile, Project, Read, Resolver,
+    TargetKind, attribute_of, find_environment,
 };
 use crate::source::STACK_SIZE;
 use crate::{Ranged, TextRange, TextSize};
@@ -2054,29 +2054,48 @@ impl<'a, 'db> Walk<'a, 'db> {
         }
     }
 
-    /// Sends an attribute of an object that may be of another class. It may be any of the targets `ids`.
-    fn send_unknown(
+    /// Sends an attribute that may be any of the targets `ids`. `found` has those in each of the types
+    /// that a type variable stands for, and those that were sent already, whose rules need no more.
+    /// `doubt` says why it may be something else.
+    fn send_possible(
         &mut self,
         ids: &[usize],
-        resolution: Resolution,
+        doubt: Resolution,
         object: &Expr,
+        found: &AttributeUse,
         range: TextRange,
         call: Option<&'a ExprCall>,
     ) {
+        let wanted_by = &self.checker.names.wanted_by;
+        let in_types = &found.in_types;
+        // A rule that bans it in every one of the types is right in any case.
+        let is_certain = |rule: usize| {
+            let wants = |&id: &usize| wanted_by[id].iter().any(|&(other, _)| other == rule);
+            !in_types.is_empty() && in_types.iter().all(|ids| ids.iter().any(wants))
+        };
+        let has_sent = |rule: usize| {
+            let mut sent = found.targets.iter().flat_map(|&id| &wanted_by[id]);
+            sent.any(|&(other, _)| other == rule)
+        };
         // A module is not an object of a class that has the method.
         let is_module = OnceCell::new();
         let mut wanted: BTreeMap<usize, Vec<&Target>> = BTreeMap::new();
         for &id in ids {
-            for &(rule, index) in &self.checker.names.wanted_by[id] {
+            for &(rule, index) in &wanted_by[id] {
                 let target: &Target = &self.checker.rules[rule].rule.targets()[index];
                 let is_sent = self.active[rule]
-                    && match target.unknown {
-                        UnknownObject::Ignore => false,
-                        UnknownObject::Likely => {
-                            self.is_likely(id, call)
-                                && !is_module.get_or_init(|| self.is_imported_module(object))
+                    && !has_sent(rule)
+                    && if is_certain(rule) {
+                        in_types.iter().flatten().any(|&other| other == id)
+                    } else {
+                        match target.unknown {
+                            UnknownObject::Ignore => false,
+                            UnknownObject::Likely => {
+                                self.is_likely(id, call)
+                                    && !is_module.get_or_init(|| self.is_imported_module(object))
+                            }
+                            UnknownObject::Report => true,
                         }
-                        UnknownObject::Report => true,
                     };
                 if is_sent {
                     wanted.entry(rule).or_default().push(target);
@@ -2084,6 +2103,11 @@ impl<'a, 'db> Walk<'a, 'db> {
             }
         }
         for (rule, candidates) in wanted {
+            let resolution = if is_certain(rule) {
+                Resolution::Definition
+            } else {
+                doubt
+            };
             for target in &candidates {
                 let found = Use {
                     target,
@@ -2125,7 +2149,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             }
             // ty looks attributes up from code, so ask as if the method were named.
             let question = attribute_of(object, method);
-            self.look_up_attribute(at, &question, candidates, None);
+            self.look_up_attribute(at, &question, candidates, None, true);
         }
     }
 
@@ -2177,7 +2201,7 @@ impl<'a, 'db> Walk<'a, 'db> {
             // Assigning to `os.environ`, or deleting it, is a use too.
             Expr::Attribute(attribute) => {
                 if let Some(candidates) = names.symbols.get(attribute.attr.as_str()) {
-                    self.look_up_attribute(expr, attribute, candidates, call);
+                    self.look_up_attribute(expr, attribute, candidates, call, false);
                 }
                 if let Some(candidates) = names.submodules.get(attribute.attr.as_str()) {
                     self.look_up_module(expr, attribute, candidates);
@@ -2510,21 +2534,30 @@ impl<'a, 'db> Walk<'a, 'db> {
         attribute: &ExprAttribute,
         candidates: &[usize],
         call: Option<&'a ExprCall>,
+        by_operator: bool,
     ) {
-        let found = self.resolver.attribute_is(self.open, attribute, candidates);
+        let found = self
+            .resolver
+            .attribute_is(self.open, attribute, candidates, by_operator);
         for &id in &found.targets {
             self.send(id, expr.range(), Resolution::Definition, call);
         }
-        if !found.targets.is_empty() {
+        if !found.targets.is_empty() && found.in_types.is_empty() {
             return;
         }
         let unreachable = self.open.is_unreachable(&attribute.value);
-        if !unreachable
-            && !found.may_be_inherited
-            && !found.may_be_mixed_in
-            && !self.open.is_unknown(&attribute.value)
-            && !self.open.is_known_by_hasattr(&attribute.value)
-        {
+        let is_unknown = unreachable
+            || found.may_be_inherited
+            || self.open.is_unknown(&attribute.value)
+            || self.open.is_known_by_hasattr(&attribute.value);
+        let may_be_any = is_unknown || found.may_be_mixed_in;
+        let is_in_types = |id: usize| found.in_types.iter().flatten().any(|&other| other == id);
+        let candidates: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&id| may_be_any || is_in_types(id))
+            .collect();
+        if candidates.is_empty() {
             return;
         }
         // ty gives code that never runs no type, but its imports still say what it means. The same
@@ -2543,12 +2576,21 @@ impl<'a, 'db> Walk<'a, 'db> {
         for id in imported {
             self.send(id, expr.range(), Resolution::ImportName, call);
         }
-        let resolution = if found.may_be_mixed_in && !found.may_be_inherited {
+        let doubt = if found.may_be_mixed_in && !found.may_be_inherited {
             Resolution::MixedIn
-        } else {
+        } else if is_unknown {
             Resolution::Unknown
+        } else {
+            Resolution::SomeTypes
         };
-        self.send_unknown(&unknown, resolution, &attribute.value, expr.range(), call);
+        self.send_possible(
+            &unknown,
+            doubt,
+            &attribute.value,
+            &found,
+            expr.range(),
+            call,
+        );
     }
 
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
