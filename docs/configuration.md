@@ -47,11 +47,11 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
+**Nine have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
@@ -60,6 +60,7 @@ are not checked.
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
 | `guesses/no-default-encoding` | Code that also runs on Windows, or shares text files with other systems |
+| `structure/no-import-cycles` | Code whose files should depend on each other in one direction only. It [reads the whole project](#import-cycles) each time |
 | `structure/no-discarded-argument` | Code without many functions whose arguments a base class or a framework decides |
 | `tests/no-existence-test` | Tests of code that seldom gives `None` to say that nothing was found |
 | `typing/no-object` | Code that names the type of every value, not libraries whose functions take anything |
@@ -86,6 +87,29 @@ possible, and so is a mode that is not written in the call. Two things to know:
   loop or are made with `/`, and `subprocess`, `gzip` and `logging`. On eight packages it found 72 of the 112 findings.
 - **Python 3.15 uses UTF-8 everywhere,** unless it is started with `PYTHONUTF8=0`. So the rule does not run when the oldest Python that
   the project supports is 3.15 or newer, by `target-version` or `requires-python`, and guardlint says so.
+
+#### Import cycles
+
+`structure/no-import-cycles` reports every import that leads back to its own file, and names the shortest way there:
+
+```text
+shop/cart.py:1:1: structure/no-import-cycles: this import is part of a cycle: shop/cart.py -> shop/order.py -> shop/cart.py
+```
+
+- **Each import of a cycle is a finding,** in every file that has a part in it. Often one import causes many of them, such as
+  `from . import __version__` in a module that the package's `__init__.py` imports. When that one is gone, so are the others.
+- **Only imports that run when the file is imported count.** Those in a function, under `if TYPE_CHECKING:` or
+  `if __name__ == "__main__":`, in a stub, or with `lazy` do not. Pylint's `cyclic-import` also counts imports in functions.
+- **`from shop import cart` leads to `shop/cart.py`** if there is such a file, and not to `shop/__init__.py`. So the modules of a package
+  can import each other like that, also when its `__init__.py` imports them all.
+- **A file that imports itself** is left to Ruff's `PLW0406`.
+- **It always reads the whole project,** also when it checks one file. So with this rule on, pre-commit and `guardlint hook` take about as long as
+  `guardlint check` without paths, for every commit and every edit. Try that command first. On a project with 583 files, checking one took 3 seconds
+  instead of 0.3. If that is too long, leave the rule out of the settings, and run it only in CI:
+
+```sh
+guardlint check --select structure/no-import-cycles
+```
 
 **Two repeat Ruff or a type checker**, which guardlint runs beside. They stay available for
 projects that use neither:
@@ -266,7 +290,8 @@ good = ["{}.get('key')"]
 ```
 
 A ban follows what a name refers to, so aliases, re-exports and subclasses are caught, and
-other things with the same name are not. Assigning to a banned name, as in `os.environ = {}`,
+other things with the same name are not. `io.open` is the same function as `builtins.open`, so a ban on `builtins.open` covers
+both. Assigning to a banned name, as in `os.environ = {}`,
 and deleting it are uses too. After `from os import getenv`, a `def getenv` of your own is not `os.getenv`,
 from where it surely replaces the import. Some details:
 
@@ -676,8 +701,16 @@ without `.py` in its name that starts with `uv run --script`, so only the run on
 
 `guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
 files that the agent has just changed, and shows the agent what it found. `guardlint check` can't do that,
-because Claude Code passes on only what is on standard error, and only with exit code 2. Put this in
-`.claude/settings.json`:
+because Claude Code passes on only what is on standard error, and only with exit code 2. Set it up in the folder where you
+start Claude Code:
+
+```sh
+guardlint setup claude          # add the hook to .claude/settings.json
+guardlint setup claude --check  # see whether it runs
+```
+
+The first adds this, or only what an older form of the hook lacks, and says what that was. Nothing else in the file changes.
+`--dry-run` prints the result instead, and `--remove` takes the hook out again, which can leave an empty list behind. You can also write it yourself:
 
 ```json
 {
@@ -698,9 +731,30 @@ because Claude Code passes on only what is on standard error, and only with exit
 }
 ```
 
-Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml`, you can write
+Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml` and guardlint
+among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. guardlint doesn't look whether uv finds one there,
+so try `uv run guardlint hook --help` first. If the hook is there already, it stays as it is, so use
+`--remove` first. By hand, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
+
+A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
+program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+If the hook is `guardlint hook` and the `PATH` has another guardlint than the one that checks, `--check` starts that one with `--help`, to see whether it knows the hook.
+It starts nothing else: not uv, which could install packages, and no program that the settings name by its path, since both can come with a project that you just cloned.
+For those it says "not checked" and names the command that shows it. That alone doesn't change the exit code. A path that doesn't start at
+the root is a problem, because the agent can move to another folder; `$CLAUDE_PROJECT_DIR` helps there.
+It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. Except on Windows,
+it also looks at `.claude/settings.local.json` at the root of the repository, or of the main checkout if this is a linked worktree, as Claude Code
+does since 2.1.211.
+
+`setup` knows only plain forms of the hook: `guardlint hook` with its options, with or without a folder in front, and with `uvx`, `uv run` or
+`uv run --project <folder>`. Of the variables, it knows `CLAUDE_PROJECT_DIR` and `HOME`. Any other command that names guardlint, such as `ruff format . ; guardlint hook`, is shown as "not
+checked", since only the shell knows what it does. It doesn't count as set up, so `setup` adds the plain hook beside it, and `--remove`
+leaves it as it is. The same goes for a hook with `"async": true`, because the agent doesn't hear what that one finds.
+
+A hook with an `if` that lets only some calls through, such as `Bash(git *)`, doesn't count as set up. `--check` can't see
+hooks from plugins, from your organisation or in scripts of your own, and the time is known only in a git repository. Running `guardlint hook` by hand counts too.
 
 In a notebook, guardlint counts lines through all Python cells, as if they were one file: line 3 can be the first line of the second
 cell. Text cells don't count, nor do cells in another language, such as those that start with `%%bash`.
@@ -721,7 +775,8 @@ does. A command doesn't say what it changed, so guardlint asks git:
   shell commands meanwhile. An agent always hears about its own edits with the edit tools, and the check in pre-commit or CI finds the rest.
 - It can't see a change that the same command also commits, files that git ignores, notebooks, or what is in
   a submodule or another repository inside this one, unless the agent is in there. Outside a git repository, it checks only edits. The check in pre-commit or CI finds the rest.
-- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. You can delete it.
+- What it looked at is remembered in `guardlint-hook.json` in git's own folder, not among your files. The time of that file says when the hook last
+  ran. You can delete it.
 
 For all changes:
 
@@ -764,6 +819,7 @@ For all changes:
 | --- | --- |
 | `guardlint check [paths]` | Checks files. `--format json` or `github` changes the output. Paths are relative to the settings file, and in `github` to the repository. `--exact-baseline` fails when recorded violations are gone. `--since origin/main` reports only [what is new](#checking-only-what-a-change-adds) |
 | `guardlint hook` | Tells a coding agent about [the files it just changed](#telling-an-agent-after-each-edit) |
+| `guardlint setup claude` | Adds that hook to the settings of Claude Code. `--check` shows [whether it runs](#telling-an-agent-after-each-edit) |
 | `guardlint rules` | Lists every rule and whether it runs |
 | `guardlint test` | Runs each rule on its own snippets |
 | `guardlint baseline` | Takes fixed violations out of the record. `--allow-more` adds new ones |

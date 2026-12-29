@@ -478,6 +478,44 @@ fn a_file_that_cannot_be_parsed_keeps_its_record() {
 }
 
 #[test]
+fn a_record_of_cycles_is_kept_while_a_file_cannot_be_read() {
+    let folder = project(&[
+        (
+            "guardlint.toml",
+            "select = [\"structure/no-import-cycles\"]\n",
+        ),
+        ("a.py", "import b\n"),
+        ("b.py", "import a\n"),
+    ]);
+    let record = || fs::read_to_string(folder.path().join("guardlint-baseline.json")).unwrap();
+    assert_eq!(run(folder.path(), &["baseline", "--allow-more"]).code, 0);
+    assert_eq!(run(folder.path(), &["check"]).code, 0);
+    let before = record();
+    fs::write(folder.path().join("b.py"), "import a\ndef (\n").unwrap();
+    // The cycle in `a.py` can't be seen now, which does not mean that it is gone.
+    let outcome = run(folder.path(), &["check", "a.py", "--exact-baseline"]);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains("could not read `b.py`"),
+        "{}",
+        outcome.err
+    );
+    for options in [&["baseline"][..], &["baseline", "--allow-more"]] {
+        let outcome = run(folder.path(), options);
+        assert_eq!(outcome.code, 2);
+        assert!(
+            outcome.err.contains("so nothing was recorded"),
+            "{}",
+            outcome.err
+        );
+        assert_eq!(record(), before);
+    }
+    fs::write(folder.path().join("b.py"), "").unwrap();
+    assert_eq!(run(folder.path(), &["baseline"]).code, 0);
+    assert!(!record().contains("a.py"));
+}
+
+#[test]
 fn a_change_of_the_layout_alone_keeps_a_violation_recorded() {
     let cases = [
         ("getattr(x, 'a')\n", "getattr(x, \"a\")\n"),

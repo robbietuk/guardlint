@@ -1017,7 +1017,35 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** easy while no built-in rule does it.
+**To change:** `structure/no-import-cycles` depends on it.
+
+## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
+
+**Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs
+looks the same as code without findings.
+
+- **It changes the text of the file, not its parsed content,** so order, layout and unknown keys stay. A file that isn't valid JSON is
+  refused. No new library is needed.
+- **An older hook gets a second block for what it lacks,** with the same command and options. Widening its matcher would also widen that of
+  other hooks in the same block. The command says what it added.
+- **It uses the folder that it is run in,** because Claude Code reads the settings of the folder that it is started in. Guessing another one,
+  such as the top of the repository, would be wrong for those who start it elsewhere. Only the local settings are also looked for at the root of
+  the repository or its main checkout, where Claude Code keeps them.
+- **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system.
+- **`--check` starts only the guardlint of the `PATH`,** with `hook --help`, which shows whether it knows the hook and leaves no trace. Whether uv has a
+  guardlint for a project depends on markers, groups, workspaces, versions and what is installed. Reading its files gave wrong answers, and asking uv can install
+  packages and run code of the project. A program that the settings name by its path can come with a project that was just cloned. For both, it says "not checked"
+  and names the command to try.
+- **It knows only plain forms of the hook,** those that it writes and a few close to them. Of any other command that names guardlint, `--check`
+  says that it was not checked, and nothing changes or removes it. To tell whether `guardlint hook || true` works, or what else a command does,
+  it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
+- **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
+- **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
+  else is kept, and nothing is sent anywhere.
+
+**What this misses:** hooks from plugins, organisations and scripts of your own, a uv that finds no guardlint, the time outside git, and whether the agent's `PATH` is the same as
+that of the terminal.
+**To change:** easy. Other agents can follow, each with a name of its own after `setup`.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
@@ -1048,4 +1076,25 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 **What this misses:** findings can differ between people with different active environments, as they do for `guardlint check`. The guide says how to
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
+**To change:** easy.
+
+## 84. An import cycle is what runs in a circle when a file is imported
+
+**Why:** Ruff can't find cycles, because it looks at one file at a time. Agents import whatever they need where they are, so files
+soon depend on each other. `structure/no-import-cycles` is the first built-in rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to).
+
+- **Imports in functions and for types don't count.** Those are the two usual ways out of a cycle, and the program starts whatever the order.
+  Pylint counts the ones in functions, and so reported 106 cycles in five packages where nothing runs in a circle:
+  [the comparison](evaluation.md#import-cycles). The help still says not to move an import into a function for this, because it hides the problem.
+- **One finding for each import, not for each cycle.** The number of cycles can grow without limit, and a finding needs a place where someone can
+  fix it, except it or record it. Each names only its shortest cycle.
+- **`from shop import cart` leads to the submodule alone.** Python does look at `shop/__init__.py` too, but that has started already, and it
+  is how modules of a package are meant to import each other. If their own package doesn't define the name and there is no such file, it
+  is probably compiled or generated, and leads nowhere.
+- **The `__init__.py` of another package counts** when something inside that package is imported, because Python runs it first. That is so
+  even if what is asked for is not found.
+- **Off by default.** Many cycles work, and it makes a check of one file as slow as one of the whole project.
+- **It is in `structure`,** because a new plugin could have the name of one that a project wrote itself.
+
+**What this misses:** `importlib.import_module`, and files behind a symbolic link.
 **To change:** easy.
