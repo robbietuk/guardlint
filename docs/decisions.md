@@ -980,21 +980,6 @@ which could disagree with the tag.
 version and the upload to PyPI, it fails there.
 **To change:** easy, except the names of the settings.
 
-## 81. A monthly workflow proposes the newest Ruff and ty libraries
-
-**Why:** they are pinned (decision 2), so without a reminder nothing upgrades them, and it gets harder the longer it waits.
-**Instead of** Dependabot, which doesn't know that `salsa` must be the version that Ruff asks for, and doesn't write the licences.
-
-- **Failing tests still give a pull request,** because the upgrade is then mostly done and its branch is the place to go on. Only a
-  failed build gives an issue.
-- **No secret.** CI on a pull request that a workflow opens with its own token waits for approval and covers only Linux, so
-  the workflow also starts `ci.yml` itself, on every system.
-- **Two jobs.** The new libraries run code while they are built and tested, so that job can only read. The
-  job that can write never runs them, and refuses a patch for any file but `Cargo.toml`, `Cargo.lock` and the licences.
-  The libraries could still alter the patch within those files, so a person reads it before merging.
-- **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
-
-**To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.
 ## 71. An ARM Mac builds the wheel for Intel Macs, and an Intel one tests it
 
 **Why:** the Intel Mac took 12 to 17 minutes in each of the first four releases, and the next slowest package, mostly Windows, 6 to 9. In a trial
@@ -1092,6 +1077,22 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
 **To change:** easy.
+
+## 81. A monthly workflow proposes the newest Ruff and ty libraries
+
+**Why:** they are pinned (decision 2), so without a reminder nothing upgrades them, and it gets harder the longer it waits.
+**Instead of** Dependabot, which doesn't know that `salsa` must be the version that Ruff asks for, and doesn't write the licences.
+
+- **Failing tests still give a pull request,** because the upgrade is then mostly done and its branch is the place to go on. Only a
+  failed build gives an issue.
+- **No secret.** CI on a pull request that a workflow opens with its own token waits for approval and covers only Linux, so
+  the workflow also starts `ci.yml` itself, on every system.
+- **Two jobs.** The new libraries run code while they are built and tested, so that job can only read. The
+  job that can write never runs them, and refuses a patch for any file but `Cargo.toml`, `Cargo.lock` and the licences.
+  The libraries could still alter the patch within those files, so a person reads it before merging.
+- **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
+
+**To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.
 
 ## 84. An import cycle is what runs in a circle when a file is imported
 
