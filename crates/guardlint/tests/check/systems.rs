@@ -283,3 +283,43 @@ fn a_junction_is_skipped_like_any_link() {
         outcome.err
     );
 }
+
+/// A project is often reached through a link, as in `/var` on macOS, which leads to `/private/var`.
+#[cfg(unix)]
+#[test]
+fn settings_can_name_the_project_through_a_link() {
+    let folder = project(&[
+        ("real/src/app/__init__.py", ""),
+        ("real/src/app/model/__init__.py", ""),
+        ("real/src/app/model/page.py", ""),
+        ("real/src/app/view/__init__.py", ""),
+        ("real/src/app/view/window.py", "import app.model.page\n"),
+    ]);
+    std::os::unix::fs::symlink("real", folder.path().join("link")).unwrap();
+    let real = folder.path().canonicalize().unwrap().join("real");
+    let link = folder.path().join("link/src");
+    let link = link.display();
+    let layers = |view: &str| {
+        format!(
+            "select = []\n[[layer]]\nid = 'model'\npaths = ['src/app/model']\nmay-import = []\n\
+             [[layer]]\nid = 'view'\npaths = ['{view}']\nmay-import = []\n"
+        )
+    };
+    for config in [
+        layers(&format!("{link}/app/view")),
+        format!("src = ['{link}']\n{}", layers("src/app/view")),
+        format!("include = ['{link}']\n{}", layers("src/app/view")),
+    ] {
+        fs::write(real.join("guardlint.toml"), &config).unwrap();
+        // Naming the file is what pre-commit does.
+        for args in [&["check"][..], &["check", "src/app/view/window.py"]] {
+            let outcome = run(&real, args);
+            assert!(
+                outcome.out.contains("1 problem in"),
+                "{args:?} {config}: {}{}",
+                outcome.out,
+                outcome.err
+            );
+        }
+    }
+}
