@@ -1196,3 +1196,16 @@ enough for the linters. Only the docstring says that the caller needs the error.
 **What this misses:** a misspelt name with `removed = true`, unless the ban has a `bad` example, and the methods of a class that is gone too, except where the
 code names the class.
 **To change:** easy.
+
+## 93. `guardlint rules --without-findings` lists a project's idle rules, and never fails
+
+**Why:** [in one company](https://arxiv.org/abs/2611.25918), 44% of the rules taken from reviews were never used. But a rule without findings may be the reason that
+nothing is there, so guardlint can't judge it.
+
+- **An option of `rules`,** not of `check`, whose output is for what has to be fixed.
+- **Code in `allow-in` counts as a match,** since a rule such as "only `storage` may commit" finds nothing anywhere else when it works.
+- **The record counts too,** also a violation that is gone, because that one shows that the rule was of use.
+- **Built-in rules are left out.** Nobody has to maintain them.
+- **No history.** When a rule last found something would say more, but guardlint keeps nothing between runs.
+
+**To change:** easy.
