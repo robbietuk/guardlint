@@ -1018,6 +1018,34 @@ one half did not change, and would call an exception for it unused.
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
 **To change:** easy while no built-in rule does it.
 
+## 76. `guardlint setup claude` only adds to the settings, and the time of the hook's record says when it ran
+
+**Why:** people had to copy the hook into `.claude/settings.json`, older copies miss what shell commands change, and a hook that never runs
+looks the same as code without findings.
+
+- **It changes the text of the file, not its parsed content,** so order, layout and unknown keys stay. A file that isn't valid JSON is
+  refused. No new library is needed.
+- **An older hook gets a second block for what it lacks,** with the same command and options. Widening its matcher would also widen that of
+  other hooks in the same block. The command says what it added.
+- **It uses the folder that it is run in,** because Claude Code reads the settings of the folder that it is started in. Guessing another one,
+  such as the top of the repository, would be wrong for those who start it elsewhere. Only the local settings are also looked for at the root of
+  the repository or its main checkout, where Claude Code keeps them.
+- **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system.
+- **`--check` starts only the guardlint of the `PATH`,** with `hook --help`, which shows whether it knows the hook and leaves no trace. Whether uv has a
+  guardlint for a project depends on markers, groups, workspaces, versions and what is installed. Reading its files gave wrong answers, and asking uv can install
+  packages and run code of the project. A program that the settings name by its path can come with a project that was just cloned. For both, it says "not checked"
+  and names the command to try.
+- **It knows only plain forms of the hook,** those that it writes and a few close to them. Of any other command that names guardlint, `--check`
+  says that it was not checked, and nothing changes or removes it. To tell whether `guardlint hook || true` works, or what else a command does,
+  it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
+- **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
+- **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
+  else is kept, and nothing is sent anywhere.
+
+**What this misses:** hooks from plugins, organisations and scripts of your own, a uv that finds no guardlint, the time outside git, and whether the agent's `PATH` is the same as
+that of the terminal.
+**To change:** easy. Other agents can follow, each with a name of its own after `setup`.
+
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 
 **Why:** Ruff's `PLW1514` is still in preview and knows a path only where it is made or annotated. It found 72 of the 112 findings in

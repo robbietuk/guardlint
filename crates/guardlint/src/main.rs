@@ -2,13 +2,14 @@
 
 mod hook;
 mod output;
+mod setup;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use guardlint_core::{
     Baseline, Commit, Compared, Config, Engine, Report, RuleEntry, STACK_SIZE, Trust,
 };
@@ -72,6 +73,26 @@ enum Command {
         #[arg(long)]
         no_python_plugins: bool,
     },
+    /// Add `guardlint hook` to the settings of a coding agent, or see whether it runs.
+    ///
+    /// Run it in the folder where you start the agent. It adds only what is missing to
+    /// `.claude/settings.json` there, says what that was, and leaves the rest of the file as it is.
+    Setup {
+        agent: Agent,
+        /// Run the guardlint of the project with `uv run` instead of the one on the `PATH`.
+        #[arg(long, conflicts_with_all = ["remove", "check"])]
+        uv: bool,
+        /// Take the hook out again.
+        #[arg(long, conflicts_with = "check")]
+        remove: bool,
+        /// Print how the settings would be, and change nothing.
+        #[arg(long, conflicts_with = "check")]
+        dry_run: bool,
+        /// Change nothing, and show where the hook is set up, whether its program is found, which settings
+        /// it uses and when it last ran. The exit code is 1 when something keeps it from running.
+        #[arg(long)]
+        check: bool,
+    },
     /// List every inline exception with its reason, so that they can be reviewed.
     Exceptions {
         paths: Vec<PathBuf>,
@@ -95,6 +116,12 @@ enum Command {
         #[command(flatten)]
         shared: Shared,
     },
+}
+
+/// The agents whose settings `setup` knows.
+#[derive(Clone, Copy, ValueEnum)]
+enum Agent {
+    Claude,
 }
 
 /// Why the rules in Python do not run with the option.
@@ -286,6 +313,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
             config,
             no_python_plugins,
         } => return Ok(hook::run(&here, config, no_python_plugins)),
+        Command::Setup {
+            agent: Agent::Claude,
+            uv,
+            remove,
+            dry_run,
+            check,
+        } => {
+            if check {
+                setup::check(&mut out, &here)?
+            } else {
+                let change = if remove {
+                    setup::Change::Remove
+                } else {
+                    setup::Change::Add { with_uv: uv }
+                };
+                setup::change(&mut out, &here, change, dry_run)?;
+                if !remove && !dry_run {
+                    setup::check(&mut out, &here)?;
+                }
+                true
+            }
+        }
         Command::Exceptions {
             paths,
             format,
