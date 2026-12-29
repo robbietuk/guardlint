@@ -45,6 +45,9 @@ pub struct Config {
     /// Everything else belongs to a plugin, such as `[[ban]]`.
     #[serde(skip)]
     pub sections: BTreeMap<String, toml::Value>,
+    /// The names that `sections` can have. See [`crate::Plugin::sections`].
+    #[serde(skip)]
+    pub(crate) plugin_sections: Vec<&'static str>,
 }
 
 /// The settings for some paths, and what the user should know about the choice.
@@ -86,12 +89,14 @@ impl Config {
     /// larger project has one too. The nearest is the project only when there are no settings. One
     /// that can't be read as TOML is an error only when it mentions guardlint, because it may
     /// belong to something else that this project happens to be in.
-    pub fn discover(start: &Path) -> Result<Self> {
+    ///
+    /// `sections` are the names of the sections that belong to plugins, here and below.
+    pub fn discover(start: &Path, sections: &[&'static str]) -> Result<Self> {
         if let Some(file) = settings_file(start, &mut HashMap::new())? {
             refuse_two_places(&file)?;
-            return Self::from_file(&file);
+            return Self::from_file(&file, sections);
         }
-        Self::from_table(toml::Table::new(), without_settings(start))
+        Self::from_table(toml::Table::new(), without_settings(start), sections)
     }
 
     /// The folder that [`Config::discover`] takes for the project, also when the settings there have a mistake.
@@ -106,7 +111,11 @@ impl Config {
     /// Finds the settings for checking `paths` from the folder `here`.
     ///
     /// Those of `here` hold for everything in their project. Paths elsewhere bring their own.
-    pub fn discover_for(here: &Path, paths: &[PathBuf]) -> Result<Discovered> {
+    pub fn discover_for(
+        here: &Path,
+        paths: &[PathBuf],
+        sections: &[&'static str],
+    ) -> Result<Discovered> {
         let mut known = HashMap::new();
         let local = settings_file(here, &mut known)?;
         // By their real path, since a link can lead to the same file. `None` is no settings.
@@ -163,11 +172,11 @@ impl Config {
             .map_or(local.clone(), |one| one.0);
         let mut notes = unreadable_pyprojects(&known);
         let Some(file) = &chosen else {
-            let config = Self::discover(here)?;
+            let config = Self::discover(here, sections)?;
             return Ok(Discovered { config, notes });
         };
         refuse_two_places(file)?;
-        let config = Self::from_file(file)?;
+        let config = Self::from_file(file, sections)?;
         let beside = file.with_file_name("pyproject.toml");
         if beside.is_file() && read_toml(&beside).is_err() {
             notes.push(format!(
@@ -230,12 +239,16 @@ impl Config {
         !self.runs(id, default) && (default || picked(&self.ignore, id))
     }
 
-    pub fn from_file(path: &Path) -> Result<Self> {
-        Self::from_document(path, read_toml(path)?)
+    pub fn from_file(path: &Path, sections: &[&'static str]) -> Result<Self> {
+        Self::from_document(path, read_toml(path)?, sections)
     }
 
     /// The settings that a file held when it was `table`.
-    pub(crate) fn from_document(path: &Path, table: toml::Table) -> Result<Self> {
+    pub(crate) fn from_document(
+        path: &Path,
+        table: toml::Table,
+        sections: &[&'static str],
+    ) -> Result<Self> {
         let folder = path.parent().unwrap_or(Path::new("."));
         let table = if path.ends_with("pyproject.toml") {
             own_table(path, table)?
@@ -243,8 +256,8 @@ impl Config {
         } else {
             table
         };
-        let mut config =
-            Self::from_table(table, folder).with_context(|| format!("in {}", path.display()))?;
+        let mut config = Self::from_table(table, folder, sections)
+            .with_context(|| format!("in {}", path.display()))?;
         config.file = Some(crate::files::absolute(
             &std::path::absolute(path)?,
             Path::new(""),
@@ -252,16 +265,19 @@ impl Config {
         Ok(config)
     }
 
-    pub fn from_table(mut table: toml::Table, root: &Path) -> Result<Self> {
-        // Arrays of tables and the `plugins` table are owned by plugins, which check them.
-        let mut sections = BTreeMap::new();
-        for name in ["ban", "pattern", "text", "python-plugins"] {
-            if let Some(value) = table.remove(name) {
-                sections.insert(name.to_string(), value);
-            }
-        }
+    pub fn from_table(
+        mut table: toml::Table,
+        root: &Path,
+        sections: &[&'static str],
+    ) -> Result<Self> {
+        // The plugins that own these check them.
+        let own = sections
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), table.remove(name)?)))
+            .collect();
         let mut config: Self = table.try_into()?;
-        config.sections = sections;
+        config.sections = own;
+        config.plugin_sections = sections.to_vec();
         // Without `..`, so that it looks the same as the paths of the files in it.
         config.root = crate::files::absolute(&std::path::absolute(root)?, Path::new(""));
         if config.target_version.is_none()
@@ -579,7 +595,7 @@ impl PluginConfig<'_> {
             .with_context(|| format!("bad value for `{key}` in [rules.\"{id}\"]"))
     }
 
-    /// A top-level section, such as every `[[ban]]`.
+    /// A top-level section, such as every `[[ban]]`. [`crate::Plugin::sections`] has to name it.
     pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
         self.config
             .sections

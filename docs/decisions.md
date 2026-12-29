@@ -1012,6 +1012,21 @@ looks the same as code without findings.
 **What this misses:** hooks from plugins, organisations and scripts of your own, the time outside git, and whether the agent's `PATH` is the same as
 that of the terminal.
 **To change:** easy. Other agents can follow, each with a name of its own after `setup`.
+## 73. A rule that compares files reads all of them, and reports where it is asked to
+
+**Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
+one half did not change, and would call an exception for it unused.
+
+- **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
+- **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
+  out of the comparison too, use `exclude`, or leave them out of `include`.
+- **When a file can't be read, none of its exceptions are called unused, and no recorded violation gone,** because
+  the other half may be in there.
+- **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
+- **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
+
+**What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
+**To change:** easy while no built-in rule does it.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 

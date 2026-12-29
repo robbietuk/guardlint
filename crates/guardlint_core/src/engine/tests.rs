@@ -46,7 +46,7 @@ fn a_crash_is_reported_and_the_other_files_are_still_checked() {
     for (name, source) in [("a.py", "1"), ("b.py", "name"), ("c.py", "3")] {
         std::fs::write(folder.path().join(name), source).unwrap();
     }
-    let config = Config::from_table(toml::Table::new(), folder.path()).unwrap();
+    let config = Config::from_table(toml::Table::new(), folder.path(), &[]).unwrap();
     let engine = Engine::new(config, &[Box::new(Broken)], &[]).unwrap();
     let report = engine.check(&[]).unwrap();
     let found: Vec<(&str, &str)> = report

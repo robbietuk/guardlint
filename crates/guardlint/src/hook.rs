@@ -145,7 +145,9 @@ fn own_roots(started_in: Option<&Path>, is_chosen: bool) -> Vec<PathBuf> {
             let root = if is_chosen {
                 Config::project_around(folder)
             } else {
-                Config::discover(folder).ok()?.root
+                Config::discover(folder, &guardlint_plugins::sections())
+                    .ok()?
+                    .root
             };
             root.canonicalize().ok()
         })
@@ -274,7 +276,9 @@ impl Engines {
         let folder = real.as_deref().and_then(Path::parent);
         let is_shared = || {
             self.own_roots.iter().any(|own| {
-                let own = Config::discover(own).ok().and_then(|config| config.file);
+                let own = Config::discover(own, &guardlint_plugins::sections())
+                    .ok()
+                    .and_then(|config| config.file);
                 own.is_some_and(|own| real.is_some() && own.canonicalize().ok() == real)
             })
         };
@@ -376,7 +380,8 @@ impl Engines {
         Ok(Some(Chosen {
             file,
             root: Config::project_around(&started_in),
-            is_default_broken: Config::discover(&started_in).is_err(),
+            is_default_broken: Config::discover(&started_in, &guardlint_plugins::sections())
+                .is_err(),
             started_in,
             is_other_worktree: other.is_some(),
         }))
@@ -415,7 +420,7 @@ impl Engines {
                 is_chosen: false,
             });
         };
-        let config = Config::from_file(&chosen.file)?;
+        let config = Config::from_file(&chosen.file, &guardlint_plugins::sections())?;
         let mut notes = Vec::new();
         if let Some(file) = &config.file
             && (chosen.is_other_worktree || !project.starts_with(&config.root))
@@ -433,7 +438,7 @@ impl Engines {
     /// and a record of its own.
     fn settings_for(project: &Path, top: Option<&Path>, path: &PathBuf) -> Result<Discovered> {
         let paths = std::slice::from_ref(path);
-        let found = Config::discover_for(project, paths);
+        let found = Config::discover_for(project, paths, &guardlint_plugins::sections());
         let around = found.as_ref().map_or(project, |found| &found.config.root);
         let inner = top.filter(|top| {
             path.starts_with(top)
@@ -444,7 +449,7 @@ impl Engines {
         let Some(inner) = inner else {
             return found;
         };
-        let mut found = Config::discover_for(inner, paths)?;
+        let mut found = Config::discover_for(inner, paths, &guardlint_plugins::sections())?;
         if let Some(file) = &found.config.file
             && !project.starts_with(&found.config.root)
         {
@@ -558,7 +563,7 @@ fn is_left_out(
 
 /// What is wrong in one project.
 struct Found {
-    /// About which settings were used.
+    /// About which settings were used, and what could not be compared.
     notes: BTreeSet<String>,
     compared: Compared,
     files: usize,
@@ -572,7 +577,7 @@ impl Found {
     fn of(
         config: Config,
         is_chosen: IsChosen,
-        notes: BTreeSet<String>,
+        mut notes: BTreeSet<String>,
         paths: &[PathBuf],
     ) -> Result<Self> {
         let file = config.file.as_ref().filter(|_| is_chosen);
@@ -581,8 +586,10 @@ impl Found {
             .map(|name| name.to_string_lossy().into_owned());
         let no_python_plugins = config.no_python_plugins.is_some();
         let engine = Shared::default().engine_for(config, Format::Text)?;
-        // For single files, its notes only say that `include` leaves some out. Nobody named them here.
         let report = engine.check(paths)?;
+        // Its other notes say that `include` leaves some files out, which nobody named here, or are about
+        // the rest of the project.
+        notes.extend(report.missed.values().flatten().cloned());
         Ok(Self {
             notes,
             files: report.paths.len(),

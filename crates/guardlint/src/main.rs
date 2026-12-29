@@ -170,9 +170,9 @@ impl Shared {
 
     fn settings(&self, here: &Path, paths: &[PathBuf]) -> Result<Config> {
         let mut config = if let Some(path) = &self.config {
-            Config::from_file(&here.join(path))?
+            Config::from_file(&here.join(path), &guardlint_plugins::sections())?
         } else {
-            let found = Config::discover_for(here, paths)?;
+            let found = Config::discover_for(here, paths, &guardlint_plugins::sections())?;
             for note in found.notes {
                 eprintln!("note: {note}");
             }
@@ -295,6 +295,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(path) = report.unreadable().next() {
                 bail!(
                     "{path} could not be checked, so nothing was recorded. See `guardlint check`."
+                );
+            }
+            if let Some(rule) = report.missed.keys().next() {
+                bail!(
+                    "`{rule}` compares files and could not read all of them, so nothing was recorded. \
+                     Correct the files, or ask a person to list them in `exclude`."
                 );
             }
             let new = Baseline::of(report.findings());
