@@ -197,6 +197,17 @@ impl Rest {
         round: Round::GoesOn,
         may_leave: false,
     };
+
+    /// The same, seen from before these statements.
+    fn after(self, body: &[Stmt]) -> Self {
+        Self {
+            round: match round_of(body, &mut true) {
+                Round::GoesOn => self.round,
+                round => round,
+            },
+            may_leave: self.may_leave || leaves_loop(body),
+        }
+    }
 }
 
 /// Adds the handlers in the body of a loop that do nothing but start the next round, if a round in which
@@ -210,8 +221,11 @@ fn add_retried<'a>(
     for stmt in body.iter().rev() {
         let mut add = |body: &'a [Stmt]| add_retried(body, rest, retried);
         match stmt {
+            // Then the round ends the same way whatever goes wrong.
+            Stmt::Try(attempt) if leaves_loop(&attempt.finalbody) => {}
             Stmt::Try(attempt) => {
-                add(&attempt.body);
+                add_retried(&attempt.body, rest.after(&attempt.orelse), retried);
+                let mut add = |body: &'a [Stmt]| add_retried(body, rest, retried);
                 add(&attempt.orelse);
                 for handler in handlers_of(attempt) {
                     add(&handler.body);
@@ -246,12 +260,7 @@ fn add_retried<'a>(
             // `continue` in another loop is about something else.
             _ => {}
         }
-        let stmt = std::slice::from_ref(stmt);
-        let round = round_of(stmt, &mut true);
-        if round != Round::GoesOn {
-            rest.round = round;
-        }
-        rest.may_leave |= leaves_loop(stmt);
+        rest = rest.after(std::slice::from_ref(stmt));
     }
 }
 
@@ -538,19 +547,24 @@ fn fails_next(file: &FileContext, handler: &ExceptHandlerExceptHandler, next: &S
     holds(&check.test, &flags) == Some(true) && surely_fails(file, &check.body)
 }
 
+/// What an assignment gives a value, and the value, with or without a type.
+fn assignment(stmt: &Stmt) -> Option<(&[Expr], &Expr)> {
+    match stmt {
+        Stmt::Assign(assign) => Some((&assign.targets, &assign.value)),
+        Stmt::AnnAssign(assign) => {
+            let target = std::slice::from_ref(&*assign.target);
+            Some((target, assign.value.as_deref()?))
+        }
+        _ => None,
+    }
+}
+
 /// The names that these statements set to `True`, `False` or `None`, or `None` if they do anything but set
 /// names to something plain. Any other value, such as `port = 80`, is a fallback and no flag.
 fn flags_of(body: &[Stmt]) -> Option<Vec<(&str, &Expr)>> {
     let mut flags = Vec::new();
     for stmt in body {
-        let (targets, value) = match stmt {
-            Stmt::Assign(assign) => (&*assign.targets, &*assign.value),
-            Stmt::AnnAssign(assign) => (
-                std::slice::from_ref(&*assign.target),
-                assign.value.as_deref()?,
-            ),
-            _ => return None,
-        };
+        let (targets, value) = assignment(stmt)?;
         let is_empty_dict = value.as_dict_expr().is_some_and(ExprDict::is_empty);
         if !(only_mentions(value) || is_nothing(value) || is_empty_dict) {
             return None;

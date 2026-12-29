@@ -11,8 +11,8 @@ use guardlint_core::{Catch, FileContext, Ranged, Reporter, Rule, RuleInfo, TextR
 use regex::Regex;
 
 use super::{
-    Names, QuietHandlers, SetNames, always_raises, caught, does_nothing, handlers_of, header,
-    holds, is_every_error, is_singleton, raises,
+    Names, QuietHandlers, SetNames, always_raises, assignment, caught, does_nothing, handlers_of,
+    header, holds, is_every_error, is_singleton, raises,
 };
 use crate::{describe, last_name, off_by_default};
 
@@ -359,17 +359,16 @@ fn raises_later(
     if leaves_function(handler.body) {
         return false;
     }
+    // Every attempt or place to look failed. With a value that the handler made up, the function may never get there.
     let raises_at_end = function.body.last().is_some_and(|last| match last {
-        // The last of several places to look. A value that the handler made up would get there, too.
         Stmt::Try(attempt) => {
             let mut others = handlers_of(attempt).peekable();
-            does_nothing(handler.body)
-                && others.peek().is_some()
+            others.peek().is_some()
                 && others.all(|other| other.body.last().is_some_and(always_raises))
         }
         _ => always_raises(last),
     });
-    if raises_at_end {
+    if raises_at_end && does_nothing(handler.body) {
         return true;
     }
     let end = handler.range.end();
@@ -378,9 +377,9 @@ fn raises_later(
     };
     // `if name:` with a raise in it, when `name` has this value.
     let is_raised_for = |name: &str, value: &Expr| {
-        raised.checks.get(name).is_some_and(|check| {
-            check.start() >= end && holds(&check.test, &[(name, value)]) == Some(true)
-        })
+        let checks = raised.checks.get(name).into_iter().flatten().rev();
+        let mut later = checks.take_while(|check| check.start() >= end);
+        later.any(|check| holds(&check.test, &[(name, value)]) == Some(true))
     };
     let names_set = |body: &[Stmt]| -> HashSet<String> {
         let mut set = SetNames(HashSet::new());
@@ -399,16 +398,16 @@ fn raises_later(
         })
     };
     let is_raised = |stmt: &Stmt| match stmt {
-        Stmt::Assign(assign) => assign.targets.iter().any(|target| match target {
-            Expr::Name(name) => {
-                (has_error(&assign.value) && is_later(&raised.mentioned, &name.id))
-                    || (is_singleton(&assign.value) && is_raised_for(&name.id, &assign.value))
-            }
-            // `errors[name] = error`
-            Expr::Subscript(item) => {
-                has_error(&assign.value) && raised.is_collected(&item.value, end)
-            }
-            _ => false,
+        Stmt::Assign(_) | Stmt::AnnAssign(_) => assignment(stmt).is_some_and(|(targets, value)| {
+            targets.iter().any(|target| match target {
+                Expr::Name(name) => {
+                    (has_error(value) && is_later(&raised.mentioned, &name.id))
+                        || (is_singleton(value) && is_raised_for(&name.id, value))
+                }
+                // `errors[name] = error`
+                Expr::Subscript(item) => has_error(value) && raised.is_collected(&item.value, end),
+                _ => false,
+            })
         }),
         // A loop may get to the check before it gets here again.
         Stmt::AugAssign(count) => count
@@ -444,7 +443,7 @@ fn raises_later(
     })
 }
 
-/// What a function raises, by the names in it. Each has the last place, so that no handler has to look
+/// What a function raises, by the names in it. A name has only its last place, so that no handler has to look
 /// through the whole function.
 #[derive(Default)]
 struct Raised<'a> {
@@ -453,7 +452,7 @@ struct Raised<'a> {
     /// `raise Failed(str(problem))` too.
     mentioned: HashMap<&'a str, TextSize>,
     /// `if failed:` with a raise in it.
-    checks: HashMap<&'a str, &'a StmtIf>,
+    checks: HashMap<&'a str, Vec<&'a StmtIf>>,
     /// Where each name gets a value, and the value if it is `True`, `False` or `None`.
     values: HashMap<&'a str, Vec<(TextSize, Option<&'a Expr>)>>,
 }
@@ -463,9 +462,9 @@ impl Raised<'_> {
     fn is_collected(&self, list: &Expr, end: TextSize) -> bool {
         list.as_name_expr().is_some_and(|name| {
             let name = name.id.as_str();
-            let check = self.checks.get(name);
+            let last_check = self.checks.get(name).and_then(|checks| checks.last());
             self.mentioned.get(name).is_some_and(|&at| at >= end)
-                || check.is_some_and(|check| check.start() >= end)
+                || last_check.is_some_and(|check| check.start() >= end)
         })
     }
 }
@@ -486,18 +485,21 @@ impl<'a> Visitor<'a> for Raised<'a> {
                         .extend(names.map(|name| (name, stmt.start())));
                 }
             }
-            Stmt::Assign(assign) => {
-                let value = Some(&*assign.value).filter(|value| is_singleton(value));
-                for name in assign.targets.iter().filter_map(Expr::as_name_expr) {
-                    let known = self.values.entry(name.id.as_str()).or_default();
-                    known.push((stmt.start(), value));
+            Stmt::Assign(_) | Stmt::AnnAssign(_) => {
+                if let Some((targets, value)) = assignment(stmt) {
+                    let value = Some(value).filter(|value| is_singleton(value));
+                    for name in targets.iter().filter_map(Expr::as_name_expr) {
+                        let known = self.values.entry(name.id.as_str()).or_default();
+                        known.push((stmt.start(), value));
+                    }
                 }
             }
             Stmt::If(check) if raises(&check.body) => {
                 let mut names = Names(Vec::new());
                 names.visit_expr(&check.test);
-                self.checks
-                    .extend(names.0.into_iter().map(|name| (name, check)));
+                for name in names.0 {
+                    self.checks.entry(name).or_default().push(check);
+                }
             }
             _ => {}
         }
@@ -563,6 +565,10 @@ fn promises_in(docstring: &str) -> Vec<String> {
             found.extend(entry(rest));
         }
     }
+    let is_duty = |word: &str| {
+        let duties = ["must", "will", "should"];
+        duties.iter().any(|duty| word.eq_ignore_ascii_case(duty))
+    };
     for phrase in RAISE.captures_iter(docstring) {
         // "Comparing arrays raises a TypeError" is about something else.
         let before = phrase
@@ -571,7 +577,7 @@ fn promises_in(docstring: &str) -> Vec<String> {
         let before = before.trim_end();
         let is_start = before.is_empty() || before.ends_with(['.', ';']);
         let last_word = before.rsplit(char::is_whitespace).next();
-        if is_start || matches!(last_word, Some("must" | "will" | "should")) {
+        if is_start || last_word.is_some_and(is_duty) {
             found.extend(phrase.get(1).map(|name| name.as_str()));
         }
     }

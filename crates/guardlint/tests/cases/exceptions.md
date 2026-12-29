@@ -268,6 +268,53 @@ def read_first(text):
         raise ValueError(text)
     return number
 
+def read_positive(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    number: int | None = None
+    try:
+        number = int(text)
+    except ValueError:
+        pass
+    if number is None:
+        raise ValueError(text)
+    if number < 0:
+        raise ValueError("negative")
+    return number
+
+def read_with_a_flag(text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    try:
+        number = int(text)
+        failed = False
+    except ValueError:
+        failed: bool = True
+    log(text)
+    if failed:
+        raise ValueError(text)
+    return number
+
+def read_kind(kind, text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    if kind == "int":
+        try:
+            number = int(text)
+        except ValueError:  #! exceptions/no-broken-promise
+            number = 0
+        return number
+    raise ValueError(kind)
+
 def read_stubborn(source):
     """Read.
 
@@ -439,6 +486,13 @@ def three(text):
 
     :raises: ValueError: It is no number.
     """
+    try:
+        return int(text)
+    except ValueError:  #! exceptions/no-broken-promise
+        return 0
+
+def capital(text):
+    """Read. Must raise ValueError if it is no number."""
     try:
         return int(text)
     except ValueError:  #! exceptions/no-broken-promise
@@ -869,6 +923,29 @@ def send_or_leave(items):
         if item.last:
             return
     raise ValueError("no last item")
+
+def send_with_an_else(items):
+    for item in items:
+        try:
+            try:
+                return send(item)
+            except OSError:  #! exceptions/no-swallowed-errors
+                pass
+        except ValueError:
+            continue
+        else:
+            return None
+    raise ValueError("no item")
+
+def send_with_a_finally(items):
+    for item in items:
+        try:
+            return send(item)
+        except OSError:  #! exceptions/no-swallowed-errors
+            pass
+        finally:
+            return None
+    raise ValueError("no item")
 
 def ask_servers(servers, name):
     for server in servers:
