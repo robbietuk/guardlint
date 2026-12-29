@@ -984,8 +984,12 @@ some files are checked, as in pre-commit. `[[layer]]` names each folder once, an
 - **Each layer lists what it may import,** and there is no order from top to bottom. In MVVM the view may not reach past the view model, which an
   order would allow.
 - **A layer is a ban underneath,** so it finds what a ban finds, and exceptions, the record and `allow-in` work as they do elsewhere.
-- **Imports are compared with every name that a layer's folder can have, and relative ones with the folder.** One name was not enough: it
-  missed `from ..model import page` in a project that is itself the package, without a word.
+- **Imports are compared with every name that a layer's folder has from the folders in `src`, and relative ones with the folder.** One name was not
+  enough: it missed `import src.app.model` without a word.
+- **No guess about where imports start.** Where the packages and the default of `src` don't agree, guardlint stops and says what to set. A guess
+  missed imports without a warning in some projects, and reported those of other packages in others. The cost is one line of settings in a project
+  with such folders, also one without any `__init__.py` in `src/app`.
+- **A layer with a name from the standard library is an error,** because `import http.client` in the view is not about the project's `http`.
 - **The GUI toolkit has no setting of its own.** One ban with `allow-in` says it.
 - **Nothing for the rest of MVVM yet,** such as objects of the model that reach the view, or a view that writes the state of its view model. Those rules
   have to prove themselves in that project first.

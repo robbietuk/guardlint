@@ -1,5 +1,5 @@
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ruff_source_file::{LineIndex, UniversalNewlines};
 use ruff_text_size::TextLen;
@@ -205,6 +205,9 @@ pub(crate) struct Reported {
 pub struct Reporter {
     pub(crate) findings: Vec<Reported>,
     pub(crate) deferred: Vec<(TextRange, serde_json::Value)>,
+    /// The places of the first findings, as many as [`Self::has_reported`] has looked at.
+    places: HashSet<TextRange>,
+    looked_at: usize,
 }
 
 impl Reporter {
@@ -231,8 +234,11 @@ impl Reporter {
     }
 
     /// Whether the rule reported something in exactly this place already.
-    pub fn has_reported(&self, at: impl Ranged) -> bool {
-        self.findings.iter().any(|found| found.range == at.range())
+    pub fn has_reported(&mut self, at: impl Ranged) -> bool {
+        let new = self.findings[self.looked_at..].iter();
+        self.places.extend(new.map(|found| found.range));
+        self.looked_at = self.findings.len();
+        self.places.contains(&at.range())
     }
 
     /// Sets something aside for [`crate::Rule::finish`].

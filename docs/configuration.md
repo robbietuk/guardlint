@@ -388,9 +388,15 @@ like any other. A layer that may import all the others has no rule. `guardlint t
 
 - **`paths`** takes files and folders, not patterns. One that does not exist is an error, also when only some files are checked, so
   renaming a folder can't switch the rule off. Layers can't overlap.
-- **A part can have several names,** such as `app.view` and `src.app.view`. Imports by each of them are found, and relative ones go by the
-  folders. If imports start in another folder than `src` or the root, as in `libs/core/src`, add that to `src`. guardlint finds it by itself
-  where the part is in a package with an `__init__.py` or in a folder called `src`, and then gives a warning.
+- **Imports are found by name,** counted from each folder where they start: `app.view` and `src.app.view` if those are `src` and the root, which is
+  the default. Relative ones go by the folders.
+- **Where imports start has to be certain.** Without a `src` setting, guardlint goes by the packages: imports start in the nearest folder
+  around the layer that has no `__init__.py`. If that is neither `src` nor the root, as in `libs/core/src`, or in `src/app` when that lacks its `__init__.py`,
+  it is an error that says what to set. Once `src` is set, guardlint takes only that.
+- **If the project is itself the package,** with an `__init__.py` in the root, `src = [".."]` has its imports start in the folder around it, as in `import shop.model`.
+- **A layer can't have the name of a module in the standard library,** such as `http` for `src/http`, because `import http.client` means the other one. That is an
+  error. `app.http` is no problem. If a layer has the name of an installed package, such as `docker`, imports of that package are reported: rename
+  the folder, or set `src` so that the layer has only a longer name.
 - **Code in no layer**, such as the file that starts the program, may import everything and be imported everywhere. Something that
   every layer may use, such as shared enums, can stay out of them too. What it imports is not looked at, so a layer can still reach another through it.
 - **Only imports count.** Objects that arrive in another way are not seen, such as `self.vm.image` where the view model keeps an object of the model.

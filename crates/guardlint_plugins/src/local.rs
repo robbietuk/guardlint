@@ -456,7 +456,7 @@ struct LayerRule {
     info: RuleInfo,
     /// What the layers have that this one may not import.
     refused: Vec<Refused>,
-    /// The shortest name of each of them.
+    /// Every name of each of them.
     targets: Vec<Target>,
 }
 
@@ -508,17 +508,9 @@ impl LayerRule {
             info,
             targets: refused
                 .iter()
-                .map(|it| Target::new(&it.part.names[0]))
+                .flat_map(|it| it.part.names.iter().map(Target::new))
                 .collect(),
             refused,
-        })
-    }
-
-    /// What a module with this full name belongs to.
-    fn by_name(&self, module: &str) -> Option<&Refused> {
-        self.refused.iter().find(|it| {
-            let mut names = it.part.names.iter();
-            names.any(|name| is_inside(module, name, '.'))
         })
     }
 
@@ -552,7 +544,7 @@ impl Rule for LayerRule {
         let refused = self
             .refused
             .iter()
-            .find(|it| it.part.names[0] == found.target.name);
+            .find(|it| it.part.names.contains(&found.target.name));
         if let Some(refused) = refused {
             self.report(found.range, refused, report);
         }
@@ -562,44 +554,32 @@ impl Rule for LayerRule {
         true
     }
 
-    /// Finds the imports that lead to no target: by another name that the module can have, and relative ones
-    /// that go above the folders in `src`, which have no full name.
+    /// Finds relative imports that go above the folders in `src`, which have no full name and lead to no target.
     fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
+        let Stmt::ImportFrom(import) = stmt else {
+            return;
+        };
+        if import.level == 0 {
+            return;
+        }
+        let module = import.module.as_deref();
+        let Some(from) = folder_of_import(file.path(), import.level, module) else {
+            return;
+        };
         let mut found = Vec::new();
-        match stmt {
-            Stmt::Import(import) => found.extend(
-                import
-                    .names
-                    .iter()
-                    .filter_map(|alias| Some((alias.range(), self.by_name(&alias.name)?))),
-            ),
-            Stmt::ImportFrom(import) => {
-                let module = import.module.as_deref();
-                let (from, between) = if import.level == 0 {
-                    (module.map(ToString::to_string), '.')
-                } else {
-                    (folder_of_import(file.path(), import.level, module), '/')
-                };
-                let Some(from) = from else { return };
-                let owner = |name: &str| match between {
-                    '.' => self.by_name(name),
-                    _ => self.by_path(name),
-                };
-                if let Some(refused) = owner(&from) {
-                    found.push((import.range(), refused));
-                } else {
-                    // From the root itself, there is nothing before the name.
-                    let before = if from.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{from}{between}")
-                    };
-                    found.extend(import.names.iter().filter_map(|alias| {
-                        Some((alias.range(), owner(&format!("{before}{}", alias.name))?))
-                    }));
-                }
-            }
-            _ => {}
+        if let Some(refused) = self.by_path(&from) {
+            found.push((import.range(), refused));
+        } else {
+            // From the root itself, there is nothing before the name.
+            let before = if from.is_empty() {
+                String::new()
+            } else {
+                format!("{from}/")
+            };
+            found.extend(import.names.iter().filter_map(|alias| {
+                let path = format!("{before}{}", alias.name);
+                Some((alias.range(), self.by_path(&path)?))
+            }));
         }
         for (range, refused) in found {
             if !report.has_reported(range) {

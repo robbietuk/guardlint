@@ -734,79 +734,22 @@ fn two_layers(first: &str, model: &str, view: &str) -> String {
     )
 }
 
-#[test]
-fn a_layer_is_found_by_every_name_that_its_folder_can_have() {
-    // The project is the package itself, with and without an `__init__.py`.
-    let itself = [
-        "from ..model import page",
-        "from .. import model",
-        "from ..model.page import Page",
-        "import model.page",
-    ];
-    let named = ["import {root}.model.page", "from {root} import model"];
-    for package in ["__init__.py", "notes.txt"] {
-        let folder = project(&[
-            ("guardlint.toml", &two_layers("", "['model']", "['view']")),
-            (package, ""),
-            ("model/page.py", "class Page: ...\n"),
-            ("view/window.py", ""),
-        ]);
-        let root = folder.path().join("shop");
-        fs::create_dir(&root).unwrap();
-        for name in ["guardlint.toml", package, "model", "view"] {
-            fs::rename(folder.path().join(name), root.join(name)).unwrap();
-        }
-        let by_name = named.iter().map(|line| line.replace("{root}", "shop"));
-        let mut lines: Vec<String> = itself.iter().map(ToString::to_string).collect();
-        lines.extend(by_name.filter(|_| package == "__init__.py"));
-        for line in lines {
-            fs::write(root.join("view/window.py"), format!("{line}\n")).unwrap();
-            let outcome = run(&root, &["check"]);
-            assert!(
-                outcome.out.contains("view/window.py:1:") && outcome.out.contains("1 problem in"),
-                "{package}, {line}: {}{}",
-                outcome.out,
-                outcome.err
-            );
-        }
-    }
-
-    // `src` is a package, or has the package as a folder of its own, or imports start in both.
-    for (first, start, line) in [
-        ("", "src", "from ..model import page"),
-        ("", "src", "import src.model.page"),
-        ("", "src/app", "import src.app.model.page"),
-        (
-            "src = ['src/app', 'src']",
-            "src/app",
-            "from ..model import page",
-        ),
-        (
-            "src = ['src/app', 'src']",
-            "src/app",
-            "import app.model.page",
-        ),
-        (
-            "src = ['src/app', 'src']",
-            "src/app",
-            "from app import model",
-        ),
-        ("src = ['src/app', 'src']", "src/app", "import model.page"),
-    ] {
-        let config = two_layers(
-            first,
-            &format!("['{start}/model']"),
-            &format!("['{start}/view']"),
-        );
-        let folder = project(&[
-            ("guardlint.toml", &config),
-            (&format!("{start}/model/page.py"), ""),
-            (&format!("{start}/view/window.py"), &format!("{line}\n")),
-        ]);
-        let outcome = run(folder.path(), &["check"]);
+/// How many problems there are for each line in the view, which is in the file `window`.
+fn in_view(files: &[(&str, &str)], window: &str, lines: &[(&str, usize)]) {
+    let folder = project(files);
+    for (line, expected) in lines {
+        fs::write(folder.path().join(window), format!("{line}\n")).unwrap();
+        // The project is in a folder with a name of its own where it is itself the package.
+        let shop = folder.path().join("shop");
+        let root = if shop.is_dir() { &shop } else { folder.path() };
+        let outcome = run(root, &["check"]);
+        let found = match expected {
+            1 => outcome.out.contains("1 problem in"),
+            many => outcome.out.contains(&format!("{many} problems in")),
+        };
         assert!(
-            outcome.out.contains("view/window.py:1:") && outcome.out.contains("1 problem in"),
-            "{first}, {start}, {line}: {}{}",
+            found && !outcome.err.contains("warning"),
+            "{line}: {}{}",
             outcome.out,
             outcome.err
         );
@@ -814,38 +757,186 @@ fn a_layer_is_found_by_every_name_that_its_folder_can_have() {
 }
 
 #[test]
-fn a_layer_in_a_folder_that_src_lacks_is_found_with_advice() {
-    let config = two_layers("", "['libs/core/src/core/model']", "['apps/ui/src/ui']");
-    let mut files = vec![
-        ("guardlint.toml", config.as_str()),
-        ("libs/core/src/core/__init__.py", ""),
-        ("libs/core/src/core/model/__init__.py", ""),
-        ("libs/core/src/core/model/page.py", ""),
-        ("libs/core/src/core/other.py", ""),
-        ("apps/ui/src/ui/__init__.py", ""),
-        (
-            "apps/ui/src/ui/window.py",
-            "import core.model.page\nfrom core import model\nfrom core import other\n",
-        ),
-    ];
-    let outcome = run(project(&files).path(), &["check"]);
-    for expected in [
-        "window.py:1:8: local/view",
-        "window.py:2:18: local/view",
-        "2 problems in",
-    ] {
-        assert!(outcome.out.contains(expected), "{}", outcome.out);
-    }
-    assert!(
-        outcome.err.contains("add \"libs/core/src\" to `src`"),
-        "{}",
-        outcome.err
+fn a_layer_is_found_by_every_name_that_its_folder_can_have() {
+    // The project is the package itself.
+    let config = two_layers("src = ['..']", "['model', 'types']", "['view']");
+    in_view(
+        &[
+            ("shop/guardlint.toml", &config),
+            ("shop/__init__.py", ""),
+            ("shop/model/page.py", "class Page: ...\n"),
+            ("shop/types/__init__.py", ""),
+            ("shop/view/window.py", ""),
+        ],
+        "shop/view/window.py",
+        &[
+            ("from ..model import page", 1),
+            ("from .. import model, types", 2),
+            ("from ..model.page import Page", 1),
+            ("import shop.model.page", 1),
+            ("from shop import model", 1),
+            ("import shop; shop.model.page", 1),
+            ("import importlib; importlib.import_module('shop.model')", 1),
+            ("from types import MappingProxyType", 0),
+            ("import model", 0),
+        ],
     );
-    let config = format!("src = ['libs/core/src', 'apps/ui/src']\n{config}");
-    files[0].1 = &config;
-    let outcome = run(project(&files).path(), &["check"]);
-    assert!(outcome.out.contains("2 problems in"), "{}", outcome.out);
-    assert_eq!(outcome.err, "");
+
+    let config = two_layers("", "['model']", "['view']");
+    in_view(
+        &[
+            ("guardlint.toml", &config),
+            ("model/page.py", "class Page: ...\n"),
+            ("view/window.py", ""),
+        ],
+        "view/window.py",
+        &[
+            ("from ..model import page", 1),
+            ("from .. import model", 1),
+            ("import model.page", 1),
+        ],
+    );
+
+    // `src` is a package, or imports start in both.
+    let config = two_layers("src = ['.']", "['src/model', 'src/http']", "['src/view']");
+    in_view(
+        &[
+            ("guardlint.toml", &config),
+            ("src/__init__.py", ""),
+            ("src/model/page.py", ""),
+            ("src/http/__init__.py", ""),
+            ("src/view/window.py", ""),
+        ],
+        "src/view/window.py",
+        &[
+            ("from ..model import page", 1),
+            ("import src.model.page", 1),
+            ("import src; src.model.page", 1),
+            ("from src import http", 1),
+            ("import http.client", 0),
+        ],
+    );
+    let config = two_layers(
+        "src = ['src/app', 'src']",
+        "['src/app/model']",
+        "['src/app/view']",
+    );
+    in_view(
+        &[
+            ("guardlint.toml", &config),
+            ("src/app/model/page.py", ""),
+            ("src/app/view/window.py", ""),
+        ],
+        "src/app/view/window.py",
+        &[
+            ("from ..model import page", 1),
+            ("import app.model.page", 1),
+            ("import app; app.model.page", 1),
+            ("from app import model", 1),
+            ("import model.page", 1),
+        ],
+    );
+}
+
+#[test]
+fn a_layer_with_no_certain_name_is_an_error_that_says_what_to_set() {
+    for (src, model, packages, expected) in [
+        (
+            "",
+            "libs/model",
+            &["libs/model/__init__.py"][..],
+            "Set `src = [\"libs\"]` if it is imported as `model`, or `src = [\".\"]`, the default, if it is \
+             imported as `libs.model`",
+        ),
+        (
+            "",
+            "libs/core/src/core/model",
+            &["libs/core/src/core/__init__.py"],
+            "Set `src = [\"libs/core/src\"]` if it is imported as `core.model`",
+        ),
+        (
+            "src = ['view']",
+            "libs/core/src/core/model",
+            &["libs/core/src/core/__init__.py"],
+            "is outside `src`. Add the folder where its imports start to `src`, such as \"libs/core/src\"",
+        ),
+        (
+            "",
+            "apps/my-ui/model",
+            &[],
+            "Set `src = [\"apps/my-ui\"]` if it is imported as `model`.",
+        ),
+        (
+            "src = ['.']",
+            "apps/my-ui/model",
+            &[],
+            "Add \"apps/my-ui\" to `src` if it is imported as `model`",
+        ),
+        (
+            "",
+            "types",
+            &[],
+            "imported as `types`, which is also a module in the standard library",
+        ),
+        (
+            "",
+            "src/http",
+            &["src/http/__init__.py"],
+            "leave it out of the layers. If it is only imported as `src.http`, set `src = [\".\"]`",
+        ),
+    ] {
+        let config = two_layers(src, &format!("['{model}']"), "['view']");
+        let page = format!("{model}/page.py");
+        let mut files = vec![
+            ("guardlint.toml", config.as_str()),
+            (&page, ""),
+            ("view/window.py", ""),
+        ];
+        files.extend(packages.iter().map(|package| (*package, "")));
+        let outcome = run(project(&files).path(), &["check"]);
+        assert_eq!(outcome.code, 2, "{model}: {}", outcome.out);
+        assert!(
+            outcome.err.contains(expected),
+            "{src} {model}: {}",
+            outcome.err
+        );
+    }
+
+    // The project is itself the package, unless its folder can't be one.
+    let config = two_layers("", "['model']", "['view']");
+    let files = ["__init__.py", "model/page.py", "view/window.py"];
+    for (root, expected) in [("shop", 2), ("my-shop", 0)] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join(root);
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::write(root.join("guardlint.toml"), &config).unwrap();
+        let outcome = run(&root, &["check"]);
+        assert_eq!(outcome.code, expected, "{}{}", outcome.out, outcome.err);
+        let advice = "Set `src = [\"..\"]` if it is imported as `shop.model`, or `src = [\".\"]`";
+        assert_eq!(
+            outcome.err.contains(advice),
+            expected == 2,
+            "{}",
+            outcome.err
+        );
+    }
+
+    // Following the advice for each layer in turn is enough.
+    let config = two_layers("src = ['libs', 'apps']", "['libs/model']", "['apps/view']");
+    in_view(
+        &[
+            ("guardlint.toml", &config),
+            ("libs/model/__init__.py", ""),
+            ("apps/view/__init__.py", ""),
+            ("apps/view/window.py", ""),
+        ],
+        "apps/view/window.py",
+        &[("import model", 1), ("from model import x", 1)],
+    );
 }
 
 #[test]
