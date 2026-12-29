@@ -17,7 +17,7 @@ cargo run --release -- check path/to/code                         # try it
 | `guardlint_plugins` | The rules that ship with guardlint, one module for each plugin |
 | `guardlint` | The command |
 
-Only `guardlint_core/src/semantic.rs` may use ty.
+Only `guardlint_core/src/semantic.rs` and the files in `semantic/` beside it may use ty.
 
 ## Dependencies
 
@@ -26,7 +26,7 @@ guardlint is built on these libraries:
 | Libraries | Used for |
 | --- | --- |
 | `ruff_python_parser`, `ruff_python_ast`, `ruff_notebook`, `ruff_db`, `ruff_source_file`, `ruff_text_size` | Reading Python code. These are [Ruff](https://github.com/astral-sh/ruff)'s own |
-| `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_site_packages`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
+| `ty_python_semantic`, `ty_python_core`, `ty_module_resolver`, `ty_vendored` | Working out names and types. These are from [ty](https://github.com/astral-sh/ty), Ruff's type checker |
 | `salsa` | Remembering results between questions. ty is built on it |
 | `ignore`, `globset`, `regex` | Finding files, following `.gitignore`, and matching paths and text |
 | `encoding_rs` | Reading files in the encoding they declare |
@@ -67,7 +67,7 @@ commit of Ruff's repository in `.github/licenses/`, in place of the old one: com
 
 Then:
 
-1. Fix what doesn't build. Only `guardlint_core/src/semantic.rs` uses ty; Ruff's syntax tree is used everywhere. The changes are in
+1. Fix what doesn't build. Only `guardlint_core/src/semantic.rs` and the files in `semantic/` use ty; Ruff's syntax tree is used everywhere. The changes are in
    [Ruff's repository](https://github.com/astral-sh/ruff), which ty's libraries come from too.
 2. If the *Oldest supported Rust* check fails, the libraries need a newer Rust: raise `rust-version` in `Cargo.toml`, and the
    version near the top of this page.

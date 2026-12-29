@@ -584,6 +584,30 @@ class Loaded:
         return self.read_text() + source.read_text()  #! guesses/no-default-encoding possible #! guesses/no-default-encoding possible
 ```
 
+## A path that is typed as a Protocol, or comes from another class
+
+```toml
+select = ["guesses/no-default-encoding"]
+```
+
+```python
+from pathlib import Path
+from typing import Protocol
+
+class Readable(Protocol):
+    def read_text(self) -> str: ...
+
+class Loads:
+    def load(self) -> str:
+        return self.read_text()  #! guesses/no-default-encoding possible "one that inherits from it"
+
+def load(source: Readable) -> str:
+    return source.read_text()  #! guesses/no-default-encoding possible "which fits the Protocol"
+
+def load_other(source: Readable) -> str:
+    return "" if isinstance(source, Path) else source.read_text()
+```
+
 ## An encoding or a mode that is given by position or is not written there
 
 Settings and wrappers often pass on a mode, or everything they were given.
