@@ -1067,7 +1067,7 @@ looks the same as code without findings.
   it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
 - **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
 - **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
-  else is kept, and nothing is sent anywhere.
+  else is kept for that, and nothing is sent anywhere.
 
 **What this misses:** hooks from plugins, organisations and scripts of your own, a uv that finds no guardlint, the time outside git, and whether the agent's `PATH` is the same as
 that of the terminal.

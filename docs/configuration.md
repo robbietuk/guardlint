@@ -817,7 +817,7 @@ without `.py` in its name that starts with `uv run --script`, so only the run on
 
 `guardlint hook` runs as a [hook of Claude Code](https://code.claude.com/docs/en/hooks). It checks the
 files that the agent has just changed, and shows the agent what it found. `guardlint check` can't do that,
-because Claude Code passes on only what is on standard error, and only with exit code 2. Set it up in the folder where you
+because Claude Code passes on plain text only from standard error, and only with exit code 2. Set it up in the folder where you
 start Claude Code:
 
 ```sh

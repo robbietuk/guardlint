@@ -1,7 +1,8 @@
 //! `guardlint hook`, which tells a coding agent about the files that it has just changed.
 //!
 //! The codes and streams are those of <https://code.claude.com/docs/en/hooks>: with exit code 2, the
-//! agent sees what is on standard error. With any other code, only the person does.
+//! agent sees what is on standard error. With any other code, only the person does. With 0, the agent sees
+//! `additionalContext` in JSON on standard output.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
