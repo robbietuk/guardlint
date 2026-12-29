@@ -368,6 +368,243 @@ class Maker:
         self.made = 1
 ```
 
+## Two modules that need each other, and an interface that imports both
+
+Each import that is part of the cycle counts, and none of those around it.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python app/main.py
+from app import cart, order
+import app.order as orders
+```
+
+```python app/cart.py
+import json
+from app.money import Money
+from app.order import (  #! structure/no-import-cycles "a cycle: app/cart.py -> app/order.py -> app/cart.py"
+    Order,
+    Line,
+)
+from app.order import find  #! structure/no-import-cycles
+```
+
+```python app/order.py
+from . import (
+    money,
+    cart,  #! structure/no-import-cycles "a cycle: app/order.py -> app/cart.py -> app/order.py"
+)
+```
+
+```python app/money.py
+```
+
+## A package whose `__init__.py` imports its modules
+
+Its modules may import each other, but not take from the package what it takes from them. A module that is
+not there may be compiled, and `limits` has a stub that says so.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python shop/__init__.py
+"""A shop."""
+from . import price
+from .cart import Cart  #! structure/no-import-cycles "a cycle: shop/__init__.py -> shop/cart.py -> shop/__init__.py"
+from .limits import MOST
+from ._version import version
+from .views import *  #! structure/no-import-cycles
+
+def helper() -> None: ...
+```
+
+```python shop/cart.py
+from . import _speedups, _version, limits, price
+from shop import price as prices
+import shop.price
+from shop.price import Price
+from . import helper  #! structure/no-import-cycles
+```
+
+```python shop/price.py
+from shop import _version
+```
+
+```python shop/limits.pyi
+from shop import Cart
+MOST: int
+```
+
+```python shop/views/__init__.py
+from .page import Page  #! structure/no-import-cycles
+```
+
+```python shop/views/page.py
+import shop  #! structure/no-import-cycles "shop/views/page.py -> shop/__init__.py -> shop/views/__init__.py -> shop/views/page.py"
+from ..cart import Cart  #! structure/no-import-cycles
+```
+
+## Imports that do not run when the file is imported
+
+They are how such a cycle is broken, or have nothing to do with it.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python
+import typing
+import sys
+from typing import TYPE_CHECKING
+import a
+
+if TYPE_CHECKING:
+    import b
+elif typing.TYPE_CHECKING or False:
+    import b
+if not TYPE_CHECKING:
+    pass
+else:
+    import b
+if __name__ == "__main__" and sys.argv:
+    import b
+
+
+def load() -> None:
+    import b
+
+
+class Loader:
+    def load(self) -> None:
+        import b
+
+
+lazy import b
+lazy from b import x
+```
+
+```python b.py
+import a
+```
+
+## Imports in a branch, a class or a loop at the top of a file
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python
+import sys
+
+if sys.platform == "win32":
+    import b  #! structure/no-import-cycles
+elif not __debug__:
+    import b  #! structure/no-import-cycles
+else:
+    import b  #! structure/no-import-cycles
+try:
+    import b  #! structure/no-import-cycles
+except ImportError:
+    from b import x  #! structure/no-import-cycles
+with open("x") as f:
+    import os, b  #! structure/no-import-cycles
+
+
+class A:
+    import b  #! structure/no-import-cycles
+```
+
+```python b.py
+if __name__ != "__main__":
+    import a  #! structure/no-import-cycles
+```
+
+## Folders without an `__init__.py`, and modules with a stub
+
+A stub is read instead of the module, but it never runs.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python src/tools/text.py
+from tools import lines  #! structure/no-import-cycles
+import tools.width
+```
+
+```python src/tools/lines.py
+from . import text  #! structure/no-import-cycles
+```
+
+```python src/tools/lines.pyi
+```
+
+```python src/tools/width.py
+```
+
+```python src/tools/width.pyi
+import tools.text
+```
+
+## A package that runs because something inside it is imported
+
+`tools/text.py` imports nothing. But Python runs `tools/__init__.py` first, and that needs `app.py`.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python app.py
+from tools.text import wrap  #! structure/no-import-cycles "app.py -> tools/__init__.py -> app.py"
+```
+
+```python tools/__init__.py
+import app  #! structure/no-import-cycles
+```
+
+```python tools/text.py
+```
+
+## A package that runs although what it is asked for is not found
+
+What is asked for may be compiled, or made while the program runs. Python runs the `__init__.py` files on the
+way there first. Those around the file itself have started already.
+
+```toml
+select = ["structure/no-import-cycles"]
+```
+
+```python app.py
+from tools import _fast  #! structure/no-import-cycles "app.py -> tools/__init__.py -> app.py"
+from tools import made, _fast  #! structure/no-import-cycles
+from tools._fast import go  #! structure/no-import-cycles "app.py -> tools/__init__.py -> app.py"
+from tools.sub import _fast  #! structure/no-import-cycles "app.py -> tools/sub/__init__.py -> tools/text.py -> app.py"
+from tools.sub._fast import go  #! structure/no-import-cycles
+from missing import go
+from missing.sub import go
+```
+
+```python tools/__init__.py
+from app import X  #! structure/no-import-cycles
+globals().update(made=1)
+```
+
+```python tools/sub/__init__.py
+import tools.text  #! structure/no-import-cycles
+```
+
+```python tools/text.py
+import app  #! structure/no-import-cycles
+from . import _fast
+from ._fast import go
+from tools._fast import go
+from .sub import _fast  #! structure/no-import-cycles "tools/text.py -> tools/sub/__init__.py -> tools/text.py"
+from .sub._fast import go  #! structure/no-import-cycles
+from ... import above
+
 ## A helper that was copied to a second file and renamed
 
 The texts may differ. The copy inside a class is found too, and a function inside a copy is not reported again.

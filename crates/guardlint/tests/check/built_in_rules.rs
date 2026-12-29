@@ -913,6 +913,40 @@ fn rules_that_ruff_or_pyrefly_has_are_off_until_asked_for() {
     );
 }
 
+/// Files `m0.py` to `m<count>.py`, each of which imports the next, and the last one the first.
+fn ring(count: usize) -> TempDir {
+    let folder = project(&[(
+        "guardlint.toml",
+        "select = [\"structure/no-import-cycles\"]\n",
+    )]);
+    for number in 0..count {
+        let text = format!("import m{}\n", (number + 1) % count);
+        fs::write(folder.path().join(format!("m{number}.py")), text).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn a_long_cycle_is_shortened_and_the_same_for_one_file() {
+    let folder = ring(12);
+    let whole = run(folder.path(), &["check", "--format", "json"]);
+    let whole: Vec<Value> = serde_json::from_str(&whole.out).unwrap();
+    assert_eq!(whole.len(), 12);
+    let one = run(folder.path(), &["check", "--format", "json", "m3.py"]);
+    let one: Vec<Value> = serde_json::from_str(&one.out).unwrap();
+    assert_eq!(
+        one[0]["message"],
+        "this import is part of a cycle: m3.py -> m4.py -> m5.py -> m6.py -> 5 more files -> m0.py -> m1.py -> m2.py -> m3.py"
+    );
+    assert_eq!(one.len(), 1);
+    assert!(whole.contains(&one[0]));
+}
+
+#[test]
+fn a_huge_cycle_is_read_quickly() {
+    assert_eq!(check_quickly(&ring(3000)), Some(1));
+}
+
 #[test]
 fn rules_that_seldom_lead_to_a_change_are_off_until_asked_for() {
     let source = r"class Row:

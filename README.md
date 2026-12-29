@@ -181,7 +181,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Twelve more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Thirteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -191,6 +191,7 @@ Twelve more are [off by default](https://github.com/robbietuk/guardlint/blob/mai
 | `guesses/no-number-for-unknown` | Putting a made-up number where a value is missing |
 | `guesses/no-get-chain` | `.get("a", {}).get("b")`, where a missing dictionary and a misspelt key look the same |
 | `guesses/no-default-encoding` | Reading or writing text without `encoding=`, which then depends on the system |
+| `structure/no-import-cycles` | Files that import each other, directly or through others |
 | `structure/no-discarded-argument` | `del x` or `_ = x` for an argument that the function never uses |
 | `structure/no-copied-function` | A function with the same body as another one, also when its names and texts were changed |
 | `structure/no-copied-fields` | A data class with the same fields as another one |
