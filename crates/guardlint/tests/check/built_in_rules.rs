@@ -294,6 +294,77 @@ fn a_phrase_that_the_rule_used_to_need_can_stay_in_the_settings() {
 }
 
 #[test]
+fn a_note_on_a_change_can_be_allowed_by_its_words() {
+    let rule = "comments/no-change-notes";
+    let source = "# This now returns a list\n# Now returns 2\n# Fixed: x\n# NEW: y\n# Originally, z\n# Formerly, a\n";
+    for (allow, left) in [
+        // It was enough before the rule reported "This now returns".
+        ("now returns", vec![3, 4, 5, 6]),
+        ("now returns a list", vec![2, 3, 4, 5, 6]),
+        ("this now returns", vec![2, 3, 4, 5, 6]),
+        ("Fixed", vec![1, 2, 4, 5, 6]),
+        ("fixed:", vec![1, 2, 4, 5, 6]),
+        ("new: y", vec![1, 2, 3, 5, 6]),
+        ("originally", vec![1, 2, 3, 4, 6]),
+        ("formerly", vec![1, 2, 3, 4, 5]),
+        ("now accepts", vec![1, 2, 3, 4, 5, 6]),
+    ] {
+        let lines: Vec<u32> = messages(rule, &format!("allow = [\"{allow}\"]"), source)
+            .iter()
+            .map(|found| found.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(lines, left, "{allow}");
+    }
+    for allow in [
+        "Fixed",
+        "new:",
+        "formerly",
+        "originally",
+        "this now returns",
+        "now returns",
+        "now uses",
+        "changed",
+        "previously",
+        "no longer",
+    ] {
+        let config = format!("[rules.\"{rule}\"]\nallow = [\"{allow}\"]\n");
+        let folder = project(&[("guardlint.toml", &config)]);
+        let outcome = run(folder.path(), &["test"]);
+        assert_eq!(outcome.code, 0, "{allow}: {}{}", outcome.out, outcome.err);
+    }
+    for (comment, allow, all, left) in [
+        ("# New: no longer sorts", "new:", 2, 1),
+        ("# NEW:previously 2", "new", 2, 1),
+        ("# Fixed: no longer sorts", "fixed", 2, 1),
+        ("# Originally this now returns x", "originally", 2, 1),
+        ("# Originally, previously 2", "originally", 2, 1),
+        ("# Formerly this now uses x", "formerly", 2, 1),
+        ("# New: no longer sorts", "no longer", 2, 1),
+        ("# New: /items is no longer slow", "new:", 1, 1),
+    ] {
+        assert_eq!(messages(rule, "", comment).len(), all, "{comment}");
+        let found = messages(rule, &format!("allow = [\"{allow}\"]"), comment);
+        assert_eq!(found.len(), left, "{allow}: {comment}: {found:?}");
+    }
+    let wrapped = "\"\"\"Of all shops, this now\n    returns a list.\"\"\"\n";
+    assert_eq!(messages(rule, "", wrapped).len(), 1);
+    assert!(messages(rule, "allow = [\"now returns\"]", wrapped).is_empty());
+    for wrong in [
+        "new rows",
+        "a fixed width",
+        "originally by",
+        "originally: x",
+        "what now",
+    ] {
+        let error = refused(rule, &format!("allow = [\"{wrong}\"]"));
+        assert!(
+            error.contains("has no wording that this rule reports"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn an_allowed_word_does_not_hide_the_phrase_around_it() {
     let notes = "comments/no-change-notes";
     let source = "y = 2  # the old path was removed\n";
@@ -809,6 +880,36 @@ fn a_required_python_that_is_unclear_is_mentioned_when_it_matters() {
     );
     assert_eq!(tested, "");
     assert_eq!(with("").0.err, "");
+}
+
+#[test]
+fn a_rule_that_a_newer_python_makes_needless_says_that_it_does_not_run() {
+    let with = |select: &str, python: &str| {
+        let folder = project(&[
+            ("guardlint.toml", select),
+            (
+                "pyproject.toml",
+                &format!("[project]\nrequires-python = \"{python}\"\n"),
+            ),
+            ("a.py", "open('a.txt')\n"),
+        ]);
+        run(folder.path(), &["check"])
+    };
+    let on = "extend-select = [\"guesses/no-default-encoding\"]\n";
+    for python in [">=3.10", ">=3.14,<3.16"] {
+        let outcome = with(on, python);
+        assert_eq!((outcome.code, outcome.err.as_str()), (1, ""));
+    }
+    let outcome = with(on, ">=3.15");
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("no Python before 3.15")
+            && outcome.err.contains("guesses/no-default-encoding (3.15)"),
+        "{}",
+        outcome.err
+    );
+    // Nobody who did not ask for the rule has to hear about it.
+    assert_eq!(with("", ">=3.15").err, "");
 }
 
 #[test]
