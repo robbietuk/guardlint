@@ -184,8 +184,15 @@ impl Rule for DefaultEncoding {
         let name = opener.name.rsplit('.').next().unwrap_or_default();
         let message =
             format!("`{name}` gets no encoding, so it uses the one of the system it runs on");
-        let doubt = if found.resolution == Resolution::Unknown {
-            "if this is a path: the object has no known type"
+        let doubt = if !found.resolution.is_certain() {
+            match found.resolution {
+                Resolution::MixedIn => {
+                    "if this is a path: this class doesn't define it, but one that inherits from it may \
+                     have it"
+                }
+                Resolution::SomeTypes => "if this is a path: it may be of another type",
+                _ => "if this is a path: the object has no known type",
+            }
         } else if encoding.is_none() {
             "unless the unpacked arguments say otherwise"
         } else if is_text.is_none() {

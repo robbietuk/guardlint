@@ -562,6 +562,28 @@ Zip().open("a.txt")
 Zip().read_text()
 ```
 
+## A `read_text` that a mixin or a type variable may have from a path
+
+A class that joins `Loaded` with a path brings the method, and only one of the types of `Source` is a path.
+
+```toml
+select = ["guesses/no-default-encoding"]
+```
+
+```python
+from pathlib import Path
+from typing import TypeVar
+
+class Page:
+    def read_text(self) -> str: ...
+
+Source = TypeVar("Source", Path, Page)
+
+class Loaded:
+    def load(self, source: Source) -> str:
+        return self.read_text() + source.read_text()  #! guesses/no-default-encoding possible #! guesses/no-default-encoding possible
+```
+
 ## An encoding or a mode that is given by position or is not written there
 
 Settings and wrappers often pass on a mode, or everything they were given.

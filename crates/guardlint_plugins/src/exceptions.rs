@@ -1,12 +1,13 @@
 //! Errors that are caught and then hidden.
 
 use anyhow::{Result, bail};
-use guardlint_core::ast::helpers::map_callable;
+use guardlint_core::ast::comparable::ComparableExpr;
+use guardlint_core::ast::helpers::{Truthiness, any_over_stmt, map_callable};
 use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprLambda,
-    InterpolatedStringElement, Operator, Stmt, StmtFunctionDef, StmtTry,
+    BoolOp, CmpOp, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprDict, ExprLambda,
+    InterpolatedStringElement, Number, Operator, Stmt, StmtFunctionDef, StmtTry, UnaryOp,
 };
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
@@ -140,6 +141,7 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
                 "try:\n    a()\nexcept OSError:\n    if strict:\n        pass",
+                "failed = False\ntry:\n    a()\nexcept OSError:\n    failed = True\nif failed and strict:\n    raise RuntimeError",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
@@ -155,6 +157,8 @@ impl SilentFallback {
                 "try:\n    a()\nexcept OSError:\n    if not missing_ok:\n        raise",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        raise\n    elif c:\n        raise ValueError\n    else:\n        raise KeyError",
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
+                "try:\n    x = a()\nexcept KeyError:\n    assert False, 'never'",
+                "failed = False\ntry:\n    x = a()\nexcept KeyError:\n    failed = True\nif failed:\n    raise RuntimeError",
                 "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
                 "async def f():\n    try:\n        x = a()\n    except Exception:\n        if verbose():\n            await log('failed')\n        x = []",
             ],
@@ -187,12 +191,17 @@ impl Rule for SilentFallback {
         &self.info
     }
 
-    fn wants_stmts(&self) -> bool {
-        true
-    }
-
-    fn on_stmt(&self, file: &FileContext, stmt: &Stmt, report: &mut Reporter) {
-        for handler in handlers(stmt) {
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if !file.mentions("except") {
+            return;
+        }
+        let mut attempts = Attempts::default();
+        attempts.visit_body(&file.module().body);
+        let handlers = attempts.found.iter().flat_map(|(attempt, next)| {
+            let handlers = handlers_of(attempt);
+            handlers.map(move |handler| (handler, *next))
+        });
+        for (handler, next) in handlers {
             // Doing nothing at all is the other rule.
             if does_nothing(&handler.body)
                 || only_raises(&handler.body)
@@ -205,7 +214,8 @@ impl Rule for SilentFallback {
             }
             let mut reader = Reaction::to(handler);
             reader.visit_body(&handler.body);
-            if !reader.found && !reader.raises {
+            let is_raised_next = || next.is_some_and(|next| fails_next(file, handler, next));
+            if !reader.found && !reader.raises && !is_raised_next() {
                 let caught = caught(file, handler);
                 let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
                     "ends the loop"
@@ -218,6 +228,203 @@ impl Rule for SilentFallback {
                 );
             }
         }
+    }
+}
+
+/// Every `try` of a file, each with the statement that surely runs right after one of its handlers ends,
+/// if there is one from which a raise surely gets out.
+#[derive(Default)]
+struct Attempts<'a> {
+    found: Vec<(&'a StmtTry, Option<&'a Stmt>)>,
+    /// Inside a `with` or another `try`, which may drop a raise.
+    may_drop: bool,
+}
+
+impl<'a> Visitor<'a> for Attempts<'a> {
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        for (index, stmt) in body.iter().enumerate() {
+            if let Stmt::Try(attempt) = stmt {
+                // A `finally` runs in between, and so may the other handlers of an `except*`.
+                let is_direct = attempt.finalbody.is_empty() && !attempt.is_star;
+                let next = body.get(index + 1);
+                let next = next.filter(|_| is_direct && !self.may_drop);
+                self.found.push((attempt, next));
+            }
+            self.visit_stmt(stmt);
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let outer = self.may_drop;
+        self.may_drop = match stmt {
+            Stmt::With(_) | Stmt::Try(_) => true,
+            // This runs when it is called, somewhere else.
+            Stmt::FunctionDef(_) => false,
+            _ => outer,
+        };
+        walk_stmt(self, stmt);
+        self.may_drop = outer;
+    }
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// Whether a handler only sets names, and the statement after the `try` surely fails because of one of
+/// them, as in `failed = True` and then `if failed: raise`. Nothing further on is looked at.
+fn fails_next(file: &FileContext, handler: &ExceptHandlerExceptHandler, next: &Stmt) -> bool {
+    let Stmt::If(check) = next else {
+        return false;
+    };
+    let Some(mut flags) = flags_of(&handler.body) else {
+        return false;
+    };
+    // Python deletes the name of the error when the handler ends.
+    flags.retain(|(name, _)| handler.name.as_deref() != Some(*name));
+    holds(&check.test, &flags) == Some(true) && surely_fails(file, &check.body)
+}
+
+/// The names that these statements set to `True`, `False` or `None`, or `None` if they do anything but set
+/// names to something plain. Any other value, such as `port = 80`, is a fallback and no flag.
+fn flags_of(body: &[Stmt]) -> Option<Vec<(&str, &Expr)>> {
+    let mut flags = Vec::new();
+    for stmt in body {
+        let (targets, value) = match stmt {
+            Stmt::Assign(assign) => (&*assign.targets, &*assign.value),
+            Stmt::AnnAssign(assign) => (
+                std::slice::from_ref(&*assign.target),
+                assign.value.as_deref()?,
+            ),
+            _ => return None,
+        };
+        let is_empty_dict = value.as_dict_expr().is_some_and(ExprDict::is_empty);
+        if !(only_mentions(value) || is_nothing(value) || is_empty_dict) {
+            return None;
+        }
+        for target in targets {
+            let name = target.as_name_expr()?.id.as_str();
+            flags.retain(|(known, _)| *known != name);
+            flags.extend(is_singleton(value).then_some((name, value)));
+        }
+    }
+    Some(flags)
+}
+
+/// `True`, `False` and `None`.
+fn is_singleton(value: &Expr) -> bool {
+    value.is_none_literal_expr() || value.is_boolean_literal_expr()
+}
+
+/// Whether a condition is true with these flags, or `None` when something else has a say in it.
+fn holds(test: &Expr, flags: &[(&str, &Expr)]) -> Option<bool> {
+    let flag = |expr: &Expr| {
+        let name = expr.as_name_expr()?.id.as_str();
+        let (_, value) = flags.iter().find(|(flag, _)| *flag == name)?;
+        Some(*value)
+    };
+    match test {
+        Expr::UnaryOp(not) if not.op == UnaryOp::Not => Some(!holds(&not.operand, flags)?),
+        // When the first part is true, Python doesn't look at the others.
+        Expr::BoolOp(joined) if joined.op == BoolOp::Or => {
+            holds(joined.values.first()?, flags).filter(|holds| *holds)
+        }
+        Expr::Compare(compare) => {
+            let ([op], [left, right]) = (&*compare.ops, &*compare.operands) else {
+                return None;
+            };
+            if !is_singleton(right) {
+                return None;
+            }
+            let is_equal = ComparableExpr::from(flag(left)?) == ComparableExpr::from(right);
+            match op {
+                CmpOp::Is | CmpOp::Eq => Some(is_equal),
+                CmpOp::IsNot | CmpOp::NotEq => Some(!is_equal),
+                _ => None,
+            }
+        }
+        _ => {
+            let value = flag(test)?.as_boolean_literal_expr();
+            Some(value.is_some_and(|literal| literal.value))
+        }
+    }
+}
+
+/// Whether a block raises or ends the program with an error, with only simple statements before that.
+fn surely_fails(file: &FileContext, body: &[Stmt]) -> bool {
+    for stmt in body {
+        let call = match stmt {
+            Stmt::Raise(raise) => {
+                let Some(error) = raise.exc.as_deref() else {
+                    return true;
+                };
+                let class = map_callable(error);
+                // Nobody gives a quiet end such a name, and asking for the full one is slow in a huge file.
+                if last_name(class).is_some_and(|name| name.ends_with("Error")) {
+                    return true;
+                }
+                let names = file.full_names(class);
+                let known = names.iter().filter_map(|name| name.rsplit('.').next());
+                return known.chain(last_name(class)).all(|name| match name {
+                    // Loops and generators take these for a normal end.
+                    "StopIteration" | "StopAsyncIteration" | "GeneratorExit" => false,
+                    // typer and click have an `Exit`, which means success unless it gets a number.
+                    // `raise sys.exit(0)` ends the program before it raises anything.
+                    "SystemExit" | "Exit" | "exit" | "_exit" | "quit" => {
+                        error.as_call_expr().is_some_and(exits_with_error)
+                    }
+                    _ => true,
+                });
+            }
+            _ if always_raises(stmt) => return true,
+            Stmt::Expr(stmt) => stmt.value.as_call_expr(),
+            Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::AugAssign(_) => None,
+            _ => return false,
+        };
+        if let Some(call) = call {
+            let names = file.full_names(&call.func);
+            let mut known = names.iter().filter_map(|name| name.rsplit('.').next());
+            let is_exit = |name: &str| matches!(name, "exit" | "_exit" | "quit");
+            if known.any(is_exit) || last_name(&call.func).is_some_and(is_exit) {
+                return names == ["sys.exit"] && exits_with_error(call);
+            }
+        }
+        // Whoever runs a generator may stop there.
+        if any_over_stmt(stmt, |expr| {
+            expr.is_yield_expr() || expr.is_yield_from_expr()
+        }) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `sys.exit(...)`, `SystemExit(...)` or `Exit(code=...)` surely says that something went wrong: with
+/// a text, or a number that is not 0. Systems keep only the last byte of the number.
+fn exits_with_error(call: &ExprCall) -> bool {
+    let code = match (&*call.arguments.args, &*call.arguments.keywords) {
+        ([code], []) => code,
+        ([], [keyword]) if keyword.arg.as_deref() == Some("code") => &keyword.value,
+        _ => return false,
+    };
+    match code {
+        Expr::StringLiteral(_) | Expr::FString(_) => true,
+        Expr::NumberLiteral(number) => match &number.value {
+            Number::Int(code) => code.as_u8().is_some_and(|code| code != 0),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether a statement can do nothing but raise. People write `assert False` for that, too.
+fn always_raises(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Raise(_) => true,
+        Stmt::Assert(assert) => {
+            assert.test.is_literal_expr()
+                && Truthiness::from_expr(&assert.test, |_| false).into_bool() == Some(false)
+        }
+        _ => false,
     }
 }
 
@@ -470,6 +677,7 @@ impl HidingHelper {
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception:\n        return None\nx = _try(lambda: a.b())",
                     "def _try(fn, default=None):\n    try:\n        return fn()\n    except:\n        return default\nx = _try(a.b)",
                     "def quiet(fn, *args):\n    try:\n        fn(*args)\n    except BaseException:\n        pass\nquiet(a, 1)",
+                    "def quiet(fn):\n    try:\n        fn()\n    except Exception:\n        if DEBUG:\n            assert False\nquiet(a)",
                     "async def quiet(fn):\n    result = None\n    try:\n        result = await fn()\n    except (ValueError, Exception):\n        result = 0\n    return result\nasync def f():\n    await quiet(a)",
                     "class A:\n    def _try(self, fn):\n        try:\n            return fn()\n        except Exception:\n            return None\n    def f(self):\n        return self._try(a.b)",
                     "from contextlib import suppress\ndef quiet(fn):\n    with suppress(Exception):\n        fn()\nquiet(a)",
@@ -482,6 +690,7 @@ impl HidingHelper {
                     "def _try(fn):\n    try:\n        return fn()\n    except KeyError:\n        return None\nx = _try(a)",
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception as error:\n        log(error)\n        return None\nx = _try(a)",
                     "def retry(fn):\n    try:\n        return fn()\n    except Exception:\n        return fn()\nx = retry(a)",
+                    "def run(fn):\n    try:\n        return fn()\n    except Exception:\n        x = None\n        assert False, 'never'\nrun(a)",
                     "def load(path):\n    try:\n        return read(path)\n    except Exception:\n        return None\nx = load(a)",
                     // Only its definition is here, and that is for the other rules.
                     "def _try(fn):\n    try:\n        return fn()\n    except Exception:\n        return None",
@@ -776,6 +985,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
     reader.visit_body(&handler.body);
     catches_all
         && !raises(&handler.body)
+        && !reader.raises
         && !reader.found
         && calls.0.iter().all(|call| makes_empty(call))
 }
@@ -839,7 +1049,7 @@ impl<'a> Visitor<'a> for Reaction<'_> {
         if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) || drops_a_name(stmt) {
             return;
         }
-        self.raises |= stmt.is_raise_stmt();
+        self.raises |= always_raises(stmt);
         let outer = std::mem::replace(&mut self.in_value, true);
         match stmt {
             // `if strict: raise` leaves a way through that raises nothing.
@@ -1038,7 +1248,7 @@ fn only_raises(body: &[Stmt]) -> bool {
     let mut raises = false;
     for stmt in body {
         let raises_here = match stmt {
-            Stmt::Raise(_) => Some(true),
+            _ if always_raises(stmt) => Some(true),
             Stmt::If(branches) => {
                 let others = branches.elif_else_clauses.iter();
                 let others = others.map(|clause| &*clause.body);

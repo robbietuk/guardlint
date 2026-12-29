@@ -759,7 +759,9 @@ scripts.
   agent. A new agent would then hear about everything that nobody committed yet, or start from what others were told and still miss its own first change.
   After that, each agent would hear about the unfinished work of all the others, and might "fix" it. Agents that were
   each started in a worktree of their own don't have the problem, because each worktree has its own record. A subagent in a worktree, or an agent that moved
-  into one, can still take what changed in the folder where the session started, because the hook looks there too.
+  into one, or is in a worktree session of the desktop app, can still take what changed in the folder that `CLAUDE_PROJECT_DIR` names, because the hook looks there too.
+- **It also looks in the folder that `cwd` in its input names.** In a worktree session of Claude's desktop app, the hook runs in the main
+  checkout and only `cwd` names the worktree. That folder is no more trusted than any other where the agent may be now. If it makes no sense, it is left out.
 - **Rules in Python run only for the project that the agent was started in.** They are code, and editing a file is not a choice to run what
   another project brings. Its bans and patterns still run. The same project in another worktree counts as its own, if the
   repository that the agent was started in lists that worktree and git finds the same history from there. Otherwise, asking git whether both are in one repository is not enough: an
@@ -987,6 +989,22 @@ write both. Also "Originally returned None", since without a comma or "this" the
 these where they are not normal.
 **What it reports wrongly:** "Fixed:" and "New:" as labels with a capital letter, as in `# New: https://...` for the form of an address.
 **To change:** easy. It is one pattern.
+
+## 73. A rule that compares files reads all of them, and reports where it is asked to
+
+**Why:** pre-commit and the hook name only the files that changed. A rule about copied code or import cycles would miss a pair when
+one half did not change, and would call an exception for it unused.
+
+- **The rule says so itself,** and only then is more read. Without such a rule, nothing is slower.
+- **`allow-in` and `only-in` say where it reports, not what it reads.** A copy of code in an allowed file is still a copy. To keep files
+  out of the comparison too, use `exclude`, or leave them out of `include`.
+- **When a file can't be read, none of its exceptions are called unused, and no recorded violation gone,** because
+  the other half may be in there.
+- **`--since` compares the old files with each other,** so a finding is new only if it was not there with all the old code.
+- **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
+
+**What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
+**To change:** easy while no built-in rule does it.
 
 ## 78. Text without an encoding is a rule of its own, although Ruff finds part of it
 

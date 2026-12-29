@@ -21,6 +21,10 @@ impl Plugin for Local {
         "local"
     }
 
+    fn sections(&self) -> &'static [&'static str] {
+        &["ban", "pattern", "text"]
+    }
+
     fn rules(&self, config: &mut PluginConfig) -> Result<Vec<Box<dyn Rule>>> {
         let mut rules: Vec<Box<dyn Rule>> = Vec::new();
         for ban in config.section::<Vec<Ban>>("ban")?.unwrap_or_default() {
@@ -148,16 +152,18 @@ impl Rule for BanRule {
         }
         // One finding for all that it may be.
         if found.candidates.first() == Some(&found.target) {
-            let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
-            let why = if found.resolution == Resolution::MixedIn {
-                "this class doesn't define it, but one that inherits from it may have it"
-            } else {
-                "the object, or a class it inherits from, has no known type"
+            let doubt = match found.resolution {
+                Resolution::MixedIn => {
+                    "this class doesn't define it, but one that inherits from it may have it"
+                }
+                Resolution::SomeTypes => "not every type that it may be has it",
+                _ => "the object, or a class it inherits from, has no known type",
             };
+            let names: Vec<&str> = found.candidates.iter().map(|it| it.name.as_str()).collect();
             report.report_possible(
                 found.range,
                 format!(
-                    "this may be `{}`, which is banned: {why}",
+                    "this may be `{}`, which is banned: {doubt}",
                     names.join("` or `")
                 ),
             );
