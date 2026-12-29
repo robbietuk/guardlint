@@ -24,6 +24,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
+    reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
@@ -152,7 +154,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **A ban on a function of a package that is not installed follows re-exports.** After `from requests import get` in the
   project's `compat.py`, `compat.get()` in another file was missed when `requests` was not installed.
 - **`exceptions/no-silent-fallback` no longer says that nothing records the error** when the handler uses `sys.exception()` or an
-  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)` or `return sys.exit(1)`.
+  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
+  `return self.fail("why")`.
 - **`guesses/no-number-for-unknown`** no longer reports a number after a calculation or a condition, such as `hour % 12 or 12`, `len(rows) or 1`
   and `bold and 1 or 0`, because nothing is missing there. An argument with `None` as its default may also be used in a function or a
   lambda inside.
@@ -222,8 +225,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   first one's helpers. A file of rules with a dot in its name, such as `my.rules.py`, can now use `from ._helpers import ...`.
 - **A comment with thousands of opening brackets no longer takes minutes.**
 - **The advice for an exception without a reason says that a reason needs four letters,** since `#12` alone is none.
-  `ExceptionInfo`, or returns the call that records it, as in `return log.warning(...)`, `return sys.exit(1)` or
-  `return self.fail("why")`.
 - **`guardlint exceptions --since origin/main`** lists only the exceptions that are new since that commit, and `--format github` shows them
   as notices in the pull request. There is `--format json` too.
   [How to review them](docs/configuration.md#reviewing-new-exceptions).
