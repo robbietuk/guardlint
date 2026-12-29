@@ -155,6 +155,20 @@ fn a_warning_is_an_annotation_on_github() {
 }
 
 #[test]
+fn a_path_can_not_control_the_terminal_in_an_error() {
+    let folder = project(&[("a.py", "x = 1\n")]);
+    for format in ["text", "github"] {
+        let outcome = run(
+            folder.path(),
+            &["check", "--format", format, "no\u{1b}[2K.py"],
+        );
+        assert_eq!(outcome.code, 2, "{}", outcome.err);
+        assert!(outcome.err.contains(r"no\u{1b}[2K.py"), "{:?}", outcome.err);
+        assert!(!outcome.err.contains('\u{1b}'), "{:?}", outcome.err);
+    }
+}
+
+#[test]
 fn a_long_list_of_possible_findings_is_cut_as_text_but_not_as_json() {
     let source = format!(
         "import sqlite3\ndef f(db):\n{}sqlite3.connect('a').commit()\n",

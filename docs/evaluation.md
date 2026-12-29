@@ -545,7 +545,10 @@ So there is [no rule for it](decisions.md#99-code-that-lost-its-last-use-in-a-ch
   went wrong. See [above](#what-agents-do-with-a-handler-that-swallows-an-error).
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
-  `[error for error in old]` for a use of the caught error.
+  `[error for error in old]` for a use of the caught error. After `last = error`, it takes any place in the function that reads
+  `last` for a use, also one that never runs after the handler.
+- `no-silent-fallback` doesn't report `if missing_ok: return None` with a `raise` below it, but does report the reverse, `if strict: raise`
+  with a `return None` below it.
 - `no-cause-from-error-text` doesn't follow text into a function, not even one inside the same function. It follows
   text through a call such as `clean(p.stderr)` only when a method of text is called on what that gives, such as `.lower()`. It takes a name
   for error text everywhere in a function or module, even if the name holds something else in one place. It also
@@ -581,15 +584,22 @@ So there is [no rule for it](decisions.md#99-code-that-lost-its-last-use-in-a-ch
   A ban on an attribute that the stub declares, such as `size: int` in a class, misses its uses inside the module.
 - A ban on `shop.db` follows imports of `src.shop.db`, but misses `src.shop.db.connect()` after `import src.shop`, where no
   import names the module.
+- A ban on a comparison knows those that `@dataclass` and attrs' `@define`, `@frozen` and `@mutable` write. For any other class without its
+  own `__eq__` in the code, such as one with `@attr.s`, the name means `object.__eq__`, so `==` on almost everything is reported.
+  A ban on a comparison that `@total_ordering` or `@attr.s` writes is refused, because guardlint finds no such method.
 - A banned method on an object with no known type is reported as possible, so code without
   type hints gets more findings to judge.
+- A banned method on an object typed as a Protocol is reported as possible only if the class that the ban names fits the Protocol. It is missed when
+  only a subclass fits, on `self` inside the Protocol, and when a ban on the Protocol's own method, or on `object.__eq__`, finds the same
+  place for sure. After `if isinstance(db, Connection): return` it is left out, but not when the test names another Protocol that a `Connection` fits.
 - Type aliases that lead back to each other through `Union` or `Optional` can still make guardlint hang when a rule asks for the type of a
   value in the same scope, because ty then works out the whole scope and hangs on them. With a ban on `builtins.dict.__getitem__`,
   `HOME = os.environ["HOME"]` beside them is enough. So are brackets after a name that is not surely one class or one form from `typing`:
   one that an assignment or a star import gives, as after `L = list`, one that means something else in another place of the same file, such as
   a parameter called `List`, one that `isinstance` or the like tests, one from a package that isn't installed, such as `NDArray["Tree"]`,
   and a class named through a module of the project, as in `models.Page["Tree"]`. So is `__all__ += ["Tree"]` beside them, with a ban on
-  `builtins.list.__getitem__` or `builtins.list.__add__`. See [issue 314](https://github.com/robbietuk/guardlint/issues/314).
+  `builtins.list.__getitem__` or `builtins.list.__add__`. With a ban on a method that a class of classes has, such as `enum.EnumMeta.__getitem__`,
+  brackets after a class with a base are enough, as in `Box["Tree"]` after `class Box(Generic[T])`. See [issue 314](https://github.com/robbietuk/guardlint/issues/314).
 - `self.commit()` in a mixin is missed when `self` has a type hint of its own, as in `self: T` or `self: "Issue"`, and so is
   `audited.commit()` outside the mixin, if the class in the hint has no `commit`.
 - The comment rules match wording in English, and will have false alarms.

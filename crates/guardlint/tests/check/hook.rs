@@ -1954,7 +1954,7 @@ fn a_command_may_change_files_with_different_settings() {
 #[test]
 fn a_problem_in_one_repository_does_not_hide_what_is_in_the_other() {
     let folder = repository(&[("guardlint.toml", BAN)]);
-    let broken = repository(&[("guardlint.toml", "selct = []\n")]);
+    let broken = repository(&[("guardlint.toml", "\"se\\u001blct\" = []\n")]);
     fs::write(folder.path().join("a.py"), "getattr(1, 'a')\n").unwrap();
     fs::write(broken.path().join("a.py"), "x = 1\n").unwrap();
     let (code, err) = hook(broken.path(), Some(folder.path()), COMMAND);
@@ -1964,6 +1964,8 @@ fn a_problem_in_one_repository_does_not_hide_what_is_in_the_other() {
         err.contains("had a problem with the changed files"),
         "{err}"
     );
+    assert!(err.contains("se\\u{1b}lct"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err}");
 }
 
 #[test]

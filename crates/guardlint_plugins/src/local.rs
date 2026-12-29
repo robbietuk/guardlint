@@ -160,6 +160,7 @@ impl Rule for BanRule {
                 Resolution::MixedIn => {
                     "this class doesn't define it, but one that inherits from it may have it"
                 }
+                Resolution::Protocol => "its class fits the Protocol that the object is typed as",
                 Resolution::SomeTypes => "not every type that it may be has it",
                 _ => "the object, or a class it inherits from, has no known type",
             };

@@ -352,6 +352,12 @@ allow-in = ["plugins"]
         run(folder.path(), &["exceptions", "--select", rule]).out,
         "0 exceptions in 1 file\n\nIn the settings:\n  only checked: a.py\n"
     );
+    let config = "exclude = [\"a\\u001b\\r\\nb\"]\n";
+    std::fs::write(folder.path().join("guardlint.toml"), config).unwrap();
+    for format in ["text", "github"] {
+        let out = run(folder.path(), &["exceptions", "--format", format]).out;
+        assert!(out.contains(r"not checked: a\u{1b}\r\nb"), "{out:?}");
+    }
 }
 
 #[test]

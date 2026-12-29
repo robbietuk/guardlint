@@ -3,13 +3,13 @@
 use anyhow::Result;
 use guardlint_core::ast::token::TokenKind;
 use guardlint_core::ast::visitor::{Visitor, walk_stmt};
-use guardlint_core::ast::{Expr, Stmt, StmtFunctionDef};
+use guardlint_core::ast::{Decorator, Expr, Identifier, Stmt, StmtFunctionDef};
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
     directives,
 };
 
-use crate::{describe, off_by_default};
+use crate::{describe, off_by_default, statements_around};
 
 pub(crate) struct Typing;
 
@@ -96,7 +96,8 @@ impl Plugin for Typing {
                      the code is meant to be like this, such as a re-export, or the checker is wrong, name the exact code and add the reason: \
                      `# type: ignore[arg-type]  # the stub is out of date`. The reason for a `# \
                      mypy:` or `# pyright:` setting goes in a comment on the line above, and so does \
-                     an exception from this rule.",
+                     an exception from this rule. The reason for `@no_type_check` goes there or on \
+                     its line.",
                     &[
                         "x = 1  # type: ignore",
                         "x = 1  # type: ignore[arg-type]",
@@ -140,6 +141,8 @@ impl Plugin for Typing {
                         "x = 1  # nosec assert_used",
                         "x = 1  # type: ignore: the stub is out of date",
                         "x = 1  # noqa: E501  # type: ignore[arg-type] the stub is out of date",
+                        "from typing import no_type_check\n@no_type_check\ndef f(): ...",
+                        "import typing as t\nclass A:\n    @property\n    @t.no_type_check\n    def f(self): ...",
                     ],
                     &[
                         "x = 1  # type: ignore[arg-type]  # the stub is out of date",
@@ -157,8 +160,12 @@ impl Plugin for Typing {
                         "x = 1  # nosec B602 the command is a constant",
                         "x = 1  # a comment about noqa",
                         "x = '# type: ignore'",
+                        "from typing import no_type_check\n@no_type_check  # mypy crashes on this\ndef f(): ...",
+                        "from typing import no_type_check\n# mypy crashes on this.\n@no_type_check\ndef f(): ...",
+                        "def no_type_check(f): ...\n@no_type_check\ndef f(): ...",
                     ],
                 ),
+                targets: vec![Target::new("typing.no_type_check")],
             }),
         ])
     }
@@ -282,11 +289,34 @@ fn is_compared_with(file: &FileContext, range: TextRange) -> bool {
 
 struct UnexplainedIgnore {
     info: RuleInfo,
+    targets: Vec<Target>,
 }
 
 impl Rule for UnexplainedIgnore {
     fn info(&self) -> &RuleInfo {
         &self.info
+    }
+
+    fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    fn on_use(&self, file: &FileContext, found: &Use, report: &mut Reporter) {
+        let around = statements_around(file, found.range);
+        let (decorators, name) = match around.last() {
+            Some(Stmt::FunctionDef(function)) => (&function.decorator_list, &function.name),
+            Some(Stmt::ClassDef(class)) => (&class.decorator_list, &class.name),
+            _ => return,
+        };
+        let is_decorator = |each: &Decorator| each.expression.range() == found.range;
+        if decorators.iter().any(is_decorator)
+            && !is_explained_by_comment(file, &decorators[0], name)
+        {
+            report.report(
+                found.range,
+                format!("`@{}` gives no reason", file.text(found.range)),
+            );
+        }
     }
 
     fn on_file(&self, file: &FileContext, report: &mut Reporter) {
@@ -340,4 +370,23 @@ impl Rule for UnexplainedIgnore {
             }
         }
     }
+}
+
+/// Whether a comment gives a reason between the first decorator of a function and its `def`, or right above.
+fn is_explained_by_comment(file: &FileContext, decorator: &Decorator, name: &Identifier) -> bool {
+    let tokens = file.tokens();
+    let inside = tokens.in_range(TextRange::new(decorator.start(), name.start()));
+    let mut comments = inside
+        .iter()
+        .filter(|token| token.kind() == TokenKind::Comment);
+    if comments.any(|comment| directives::gives_reason(file.text(comment.range()))) {
+        return true;
+    }
+    let above = file.source()[..decorator.start().to_usize()].trim_end_matches([' ', '\t']);
+    above
+        .lines()
+        .rev()
+        .map(str::trim_start)
+        .take_while(|line| line.starts_with('#'))
+        .any(directives::is_reason_for_below)
 }

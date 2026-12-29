@@ -59,11 +59,12 @@ pub struct RuleInfo {
 pub struct Target {
     /// The full name, such as `builtins.getattr` or `sqlite3.Connection.commit`.
     pub name: String,
-    /// What to do with an attribute of the same name on an object with no known type.
+    /// What to do with an attribute of the same name on an object with no known type, or with a Protocol as
+    /// its type.
     pub unknown: UnknownObject,
 }
 
-/// Which attributes of an object with no known type are sent to a rule.
+/// Which attributes of an object that may be something else are sent to a rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum UnknownObject {
     #[default]
@@ -92,6 +93,8 @@ pub enum Resolution {
     ImportName,
     /// The object has no known type. See [`Target::unknown`].
     Unknown,
+    /// The object is typed as a Protocol that the target's class fits. This also follows [`Target::unknown`].
+    Protocol,
     /// The object is `self`, `cls` or `super()` in a class that doesn't have this, but a class that
     /// inherits from it may. This also follows [`Target::unknown`].
     MixedIn,

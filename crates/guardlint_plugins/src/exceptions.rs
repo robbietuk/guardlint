@@ -2,16 +2,17 @@
 
 mod promises;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
 use guardlint_core::ast::comparable::ComparableExpr;
-use guardlint_core::ast::helpers::{Truthiness, any_over_stmt, map_callable};
+use guardlint_core::ast::helpers::{Truthiness, any_over_expr, any_over_stmt, map_callable};
 use guardlint_core::ast::name::UnqualifiedName;
 use guardlint_core::ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_stmt};
 use guardlint_core::ast::{
     BoolOp, CmpOp, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprCall, ExprDict, ExprLambda,
-    InterpolatedStringElement, Number, Operator, Stmt, StmtFunctionDef, StmtTry, UnaryOp,
+    Identifier, InterpolatedStringElement, Number, Operator, Stmt, StmtFunctionDef, StmtTry,
+    UnaryOp,
 };
 use guardlint_core::{
     FileContext, Plugin, PluginConfig, Ranged, Reporter, Rule, RuleInfo, Target, TextRange, Use,
@@ -146,14 +147,20 @@ impl SilentFallback {
                 "def f():\n    try:\n        return a()\n    except OSError as error:\n        error.args\n        return None",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda: error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return g(lambda error: error)",
+                "def f():\n    try:\n        return a()\n    except OSError as error:\n        last = error\n        return None",
                 "def f(strict):\n    try:\n        return a()\n    except OSError:\n        if strict:\n            raise\n        return None",
                 "try:\n    a()\nexcept OSError:\n    if strict:\n        pass",
                 "failed = False\ntry:\n    a()\nexcept OSError:\n    failed = True\nif failed and strict:\n    raise RuntimeError",
+                "try:\n    a()\nexcept OSError:\n    i += 1",
+                "try:\n    total += a()\nexcept OSError:\n    total += 5.0\n    if strict:\n        raise",
+                "try:\n    price = a()\nexcept OSError:\n    price *= 0\n    if strict:\n        raise",
+                "try:\n    a()\nexcept OSError:\n    failed += 1\n    if strict:\n        raise",
             ],
             &[
                 "try:\n    x = a()\nexcept Exception as error:\n    log(error)\n    x = []",
                 "try:\n    x = a()\nexcept Exception as error:\n    x = error",
                 "try:\n    x = a()\nexcept Exception as error:\n    x = Failure(error)",
+                "def f():\n    last = None\n    for x in y:\n        try:\n            return a(x)\n        except OSError as error:\n            last = error\n    raise last",
                 "import traceback\ntry:\n    x = a()\nexcept Exception:\n    x = traceback.format_exc()",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        raise ValueError from error",
                 "def f():\n    try:\n        return a()\n    except KeyError as error:\n        return lambda error=error: error",
@@ -166,6 +173,8 @@ impl SilentFallback {
                 "try:\n    x = a()\nexcept OSError:\n    if b:\n        x = 1\n    raise",
                 "try:\n    x = a()\nexcept KeyError:\n    assert False, 'never'",
                 "failed = False\ntry:\n    x = a()\nexcept KeyError:\n    failed = True\nif failed:\n    raise RuntimeError",
+                "while True:\n    try:\n        a()\n    except OSError:\n        i += 1\n        if i > 9:\n            raise",
+                "while True:\n    try:\n        a()\n    except OSError:\n        self.i = self.i + 1\n        if self.i > 9:\n            raise",
                 "try:\n    x = a()\nexcept Exception as error:\n    if is_expected(error):\n        x = []",
                 "async def f():\n    try:\n        x = a()\n    except Exception:\n        if verbose():\n            await log('failed')\n        x = []",
             ],
@@ -179,6 +188,22 @@ impl SilentFallback {
             })
         });
         Ok(Self { info, allow })
+    }
+
+    /// The names that a handler keeps the error under when it does nothing else with it, or `None` when
+    /// it is fine.
+    fn forgets<'a>(&self, handler: &'a ExceptHandlerExceptHandler) -> Option<Vec<&'a str>> {
+        let kind = handler.type_.as_deref();
+        // Doing nothing at all is the other rule.
+        if does_nothing(&handler.body)
+            || only_raises(&handler.body, handler.name.as_deref()) == Some(true)
+            || kind.is_some_and(|kind| self.allows(kind))
+        {
+            return None;
+        }
+        let mut reader = Reaction::to(handler);
+        reader.visit_body(&handler.body);
+        (!reader.found && !reader.raises).then_some(reader.kept)
     }
 
     /// Whether this can only catch errors that are allowed.
@@ -204,25 +229,33 @@ impl Rule for SilentFallback {
         }
         let mut attempts = Attempts::default();
         attempts.visit_body(&file.module().body);
-        let handlers = attempts.found.iter().flat_map(|(attempt, next)| {
-            let handlers = handlers_of(attempt);
-            handlers.map(move |handler| (handler, *next))
-        });
-        for (handler, next) in handlers {
-            // Doing nothing at all is the other rule.
-            if does_nothing(&handler.body)
-                || only_raises(&handler.body)
-                || handler
-                    .type_
-                    .as_deref()
-                    .is_some_and(|kind| self.allows(kind))
-            {
-                continue;
-            }
-            let mut reader = Reaction::to(handler);
-            reader.visit_body(&handler.body);
-            let is_raised_next = || next.is_some_and(|next| fails_next(file, handler, next));
-            if !reader.found && !reader.raises && !is_raised_next() {
+        // What each function reads, for the functions that needed it so far.
+        let mut read_in: HashMap<TextRange, ReadNames> = HashMap::new();
+        for attempt in &attempts.found {
+            for handler in handlers_of(attempt.stmt) {
+                let Some(kept) = self.forgets(handler) else {
+                    continue;
+                };
+                if !kept.is_empty() {
+                    // Outside a function, other code can read the names, so there they count as read.
+                    let Some(function) = attempt.function else {
+                        continue;
+                    };
+                    let read = read_in.entry(function.range()).or_insert_with(|| {
+                        let mut read = ReadNames::default();
+                        read.visit_body(&function.body);
+                        read
+                    });
+                    if read.any || kept.iter().any(|name| read.names.contains(name)) {
+                        continue;
+                    }
+                }
+                if attempt
+                    .next
+                    .is_some_and(|next| fails_next(file, handler, next))
+                {
+                    continue;
+                }
                 let caught = caught(file, handler);
                 let result = if handler.body.last().is_some_and(Stmt::is_break_stmt) {
                     "ends the loop"
@@ -238,11 +271,20 @@ impl Rule for SilentFallback {
     }
 }
 
-/// Every `try` of a file, each with the statement that surely runs right after one of its handlers ends,
-/// if there is one from which a raise surely gets out.
+struct Attempt<'a> {
+    stmt: &'a StmtTry,
+    /// The statement that surely runs right after one of its handlers ends, if there is one from which a
+    /// raise surely gets out.
+    next: Option<&'a Stmt>,
+    /// The function that it is in, but not when a class inside that is around it.
+    function: Option<&'a StmtFunctionDef>,
+}
+
+/// Every `try` of a file.
 #[derive(Default)]
 struct Attempts<'a> {
-    found: Vec<(&'a StmtTry, Option<&'a Stmt>)>,
+    found: Vec<Attempt<'a>>,
+    function: Option<&'a StmtFunctionDef>,
     /// Inside a `with` or another `try`, which may drop a raise.
     may_drop: bool,
 }
@@ -255,7 +297,11 @@ impl<'a> Visitor<'a> for Attempts<'a> {
                 let is_direct = attempt.finalbody.is_empty() && !attempt.is_star;
                 let next = body.get(index + 1);
                 let next = next.filter(|_| is_direct && !self.may_drop);
-                self.found.push((attempt, next));
+                self.found.push(Attempt {
+                    stmt: attempt,
+                    next,
+                    function: self.function,
+                });
             }
             self.visit_stmt(stmt);
         }
@@ -263,6 +309,12 @@ impl<'a> Visitor<'a> for Attempts<'a> {
 
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let outer = self.may_drop;
+        let outer_function = self.function;
+        self.function = match stmt {
+            Stmt::FunctionDef(function) => Some(function),
+            Stmt::ClassDef(_) => None,
+            _ => outer_function,
+        };
         self.may_drop = match stmt {
             Stmt::With(_) | Stmt::Try(_) => true,
             // This runs when it is called, somewhere else.
@@ -271,6 +323,7 @@ impl<'a> Visitor<'a> for Attempts<'a> {
         };
         walk_stmt(self, stmt);
         self.may_drop = outer;
+        self.function = outer_function;
     }
 
     // No statement is inside an expression.
@@ -1008,6 +1061,7 @@ fn hides_everything(handler: &ExceptHandlerExceptHandler) -> bool {
         && !raises(&handler.body)
         && !reader.raises
         && !reader.found
+        && reader.kept.is_empty()
         && calls.0.iter().all(|call| makes_empty(call))
 }
 
@@ -1036,6 +1090,8 @@ struct Reaction<'a> {
     /// Inside the arguments of a call.
     in_call: bool,
     found: bool,
+    /// The names that the error is kept under, as in `last = error`. That is no use of it yet.
+    kept: Vec<&'a str>,
     /// Whether every way through what was read so far raises something.
     raises: bool,
 }
@@ -1047,12 +1103,13 @@ impl<'a> Reaction<'a> {
             in_value: false,
             in_call: false,
             found: false,
+            kept: Vec::new(),
             raises: false,
         }
     }
 
     /// Reads blocks of which only one runs. `is_complete` says whether one of them always does.
-    fn read_branches<'b>(&mut self, bodies: impl Iterator<Item = &'b [Stmt]>, is_complete: bool) {
+    fn read_branches(&mut self, bodies: impl Iterator<Item = &'a [Stmt]>, is_complete: bool) {
         let before = self.raises;
         let mut all_raise = is_complete;
         for body in bodies {
@@ -1064,10 +1121,14 @@ impl<'a> Reaction<'a> {
     }
 }
 
-impl<'a> Visitor<'a> for Reaction<'_> {
+impl<'a> Visitor<'a> for Reaction<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         // This only defines something. Nothing in it runs here.
         if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) || drops_a_name(stmt) {
+            return;
+        }
+        if let Some(names) = self.error.and_then(|error| names_given_to(stmt, error)) {
+            self.kept.extend(names);
             return;
         }
         self.raises |= always_raises(stmt);
@@ -1145,6 +1206,55 @@ impl<'a> Visitor<'a> for Reaction<'_> {
         self.in_call |= expr.is_call_expr();
         walk_expr(self, expr);
         self.in_call = outside;
+    }
+}
+
+/// The names in `last = error`, when that is all that the statement does.
+fn names_given_to<'a>(stmt: &'a Stmt, error: &str) -> Option<Vec<&'a str>> {
+    let (targets, value) = match stmt {
+        Stmt::Assign(assign) => (&*assign.targets, &*assign.value),
+        Stmt::AnnAssign(assign) => (
+            std::slice::from_ref(&*assign.target),
+            assign.value.as_deref()?,
+        ),
+        _ => return None,
+    };
+    let is_error = value
+        .as_name_expr()
+        .is_some_and(|name| name.id.as_str() == error);
+    let names = targets
+        .iter()
+        .map(|target| Some(target.as_name_expr()?.id.as_str()));
+    is_error.then(|| names.collect()).flatten()
+}
+
+/// The names that a function reads anywhere, or shares with code outside it.
+#[derive(Default)]
+struct ReadNames<'a> {
+    names: HashSet<&'a str>,
+    /// Something such as `locals()` can read any of them.
+    any: bool,
+}
+
+impl<'a> Visitor<'a> for ReadNames<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let shared = match stmt {
+            Stmt::Global(shared) => &*shared.names,
+            Stmt::Nonlocal(shared) => &*shared.names,
+            _ => &[],
+        };
+        self.names.extend(shared.iter().map(Identifier::as_str));
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(name) = expr
+            && name.ctx.is_load()
+        {
+            self.any |= matches!(name.id.as_str(), "locals" | "vars" | "eval" | "exec");
+            self.names.insert(&name.id);
+        }
+        walk_expr(self, expr);
     }
 }
 
@@ -1264,38 +1374,78 @@ pub(crate) fn does_nothing(body: &[Stmt]) -> bool {
     })
 }
 
-/// Whether nothing happens here apart from raising, as in `if not missing_ok: raise`. There is no fallback then.
-fn only_raises(body: &[Stmt]) -> bool {
+/// Whether something here raises, as in `if not missing_ok: raise`, or `None` when more happens than that.
+/// There is no fallback then. `error` is the name of the caught error.
+fn only_raises(body: &[Stmt], error: Option<&str>) -> Option<bool> {
     let mut raises = false;
     for stmt in body {
-        let raises_here = match stmt {
-            _ if always_raises(stmt) => Some(true),
+        raises |= match stmt {
+            _ if always_raises(stmt) => true,
             Stmt::If(branches) => {
                 let others = branches.elif_else_clauses.iter();
                 let others = others.map(|clause| &*clause.body);
-                one_only_raises(std::iter::once(&*branches.body).chain(others))
+                one_only_raises(std::iter::once(&*branches.body).chain(others), error)?
             }
-            Stmt::Match(choice) => one_only_raises(choice.cases.iter().map(|case| &*case.body)),
-            _ => does_nothing(std::slice::from_ref(stmt)).then_some(false),
+            Stmt::Match(choice) => {
+                one_only_raises(choice.cases.iter().map(|case| &*case.body), error)?
+            }
+            // Counting the attempts makes nothing up, and nor does keeping the error.
+            _ if counted(stmt).is_some_and(|count| is_limited(&count, body))
+                || error.is_some_and(|error| names_given_to(stmt, error).is_some()) =>
+            {
+                false
+            }
+            _ if does_nothing(std::slice::from_ref(stmt)) => false,
+            _ => return None,
         };
-        let Some(raises_here) = raises_here else {
-            return false;
-        };
-        raises |= raises_here;
     }
-    raises
+    Some(raises)
+}
+
+/// What `tries += 1`, `left -= 1` or `tries = tries + 1` counts.
+fn counted(stmt: &Stmt) -> Option<UnqualifiedName<'_>> {
+    let (name, operator, step) = match stmt {
+        Stmt::AugAssign(count) => (
+            UnqualifiedName::from_expr(&count.target)?,
+            count.op,
+            &*count.value,
+        ),
+        Stmt::Assign(assign) => {
+            let ([target], Expr::BinOp(sum)) = (&*assign.targets, &*assign.value) else {
+                return None;
+            };
+            let name = UnqualifiedName::from_expr(target)?;
+            if UnqualifiedName::from_expr(&sum.left).as_ref() != Some(&name) {
+                return None;
+            }
+            (name, sum.op, &*sum.right)
+        }
+        _ => return None,
+    };
+    let is_one = step
+        .as_number_literal_expr()
+        .and_then(|number| number.value.as_int())
+        .is_some_and(|number| *number == 1);
+    (is_one && matches!(operator, Operator::Add | Operator::Sub)).then_some(name)
+}
+
+/// Whether an `if` in `body` looks at `count`, as in `if tries > 9: raise`.
+fn is_limited(count: &UnqualifiedName, body: &[Stmt]) -> bool {
+    body.iter().filter_map(Stmt::as_if_stmt).any(|branches| {
+        any_over_expr(&branches.test, |expr: &Expr| {
+            UnqualifiedName::from_expr(expr).is_some_and(|name| name.segments() == count.segments())
+        })
+    })
 }
 
 /// Whether one of these branches only raises, or `None` when another does more than nothing.
-/// It reads each branch once: twice would take twice as long with each level of nesting.
-fn one_only_raises<'a>(branches: impl Iterator<Item = &'a [Stmt]>) -> Option<bool> {
+fn one_only_raises<'a>(
+    branches: impl Iterator<Item = &'a [Stmt]>,
+    error: Option<&str>,
+) -> Option<bool> {
     let mut raises = false;
     for branch in branches {
-        if only_raises(branch) {
-            raises = true;
-        } else if !does_nothing(branch) {
-            return None;
-        }
+        raises |= only_raises(branch, error)?;
     }
     Some(raises)
 }
