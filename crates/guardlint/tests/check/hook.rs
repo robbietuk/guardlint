@@ -683,6 +683,25 @@ const MAIN: (&str, Option<&str>) = ("s", None);
 const SUBAGENT: (&str, Option<&str>) = ("s", Some("a"));
 
 #[test]
+fn a_hook_does_not_say_that_findings_are_gone_while_another_file_can_not_be_read() {
+    let rule = "select = [\"structure/no-unused-private-function\"]\n";
+    let folder = repository(&[("guardlint.toml", rule), ("a.py", ""), ("b.py", "x = 1\n")]);
+    let here = folder.path();
+    let write = |name: &str, text: &str| fs::write(here.join(name), text).unwrap();
+    let edited = || heard(here, &from_agent(MAIN, &edit(&here.join("a.py"))), &[]);
+
+    write("a.py", "def _old():\n    return 1\n");
+    assert_eq!(edited().0, 2);
+    write("b.py", "x = = 1\n");
+    let (code, text) = edited();
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("no longer"), "{text}");
+    // Now something uses it.
+    write("b.py", "from a import _old\n");
+    assert!(edited().1.contains("no longer finds"));
+}
+
+#[test]
 fn a_hook_says_once_that_the_findings_are_gone() {
     let folder = repository(&[("guardlint.toml", BAN), ("a.py", ""), ("b.py", "x = 1\n")]);
     let here = folder.path();

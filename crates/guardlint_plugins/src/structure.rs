@@ -2,6 +2,7 @@
 
 mod copies;
 mod cycles;
+mod unused;
 
 use std::collections::BTreeSet;
 
@@ -39,6 +40,7 @@ impl Plugin for Structure {
             Box::new(copies::CopiedFunction::new()),
             Box::new(copies::CopiedFields::new()),
             Box::new(cycles::ImportCycles::new()),
+            Box::new(unused::UnusedPrivateFunction::new()),
         ])
     }
 }
