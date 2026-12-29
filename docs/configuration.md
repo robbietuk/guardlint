@@ -684,13 +684,18 @@ The first adds this, or only what an older form of the hook lacks, and says what
 ```
 
 Install guardlint on the `PATH` for this, for example with `uv tool install guardlint`. In a project that has a `pyproject.toml` and guardlint
-among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. It refuses when uv would not install guardlint there, for example because only another member of the workspace needs it. If the hook is there already, it stays as it is, so use
+among its dependencies, `guardlint setup claude --uv` runs that one instead, in a form that also works on Windows. guardlint doesn't look whether uv finds one there,
+so try `uv run guardlint hook --help` first. If the hook is there already, it stays as it is, so use
 `--remove` first. By hand, you can write
 `uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook` instead, with `$env:CLAUDE_PROJECT_DIR` in PowerShell. Without `--project` or without a
 `pyproject.toml`, uv goes by the folder where the agent is at that moment, so don't use it then.
 
 A hook that never runs looks the same as code without findings. `guardlint setup claude --check` says where the hook is set up, whether its
 program is on the `PATH` of your terminal (without what `uv run` or `uvx` adds to it), which settings it uses, and when it last ran in this checkout. The exit code is 1 when something is missing or wrong.
+If the hook is `guardlint hook` and the `PATH` has another guardlint than the one that checks, `--check` starts that one with `--help`, to see whether it knows the hook.
+It starts nothing else: not uv, which could install packages, and no program that the settings name by its path, since both can come with a project that you just cloned.
+For those it says "not checked" and names the command that shows it. That alone doesn't change the exit code. A path that doesn't start at
+the root is a problem, because the agent can move to another folder; `$CLAUDE_PROJECT_DIR` helps there.
 It looks at `.claude/settings.json` and `.claude/settings.local.json` in the current folder, and at your own settings in `~/.claude`. Except on Windows,
 it also looks at `.claude/settings.local.json` at the root of the repository, or of the main checkout if this is a linked worktree, as Claude Code
 does since 2.1.211.

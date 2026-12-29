@@ -1000,8 +1000,11 @@ looks the same as code without findings.
 - **It uses the folder that it is run in,** because Claude Code reads the settings of the folder that it is started in. Guessing another one,
   such as the top of the repository, would be wrong for those who start it elsewhere. Only the local settings are also looked for at the root of
   the repository or its main checkout, where Claude Code keeps them.
-- **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system. It is refused when `pyproject.toml` and
-  `uv.lock` show that uv would not install guardlint, since the hook would then fail at each call. Asking uv itself could install packages.
+- **`--uv` writes the program and its arguments apart,** so no shell reads them, and one file works on every system.
+- **`--check` starts only the guardlint of the `PATH`,** with `hook --help`, which shows whether it knows the hook and leaves no trace. Whether uv has a
+  guardlint for a project depends on markers, groups, workspaces, versions and what is installed. Reading its files gave wrong answers, and asking uv can install
+  packages and run code of the project. A program that the settings name by its path can come with a project that was just cloned. For both, it says "not checked"
+  and names the command to try.
 - **It knows only plain forms of the hook,** those that it writes and a few close to them. Of any other command that names guardlint, `--check`
   says that it was not checked, and nothing changes or removes it. To tell whether `guardlint hook || true` works, or what else a command does,
   it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
@@ -1009,7 +1012,7 @@ looks the same as code without findings.
 - **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
   else is kept, and nothing is sent anywhere.
 
-**What this misses:** hooks from plugins, organisations and scripts of your own, the time outside git, and whether the agent's `PATH` is the same as
+**What this misses:** hooks from plugins, organisations and scripts of your own, a uv that finds no guardlint, the time outside git, and whether the agent's `PATH` is the same as
 that of the terminal.
 **To change:** easy. Other agents can follow, each with a name of its own after `setup`.
 ## 73. A rule that compares files reads all of them, and reports where it is asked to

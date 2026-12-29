@@ -37,6 +37,24 @@ fn setup(folder: &Path, options: &[&str]) -> Outcome {
     }
 }
 
+/// `guardlint setup claude --check` with only this on the `PATH`.
+#[cfg(unix)]
+fn check_with_path(folder: &Path, path: &Path) -> Outcome {
+    let output = Command::new(env!("CARGO_BIN_EXE_guardlint"))
+        .args(["setup", "claude", "--check"])
+        .current_dir(folder)
+        .env("CLAUDE_CONFIG_DIR", folder.join("own"))
+        .env("PATH", path)
+        .env_remove("UV")
+        .output()
+        .unwrap();
+    Outcome {
+        code: output.status.code().unwrap(),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
 fn make_program(file: &Path) {
     #[cfg(unix)]
     fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
@@ -317,55 +335,9 @@ fn setup_with_uv_needs_a_project_for_it() {
     );
     assert!(!folder.path().join(".claude").exists());
 
-    // uv would find nothing to run.
-    for without in [
-        "",
-        "[project]\nname = 'x'\ndependencies = ['guardlint-extra', 'ruff']\n",
-        "[project.optional-dependencies]\nlint = ['guardlint']\n",
-        "[dependency-groups]\nlint = ['guardlint']\n",
-        "[dependency-groups]\ndev = ['guardlint']\n[tool.uv]\ndefault-groups = []\n",
-    ] {
-        fs::write(folder.path().join("pyproject.toml"), without).unwrap();
-        let outcome = setup(folder.path(), &["--uv"]);
-        assert_eq!(outcome.code, 2, "{without}");
-        assert!(
-            outcome.err.contains("`uv add --dev guardlint`"),
-            "{}",
-            outcome.err
-        );
-        assert!(!folder.path().join(".claude").exists());
-    }
-    let group =
-        "[dependency-groups]\ndev = [{ include-group = 'Lint_All' }]\nlint-all = ['guardlint']\n";
-    for with in [
-        "[project]\ndependencies = ['Guardlint[x] >=0.4; python_version > \"3\"']\n",
-        "[tool.uv]\ndev-dependencies = ['guardlint>=0.4']\n",
-        "[dependency-groups]\nlint = ['guardlint']\n[tool.uv]\ndefault-groups = 'all'\n",
-        group,
-    ] {
-        fs::write(folder.path().join("pyproject.toml"), with).unwrap();
-        let outcome = setup(folder.path(), &["--uv", "--dry-run"]);
-        assert_eq!(outcome.code, 0, "{with}: {}", outcome.err);
-    }
-    // It can also come with another package.
-    fs::write(
-        folder.path().join("pyproject.toml"),
-        "[project]\nname = 'My.App'\ndependencies = ['tools[lint]']\n",
-    )
-    .unwrap();
-    let lock = |extras: &str| {
-        let text = format!(
-            "[[package]]\nname = 'my-app'\ndependencies = [{{ name = 'tools', extra = [{extras}] }}]\n\
-             [[package]]\nname = 'tools'\ndependencies = [{{ name = 'my-app' }}]\n\
-             [package.optional-dependencies]\nlint = [{{ name = 'guardlint' }}]\n\
-             [[package]]\nname = 'guardlint'\n"
-        );
-        fs::write(folder.path().join("uv.lock"), text).unwrap();
-    };
-    lock("");
-    assert_eq!(setup(folder.path(), &["--uv"]).code, 2);
-    lock("'lint'");
-    assert_eq!(setup(folder.path(), &["--uv"]).code, 0);
+    fs::write(folder.path().join("pyproject.toml"), "").unwrap();
+    let outcome = setup(folder.path(), &["--uv"]);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
     let new = settings(&folder);
     let command = r#""command": "uv", "args": ["run", "--project", "${CLAUDE_PROJECT_DIR}", "guardlint", "hook"]"#;
     assert_eq!(new.matches(command).count(), 2, "{new}");
@@ -376,87 +348,86 @@ fn setup_with_uv_needs_a_project_for_it() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn setup_with_uv_looks_at_what_this_member_of_a_workspace_needs() {
-    let lock = r#"
-[manifest]
-members = ["a", "b"]
-[manifest.dependency-groups]
-dev = [{ name = "ruff" }]
-[[package]]
-name = "a"
-[package.dev-dependencies]
-docs = [{ name = "b" }]
-[[package]]
-name = "b"
-dependencies = [{ name = "guardlint" }]
-[[package]]
-name = "guardlint"
-[[package]]
-name = "ruff"
-"#;
-    let project = project(&[
-        ("pyproject.toml", "[tool.uv.workspace]\nmembers = ['*']\n"),
-        ("uv.lock", lock),
-        ("a/pyproject.toml", "[project]\nname = 'a'\n"),
-        (
-            "b/pyproject.toml",
-            "[project]\nname = 'b'\ndependencies = ['guardlint']\n",
-        ),
-    ]);
-    let code = |place: &str| setup(&project.path().join(place), &["--uv", "--dry-run"]).code;
-    assert_eq!(code("a"), 2);
-    assert_eq!(code("b"), 0);
-    // There, uv installs every member.
-    assert_eq!(code("."), 0);
-    let docs = "[project]\nname = 'a'\n[tool.uv]\ndefault-groups = ['docs']\n[dependency-groups]\ndocs = ['b']\n";
-    fs::write(project.path().join("a/pyproject.toml"), docs).unwrap();
-    assert_eq!(code("a"), 0);
+fn check_does_not_vouch_for_what_uv_starts() {
+    // They would leave a trace.
+    let trap = "#!/bin/sh\n: > started\n";
+    let folder = project(&[("bin/uv", trap), ("bin/uvx", trap), (".claude/x", "")]);
+    let check = |command: &str| {
+        let text = NEW.replace("guardlint hook", command);
+        fs::write(folder.path().join(SETTINGS), text).unwrap();
+        check_with_path(folder.path(), &folder.path().join("bin"))
+    };
+    let in_project = r#"uv run --project \"$CLAUDE_PROJECT_DIR\" guardlint hook"#;
+    // A file that can't be run is no program.
+    let Outcome { code, out, .. } = check(in_project);
+    let missing = "problem: `uv` was not found on the PATH\n";
+    assert!(code == 1 && out.contains(missing), "{out}");
+    make_program(&folder.path().join("bin/uv"));
+    make_program(&folder.path().join("bin/uvx"));
+
+    let in_folder = format!(
+        "not checked: whether uv has a guardlint for {}. `uv run guardlint hook --help` there shows that",
+        folder.path().canonicalize().unwrap().display()
+    );
+    let Outcome { code, out, .. } = check(in_project);
+    assert!(code == 0 && out.contains(&in_folder), "{out}");
+    assert!(!out.contains("other folders"), "{out}");
+    let Outcome { code, out, .. } = check("uv run guardlint hook");
+    assert!(code == 0 && out.contains(&in_folder), "{out}");
+    assert!(out.contains("not checked: other folders."), "{out}");
+    let Outcome { code, out, .. } = check("uvx guardlint@99.9 hook");
+    let tool =
+        "not checked: whether uv can start it. `uvx guardlint@99.9 hook --help` shows that\n";
+    assert!(code == 0 && out.contains(tool), "{out}");
+    let Outcome { code, out, .. } = check("uv run --project sub guardlint hook");
+    let relative =
+        "problem: `sub` is found only while the agent is in the folder where it was started.";
+    assert!(code == 1 && out.contains(relative), "{out}");
+    assert!(!folder.path().join("started").exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn check_says_when_uv_would_find_no_guardlint() {
-    let folder = project(&[
-        ("pyproject.toml", "[project]\nname = 'x'\n"),
-        (
-            ".claude/settings.json",
-            &NEW.replace(
-                "guardlint hook",
-                "uv run --project \\\"$CLAUDE_PROJECT_DIR\\\" guardlint hook",
-            ),
-        ),
-        ("bin/uv", ""),
-    ]);
-    let check = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_guardlint"))
-            .args(["setup", "claude", "--check"])
-            .current_dir(folder.path())
-            .env("CLAUDE_CONFIG_DIR", folder.path().join("own"))
-            .env("PATH", folder.path().join("bin"))
-            .output()
-            .unwrap();
-        let out = String::from_utf8(output.stdout).unwrap();
-        (output.status.code().unwrap(), out)
+fn check_tries_the_guardlint_of_the_path_and_no_other() {
+    // As the parser of an older one does, it stops at what it does not know.
+    let old = "#!/bin/sh\n: > started\n[ \"$*\" = 'hook --help' ] && exit 0\necho >&2\necho \"error: what is $1\" >&2\nexit 2\n";
+    let folder = project(&[("tools/guardlint", old), (".claude/x", "")]);
+    make_program(&folder.path().join("tools/guardlint"));
+    let started = folder.path().join("started");
+    let check = |command: &str, path: &Path| {
+        fs::write(
+            folder.path().join(SETTINGS),
+            NEW.replace("guardlint hook", command),
+        )
+        .unwrap();
+        check_with_path(folder.path(), path)
     };
-    // A file that can't be run is no program.
-    let (code, out) = check();
-    let missing = "problem: `uv` was not found on the PATH\n";
-    assert!(code == 1 && out.contains(missing), "{out}");
-    make_program(&folder.path().join("bin/uv"));
-    let (code, out) = check();
-    assert!(
-        code == 1 && out.contains("problem: `uv run` finds no guardlint for "),
-        "{out}"
-    );
-    // uv goes on to the PATH when the project has none.
-    let program = folder.path().join("bin/guardlint");
-    symlink(env!("CARGO_BIN_EXE_guardlint"), &program).unwrap();
-    assert_eq!(check().0, 0);
-    fs::remove_file(program).unwrap();
-    let with = "[dependency-groups]\ndev = ['guardlint']\n";
-    fs::write(folder.path().join("pyproject.toml"), with).unwrap();
-    assert_eq!(check().0, 0);
+    let tools = folder.path().join("tools");
+    let Outcome { code, out, .. } = check("guardlint hook", &tools);
+    assert!(code == 0 && !out.contains("not checked"), "{out}");
+    assert!(started.exists());
+    let Outcome { code, out, .. } = check("guardlint hook --no-python-plugins", &tools);
+    let problem = "problem: that program can't run the hook, perhaps because it is too old: error: what is hook\n";
+    assert!(code == 1 && out.contains(problem), "{out}");
+
+    // One that the settings name by its place is not started, since both can come with the project.
+    fs::remove_file(&started).unwrap();
+    let Outcome { code, out, .. } = check("$CLAUDE_PROJECT_DIR/tools/guardlint hook", &tools);
+    let line = "not checked: whether that program knows the hook.";
+    assert!(code == 0 && out.contains(line), "{out}");
+    // The agent does not find these from another folder.
+    for (command, path) in [
+        ("tools/guardlint hook", tools.as_path()),
+        ("guardlint hook", Path::new("tools")),
+    ] {
+        let Outcome { code, out, .. } = check(command, path);
+        let relative =
+            "guardlint` is found only while the agent is in the folder where it was started.";
+        assert!(code == 1 && out.contains(relative), "{out}");
+    }
+    assert!(!started.exists());
 }
 
 #[test]
@@ -704,6 +675,7 @@ fn commands_that_are_more_than_the_hook_are_left_alone() {
             "does not know its options",
         ),
         (r#""command": "guardlint hook", "async": true"#, "`async`"),
+        (r#""command": "guardlint hook", "timeout": 0"#, "`timeout`"),
         (
             r#""command": "guardlint hook", "type": "prompt""#,
             "its `type` is not `command`",

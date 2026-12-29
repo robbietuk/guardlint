@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Stdio};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
@@ -18,7 +19,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::output::{count, visible};
-use crate::{Cli, Command, because_of_option, uv};
+use crate::{Cli, Command, because_of_option};
 
 /// When the hook has to run, and after which tools.
 const EVENTS: [(&str, &[&str]); 2] = [
@@ -33,9 +34,6 @@ const PLAIN: &str = r#"{ "type": "command", "command": "guardlint hook" }"#;
 /// Without a shell, so that it is the same on Windows. Claude Code fills in the folder.
 const WITH_UV: &str = r#"{ "type": "command", "command": "uv", "args": ["run", "--project", "${CLAUDE_PROJECT_DIR}", "guardlint", "hook"] }"#;
 
-const HOW_TO_DEPEND: &str =
-    "Add it with `uv add --dev guardlint`, or run `uv lock` if it comes with another package";
-
 /// Which change to make to the settings.
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
@@ -49,12 +47,22 @@ struct Started {
     /// The command as it stands in the settings.
     shown: String,
     program: String,
-    /// The folder whose guardlint `uv run` would start, if that is the command.
-    uv_project: Option<PathBuf>,
+    /// What the program gets, up to the end of the options of `guardlint hook`.
+    arguments: Vec<String>,
+    /// How uv comes to a guardlint, if the program is not guardlint itself.
+    uv: Option<Uv>,
     /// The settings that it names with `--config`.
     config: Option<PathBuf>,
     /// Whether no shell reads the command, which is so when the settings have its arguments apart.
     is_direct: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Uv {
+    /// `uvx`, with what it installs, as in `guardlint@latest`.
+    Tool(String),
+    /// `uv run`, with its `--project`.
+    Project(Option<String>),
 }
 
 /// The hooks that have to do with guardlint.
@@ -90,21 +98,12 @@ pub(crate) fn change(
     is_dry_run: bool,
 ) -> Result<()> {
     let path = here.join(".claude").join("settings.json");
-    if matches!(change, Change::Add { with_uv: true }) {
-        if !here.join("pyproject.toml").is_file() {
-            bail!(
-                "`--uv` needs a `pyproject.toml` in {}, or uv would go by the folder where the agent is at \
-                 that moment",
-                here.display()
-            );
-        }
-        if !uv::installs_guardlint(here)? {
-            bail!(
-                "`--uv` runs the guardlint of the project, but `uv run` does not install it for {}. \
-                 {HOW_TO_DEPEND}",
-                here.join("pyproject.toml").display()
-            );
-        }
+    if matches!(change, Change::Add { with_uv: true }) && !here.join("pyproject.toml").is_file() {
+        bail!(
+            "`--uv` needs a `pyproject.toml` in {}, or uv would go by the folder where the agent is at \
+             that moment",
+            here.display()
+        );
     }
     let old = read(&path)?;
     let text = old.as_deref().unwrap_or("{}\n");
@@ -244,36 +243,107 @@ fn show_program(out: &mut impl Write, here: &Path, started: &Started) -> Result<
         }
     };
     writeln!(out, "program: {}", path.display())?;
-    let Some(project) = &started.uv_project else {
-        return Ok(true);
+    let uv_folder = match &started.uv {
+        Some(Uv::Project(folder)) => folder.as_deref(),
+        _ => None,
     };
-    // uv also takes one that was installed by hand, or that is on the PATH.
-    let is_there = uv::is_in_environment(project)
-        || matches!(on_path(here, "guardlint", true), Program::Runs(_));
-    let problem = match uv::installs_guardlint(project) {
-        Ok(is_installed) if is_installed || is_there => return Ok(true),
-        Ok(_) => format!(
-            "`uv run` finds no guardlint for {}. {HOW_TO_DEPEND}",
-            project.display()
-        ),
-        Err(error) => reason(&error),
+    let has_folder = program.contains(['/', '\\']);
+    let relative = [
+        (has_folder || path.is_relative()).then_some(program.as_str()),
+        uv_folder,
+    ];
+    for relative in relative.into_iter().flatten() {
+        // Not `is_absolute`, since Git Bash on Windows writes `/c/tools`.
+        if !Path::new(relative).has_root() {
+            writeln!(
+                out,
+                "problem: `{}` is found only while the agent is in the folder where it was started. Write its \
+                 whole path, for example with `$CLAUDE_PROJECT_DIR`",
+                visible(relative)
+            )?;
+            return Ok(false);
+        }
+    }
+    match &started.uv {
+        Some(Uv::Tool(tool)) => writeln!(
+            out,
+            "not checked: whether uv can start it. `uvx {} hook --help` shows that",
+            visible(tool)
+        )?,
+        Some(Uv::Project(folder)) => {
+            if folder.is_none() {
+                writeln!(
+                    out,
+                    "not checked: other folders. Without `--project`, uv goes by the folder where the agent is at \
+                     that moment"
+                )?;
+            }
+            writeln!(
+                out,
+                "not checked: whether uv has a guardlint for {}. `uv run guardlint hook --help` there shows that, and \
+                 `uv add --dev guardlint` adds it",
+                folder
+                    .as_ref()
+                    .map_or_else(|| here.to_path_buf(), |folder| here.join(folder))
+                    .display()
+            )?;
+        }
+        None if is_this_program(&path) => {}
+        // The settings can come from someone else, and with them the program that they name.
+        None if has_folder => writeln!(
+            out,
+            "not checked: whether that program knows the hook. With `hook --help` after its name, it shows that"
+        )?,
+        None => return try_program(out, here, &path, started),
+    }
+    Ok(true)
+}
+
+fn is_this_program(path: &Path) -> bool {
+    let own = std::env::current_exe().and_then(|own| own.canonicalize());
+    own.is_ok_and(|own| path.canonicalize().is_ok_and(|path| path == own))
+}
+
+/// Starts the guardlint of the `PATH`, which can be another one than this, and returns whether it knows the hook and its
+/// options. With `--help` it only prints, so that this does not count as a run of the hook.
+fn try_program(out: &mut impl Write, here: &Path, path: &Path, started: &Started) -> Result<bool> {
+    let output = Process::new(path)
+        .args(&started.arguments)
+        .arg("--help")
+        .current_dir(here)
+        .stdin(Stdio::null())
+        .output();
+    let why = match output {
+        Ok(output) if output.status.success() => return Ok(true),
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stderr);
+            let line = text.lines().find(|line| !line.trim().is_empty());
+            line.map_or_else(|| output.status.to_string(), visible)
+        }
+        Err(error) => error.to_string(),
     };
-    writeln!(out, "problem: {problem}")?;
+    writeln!(
+        out,
+        "problem: that program can't run the hook, perhaps because it is too old: {why}"
+    )?;
     Ok(false)
 }
 
 /// Says which settings the hook would use, and returns whether they can be used.
 fn show_settings(out: &mut impl Write, here: &Path, started: &Started) -> Result<bool> {
     let config = match &started.config {
-        Some(file) => Config::from_file(&here.join(file)),
-        None => Config::discover(here),
+        Some(file) => Config::from_file(&here.join(file), &guardlint_plugins::sections()),
+        None => Config::discover(here, &guardlint_plugins::sections()),
     };
     let checked = config.and_then(|mut config| {
         let file = config.file.clone();
         // Looking must not run the project's code, so this is all that is known of its rules.
         let plugins = config.sections.get("python-plugins");
         let paths = plugins.and_then(|section| section.get("paths")?.as_array());
-        for path in paths.into_iter().flatten().filter_map(toml::Value::as_str) {
+        for path in paths.into_iter().flatten() {
+            let Some(path) = path.as_str() else {
+                continue;
+            };
             let path = config.root.join(path);
             if !path.exists() {
                 bail!(
@@ -531,6 +601,10 @@ fn started(hook: &Value, here: &Path) -> Result<Started, &'static str> {
     if is_on("async") && !is_on("asyncRewake") {
         return Err("the agent does not hear of findings with `async`");
     }
+    let timeout = hook.get("timeout").and_then(Value::as_f64);
+    if timeout.is_some_and(|seconds| seconds <= 0.0) {
+        return Err("its `timeout` leaves it no time");
+    }
     let command = text("command").unwrap_or_default();
     let arguments = hook.get("args");
     let words = match arguments {
@@ -539,15 +613,15 @@ fn started(hook: &Value, here: &Path) -> Result<Started, &'static str> {
     };
     let words = words.ok_or(NOT_PLAIN)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let (uv_project, options) = match words.as_slice() {
+    let (uv, options) = match words.as_slice() {
         [guardlint, "hook", options @ ..] if name(guardlint) == "guardlint" => (None, options),
         [uvx, guardlint, "hook", options @ ..]
             if name(uvx) == "uvx" && guardlint.split('@').next() == Some("guardlint") =>
         {
-            (None, options)
+            (Some(Uv::Tool(guardlint.to_string())), options)
         }
         [uv, "run", "guardlint", "hook", options @ ..] if name(uv) == "uv" => {
-            (Some(here.to_path_buf()), options)
+            (Some(Uv::Project(None)), options)
         }
         [
             uv,
@@ -557,7 +631,7 @@ fn started(hook: &Value, here: &Path) -> Result<Started, &'static str> {
             "guardlint",
             "hook",
             options @ ..,
-        ] if name(uv) == "uv" => (Some(here.join(folder)), options),
+        ] if name(uv) == "uv" => (Some(Uv::Project(Some(folder.to_string()))), options),
         _ => return Err(NOT_PLAIN),
     };
     let options = ["guardlint", "hook"].iter().chain(options);
@@ -570,7 +644,8 @@ fn started(hook: &Value, here: &Path) -> Result<Started, &'static str> {
     Ok(Started {
         shown: shown(hook),
         program: words[0].to_string(),
-        uv_project,
+        arguments: words[1..].iter().map(ToString::to_string).collect(),
+        uv,
         config,
         is_direct: arguments.is_some(),
     })
