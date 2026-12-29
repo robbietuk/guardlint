@@ -47,15 +47,16 @@ Rules you write yourself always run unless they are in `ignore`. When no rule is
 
 ### Rules that are off by default
 
-Twenty-six built-in rules run only when `select`, `extend-select` or `check --select` names them, their
+Twenty-seven built-in rules run only when `select`, `extend-select` or `check --select` names them, their
 plugin or `all`. Settings for a rule do not switch it on. While a rule is off, exceptions for it
 are not checked.
 
-**Eight have findings that often are fine as they are.** Turn them on where they suit your code:
+**Nine have findings that often are fine as they are.** Turn them on where they suit your code:
 
 | Off by default | It suits |
 | --- | --- |
 | `attributes/no-dict-access` | Code where nothing should reach attributes by name |
+| `exceptions/no-broken-promise` | Code that a change touches: see [below](#promises-in-docstrings) |
 | `structure/max-instance-attributes` | Code with few large data classes |
 | `guesses/no-number-for-unknown` | Code where a wrong number does harm, such as measurements |
 | `guesses/no-get-chain` | Code that reads data into classes of its own, not settings files where every level is optional |
@@ -195,6 +196,39 @@ extend-select = [
 
 Ruff leaves out methods and classes such as `class Names(Box[T])`, and keeps the `TypeVar` after
 a fix. [Decision 47](decisions.md) has the numbers.
+
+#### Promises in docstrings
+
+`exceptions/no-broken-promise` reports a handler that catches an error which the function's docstring says it raises, unless something in the
+handler or after it raises again. Logging the error is not enough:
+
+```python
+def read_quantity(text: str) -> int:
+    """Read a quantity.
+
+    Raises:
+        ValueError: If the text is not a whole number.
+    """
+    try:
+        return int(text)
+    except ValueError:  # reported: the caller is promised this error, and gets 0
+        logger.exception("Bad quantity")
+        return 0
+```
+
+It reads `Raises` sections in the style of Google and NumPy, Sphinx's `:raises ValueError:`, and sentences such as "Must raise ValueError" and "KeyError
+must propagate". It compares errors by type, so `except LookupError` breaks a promise of `KeyError`. A promise of any `Exception` doesn't count.
+
+**Check only changes with it.** In finished code, nearly all of its findings are fine, because the `try` is about something else. In a study where agents
+had to get rid of a warning, [all of them were right](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error). So leave it out of the settings, and
+add a second step beside your usual check:
+
+```sh
+guardlint check --since origin/main --select exceptions/no-broken-promise
+```
+
+To have `guardlint hook` tell the agent too, put the rule in `extend-select` and [record](#starting-on-code-that-already-has-violations) what it finds today.
+Deleting the promise from the docstring ends the finding as well, so look at that in a review.
 
 ### Settings for one rule
 

@@ -1,0 +1,473 @@
+//! Handlers that swallow an error which the docstring promises to the caller.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+use guardlint_core::ast::visitor::{Visitor, walk_stmt};
+use guardlint_core::ast::{
+    ExceptHandlerExceptHandler, Expr, ExprStringLiteral, Stmt, StmtFunctionDef, StmtIf, StmtTry,
+};
+use guardlint_core::{Catch, FileContext, Ranged, Reporter, Rule, RuleInfo, TextRange, TextSize};
+use regex::Regex;
+
+use super::{
+    Names, QuietHandlers, SetNames, always_raises, caught, does_nothing, handlers_of, header,
+    holds, is_every_error, is_singleton, raises,
+};
+use crate::{describe, last_name, off_by_default};
+
+pub(super) struct BrokenPromise {
+    info: RuleInfo,
+}
+
+impl BrokenPromise {
+    pub(super) fn new() -> Self {
+        Self {
+            info: off_by_default(describe(
+                "no-broken-promise",
+                "Bans catching an error that the docstring says the function raises, without raising it again.",
+                "Let the error reach the caller: delete the handler, or end it with `raise`. The callers \
+                 rely on the docstring. Logging the error, catching fewer errors, or deleting the \
+                 promise from the docstring is no fix. If this handler is about something else than the \
+                 promise, give that part a function of its own, or say why with an exception.",
+                &[
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        return int(x)\n    except ValueError:\n        log.exception(\"bad\")\n        return 0",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises\n    ------\n    KeyError, ValueError\n        If it is missing.\n    \"\"\"\n    try:\n        return y[x]\n    except Exception as error:\n        print(error)\n        return 0",
+                    "import json\ndef f(x):\n    \"\"\"Read.\n\n    :raises ValueError: If it is no JSON.\n    \"\"\"\n    try:\n        return json.loads(x)\n    except json.JSONDecodeError:\n        return {}",
+                    "def f(x):\n    \"\"\"Read. A missing key must raise KeyError.\"\"\"\n    try:\n        return y[x]\n    except LookupError:\n        pass",
+                    "def f(x):\n    \"\"\"Send. Any other error, such as ValueError, must propagate.\"\"\"\n    try:\n        return send(x)\n    except:\n        return None",
+                    "class Closed(Exception): ...\nclass Locked(Closed): ...\ndef f(x):\n    \"\"\"Read; raise Closed if it is not open.\"\"\"\n    try:\n        return x.read()\n    except Locked:\n        return \"\"",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        n = int(x)\n    except ValueError:\n        n = 0\n    if n < 0:\n        raise ValueError(n)\n    return n",
+                ],
+                &[
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    return int(x)",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        return int(x)\n    except ValueError as error:\n        log(error)\n        raise",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        return int(x)\n    except TypeError:\n        return 0",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        return int(x)\n    except ValueError:\n        if x:\n            raise\n        return 0",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        return int(x)\n    except ValueError:\n        raise\n    except Exception:\n        return 0",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        Exception: If anything fails.\n    \"\"\"\n    try:\n        return int(x)\n    except ValueError:\n        return 0",
+                    "def f(x):\n    \"\"\"Read. Never raises ValueError.\"\"\"\n    try:\n        return int(x)\n    except ValueError:\n        return 0",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    for each in x:\n        try:\n            return int(each)\n        except ValueError:\n            pass\n    raise ValueError(x)",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    problem = None\n    try:\n        n = int(x)\n    except ValueError as error:\n        problem = error\n    if problem:\n        raise problem\n    return n",
+                    "def f(x):\n    \"\"\"Read.\n\n    Raises:\n        ValueError: If it is no number.\n    \"\"\"\n    try:\n        return int(x)\n    finally:\n        try:\n            x.close()\n        except ValueError:\n            pass",
+                ],
+            )),
+        }
+    }
+}
+
+impl Rule for BrokenPromise {
+    fn info(&self) -> &RuleInfo {
+        &self.info
+    }
+
+    fn on_file(&self, file: &FileContext, report: &mut Reporter) {
+        if !file.mentions("except") {
+            return;
+        }
+        let mut functions = Functions {
+            file,
+            retried: &QuietHandlers::of(file).retried,
+            report,
+        };
+        functions.visit_body(&file.module().body);
+    }
+}
+
+struct Functions<'f, 'a> {
+    file: &'f FileContext<'a>,
+    /// See [`QuietHandlers`].
+    retried: &'f HashSet<TextRange>,
+    report: &'f mut Reporter,
+}
+
+impl<'a> Visitor<'a> for Functions<'_, 'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::FunctionDef(function) = stmt {
+            check(self.file, function, self.retried, self.report);
+        }
+        walk_stmt(self, stmt);
+    }
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+fn check(
+    file: &FileContext,
+    function: &StmtFunctionDef,
+    retried: &HashSet<TextRange>,
+    report: &mut Reporter,
+) {
+    let Some(docstring) = docstring_of(function) else {
+        return;
+    };
+    let promises = promises_in(docstring.value.to_str());
+    if promises.is_empty() {
+        return;
+    }
+    let mut attempts = Attempts(Vec::new());
+    attempts.visit_body(&function.body);
+    let mut raised = Raised::default();
+    raised.visit_body(&function.body);
+    for attempt in attempts.0 {
+        let mut open = promises.clone();
+        for handler in handlers_of(attempt) {
+            let mut swallowed = Vec::new();
+            open.retain(|name| {
+                let catch = catches(file, handler, name, docstring);
+                if matches!(catch, Catch::Always | Catch::Sometimes) {
+                    swallowed.push(format!("`{name}`"));
+                }
+                // Python runs only the first handler that fits.
+                catch != Catch::Always
+            });
+            if swallowed.is_empty()
+                || retried.contains(&handler.range())
+                || may_raise(file, handler)
+                || raises_later(function, &raised, handler)
+            {
+                continue;
+            }
+            report.report(
+                header(file, handler),
+                format!(
+                    "{} is caught and not raised again, but the docstring of `{}` promises {}",
+                    caught(file, handler),
+                    function.name,
+                    swallowed.join(" and "),
+                ),
+            );
+        }
+    }
+}
+
+fn docstring_of(function: &StmtFunctionDef) -> Option<&ExprStringLiteral> {
+    let first = function.body.first()?.as_expr_stmt()?;
+    first.value.as_string_literal_expr()
+}
+
+/// Whether a handler catches what the docstring calls `name`.
+fn catches(
+    file: &FileContext,
+    handler: &ExceptHandlerExceptHandler,
+    name: &str,
+    docstring: &ExprStringLiteral,
+) -> Catch {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let one = |kind: Option<&Expr>| {
+        let found = file.catches(kind, name, docstring);
+        // An error from a package that is not installed, or that only a function called from here knows.
+        let is_same = || match kind {
+            Some(kind) if !is_every_error(kind) => last_name(kind) == Some(last),
+            _ => last.ends_with("Error") || last.ends_with("Exception"),
+        };
+        if found == Catch::Unknown && is_same() {
+            Catch::Always
+        } else {
+            found
+        }
+    };
+    match handler.type_.as_deref() {
+        Some(Expr::Tuple(kinds)) => {
+            let found: Vec<_> = kinds.iter().map(|kind| one(Some(kind))).collect();
+            let either = [Catch::Always, Catch::Sometimes, Catch::Unknown];
+            let either = either.into_iter().find(|catch| found.contains(catch));
+            either.unwrap_or(Catch::Never)
+        }
+        kind => one(kind),
+    }
+}
+
+/// Every `try` of a function from which an error could get out to the caller.
+struct Attempts<'a>(Vec<&'a StmtTry>);
+
+impl<'a> Visitor<'a> for Attempts<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            // This runs when it is called, somewhere else.
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+            Stmt::Try(attempt) => {
+                self.0.push(attempt);
+                self.visit_body(&attempt.body);
+                self.visit_body(&attempt.orelse);
+                for handler in handlers_of(attempt) {
+                    // What goes wrong while cleaning up is not what the caller has to hear of.
+                    if !handler.body.last().is_some_and(always_raises) {
+                        self.visit_body(&handler.body);
+                    }
+                }
+            }
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// Whether a handler has a `raise` that can run, or calls something that never returns.
+fn may_raise(file: &FileContext, handler: &ExceptHandlerExceptHandler) -> bool {
+    struct Raises<'f, 'a> {
+        file: &'f FileContext<'a>,
+        found: bool,
+    }
+    impl<'a> Visitor<'a> for Raises<'_, '_> {
+        fn visit_body(&mut self, body: &'a [Stmt]) {
+            for stmt in body {
+                self.visit_stmt(stmt);
+                // Nothing after this runs.
+                if matches!(stmt, Stmt::Return(_) | Stmt::Continue(_) | Stmt::Break(_)) {
+                    break;
+                }
+            }
+        }
+
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            let is_end = |call: &Expr| {
+                call.is_call_expr() && self.file.type_name(call).as_deref() == Some("Never")
+            };
+            self.found |= always_raises(stmt)
+                || match stmt {
+                    Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
+                    Stmt::Expr(stmt) => is_end(&stmt.value),
+                    Stmt::Return(end) => end.value.as_deref().is_some_and(is_end),
+                    _ => false,
+                };
+            walk_stmt(self, stmt);
+        }
+
+        // No statement is inside an expression.
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut raises = Raises { file, found: false };
+    raises.visit_body(&handler.body);
+    raises.found
+}
+
+/// Whether the function goes on after a handler and raises in the end: always, as when every attempt failed, or
+/// because of what the handler set, as in `problem = error` and then `raise problem`.
+fn raises_later(
+    function: &StmtFunctionDef,
+    raised: &Raised,
+    handler: &ExceptHandlerExceptHandler,
+) -> bool {
+    if leaves_function(&handler.body) {
+        return false;
+    }
+    let raises_at_end = function.body.last().is_some_and(|last| match last {
+        // The last of several places to look. A value that the handler made up would get there, too.
+        Stmt::Try(attempt) => {
+            let mut others = handlers_of(attempt).peekable();
+            does_nothing(&handler.body)
+                && others.peek().is_some()
+                && others.all(|other| other.body.last().is_some_and(always_raises))
+        }
+        _ => always_raises(last),
+    });
+    if raises_at_end {
+        return true;
+    }
+    let is_later = |raised: &HashMap<&str, TextSize>, name: &str| {
+        raised.get(name).is_some_and(|&at| at >= handler.end())
+    };
+    let mut set = SetNames(HashSet::new());
+    set.visit_body(&handler.body);
+    if set.0.iter().any(|name| is_later(&raised.alone, name)) {
+        return true;
+    }
+    let error = handler.name.as_deref();
+    let mut assigned = handler.body.iter().filter_map(Stmt::as_assign_stmt);
+    assigned.any(|assign| {
+        let has_error = error.is_some_and(|error| {
+            let mut names = Names(Vec::new());
+            names.visit_expr(&assign.value);
+            names.0.contains(&error)
+        });
+        let mut names = assign.targets.iter().filter_map(Expr::as_name_expr);
+        names.any(|name| {
+            let name = name.id.as_str();
+            let is_raised_if = || {
+                let check = raised.checks.get(name);
+                check.is_some_and(|check| {
+                    check.start() >= handler.end()
+                        && holds(&check.test, &[(name, &assign.value)]) == Some(true)
+                })
+            };
+            (has_error && is_later(&raised.mentioned, name))
+                || (is_singleton(&assign.value) && is_raised_if())
+        })
+    })
+}
+
+/// What a function raises, by the names in it. Each has the last place, so that no handler has to look
+/// through the whole function.
+#[derive(Default)]
+struct Raised<'a> {
+    /// `raise problem`, also `from problem`.
+    alone: HashMap<&'a str, TextSize>,
+    /// `raise Failed(str(problem))` too.
+    mentioned: HashMap<&'a str, TextSize>,
+    /// `if failed:` with a raise in it.
+    checks: HashMap<&'a str, &'a StmtIf>,
+}
+
+impl<'a> Visitor<'a> for Raised<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => return,
+            Stmt::Raise(raise) => {
+                for part in [&raise.exc, &raise.cause].into_iter().flatten() {
+                    if let Expr::Name(name) = &**part {
+                        self.alone.insert(name.id.as_str(), stmt.start());
+                    }
+                    let mut names = Names(Vec::new());
+                    names.visit_expr(part);
+                    let names = names.0.into_iter();
+                    self.mentioned
+                        .extend(names.map(|name| (name, stmt.start())));
+                }
+            }
+            Stmt::If(check) if raises(&check.body) => {
+                let mut names = Names(Vec::new());
+                names.visit_expr(&check.test);
+                self.checks
+                    .extend(names.0.into_iter().map(|name| (name, check)));
+            }
+            _ => {}
+        }
+        walk_stmt(self, stmt);
+    }
+
+    // No statement is inside an expression.
+    fn visit_expr(&mut self, _: &'a Expr) {}
+}
+
+/// Whether there is a `return` in a block, apart from functions in it.
+fn leaves_function(body: &[Stmt]) -> bool {
+    struct Finder(bool);
+    impl<'a> Visitor<'a> for Finder {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if !stmt.is_function_def_stmt() {
+                self.0 |= stmt.is_return_stmt();
+                walk_stmt(self, stmt);
+            }
+        }
+
+        // No statement is inside an expression.
+        fn visit_expr(&mut self, _: &'a Expr) {}
+    }
+    let mut finder = Finder(false);
+    finder.visit_body(body);
+    finder.0
+}
+
+/// An error as docstrings write it: `ValueError`, `shop.Closed`, or either in backticks, with a role of Sphinx.
+const NAME: &str = r"(?::[\w:]+:)?[`*\[]*[~!]?((?:\w+\.)*_?[A-Z]\w*)[`*\]]*";
+
+static NAMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(NAME).expect("the pattern is valid"));
+/// One or more errors with nothing or a colon behind them.
+static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+    let more = format!(r"(?:\s*(?:,\s*or\b|,\s*and\b|,|/|\||\bor\b|\band\b)\s*{NAME})*");
+    Regex::new(&format!(r"^\s*(?:[-*]\s+)?({NAME}{more})\s*(?::|$)")).expect("the pattern is valid")
+});
+static FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*:(?:raises?|except|exception)\s+").expect("the pattern is valid")
+});
+static RAISE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\b[Rr]aises?\s+(?:an?\s+)?{NAME}")).expect("the pattern is valid")
+});
+static MUST_PROPAGATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bmust\s+(?:propagate|be\s+raised)\b").expect("the pattern is valid")
+});
+
+/// The errors that a docstring says the function raises: in a section with or without a line below its heading, in
+/// fields of Sphinx, and in sentences such as "must raise `ValueError`" and "`KeyError` must propagate".
+fn promises_in(docstring: &str) -> Vec<String> {
+    let mut found: Vec<&str> = Vec::new();
+    let lines: Vec<&str> = docstring.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(field) = FIELD.find(line) {
+            found.extend(entry(&line[field.end()..]));
+        } else if matches!(line.trim(), "Raises" | "Raises:") {
+            found.extend(section(line, &lines[index + 1..]));
+        }
+    }
+    for phrase in RAISE.captures_iter(docstring) {
+        // "Comparing arrays raises a TypeError" is about something else.
+        let before = phrase
+            .get(0)
+            .map_or(docstring, |all| &docstring[..all.start()]);
+        let before = before.trim_end();
+        let is_start = before.is_empty() || before.ends_with(['.', ';']);
+        let last_word = before.rsplit(char::is_whitespace).next();
+        if is_start || matches!(last_word, Some("must" | "will" | "should")) {
+            found.extend(phrase.get(1).map(|name| name.as_str()));
+        }
+    }
+    for phrase in MUST_PROPAGATE.find_iter(docstring) {
+        let before = &docstring[..phrase.start()];
+        let start = [". ", ".\n", ";"]
+            .iter()
+            .filter_map(|end| before.rfind(end));
+        let clause = &before[start.max().unwrap_or(0)..];
+        let names = NAMES.captures_iter(clause);
+        let names = names.filter_map(|name| Some(name.get(1)?.as_str()));
+        found.extend(
+            names
+                .filter(|name| name.ends_with("Error") || name.ends_with("Exception"))
+                .last(),
+        );
+    }
+    let mut promises: Vec<String> = Vec::new();
+    for name in found {
+        // "Raises Exception" says nothing about which error it is.
+        let is_every = matches!(name.rsplit('.').next(), Some("Exception" | "BaseException"));
+        if !is_every && !promises.iter().any(|known| known == name) {
+            promises.push(name.to_string());
+        }
+    }
+    promises
+}
+
+/// The errors at the start of a line, if nothing but a description follows.
+fn entry(line: &str) -> Vec<&str> {
+    let Some(names) = ENTRY.captures(line).and_then(|entry| entry.get(1)) else {
+        return Vec::new();
+    };
+    let names = NAMES.captures_iter(names.as_str());
+    names
+        .filter_map(|name| Some(name.get(1)?.as_str()))
+        .collect()
+}
+
+/// The errors in the lines below a heading.
+fn section<'t>(heading: &str, lines: &[&'t str]) -> Vec<&'t str> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let is_rule =
+        |line: &str| line.trim().len() >= 3 && line.trim().bytes().all(|byte| byte == b'-');
+    let outer = indent(heading);
+    let mut found = Vec::new();
+    if lines.first().is_some_and(|line| is_rule(line)) {
+        for (index, line) in lines.iter().enumerate().skip(1) {
+            let is_heading = lines.get(index + 1).is_some_and(|next| is_rule(next));
+            if !line.trim().is_empty() && (indent(line) < outer || is_heading) {
+                break;
+            }
+            if indent(line) == outer {
+                found.extend(entry(line));
+            }
+        }
+        return found;
+    }
+    let mut inner = None;
+    for line in lines.iter().filter(|line| !line.trim().is_empty()) {
+        if indent(line) <= outer {
+            break;
+        }
+        if indent(line) == *inner.get_or_insert(indent(line)) {
+            found.extend(entry(line));
+        }
+    }
+    found
+}

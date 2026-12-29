@@ -5,22 +5,27 @@ use ruff_source_file::{LineIndex, UniversalNewlines};
 use ruff_text_size::TextLen;
 
 use crate::ast::token::Tokens;
-use crate::ast::{Expr, ModModule, PythonVersion};
+use crate::ast::{Expr, ExprStringLiteral, ModModule, PythonVersion};
 use crate::finding::Span;
 use crate::ignores;
 use crate::imports::{Imported, imported, imported_names};
 use crate::pattern::Tree;
+use crate::rule::Catch;
 use crate::semantic::{self, FileTypes};
 use crate::{Ranged, TextRange, TextSize};
 
 /// Whether an expression may be an instance of a class, by the full name of the class.
 pub(crate) type MayBe<'a> = &'a dyn Fn(&Expr, &str) -> bool;
 
+/// See [`FileContext::catches`].
+pub(crate) type Catches<'a> = &'a dyn Fn(Option<&Expr>, &str, &ExprStringLiteral) -> Catch;
+
 /// What answers a rule's questions about types.
 #[derive(Clone, Copy)]
 pub(crate) struct Types<'a> {
     pub of_file: FileTypes<'a>,
     pub may_be: MayBe<'a>,
+    pub catches: Catches<'a>,
 }
 
 /// Everything a rule can see about one file.
@@ -128,6 +133,17 @@ impl<'a> FileContext<'a> {
     /// not known.
     pub fn may_be(&self, expr: &Expr, class: &str) -> bool {
         (self.types.may_be)(expr, class)
+    }
+
+    /// Whether `except caught:`, or a bare `except:` for `None`, catches the error that `named` means in the text of
+    /// `docstring`, such as `ValueError` or `shop.errors.SoldOut`. Something that is no error is never caught.
+    pub fn catches(
+        &self,
+        caught: Option<&Expr>,
+        named: &str,
+        docstring: &ExprStringLiteral,
+    ) -> Catch {
+        (self.types.catches)(caught, named, docstring)
     }
 
     /// Whether a value or class has an attribute, set anywhere in it or in what it inherits

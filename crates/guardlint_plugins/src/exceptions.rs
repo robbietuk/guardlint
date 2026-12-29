@@ -1,5 +1,7 @@
 //! Errors that are caught and then hidden.
 
+mod promises;
+
 use std::collections::HashSet;
 
 use anyhow::{Result, bail};
@@ -31,6 +33,7 @@ impl Plugin for Exceptions {
             Box::new(SilentFallback::new(allow.unwrap_or_default())?),
             Box::new(HidingHelper::new()),
             Box::new(ErrorAsResult::new()),
+            Box::new(promises::BrokenPromise::new()),
         ])
     }
 }
@@ -92,13 +95,7 @@ impl Rule for Swallowed {
         if !file.mentions("except") {
             return;
         }
-        let mut quiet = QuietHandlers {
-            file,
-            found: Vec::new(),
-            retried: HashSet::new(),
-            may_drop: false,
-        };
-        quiet.visit_body(&file.module().body);
+        let quiet = QuietHandlers::of(file);
         for handler in quiet.found {
             if !quiet.retried.contains(&handler.range()) {
                 let caught = caught(file, handler);
@@ -119,6 +116,19 @@ struct QuietHandlers<'a, 'f> {
     retried: HashSet<TextRange>,
     /// Inside a `with` or a `try`, which may drop a raise.
     may_drop: bool,
+}
+
+impl<'a, 'f> QuietHandlers<'a, 'f> {
+    fn of(file: &'f FileContext<'a>) -> Self {
+        let mut quiet = Self {
+            file,
+            found: Vec::new(),
+            retried: HashSet::new(),
+            may_drop: false,
+        };
+        quiet.visit_body(&file.module().body);
+        quiet
+    }
 }
 
 impl<'a> Visitor<'a> for QuietHandlers<'a, '_> {

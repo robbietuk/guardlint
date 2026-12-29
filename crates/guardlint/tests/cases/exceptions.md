@@ -51,6 +51,171 @@ def clean(path: str) -> None:
         file.read()
 ```
 
+## A docstring that promises an error of the project
+
+The errors are compared by type, so it does not matter which name the docstring or the handler uses.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python shop/errors.py
+class ShopError(Exception): ...
+class SoldOut(ShopError): ...
+```
+
+```python shop/names.py
+from shop.errors import SoldOut as OutOfStock
+Legacy = OutOfStock
+```
+
+```python shop/orders.py
+from shop import errors, names
+from shop.errors import ShopError
+
+EXPECTED = (KeyError, errors.SoldOut)
+
+def order(item):
+    """Order an item.
+
+    Raises:
+        errors.SoldOut: If there is none left.
+    """
+    try:
+        return reserve(item)
+    except ShopError:  #! exceptions/no-broken-promise "`ShopError` is caught and not raised again, but the docstring of `order` promises `errors.SoldOut`"
+        return None
+
+def order_two(item):
+    """Order two.
+
+    :raises ~shop.errors.SoldOut: If there are not two left.
+    """
+    try:
+        return reserve(item, 2)
+    except names.Legacy:  #! exceptions/no-broken-promise
+        return None
+
+def order_expected(item):
+    """Order an item.
+
+    Raises
+    ------
+    `ShopError`
+        If there is none left.
+    """
+    try:
+        return reserve(item)
+    except EXPECTED:  #! exceptions/no-broken-promise
+        return None
+
+def order_or_none(item):
+    """Order an item.
+
+    Raises:
+        errors.SoldOut: If there is none left.
+    """
+    try:
+        return reserve(item)
+    except (KeyError, OSError):
+        return None
+```
+
+## A promise that another class of the same name does not break
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+import queue
+
+class Empty(Exception): ...
+
+def ask(question):
+    """Ask.
+
+    Raises:
+        Empty: If nobody answers.
+        IOError: If the line is dead.
+        gone.Missing: If there is no such line.
+    """
+    try:
+        return call(question)
+    except queue.Empty:
+        return None
+
+def ask_again(question):
+    """Ask.
+
+    Raises:
+        Empty: If nobody answers.
+        IOError: If the line is dead.
+        gone.Missing: If there is no such line.
+    """
+    try:
+        return call(question)
+    except Empty:  #! exceptions/no-broken-promise "promises `Empty`"
+        return None
+    except OSError:  #! exceptions/no-broken-promise "promises `IOError`"
+        return None
+    except lines.Missing:  #! exceptions/no-broken-promise "promises `gone.Missing`"
+        return None
+```
+
+## Words in a docstring that are no promise
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+def is_number(text):
+    """Whether int() would take it. For other text, int() raises ValueError.
+
+    It does not raise ValueError itself, and must not raise TypeError.
+
+    Raises:
+        Nothing: ever.
+        If the text is a KeyError: also nothing.
+
+    Note:
+        ValueError: what int() raises.
+    """
+    try:
+        int(text)
+    except (ValueError, TypeError, KeyError):
+        return False
+    return True
+
+def outer(text):
+    """Make a reader.
+
+    Raises:
+        ValueError: If the text is empty.
+    """
+    if not text:
+        raise ValueError(text)
+    def read():
+        try:
+            return int(text)
+        except ValueError:
+            return 0
+    return read
+
+def quit_on_error(text):
+    """Read.
+
+    Raises:
+        ValueError: If the text is no number.
+    """
+    import sys
+    try:
+        return int(text)
+    except ValueError:
+        sys.exit("no number")
+```
+
 ## Another function called suppress
 
 Projects have their own `suppress` and `suppress_warnings`, which hide no error.

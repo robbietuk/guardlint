@@ -1077,3 +1077,21 @@ nothing there, while `guardlint check` in the same terminal did. `CONDA_PREFIX` 
 avoid that. Rules in Python can't import packages from conda in the hook. An active environment made by `venv` outside `.venv` is still
 not found, and if one is active on top of conda's, the hook looks in conda's.
 **To change:** easy.
+
+## 86. A promise in the docstring counts, but only in a rule that is off by default
+
+**Why:** in [a study](https://arxiv.org/abs/2612.02421), agents cleared the warning about a handler and still swallowed the error. Logging it or catching less was
+enough for the linters. Only the docstring says that the caller needs the error.
+
+- **Off by default,** because in finished code 1 of 44 findings was right, and in the study's repairs 153 of 153.
+- **No setting that runs it only with `--since`.** `check --since --select` does that already. A rule that is silent in a plain `check` would surprise
+  those who turn it on.
+- **Errors are compared by type,** so a project's own errors, aliases and base classes count. If a type is not known, as for a package that is not installed, the
+  last part of the name has to be the same.
+- **Any raise in the handler is enough,** also of another error, since the caller then hears that something failed.
+- **Sentences count only if they promise,** such as "Raise ValueError if" at the start of one, or "must raise". Docstrings often mention an error that something else raises.
+- **`print` still counts as a record in `no-silent-fallback`.** Of 22 handlers that only print, 5 should change. See
+  [how well it works](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error).
+
+**What this misses:** a change that deletes the promise too.
+**To change:** easy.

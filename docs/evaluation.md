@@ -292,17 +292,34 @@ docstring says that the error must reach the caller. The authors published the c
 right. On December 29, 2026, guardlint ran on 162 wrong and 269 right ones. The code is synthetic, and a finding counts when it is inside a `try` of
 the function that had the warning.
 
-**Loops that try again.** `no-swallowed-errors` no longer reports a loop that catches a named error and is followed by a `raise`. In 14 packages from
-PyPI, 1,773 files, that takes away 10 of its 325 findings. Claude read all 10, and in each the failure still gets out. In the
+| Checks | Wrong repairs reported | Right repairs reported |
+| --- | --- | --- |
+| The rules of `exceptions` that are on by default | 91 (56%) | 6 (2%) |
+| `no-broken-promise` alone | 153 (94%) | 0 |
+| Both | 153 (94%) | 6 (2%) |
+
+**A handler that breaks a promise.** `no-broken-promise` was written after seeing this data, whose docstrings all say plainly what must happen, so 94% shows
+that it works and not how much it would find elsewhere. The study's own checker finds 153 and 0 too. In finished code the rule is nearly always
+wrong. In the 15 packages from PyPI named below it made 13 findings, and in the library of Python 3.13 with the packages installed beside it 31. Claude read all 44, and one is
+a broken promise: a search tool in crewai-tools returns the text of an error where its docstring promises `ValueError`. Most of the others are about a
+`try` that has nothing to do with the promise, or try another way when the first one fails. So the rule is off by default, and
+[meant for changes](configuration.md#promises-in-docstrings).
+
+**Loops that try again.** `no-swallowed-errors` no longer reports a loop that catches a named error and is followed by a `raise`. In 14 of the
+packages, 1,773 files, that takes away 10 of its 325 findings. Claude read all 10, and in each the failure still gets out. In the
 study it takes away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`.
 Only the docstring says that this is meant.
 
 **A `print` in the handler.** `no-silent-fallback` takes any call that is a statement of its own as a record of the error, also `print("bad")`. In the
 study, the rules that are on by default report 91 of the wrong repairs and 6 of the right ones. If a `print` that does not mention the error
-didn't count, that would be 122 and 7. In real code it would seldom be right: 15 packages from PyPI have 4 such handlers, and the library of Python
+didn't count, that would be 122 and 7. In real code it would seldom be right: the 15 packages have 4 such handlers, and the library of Python
 3.13 with the packages installed beside it has 37. Claude read the 4 and 18 of the 37, picked at random, and 5 of these 22 should change.
 Most of the others are command-line programs that tell their user what failed. So a `print` still counts, and the help now says that it is no fix
 while the caller gets a made-up value.
+
+The packages are basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, fastmcp 2.10.0, Flask 3.1.1, google-api-core 2.25.0,
+google-cloud-storage 3.0.0, httpx 0.28.1, mcp-agent 0.1.0, NetworkX 3.4.2, pip 25.1.1, pydantic 2.11.7, requests 2.32.3, Rich 14.0.0 and, not among the
+14, aider-chat 0.16.0.
 
 ## Known gaps
 
@@ -342,6 +359,9 @@ while the caller gets a made-up value.
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
 - `no-swallowed-errors` still reports an attempt in a loop when the loop and its raise are inside a `with` or another `try`, which may drop the raise,
   when the raise is behind an `if`, as in `if answer is None: raise`, and when the attempt is inside `contextlib.suppress`.
+- `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
+  never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
+  nor a sentence such as "a ValueError is raised", and it misses a promise that the change deletes.
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
