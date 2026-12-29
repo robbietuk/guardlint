@@ -45,6 +45,8 @@ pub struct Compared {
     pub older: Option<Older>,
     /// What the user should know about the record.
     pub notes: Vec<String>,
+    /// How to take out of the record what does not belong there any more.
+    pub how_to_shrink: &'static str,
 }
 
 #[derive(Debug)]
@@ -252,6 +254,27 @@ fn replace(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// What has to happen before `guardlint baseline` no longer refuses comes first.
+fn how_to_shrink(is_unreadable: bool, has_new: bool) -> &'static str {
+    match (is_unreadable, has_new) {
+        (false, false) => "Run `guardlint baseline` and commit the record.",
+        (true, false) => {
+            "`guardlint baseline` takes them out once every file can be checked. Then commit the record."
+        }
+        (false, true) => {
+            "The record can't shrink while there are new violations. After fixing those, run \
+             `guardlint baseline` and commit the record. If code was only moved or renamed, a \
+             person can record it at its new place with `guardlint baseline --allow-more`."
+        }
+        (true, true) => {
+            "The record can't shrink while there are new violations, or files that can't be checked. \
+             After fixing those, run `guardlint baseline` and commit the record. If code was only \
+             moved or renamed, a person can record it at its new place with \
+             `guardlint baseline --allow-more`."
+        }
+    }
+}
+
 impl Baseline {
     pub fn path(root: &Path) -> PathBuf {
         root.join(FILE)
@@ -389,22 +412,26 @@ impl Baseline {
                 checked.insert(path.clone());
             }
         }
+        let is_unreadable = report.unreadable().next().is_some();
+        let compared = self.take_out(report.into_findings(), &checked, &ran);
+        let how_to_shrink = how_to_shrink(is_unreadable, Self::of(&compared.new).total() > 0);
         Compared {
-            notes: self.removed_rules(engine),
-            ..self.take_out(report.into_findings(), &checked, &ran)
+            notes: self.removed_rules(engine, how_to_shrink),
+            how_to_shrink,
+            ..compared
         }
     }
 
     /// Says which rules in the record guardlint no longer has.
-    fn removed_rules(&self, engine: &Engine) -> Vec<String> {
+    fn removed_rules(&self, engine: &Engine, how_to_shrink: &str) -> Vec<String> {
         let rules: BTreeSet<&str> = self.each().map(|(_, rule, _, _)| rule).collect();
         rules
             .into_iter()
             .filter_map(|rule| {
                 let instead = engine.instead_of_removed(rule)?;
                 Some(format!(
-                    "{FILE} has violations of `{rule}`, a rule that was removed from guardlint. Run \
-                     `guardlint baseline` to take them out. {instead}"
+                    "{FILE} has violations of `{rule}`, a rule that was removed from guardlint. \
+                     {how_to_shrink} {instead}"
                 ))
             })
             .collect()
