@@ -262,6 +262,22 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
   a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
   `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.
+- **Four more rules that are on by default find more** of what they are for:
+  - `exceptions/no-error-as-result`: a shortened text, such as `str(error)[:200]`.
+  - `tests/no-skip-on-error`: `except AssertionError: pytest.skip(...)` around an assertion, and `raise pytest.skip.Exception(...)`.
+  - `tests/no-test-detection`: `"pytest" in sys.modules.keys()`.
+  - `exceptions/no-error-hiding-helper`: a helper that returns from both sides of an `if` in its handler.
+- **`guesses/no-cause-from-error-text` follows error text** through `clean((p.stderr or "").strip()).lower()`, `clean(text=p.stderr).lower()` and
+  `match (p.returncode, p.stderr): case (1, text) if "denied" in text`.
+- **`tests/no-guarded-assert` has fewer false alarms.** It knows more that a test is given: a value with a type or `:=`, `parametrize` on a class
+  or with `argnames=`, `environ` and `getenv` imported from `os`, `getoption(...)` and `shutil.which(...)`. It leaves out two `if`s right after one another
+  with opposite tests that both check something, and more ways to say that nothing is there, such as `0 == len(x)`, `text.count("a") == 0` and `frozenset()`.
+- **`tests/no-either-or-assert`** leaves out Python's own encodings, as in `sys.getdefaultencoding() in ("utf-8", "ascii")`.
+- **`exceptions/no-error-hiding-helper`** sees that a helper raises when the result it kept with `:=` is missing.
+- **`structure/no-discarded-argument`** also finds `_: int = x` and `_unused = x`.
+- **Code that is nested too deeply is reported after an error too**, such as an f-string with an unclosed brace. The same goes for a type
+  in quotes and for cells of a notebook after one with an error. All of these stopped the whole run with a stack overflow. A few odd
+  kinds of broken code still can.
 
 ## 0.4.0 (2026-12-27)
 
