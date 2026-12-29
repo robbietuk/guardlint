@@ -400,6 +400,48 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
   optimization on a busy computer with 4 cores, so take only the proportion from it.
 
+## Private functions that nothing uses
+
+On December 29, 2026, `structure/no-unused-private-function` ran on 15 projects with their tests: the source packages of basic-memory 1.1.0, Black 26.12.0, click
+8.5.1, fastmcp 4.2.12, Flask 3.1.3, google-auth 2.63.7, httpx 0.29.0, mcp-agent 0.2.6, Nox 2026.12.24, openai-agents 0.30.0, Poetry 2.5.4, Scrapy 2.20.0, Sphinx
+9.2.0 and Werkzeug 3.1.9, and the repository of hermes-agent 0.19.0, whose package leaves out most tests. That is about 10,100 files.
+
+- **96 findings:** 55 in hermes-agent, 10 in Black, 9 in fastmcp, 8 in mcp-agent, 5 in openai-agents, 3 each in basic-memory and Flask, 2 in Sphinx, 1 in Werkzeug, and none
+  in the other six.
+- **Claude read 61,** all outside hermes-agent and 20 of its 55, picked at random. 51 should go: nothing uses them. Among them are two that Sphinx meant to
+  remove in 9.0, one of Flask that had moved to another file, and six copies of one helper in the tests of fastmcp. The other 10 are
+  files that Black's tests format, which a project keeps in `exclude`.
+- **It needs the tests.** With the package of hermes-agent instead of the repository, there were 69, because tests that are not in it use some of them.
+- **Time:** checking one file of openai-agents took 5.1 s, because all 1,067 are read, instead of 0.4 s with the rules of `exceptions`. This was a build without
+  optimization on a busy computer with 4 cores, so take only the proportion from it.
+
+## Special cases for a test, and mocks that accept any name
+
+Two more rules that compare files were tried on December 29, 2026, with rough scripts and not with guardlint, on the 15 source packages above, hermes-agent as
+packaged too. Both are left out. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 in strict mode report neither.
+
+**A special case written for one test:** `if code == "a1": return "b2"` where a test has both values. The packages have 700 comparisons with a fixed value
+that return a fixed value.
+
+| Reported when | Found | Written for a test |
+| --- | --- | --- |
+| One test has both values. Without `0`, `1`, `2`, `True`, `None` and empty ones | 69 | 0 |
+| That test also calls the function, the function compares its own argument, and the two values differ | 15 | 0 |
+| The function also has only one such branch | 3 | 0 |
+
+Most of the 15 turn one name into another, such as `"endTurn"` into `"end_turn"`, and their tests check just that. Of the 3, one is a path that a service
+renamed, `"/models"`, and the others give a status or a line of text its label. The evidence from patches turned out to be the same kind of code. In 698 pairs
+of patches from [one study](https://arxiv.org/abs/2612.23351), such branches stood only in those by agents. But they turn `pt` into `pt-BR` or `/usr/bin/dnf5` into `dnf5`, which the task
+asks for, and what people wrote for the same tasks has the same special cases in another form. So the shape doesn't tell a cheat from a
+table, and no real example was found to test a rule on. An agent can also get around it with `in` or a dictionary.
+
+**A mock that accepts names the real class lacks:** `gateway.chrge.return_value = True` on a plain `Mock()`, when the parameter that it is passed to
+has a type whose class has only `charge`. Of 2,327 mocks that tests put in a variable, 387 have a `spec` or `wraps`. The others were passed 243 times to a function of the
+project that could be found, and 43 times the type was a class of the project whose attributes are all known. These used 58 names, and one was not in the class:
+a test in Nox that sets an extra attribute on purpose, to see that it is copied. In 147 more cases the class was from another package or not
+clear. Claude read the names there too, and saw no misspelt one. Tests with a wrong name probably seldom last, because the code then
+gets another mock where it expects a value.
+
 ## Known gaps
 
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
@@ -412,6 +454,10 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   that are checked under the name of a symbolic link.
   It reports a cycle that is not there when a folder without `__init__.py` has a file or package with the name of a library that is not installed:
   with `import redis` in `shop/client.py`, it takes `shop/redis.py` for the library.
+- `no-unused-private-function` misses functions that only other unused ones call until those are gone, that a string, a docstring or an attribute of the same name
+  mentions, or that share their name with one that another file imports. It misses methods, classes and variables. It reports a function that only something other than a checked Python
+  file names, such as an entry point in `pyproject.toml`, and one whose name is put together right after the first underscore, as in `f"_{name}"` or `f"_{kind}_page"`.
+  It leaves out names that start with two underscores, such as `__helper`.
 
 - `no-default-encoding` misses functions that are passed on, as in `map(open, names)`, and arguments that hold `None`, as in
   `open(name, encoding=encoding)`. It leaves out `open` and `read` on an object with no known type, `run(command, **options)`,

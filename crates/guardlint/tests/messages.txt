@@ -2204,6 +2204,44 @@ tools/__init__.py:1:8 to 1:11 this import is part of a cycle: tools/__init__.py 
 a.py:3:16 to 3:17 this import is part of a cycle: a.py -> b.py -> a.py
 b.py:1:1 to 1:16 this import is part of a cycle: b.py -> a.py -> b.py
 
+structure/no-unused-private-function
+====================================
+
+    def _old_total(rows):
+        return sum(rows)
+1:5 to 1:15 nothing in the project uses `_old_total`
+
+    def _old_total(rows):
+        return sum(rows)
+    def total(rows):
+        return sum(rows)
+1:5 to 1:15 nothing in the project uses `_old_total`
+
+    async def _walk(node):
+        for part in node:
+            await _walk(part)
+1:11 to 1:16 nothing in the project uses `_walk`
+
+    # file: shop/cart.py
+    def _old_total(rows):
+        return sum(rows)
+    # file: main.py
+    def _old_total(rows):
+        return sum(rows)
+    print(_old_total([1]))
+
+shop/cart.py:1:5 to 1:15 nothing in the project uses `_old_total`
+
+    if new:
+        def _old_total(rows):
+            return sum(rows)
+2:9 to 2:19 nothing in the project uses `_old_total`
+
+    def _old_total(rows):
+        return sum(rows)
+    # _old_total was here before
+1:5 to 1:15 nothing in the project uses `_old_total`
+
 modern/no-old-generics
 ======================
 

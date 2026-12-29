@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 
 use super::ASK;
 use crate::ast::PythonVersion;
-use crate::config::{Config, Environment, PluginConfig, picked, picks};
+use crate::config::{Config, Environment, PluginConfig, is_own, picked, picks};
 use crate::files::PathMatcher;
 use crate::rule::{Plugin, Rule, RuleInfo};
 
@@ -19,11 +19,18 @@ pub struct RuleEntry {
     pub(super) allow_in: PathMatcher,
     pub(super) can_except: bool,
     pub(super) message: Option<String>,
+    /// How to import and call what the rule names as [`Rule::replacement`].
+    pub(super) replacement: Option<String>,
 }
 
 impl RuleEntry {
     pub fn info(&self) -> &RuleInfo {
         self.rule.info()
+    }
+
+    /// Whether the project wrote it itself.
+    pub fn is_own(&self) -> bool {
+        is_own(&self.id)
     }
 
     /// See [`Rule::compares_versions`].
@@ -36,14 +43,22 @@ impl RuleEntry {
     }
 
     pub(super) fn applies_to(&self, path: &str) -> bool {
-        let is_inside = self.only_in.as_ref().is_none_or(|only| only.matches(path));
-        is_inside && !self.allow_in.matches(path)
+        self.is_about(path) && !self.allow_in.matches(path)
+    }
+
+    /// Whether `only-in` has the file, whatever `allow-in` says.
+    pub(super) fn is_about(&self, path: &str) -> bool {
+        self.only_in.as_ref().is_none_or(|only| only.matches(path))
     }
 
     pub(super) fn help(&self) -> String {
         let help = self.message.as_deref().unwrap_or(&self.rule.info().help);
+        let help = self.replacement.as_ref().map_or_else(
+            || help.to_string(),
+            |shown| format!("{}\nThe replacement: {shown}", help.trim_end()),
+        );
         if self.can_except {
-            return help.to_string();
+            return help;
         }
         format!(
             "{}\nThis rule takes no exceptions in comments. {ASK}",
@@ -121,6 +136,7 @@ pub(super) fn build_rules(
                     .with_context(|| format!("in [rules.\"{id}\"]"))?,
                 can_except: settings.inline_exceptions.unwrap_or(true),
                 message: settings.message,
+                replacement: None,
                 id,
                 rule,
             });

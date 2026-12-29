@@ -1026,7 +1026,7 @@ one half did not change, and would call an exception for it unused.
 - **Rules in Python can't do this yet.** They decide about each file on its own, as [their page](python-plugins.md) says.
 
 **What this misses:** a change that breaks such a rule only in files that did not change is not seen before a run on the whole project.
-**To change:** harder now that three rules in `structure` depend on it.
+**To change:** harder now that four rules in `structure` depend on it.
 
 ## 74. A rule can compare two versions, only in `check --since`
 
@@ -1257,6 +1257,50 @@ when only an exception for it was taken out. A finding that comes back in slight
 that was deleted, committed, or put back as it was in the last commit by a command is not looked at, so nothing says that its findings are gone. Whether agents do better
 with any of this has not been measured.
 **To change:** easy: `REPEAT` in `told.rs`, `WIDTH` in `place.rs`.
+
+## 92. A ban on a name that a library removed says so, and goes by names, not by types
+
+**Why:** agents write names from memory that a library has dropped, and guardlint stopped at them as if they were misspelt.
+
+- **A setting, `removed = true`,** because nothing else tells such a name from a misspelt one. If two bans have the name, both need it.
+- **A name that is there after all is a warning, not an error.** The same settings may run with an older version of the library, and an upgrade
+  can bring a name back. The ban works in both cases.
+- **A method that is gone from a class that is still there gives a warning.** The ban finds it only where the code names the class. Finding it on an
+  object takes the type, and a type checker that has it reports the method already. An error would stop the run after an upgrade.
+
+**What this misses:** a misspelt name with `removed = true`, unless the ban has a `bad` example, and the methods of a class that is gone too, except where the
+code names the class.
+**To change:** easy.
+
+## 93. `guardlint rules --without-findings` lists a project's idle rules, and never fails
+
+**Why:** [in one company](https://arxiv.org/abs/2611.25918), 44% of the rules taken from reviews were never used. But a rule without findings may be the reason that
+nothing is there, so guardlint can't judge it.
+
+- **An option of `rules`,** not of `check`, whose output is for what has to be fixed.
+- **Code in `allow-in` counts as a match,** since a rule such as "only `storage` may commit" finds nothing anywhere else when it works.
+- **The record counts too,** also a violation that is gone, because that one shows that the rule was of use.
+- **Built-in rules are left out.** Nobody has to maintain them.
+- **No history.** When a rule last found something would say more, but guardlint keeps nothing between runs.
+
+## 95. An unused private function is one that no file mentions, and the rule is off by default
+
+**Why:** agents leave the old helper behind when they write a new one. Ruff and Pyrefly don't report it. [All of the 51 findings](evaluation.md#private-functions-that-nothing-uses)
+read outside of test data should go.
+
+- **It looks for the name, not for what the name means.** Any mention in a string or as an attribute is a use, whatever it is about. That misses some, and hardly
+  ever reports a function that something does use. Following every name through ty would find a few more and take much longer.
+- **A bare name in another file is no use,** because that file can't have the function without an import. Without this, 17 of the 110 findings in the source packages
+  would be missed, such as functions that were moved and left a copy behind. (The 96 in the evaluation are fewer, because hermes-agent counts there with all its tests.)
+- **Nothing is reported while a file can't be read.** The only use may be in there, and the advice is to delete the function.
+- **A function that only tests use is not reported.** There were 14, and 7 of them only reset something between tests.
+- **Methods are left out.** Whether something uses one depends on classes that inherit from it, and on frameworks.
+- **Off by default, although its findings are right.** One rule that [compares files](#73-a-rule-that-compares-files-reads-all-of-them-and-reports-where-it-is-asked-to) makes every
+  commit and every edit as slow as a run on the whole project, for everyone. And a hook would report each helper that an agent writes before
+  the call.
+
+**What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
+**To change:** easy.
 
 ## 96. When the agent wants to stop, the hook asks once about what it told this agent
 

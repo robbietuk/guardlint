@@ -130,12 +130,12 @@ impl Plugin for Python {
                         .uses
                         .into_iter()
                         .map(|name| Target {
-                            name,
                             unknown: if rule.unknown {
                                 UnknownObject::Likely
                             } else {
                                 UnknownObject::Ignore
                             },
+                            ..Target::new(name)
                         })
                         .collect(),
                     info: RuleInfo {
