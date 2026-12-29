@@ -308,7 +308,6 @@ fn settings_can_name_the_project_through_a_link() {
     for config in [
         layers(&format!("{link}/app/view")),
         format!("src = ['{link}']\n{}", layers("src/app/view")),
-        format!("include = ['{link}']\n{}", layers("src/app/view")),
     ] {
         fs::write(real.join("guardlint.toml"), &config).unwrap();
         // Naming the file is what pre-commit does.

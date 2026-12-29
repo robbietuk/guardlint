@@ -327,9 +327,10 @@ impl Config {
     }
 
     /// Writes absolute paths that lead into the project through a link, such as `/var` on macOS, the way the
-    /// root is written. Otherwise they look like they are outside it.
+    /// root is written. Otherwise they look like they are outside it. `include` stays, since a file that is named on
+    /// the command line has to match it as written.
     fn leave_links(&mut self) {
-        for path in self.include.iter_mut().chain(&mut self.src) {
+        for path in &mut self.src {
             if let Some(inside) = crate::files::through_link(&self.root, path) {
                 *path = inside;
             }
