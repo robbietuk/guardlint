@@ -2558,6 +2558,259 @@ fn every_operator_leads_to_its_method() {
 }
 
 #[test]
+fn a_ban_on_a_comparison_that_dataclass_writes_is_about_that_class() {
+    let app = "import enum
+from dataclasses import dataclass as dc
+@dc(order=True)
+class Money:
+    amount: int
+@dc
+class Other:
+    amount: int
+class Plain: ...
+class Color(enum.Enum):
+    RED = 1
+class Child(Money):
+    def same(self, other):
+        return super().__eq__(other) or self == other
+@dc
+class Again(Money): ...
+class Own(Money):
+    def __eq__(self, other): ...
+@dc(eq=False)
+class NoEq: ...
+class Hand:
+    def __eq__(self, other): ...
+def frozen[T](made: T) -> T: ...
+@frozen
+class Mine: ...
+";
+    let source = "from app import *
+def f(m: Money, o: Other, p: Plain, c: Color, maybe: Money | None, many: list[Money], e):
+    m == 1  # bad
+    maybe == 1  # bad
+    many[0] == 1  # bad
+    Money.__eq__(m, 1)  # bad
+    m == 1 < 2  # bad
+    e == 1  # possible
+    o == 1
+    p == 1
+    c == 1
+    2 == 1
+    m < 1
+def g(child: Child, again: Again, own: Own, no: NoEq):
+    child == 1  # bad
+    again == 1
+    own == 1
+    no == 1
+";
+    check_marks_among("app.Money.__eq__", &[("app.py", app)], source);
+    let config = bans(&["app.Money.__eq__"]);
+    let found = findings(&[("guardlint.toml", &config), ("app.py", app)]);
+    assert_eq!(found, ["14 local/ban0"; 2]);
+    let source = "from app import *
+def f(m: Money, child: Child, again: Again, o: Other):
+    m < 1  # bad
+    child < 1  # bad
+    again < 1  # bad
+    m <= 1
+";
+    check_marks_among("app.Money.__lt__", &[("app.py", app)], source);
+    let source = "from typing import TypeVar
+from app import *
+T = TypeVar('T', bound=Money)
+C = TypeVar('C', Money, int)
+H = TypeVar('H', bound=Hand)
+O = TypeVar('O', bound=Other)
+def same(a: T, b: T): a == b  # bad
+def called[S: Money](a: S, b: S): a.__eq__(b)  # bad
+def made(a: type[T], b): a(1) == b  # bad
+def several(a: C): a == 1  # possible
+def quoted[S: 'Money | None'](a: S): a == 1  # possible
+def item[S: Money](a: dict[str, S]): a['x'] == 1  # bad
+def either(a: Money | H): a == 1  # bad
+def itself[S: S](a: S): a == 1
+def other(a: O): a == 1
+def hand(a: H): a == 1
+def anything[S](a: S): a == 1
+";
+    check_marks_among("app.Money.__eq__", &[("app.py", app)], source);
+    let source = "from typing import TypeVar
+from app import *
+H = TypeVar('H', bound=Hand)
+def either(a: Money | H): a == 1  # bad
+def money[S: Money](a: S): a == 1
+";
+    check_marks_among("app.Hand.__eq__", &[("app.py", app)], source);
+    // Of several types, each has its own method, and a check leaves fewer of them.
+    let source = "from app import *
+def every[T: (Money, Child)](a: T): a == 1  # bad
+def some[T: (Money, Other)](a: T): a == 1  # possible
+def plain[T: (Money, Plain)](a: T): a == 1  # possible
+def none[T: (Again, Own)](a: T): a == 1
+def left[T: (Money, Other)](a: T):
+    if isinstance(a, Money):
+        return a == 1  # bad
+    return a == 1
+def maybe[T: (Money, None)](a: T):
+    if a is None:
+        return a == 1
+    return a == 1  # bad
+def classes[T: (Money, Child)](a: type[T]): a == Money
+def of_class[T: type[Money] | type[Child]](a: T): a == Money
+def either(a: type[Money] | Money): a == 1  # bad
+";
+    check_marks_among("app.Money.__eq__", &[("app.py", app)], source);
+    // The others have the method of `object`, which is what the name means.
+    let source = "from app import *
+def f(m: Money, own: Own, p: Plain, c: Color, no: NoEq, mine: Mine):
+    p == 1  # bad
+    mine == 1  # bad
+    c == 1  # bad
+    no == 1  # bad
+    m == 1
+    own == 1
+";
+    check_marks_among("app.Plain.__eq__", &[("app.py", app)], source);
+    let config = bans(&["app.Other.__lt__"]);
+    let folder = project(&[("guardlint.toml", &config), ("app.py", app)]);
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.err.contains("does not exist"), "{}", outcome.err);
+}
+
+#[test]
+fn a_ban_on_a_comparison_covers_each_class_that_the_name_may_stand_for() {
+    let head = "from dataclasses import dataclass\n";
+    let library = format!("{head}@dataclass\nclass Money:\n    amount: int\n");
+    let by_hand = "class Money:\n    def __eq__(self, other): ...\n";
+    let source = "from app import *
+def f(m: Money, maybe: Money | None, p: Plain, many: list[Money]):
+    m == 1  # bad
+    maybe == 1  # bad
+    many[0] == 1  # bad
+    Money.__eq__(m, 1)  # bad
+    p == 1
+";
+    let imported = |first: &str| {
+        format!(
+            "try:\n    from {first} import Money\nexcept ImportError:\n    from slow import Money\n\
+             class Plain: ...\n"
+        )
+    };
+    let chosen = format!(
+        "{head}import os\nclass Plain: ...\nif os.environ:\n    @dataclass\n    class Money: ...\n\
+         else:\n    @dataclass\n    class Money: ...\n"
+    );
+    for app in [
+        imported("fast"),
+        imported("by_hand"),
+        imported("not_installed"),
+        chosen,
+    ] {
+        let files = [
+            ("app.py", app.as_str()),
+            ("fast.py", &library),
+            ("slow.py", &library),
+            ("by_hand.py", by_hand),
+        ];
+        check_marks_among("app.Money.__eq__", &files, source);
+    }
+    // The code of a module means its own class, and other code that of the stub.
+    let source = "from dataclasses import dataclass
+@dataclass
+class Money:
+    def same(self, other): return self == other  # bad
+class Plain: ...
+def f(m: Money, p: Plain):
+    m == 1  # bad
+    p == 1
+";
+    check_marks_among("a.Money.__eq__", &[("a.pyi", &library)], source);
+}
+
+#[test]
+fn a_ban_on_a_comparison_that_dataclass_writes_looks_past_an_unknown_base() {
+    let app = "from dataclasses import dataclass
+@dataclass
+class One: ...
+@dataclass
+class Two: ...
+";
+    let source = "from missing import Unknown
+from app import *
+class Kid(Unknown, One):
+    def same(self, o):
+        super().__eq__(o)  # bad
+        return self == o  # bad
+class Other(Unknown, Two): ...
+class Alone(Unknown): ...
+class Last(Two, Unknown): ...
+def f(k: Kid, other: Other, alone: Alone, last: Last):
+    k == 1  # bad
+    k.__eq__(1)  # bad
+    other == 1  # possible
+    alone == 1  # possible
+    last == 1
+";
+    check_marks_among("app.One.__eq__", &[("app.py", app)], source);
+}
+
+#[test]
+fn an_operator_on_a_class_leads_to_the_class_of_the_class() {
+    let source = "import enum
+class Color(enum.Enum):
+    RED = 1
+class Name(str, enum.Enum):
+    RED = 'red'
+class Box:
+    def __class_getitem__(cls, item): ...
+def f(kind: type[Color], names: dict[str, int]) -> list[int]:
+    Color['RED']  # bad
+    Name['RED']  # bad
+    Name.RED[0]
+    Box[0]
+    kind['RED']  # bad
+    names['RED']
+    dict[str, int]
+    Color.RED
+    return []
+class Size(enum.Enum):
+    BIG = 1
+def one[T: Color](kind: type[T]): kind['RED']  # bad
+def every[T: (Color, Size)](kind: type[T]): kind['RED']  # bad
+def some[T: (Color, Box)](kind: type[T]): kind['RED']  # possible
+def none[T: (Box, Name)](kind: type[Box], given: T): given['RED']
+def of_class[T: type[Color]](kind: T): kind['RED']  # bad
+def of_classes[T: type[Color] | type[Box]](kind: T): kind['RED']  # possible
+def either(kind: type[Color] | type[Size]): kind['RED']  # bad
+class Own(enum.Enum):
+    RED = 1
+    @classmethod
+    def named(cls, name): return cls[name]  # bad
+    def other(self, name):
+        self[name]
+        type(self)[name]  # bad
+        self.__class__[name]  # bad
+class Mixin:
+    @classmethod
+    def named(cls, name): return cls[name]
+";
+    check_marks("enum.EnumMeta.__getitem__", "", source);
+}
+
+#[test]
+fn a_long_chain_of_an_operator_takes_no_longer_for_each_part() {
+    // Copying all that is before each part took 100 seconds here in a debug build.
+    let source = format!("x = {}\n", vec!["'a'"; 9_000].join(" + ")).repeat(5);
+    let config = bans(&["builtins.str.__add__"]);
+    let folder = project(&[("guardlint.toml", &config), ("a.py", &source)]);
+    let start = std::time::Instant::now();
+    let outcome = run(folder.path(), &["check"]);
+    assert!(outcome.out.contains("44995 problems"), "{}", outcome.err);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+#[test]
 fn a_ban_on_the_brackets_of_typing_finds_them() {
     // `Union` is a class of its own from Python 3.14 on.
     for (version, forms) in [

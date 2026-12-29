@@ -178,7 +178,7 @@ impl Shared {
         } else {
             let found = Config::discover_for(here, paths, &guardlint_plugins::sections())?;
             for note in found.notes {
-                eprintln!("note: {note}");
+                eprintln!("note: {}", output::visible_lines(&note));
             }
             found.config
         };
@@ -388,7 +388,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if !settings.is_empty() {
                 writeln!(out, "\nIn the settings:")?;
                 for line in settings {
-                    writeln!(out, "  {line}")?;
+                    writeln!(out, "  {}", output::visible(&line))?;
                 }
             }
             true

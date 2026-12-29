@@ -25,6 +25,7 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Methods and attributes of generic classes that can't have subclasses, such as `re.Match`, `re.Pattern`, `ContextVar` and `os.DirEntry`.
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
+  - Operators on a class itself, as in `Color["RED"]` for a ban on `enum.EnumMeta.__getitem__`.
   - Functions and classes that a module has under a name it assigned, such as `io.open` for a ban on `builtins.open`, and `error` after
     `from socket import error` for one on `builtins.OSError`.
   - Attributes of a module that have another name than the banned one: `socket.error` for a ban on `builtins.OSError`, and
@@ -34,6 +35,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
+- **Bans on methods look through a Protocol.** With `sqlite3.Connection.commit` banned, `db.commit()` is reported as possible when `db` has a
+  Protocol as its type and a `Connection` fits it. `unknown = "ignore"` leaves these out, as it does for objects with no known type. `modern/no-manual-event-loop` and
+  `modern/no-default-executor` do the same for a Protocol that asyncio's event loop fits.
+- **`exceptions/no-silent-fallback` finds `last = error` when nothing in the function reads `last`,** as in a loop over several servers that forgets to
+  raise the last error.
+- **`typing/no-unexplained-ignore` finds `@no_type_check` without a comment that says why.** Write the reason beside the decorator or above it.
 - **Bans leave out what can't be meant.** Exceptions for these fail the check now, so delete them:
   - A call such as `plots.close()`, for a ban on a method, where `plots` is a module that is not installed.
   - `@area.setter` and the like on the function `area`, which is part of defining a banned property.
@@ -204,6 +211,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   isn't stopped, but one that prints after guardlint is done can end there: send its output elsewhere.
 - **A `pyproject.toml` that is a broken link gives a note.** Its settings were dropped without a word, and the run used those of a
   folder further up, or the defaults. It still does, and the exit code is the same.
+- **A ban on a comparison that `@dataclass` writes is about that class.** With `app.Money.__eq__` banned, `==` on other data classes, enums
+  and nearly everything else was reported too, as certain. A ban on `app.Money.__lt__` with `order=True` was refused as "does not exist".
+- **`exceptions/no-silent-fallback` leaves out a handler that only counts the attempts and raises after the last,** as in `tries += 1` and
+  then `if tries > 9: raise`. The `if` has to look at the count.
+- **Errors and warnings spell out control characters,** such as those in the name of a file, as findings did already. So does `--format github`.
+- **A ban on an operator is no longer slow on a very long chain of it,** such as thousands of texts joined with `+`.
 - **`guardlint hook` always tells about the agent's own project first.** With settings inside it that are not used, another project
   could come first, and the paths of the agent's own then looked like a part of that one.
 - **The warning for a ban on `__eq__` alone is true now.** It said that `==` is not found, although it is. What it misses is `!=`, and the

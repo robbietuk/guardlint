@@ -59,7 +59,7 @@ judgement explicit. So:
 ## 8. Built-in plugins see Ruff's syntax tree, but never ty
 
 **Why:** wrapping the whole syntax tree in our own types would be thousands of lines to keep
-in step. ty is the part that changes most, so it stays behind one file, `semantic.rs`.
+in step. ty is the part that changes most, so it stays behind one module, `semantic`.
 Built-in rules ask questions through `FileContext` instead.
 **To change:** moderate.
 
@@ -1151,6 +1151,21 @@ not found, and if one is active on top of conda's, the hook looks in conda's.
 - **Findings and speed are compared by hand,** because someone has to judge whether a different finding is right.
 
 **To change:** easy: the day is in `upgrade-libraries.yml`, and the rest in `upgrade_libraries.py`.
+
+## 82. A Protocol does not hide a banned method, when the class of that method fits it
+
+**Why:** the advice against `getattr` is to write a Protocol, and with one, `db.commit()` was the Protocol's own method. The ban on
+`sqlite3.Connection.commit` then said nothing, although a `Connection` is what gets passed.
+
+- **Only when the whole class fits,** names and types, as a type checker sees it. Going by the name of the method alone would report
+  `store.get(...)` for a ban on `dict.get`.
+- **Always as possible,** because the object may be of any other class that fits. `unknown` in the ban decides, as for objects with no known
+  type. A setting of its own would answer the same question twice.
+- **Not after a test that rules the class out,** as in the `else` of `if isinstance(db, sqlite3.Connection):`.
+- **Rare:** bans on 56 common methods, such as `Logger.info`, `dict.get` and `socket.close`, gave 25 more findings in 2,350 files of 20
+  packages, beside 17,658 others. All 25 were on objects that can be of the banned class, such as a `Closable`.
+
+**What this misses:** a subclass that fits when the class itself does not, and `self` inside the Protocol.
 
 ## 84. An import cycle is what runs in a circle when a file is imported
 
