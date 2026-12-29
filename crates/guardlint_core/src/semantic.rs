@@ -1697,11 +1697,18 @@ impl<'db> Resolver<'db> {
             }
             let module = parsed_module(self.db, definition.python_file(self.db)).load(self.db);
             let model = SemanticModel::new(self.db, from);
-            if let Some(value @ (Expr::Name(_) | Expr::Attribute(_))) =
-                assigned_value(self.db, definition, &module)
-                && is_left_at_the_end(self.db, definition)
-                && let Some(held) = value.inferred_type(&model)
-            {
+            let held_by = |definition| match assigned_value(self.db, definition, &module)? {
+                value @ (Expr::Name(_) | Expr::Attribute(_)) => value.inferred_type(&model),
+                _ => None,
+            };
+            let Some(held) = held_by(definition) else {
+                continue;
+            };
+            let left = left_at_the_end(&model, definition);
+            // Type stubs say what a name is on each system, as in `if sys.platform == "win32":
+            // TemporaryFile = NamedTemporaryFile`. It is surely this one if it is on all of them.
+            let is_sure = || left.iter().all(|&other| held_by(other) == Some(held));
+            if left.contains(&definition) && (!from.file(self.db).is_stub(self.db) || is_sure()) {
                 add_definitions_of_value(&model, held, &mut more);
             }
         }
@@ -3164,16 +3171,20 @@ fn may_be_unknown<'db>(db: &'db dyn SemanticDb, found: Type<'db>) -> bool {
     }
 }
 
-/// Whether a name may still have this definition when all of the code around it has run, so that
-/// another file can see it.
-fn is_left_at_the_end<'db>(db: &'db dyn SemanticDb, definition: Definition<'db>) -> bool {
-    let ScopedPlaceId::Symbol(symbol) = definition.place(db) else {
-        return false;
+/// What the name that this defines may be when all of its module has run, so that other files see
+/// it. Leaves out what never runs with the Python version in use.
+fn left_at_the_end<'db>(
+    model: &SemanticModel<'db>,
+    definition: Definition<'db>,
+) -> Vec<Definition<'db>> {
+    let db = model.db();
+    let left = || {
+        let file = model.program_file();
+        let table = semantic_index(db, file).place_table(definition.file_scope(db));
+        let name = table.symbol(definition.place(db).as_symbol()?).name();
+        model.definitions_for_module_global(file_to_module(db, file.resolver_file(db))?, name)
     };
-    semantic_index(db, definition.program_file(db))
-        .use_def_map(db, definition.file_scope(db))
-        .end_of_scope_symbol_bindings(symbol)
-        .any(|binding| binding.binding.definition() == Some(definition))
+    left().map_or_else(Vec::new, |left| left.definitions().to_vec())
 }
 
 /// Whether a value is a module, or may be.

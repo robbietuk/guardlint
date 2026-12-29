@@ -109,16 +109,18 @@ fn a_ban_holds_for_a_name_that_a_module_of_the_project_assigned() {
 if codecs:
     open = first = builtins.open  # the plain one
 fetch = open
+typed: object = builtins.open
 Other = codecs.open
 ";
     let source = r#"import compat
 import passed
-from compat import fetch, first, Other
+from compat import fetch, first, typed, Other
 from passed import get
 compat.open("x")  # bad
 passed.open("x")  # bad
 fetch("x")  # bad
 first("x")  # bad
+typed("x")  # bad
 get("x")  # bad
 Other("x")
 def f():
@@ -147,18 +149,69 @@ write = builtins.open
 write = make
 read = builtins.open
 def read(): ...
+look = builtins.open
+from starred import *
 ";
     let source = r#"import io
 import compat
-from compat import fetch, open as other, read, write
+from compat import fetch, look, open as other, read, write
 compat.open("x")
 read("x")
 write("x")
 other("x")
 fetch("x")
+look("x")
 io.open = compat.open
 "#;
-    check_marks_among("builtins.open", &[("compat.py", compat)], source);
+    let starred = "def look(): ...\n";
+    let library = [("compat.py", compat), ("starred.py", starred)];
+    check_marks_among("builtins.open", &library, source);
+}
+
+#[test]
+fn a_name_that_is_the_banned_function_on_one_system_only_is_not_reported() {
+    // For Windows, the type stubs say `TemporaryFile = NamedTemporaryFile`.
+    let source = r#"import tempfile
+from tempfile import TemporaryFile, NamedTemporaryFile as named
+from passed import TemporaryFile as other
+TemporaryFile()
+other()
+tempfile.TemporaryFile()
+make = TemporaryFile
+def f(x: TemporaryFile, y: "TemporaryFile"): ...
+named()  # bad
+"#;
+    let passed = [("passed.py", "from tempfile import *\n")];
+    check_marks_among("tempfile.NamedTemporaryFile", &passed, source);
+    // For other systems, those of `ntpath` say `realpath = abspath`.
+    let source = r#"import ntpath, os
+from os.path import realpath, abspath
+from ntpath import realpath as other
+realpath("x")
+other("x")
+os.path.realpath("x")
+ntpath.realpath("x")
+abspath("x")  # bad
+"#;
+    check_marks_among("os.path.abspath", &[], source);
+    let library = r#"import builtins, sys
+if sys.platform == "win32":
+    fetch = builtins.open
+    same = builtins.open
+    if sys.version_info >= (3, 0):
+        old = builtins.open
+    else:
+        def old(): ...
+else:
+    from codecs import open as fetch
+    same = builtins.open
+"#;
+    let source = r#"from library import fetch, old, same
+fetch("x")
+same("x")  # bad
+old("x")  # bad
+"#;
+    check_marks_among("builtins.open", &[("library.pyi", library)], source);
 }
 
 #[test]
