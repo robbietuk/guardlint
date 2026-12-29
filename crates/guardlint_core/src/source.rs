@@ -1,6 +1,5 @@
 //! Reads files the way Python does, for guardlint's own use and for ty's.
 
-use std::collections::HashSet;
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -15,8 +14,7 @@ use ruff_db::system::{
 };
 use ruff_notebook::{Notebook, NotebookError};
 use ruff_python_ast::token::Token;
-use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
-use ruff_python_ast::{Expr, Mod, PythonVersion, Stmt, StringFlags};
+use ruff_python_ast::{Mod, PythonVersion, StringFlags};
 use ruff_python_parser::lexer::lex;
 use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_unchecked};
 
@@ -41,8 +39,6 @@ pub(crate) struct PythonFiles {
     disk: OsSystem,
     /// What was different at an earlier commit, to read the project as it was then.
     before: Option<Arc<Before>>,
-    /// See [`Self::for_any_version`]. The folder is guardlint's own, where nothing is hidden.
-    any_version: Option<SystemPathBuf>,
 }
 
 impl PythonFiles {
@@ -50,38 +46,7 @@ impl PythonFiles {
         Self {
             disk: OsSystem::new(folder),
             before,
-            any_version: None,
         }
-    }
-
-    /// The same files, but with another name in place of `version_info`. ty then can't tell which
-    /// Python a condition is about, so it gives the code for each of them types. The new name is as long as
-    /// the old one, so everything stays where it is. Files in `own` and installed packages don't change.
-    /// See also [`quoted_types`].
-    pub(crate) fn for_any_version(&self, own: &SystemPath) -> Self {
-        Self {
-            any_version: Some(own.to_path_buf()),
-            ..self.clone()
-        }
-    }
-
-    /// See [`Self::for_any_version`].
-    pub(crate) fn hide_version(source: &str) -> String {
-        let mut hidden = source.replace("version_info", "some_version");
-        for range in quoted_types(source) {
-            hidden.replace_range(range.to_std_range(), &"0".repeat(range.len().to_usize()));
-        }
-        hidden
-    }
-
-    fn hides_version_in(&self, path: &SystemPath) -> bool {
-        let is_installed = || {
-            path.components()
-                .any(|part| matches!(part.as_str(), "site-packages" | "dist-packages"))
-        };
-        self.any_version
-            .as_ref()
-            .is_some_and(|own| !path.starts_with(own) && !is_installed())
     }
 
     /// What was at a path. The same as now, when this is not about an earlier commit.
@@ -102,103 +67,6 @@ impl PythonFiles {
     }
 }
 
-/// The names in quotes that can lead a type back to itself, such as `Json` in `Rows = List["Json"]` when the
-/// file says what `Json` is by an assignment or an import.
-///
-/// ty can hang on such types. In code for another Python it does not look at them, and it should not begin to
-/// because the version is hidden. With a number in place of the name, ty takes the inner type for unknown.
-/// It has no trouble with `Rows: TypeAlias = ...`, `type Rows = ...`, or a type that names only itself.
-fn quoted_types(source: &str) -> Vec<TextRange> {
-    if !source.contains('[') {
-        return Vec::new();
-    }
-    let module = parse_unchecked(source, ParseOptions::from(Mode::Module));
-    let Mod::Module(module) = module.syntax() else {
-        return Vec::new();
-    };
-    let mut found = QuotedTypes::default();
-    found.visit_body(&module.body);
-    let QuotedTypes { given, strings, .. } = found;
-    let is_given = |name: &str, own: &[&str]| {
-        !own.contains(&name) && (given.contains(name) || given.contains("*"))
-    };
-    let mut ranges = Vec::new();
-    for (string, own) in strings {
-        let is_in_name = |letter: char| letter == '_' || letter.is_alphanumeric();
-        let mut start = string.start();
-        for part in source[string].split_inclusive(|letter| !is_in_name(letter)) {
-            let name = part.trim_end_matches(|letter| !is_in_name(letter));
-            if is_given(name, &own) {
-                ranges.push(TextRange::at(start, TextSize::of(name)));
-            }
-            start += TextSize::of(part);
-        }
-    }
-    ranges
-}
-
-/// Collects what [`quoted_types`] needs.
-#[derive(Default)]
-struct QuotedTypes<'a> {
-    /// What assignments and imports give a value, with `*` for a star import.
-    given: HashSet<&'a str>,
-    /// The strings in brackets in what an assignment gives, with the names that it gives it to.
-    strings: Vec<(TextRange, Vec<&'a str>)>,
-    /// The names of the assignment around this.
-    own: Vec<&'a str>,
-    in_value: bool,
-    in_brackets: bool,
-}
-
-impl<'a> Visitor<'a> for QuotedTypes<'a> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::Assign(assign) => {
-                let targets = assign.targets.iter().flat_map(|target| match target {
-                    Expr::Tuple(tuple) => &*tuple.elts,
-                    Expr::List(list) => &*list.elts,
-                    other => std::slice::from_ref(other),
-                });
-                self.own = targets
-                    .filter_map(|target| Some(target.as_name_expr()?.id.as_str()))
-                    .collect();
-                self.given.extend(&self.own);
-                self.in_value = true;
-                self.visit_expr(&assign.value);
-                self.in_value = false;
-            }
-            Stmt::Import(import) => {
-                self.given.extend(import.names.iter().map(|alias| {
-                    let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
-                    name.split('.').next().unwrap_or(name)
-                }));
-            }
-            Stmt::ImportFrom(import) => {
-                let names = import.names.iter();
-                self.given.extend(
-                    names.map(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str()),
-                );
-            }
-            _ => walk_stmt(self, stmt),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        match expr {
-            Expr::Subscript(subscript) if self.in_value => {
-                self.visit_expr(&subscript.value);
-                let around = std::mem::replace(&mut self.in_brackets, true);
-                self.visit_expr(&subscript.slice);
-                self.in_brackets = around;
-            }
-            Expr::StringLiteral(string) if self.in_brackets => {
-                self.strings.push((string.range(), self.own.clone()));
-            }
-            _ => walk_expr(self, expr),
-        }
-    }
-}
-
 /// ty's paths are text, and so was each path that these come from.
 fn utf8(path: PathBuf) -> Result<SystemPathBuf> {
     SystemPathBuf::from_path_buf(path)
@@ -210,11 +78,7 @@ impl System for PythonFiles {
         let source = decode(self.read(path)?)?;
         let whole = TextRange::up_to(TextSize::of(&source));
         not_too_deep(&source, [whole], Mode::Module)?;
-        Ok(if self.hides_version_in(path) {
-            Self::hide_version(&source)
-        } else {
-            source
-        })
+        Ok(source)
     }
 
     fn path_metadata(&self, path: &SystemPath) -> Result<Metadata> {
@@ -1110,34 +974,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-
-    #[test]
-    fn names_in_quotes_that_may_lead_back_are_hidden_with_the_version() {
-        for (source, hidden) in [
-            (
-                "Rows = List['Json']\nJson = Dict[str, \"Rows | None\"]",
-                "Rows = List['0000']\nJson = Dict[str, \"0000 | None\"]",
-            ),
-            (
-                "from é import Bär, a as b\nx = [y['Bär.c', 'a', 'b', f'b']]",
-                "from é import Bär, a as b\nx = [y['0000.c', 'a', '0', f'b']]",
-            ),
-            ("import a.b\nX = L['a.b']", "import a.b\nX = L['0.b']"),
-            (
-                "from a import *\nX = L['Y', 'X']",
-                "from a import *\nX = L['0', 'X']",
-            ),
-            // A type that names only itself, and other ways to give a type a name, are no trouble.
-            ("X = L['X']\nY = 1", "X = L['X']\nY = 1"),
-            ("X: T = L['Y']\nY = 1", "X: T = L['Y']\nY = 1"),
-            ("X = L('Y')\nY = 1\nL['Y']", "X = L('Y')\nY = 1\nL['Y']"),
-            ("class Y: ...\nX = L['Y']", "class Y: ...\nX = L['Y']"),
-            ("a = version_info", "a = some_version"),
-        ] {
-            assert_eq!(PythonFiles::hide_version(source), hidden);
-            assert_eq!(source.len(), hidden.len());
-        }
-    }
 
     #[test]
     fn a_declaration_is_found_where_python_looks() {

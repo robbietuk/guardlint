@@ -355,30 +355,6 @@ if not t.TYPE_CHECKING:
     Plain = List[int]
 ```
 
-The same goes for code for another version of Python, which ty sees only once the version is hidden from it.
-
-```python old.py
-import sys
-import typing as t
-from dataclasses import dataclass
-from typing import Dict, List, Union
-
-if sys.version_info < (3, 0):
-    @dataclass
-    class Node(t.Generic[t.TypeVar("T")]): ...
-
-    Nodes = Node["Json"]
-    Rows = List["Json"]
-    Pairs = Dict[str, "Json"]
-    Json = Union[Nodes, Rows, Pairs, None]
-
-    def last(rows: Rows, node: Nodes, either: Json) -> object:
-        # Of `Node["Json"]`, no more is known once ty doesn't see the name in it.
-        node[0]  #! local/no-item possible
-        either | None
-        return rows[-1]  #! local/no-item
-```
-
 ## Brackets of values that look like a type
 
 A name counts as a type only when everything that gives it something gives it the same class or form of `typing`.

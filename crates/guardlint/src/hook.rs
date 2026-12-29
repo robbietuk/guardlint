@@ -748,7 +748,8 @@ impl Outcome {
         if let Some(error) = self.problem {
             writeln!(
                 text,
-                "warning: guardlint had a problem with the changed files: {error:#}"
+                "warning: guardlint had a problem with the changed files: {}",
+                visible_lines(&format!("{error:#}"))
             )?;
         }
         if let Some(gone) = gone {

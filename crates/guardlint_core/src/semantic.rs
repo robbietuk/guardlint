@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -40,9 +40,7 @@ use ty_python_core::{
 };
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
-use ty_python_semantic::types::ide_support::{
-    UnreachableKind, static_member_type_for_attribute, unreachable_ranges,
-};
+use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
 use ty_python_semantic::types::list_members::all_members;
 use ty_python_semantic::types::{
     IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind,
@@ -55,7 +53,6 @@ use ty_python_semantic::{
     definitions_for_name, map_stub_definition,
 };
 
-use crate::ast::find_node::covering_node;
 use crate::ast::helpers::map_callable;
 use crate::ast::name::Name;
 use crate::ast::token::Tokens;
@@ -284,7 +281,7 @@ pub(crate) enum TargetKind {
 
 /// An open project, ready to be shared between threads by cloning the database.
 pub(crate) struct Project {
-    /// Never dropped: guardlint opens a few projects at most, and ends, and the system frees it all at once.
+    /// Never dropped: guardlint opens one project, or two with `--since`, and ends, and the system frees it all at once.
     db: ManuallyDrop<Database>,
     probe: SystemPathBuf,
     /// A file with a function for each target, which calls it and asks for each of [`WAITED_FOR`].
@@ -301,9 +298,6 @@ pub(crate) struct Project {
     pub on_demand: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
-    /// See [`Resolver::for_any_version`]. All threads share the first, once one of them needs it.
-    shared_any_version: Arc<Mutex<Option<ManuallyDrop<Database>>>>,
-    any_version: OnceCell<Box<Project>>,
 }
 
 impl Project {
@@ -411,8 +405,6 @@ impl Project {
             only_folders: Vec::new(),
             on_demand: Vec::new(),
             probe_folder: Arc::new(folder),
-            shared_any_version: Arc::default(),
-            any_version: OnceCell::new(),
         };
         project.write_probe(names, is_old)?;
         Ok(project)
@@ -544,25 +536,7 @@ impl Project {
             only_folders: self.only_folders.clone(),
             on_demand: self.on_demand.clone(),
             probe_folder: self.probe_folder.clone(),
-            shared_any_version: self.shared_any_version.clone(),
-            any_version: OnceCell::new(),
         }
-    }
-
-    /// See [`Resolver::for_any_version`].
-    fn for_any_version(&self) -> &Self {
-        self.any_version.get_or_init(|| {
-            let mut shared = self
-                .shared_any_version
-                .lock()
-                .expect("no thread panics here");
-            let db = shared
-                .get_or_insert_with(|| ManuallyDrop::new(self.db.for_any_version(&self.probe)));
-            Box::new(Self {
-                db: db.clone(),
-                ..self.share()
-            })
-        })
     }
 
     pub(crate) fn resolver(&self) -> Result<Resolver<'_>> {
@@ -611,8 +585,6 @@ impl Project {
             named.collect()
         });
         let mut resolver = Resolver {
-            project: self,
-            any_version: OnceCell::new(),
             db: &self.db,
             program: Program::from_settings(&*self.db, &self.db.settings),
             probe: model,
@@ -654,19 +626,6 @@ impl Project {
 }
 
 impl Database {
-    /// The same project without anything known about its files yet. See [`PythonFiles::for_any_version`].
-    fn for_any_version(&self, probe: &SystemPath) -> Self {
-        let own = probe.parent().unwrap_or(probe);
-        let db = Self {
-            storage: salsa::Storage::new(None),
-            files: Arc::default(),
-            system: self.system.for_any_version(own),
-            ..self.clone()
-        };
-        db.settings.search_paths.try_register_static_roots(&db);
-        db
-    }
-
     fn model(&self, path: &SystemPath) -> Result<SemanticModel<'_>> {
         let file = system_path_to_file(self, path)
             .map_err(|error| anyhow::anyhow!("could not read {path}: {error}"))?;
@@ -770,8 +729,6 @@ impl Database {
 
 /// One thread's view of the project, with every target already resolved.
 pub(crate) struct Resolver<'db> {
-    project: &'db Project,
-    any_version: OnceCell<Option<Box<Resolver<'db>>>>,
     db: &'db Database,
     /// The settings that go with every file. Making it from them for each file takes time.
     program: Program<'db>,
@@ -984,16 +941,12 @@ pub(crate) struct OpenFile<'db> {
     pub source: SourceText,
     pub lines: LineIndex,
     known: Rc<KnownBindings<'db>>,
-    /// See [`Resolver::for_any_version`].
-    any_version: OnceCell<Option<Box<OpenFile<'db>>>>,
 }
 
 /// What was worked out about the names that a file binds more than once.
 #[derive(Default)]
 struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
-    /// Whether the file has the word `version_info`.
-    names_version: OnceCell<bool>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
     /// See [`OpenFile::all_named`].
@@ -1089,76 +1042,7 @@ impl<'db> Resolver<'db> {
             source,
             lines: line_index(self.db, model.file()),
             known: Rc::default(),
-            any_version: OnceCell::new(),
             model,
-        })
-    }
-
-    /// A second look for code that never runs, which ty gives no type: this file in the project as it is
-    /// when the version of Python is not known. `None` when that does not help, as after a `return`.
-    ///
-    /// Only for what the first look leaves in doubt. A name that is imported from one place for old versions
-    /// and from another for new ones is either of them here, so this knows less about it.
-    ///
-    /// Not for the code inside a string.
-    pub(crate) fn for_any_version<'a>(
-        &'a self,
-        file: &'a OpenFile<'db>,
-        object: &Expr,
-        targets: &[usize],
-    ) -> Option<(&'a Self, &'a OpenFile<'db>)> {
-        if !file.may_be_for_another_version(object) {
-            return None;
-        }
-        let resolver = self
-            .any_version
-            .get_or_init(|| Some(Box::new(self.project.for_any_version().resolver().ok()?)))
-            .as_deref()?;
-        let open = file
-            .any_version
-            .get_or_init(|| {
-                let path = file.model.file().path(self.db).as_system_path()?;
-                let open = resolver.open(path.as_std_path()).ok()?;
-                // Someone may have changed the file since. Then its nodes are not the same.
-                let is_same = *open.source == *PythonFiles::hide_version(&file.source);
-                is_same.then(|| Box::new(open))
-            })
-            .as_deref()?;
-        // A target that is itself called `version_info` can't be found there.
-        let has_all = targets
-            .iter()
-            .all(|&id| resolver.targets[id].is_empty() == self.targets[id].is_empty());
-        // Something else than the version may hide it too, such as `if not TYPE_CHECKING:`. Then it is code
-        // that runs here, or never does, and what holds for other versions says nothing about it.
-        let is_hidden = open.is_unreachable(object) || open.never_runs(object).is_some();
-        (has_all && !is_hidden).then_some((resolver, open))
-    }
-
-    /// Whether ty may know only a part of what `object` is, although it has a type for it: a class with a base
-    /// of no known type, or `type[Color]` when nothing is known of `Color`.
-    pub(crate) fn is_partly_unknown(&self, file: &OpenFile<'db>, object: &Expr) -> bool {
-        let Some(held) = object.inferred_type(&file.model) else {
-            return true;
-        };
-        let has_unknown_base = |class| self.ancestors(class).contains(&Ancestor::Unknown);
-        if let Type::BoundSuper(bound) = held {
-            let pivot = || class_of(&file.model, Type::from(bound.pivot_class(self.db)));
-            return file
-                .class_around(object)
-                .or_else(pivot)
-                .is_some_and(has_unknown_base);
-        }
-        let elements = file.elements_of(held);
-        let mut parts = elements.iter().flat_map(|element| {
-            let others = element.others.iter().copied();
-            element.parts.iter().map(|part| part.held).chain(others)
-        });
-        parts.any(|part| {
-            let own = || file.class_of_any_self(object, part);
-            match class_definition(&file.model, part).or_else(own) {
-                Some(class) => has_unknown_base(class),
-                None => matches!(part, Type::SubclassOf(_)),
-            }
         })
     }
 
@@ -4011,79 +3895,8 @@ impl<'db> OpenFile<'db> {
             source: self.source.clone(),
             lines: self.lines.clone(),
             known: self.known.clone(),
-            any_version: OnceCell::new(),
         };
         Some((inside, file))
-    }
-
-    /// Whether ty may know less about `object` than it could, only because the code is for another version of
-    /// Python.
-    pub(crate) fn may_be_for_another_version(&self, object: &Expr) -> bool {
-        // In a function inside such code, ty gives types. They may lack what comes from around the function.
-        let is_in_doubt = self.is_on_condition(object, 1)
-            || self.is_on_condition(object, 0) && self.is_unreachable(object);
-        let names_version = || {
-            let known = &self.known.names_version;
-            *known.get_or_init(|| self.source.contains("version_info"))
-        };
-        // The condition may also be a constant from another file.
-        is_in_doubt
-            && self
-                .never_runs(object)
-                .is_some_and(|why| why == UnreachableKind::CurrentAnalysis || names_version())
-            && !self.asks_for_type_checking(object)
-    }
-
-    /// Whether a condition that `object` is behind names `TYPE_CHECKING`, which is true for ty and false when the
-    /// code runs. Below the `else` of `if TYPE_CHECKING and sys.version_info >= (3, 11):` is code for this
-    /// Python too, although without the version ty no longer says that it never runs.
-    fn asks_for_type_checking(&self, object: &Expr) -> bool {
-        const NAME: &str = "TYPE_CHECKING";
-        let names_it = |test: &Expr| self.source[test.range()].contains(NAME);
-        self.source.contains(NAME)
-            && covering_node(self.module.syntax().into(), object.range())
-                .ancestors()
-                .any(|around| match around {
-                    AnyNodeRef::StmtIf(choice) => {
-                        let clauses = &choice.elif_else_clauses;
-                        let others = clauses.iter().filter_map(|clause| clause.test.as_ref());
-                        std::iter::once(&*choice.test)
-                            .chain(others)
-                            .take_while(|test| test.start() < object.start())
-                            .any(names_it)
-                    }
-                    AnyNodeRef::ExprIf(choice) => names_it(&choice.test),
-                    AnyNodeRef::ExprBoolOp(tests) => tests.values.iter().any(names_it),
-                    _ => false,
-                })
-    }
-
-    /// Why ty says that the code around `object` never runs, if it does, also when that code is around the
-    /// function that `object` is in.
-    fn never_runs(&self, object: &Expr) -> Option<UnreachableKind> {
-        let ranges = unreachable_ranges(self.model.db(), self.model.program_file());
-        let next = ranges.partition_point(|dead| dead.range.end() <= object.start());
-        let dead = ranges.get(next)?;
-        dead.range
-            .contains_range(object.range())
-            .then_some(dead.kind)
-    }
-
-    /// Whether a condition, or a call before it that may not return, decides if `object` is read, or, after
-    /// `skipped` functions and classes around it, if the next ones are defined. Says so without working out
-    /// the condition, which is slow.
-    fn is_on_condition(&self, object: &Expr, skipped: usize) -> bool {
-        let db = self.model.db();
-        let index = semantic_index(db, self.model.program_file());
-        let Some(own) = index.try_expression_scope_id(object) else {
-            return true;
-        };
-        index.ancestor_scopes(own).skip(skipped).any(|(scope, _)| {
-            index
-                .use_def_map(db, scope)
-                .reachability_constraints_for(object.range())
-                .any(|it| it != ScopedReachabilityConstraintId::ALWAYS_TRUE)
-        })
     }
 
     /// What the brackets after an expression hold.

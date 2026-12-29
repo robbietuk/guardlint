@@ -675,7 +675,8 @@ a category of the project's own.
 
 **Why:** ty gave code for other systems no type. A ban on a method missed it with `unknown = "ignore"`,
 and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
-The same for `sys.version_info` takes a second look: see [decision 79](#79-bans-look-at-code-for-another-version-of-python-a-second-time).
+**What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
+still has no types, and what it finds is only possible.
 **To change:** easy.
 
 ## 53. A rule can refuse exceptions, and rules in Python can be left out
@@ -1116,40 +1117,6 @@ eight packages, and nothing that guardlint missed. See [how well it works](evalu
 - **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
 
 **What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
-
-## 79. Bans look at code for another version of Python a second time
-
-**Why:** ty needs one version, and gives code for others no type. A ban on a method missed that code with `unknown = "ignore"`,
-without a word. ty has no "any version", as it has for systems.
-**How:** only when a banned name comes up in such code, guardlint opens the project once more and hides the name `version_info` from ty.
-ty then can't tell which version a condition is about, so it gives the code for each of them types.
-**Instead of** asking again with an older or newer version: there may be several to try, and for Python 2 ty has no standard library.
-
-**What it costs:** next to nothing for a run that does not need it. One that does works out types twice, for the files with such code and what
-they import. In a debug build, one small file took 0.56 seconds of processor time and not 0.30. On 966 files of SQLAlchemy, pip and others, a
-ban on 3 methods that no such code uses cost nothing that could be measured, and one on `dict.items`, `dict.get` and `str.join`, which 9 of the
-files use in code that ty says never runs, about 7%.
-
-**It settles doubts, and nothing else.** What the first look is sure of, a finding or none, stays as it is, also below a check of the version. The
-second look comes only for an object with no known type, or with a type that ty knows a part of, such as a class with an unknown base.
-**Code that ty hides for another reason gets no second look,** also in a file that names `version_info`: below `if not TYPE_CHECKING:` or
-`if False:`, and after a `return`. Such code may well run on this Python, and other versions say nothing about it. An object
-in it that ty gives no type is reported as possible, as before, and `unknown = "ignore"` leaves it out. The same goes for code behind a
-condition that names both `TYPE_CHECKING` and the version.
-
-**Types that refer to each other can't make the second look hang.** ty can hang on `Rows = List["Json"]` and `Json = Union[Rows, None]`
-([issue 314](https://github.com/robbietuk/guardlint/issues/314)), and without the second look it never sees them in code for another version. So the
-second look hides such names too: those in quotes, in brackets, in what an assignment gives, when another assignment or an
-import in the file gives them a value. What such a list holds is then unknown, so a use of that is reported as
-possible, and so is one of an object of `Node["Json"]` for a generic class `Node`.
-
-**What this misses:** a constant such as `six.PY2` from an installed package, and notebooks. Code after a `return` still has no types.
-A name that is imported from one place for old versions and from another for new ones can be either in the second look. So where the first
-look knows no type, a method that only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
-That is so too after `if TYPE_CHECKING and sys.version_info >= (3, 11): return`, and where a condition gives `TYPE_CHECKING` another
-name, or combines the two in a constant, an `assert`, a `while` or a `match`. A class that inherits from such a name has the methods
-of both, and if both have the method, only that of the first counts, as in code that runs. So a banned one of the other is missed.
-**To change:** easy.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
