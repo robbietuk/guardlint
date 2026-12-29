@@ -60,13 +60,13 @@ impl Repository {
     }
 
     /// Notes in the time of the record that the hook ran for the project in `folder`. That only informs, so nothing
-    /// is said when it can't be done.
-    pub fn note_hook(folder: &Path) {
-        if let Ok(Some(record)) = Self::record(folder)
-            && let Ok(record) = open(&record)
-        {
+    /// is said when it can't be done. Returns where the record is.
+    pub fn note_hook(folder: &Path) -> Option<PathBuf> {
+        let path = Self::record(folder).ok().flatten()?;
+        if let Ok(record) = open(&path) {
             let _ = record.set_modified(SystemTime::now());
         }
+        Some(path)
     }
 
     /// When the hook last ran for the project in `folder`, if it did.

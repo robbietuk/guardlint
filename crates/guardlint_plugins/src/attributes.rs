@@ -43,9 +43,9 @@ impl DynamicAccess {
             info: describe(
                 "no-dynamic-access",
                 "Bans getattr, setattr, hasattr, delattr, and the same through vars(), __dict__ or dunder methods.",
-                "Reaching an attribute by its name is bad practice, because no type checker can \
-                 follow it. Stay within the type system: give the object its real type and use \
-                 the attribute directly. Import a module with a normal `import`, and if it has no \
+                "Stay within the type system: give the object its real type and use the attribute \
+                 directly. Reaching an attribute by its name is bad practice, because no type \
+                 checker can follow it. Import a module with a normal `import`, and if it has no \
                  types, write a stub file. If the type is not certain, add the attribute to the \
                  class, use a Protocol, or check with isinstance, which needs \
                  `@runtime_checkable` on a Protocol. If the name is a variable, keep the values \
