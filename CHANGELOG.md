@@ -88,6 +88,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   [the configuration guide](docs/configuration.md#promises-in-docstrings).
 - **`structure/no-empty-function`, on by default, bans a function that has a docstring and nothing else,** also with `pass` or `...` below it. It leaves out
   methods, functions with a decorator, callbacks, and docstrings that say that nothing happens.
+- **`structure/no-hidden-global`, on by default, bans setting a local variable when the module's variable of that name stays `None`** and another
+  function reads it, as in `_client = connect()` without `global _client`.
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
   leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
   "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.

@@ -1740,6 +1740,43 @@ structure/no-empty-function
         """It is paid back."""
 1:5 to 1:11 `test_f` has only a docstring, so calling it does nothing
 
+structure/no-hidden-global
+==========================
+
+    _a = None
+    def f(x):
+        _a = x
+    def g():
+        return _a
+3:5 to 3:7 this sets a local variable of `f`, so the module's `_a` stays `None`, and `g` reads that one
+
+    _a: int | None = None
+    def f(x):
+        _a = x
+        print(_a)
+    def g():
+        return _a
+3:5 to 3:7 this sets a local variable of `f`, so the module's `_a` stays `None`, and `g` reads that one
+
+    a = b = None
+    class A:
+        def f(self):
+            a, c = 1, 2
+            return c
+        def g(self):
+            return a
+4:9 to 4:10 this sets a local variable of `f`, so the module's `a` stays `None`, and `g` reads that one
+
+    _a = None
+    def f():
+        global a
+        _a = 1
+    def g():
+        def h():
+            return _a
+        return h
+4:5 to 4:7 this sets a local variable of `f`, so the module's `_a` stays `None`, and `h` reads that one
+
 structure/max-instance-attributes
 =================================
 

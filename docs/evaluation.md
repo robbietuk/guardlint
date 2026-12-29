@@ -389,8 +389,23 @@ change. Ruff only says that the `pass` below such a docstring is not needed, and
 them there for others to override. Nine other functions in all these files do nothing on purpose. The rule leaves them out, because they are passed on as callbacks
 or say so, such as `email.encoders.encode_noop`.
 
+**A local variable that hides the module's.** Three definitions were counted on the same files, with a script that reads one file at a time:
+
+| A function assigns a name that the module assigns too, without `global`, and | Packages | Library and installed packages | Useful |
+| --- | --- | --- | --- |
+| reads it | 25 | 273 | The 25 were read: one, which the last line finds too |
+| never reads it | 3 | 1 | None. Three are used through `globals().update(locals())`, and one is a second random generator in a test |
+| the module never gives it anything but `None`, while another function reads that | 1 | 0 | 1 |
+
+`no-hidden-global` is the last one. Its finding is a bug in pip 25.1.1: `setup_logging` names `stderr_console` in `global`, without the underscore, and sets `_stderr_console`.
+So `get_console(stderr=True)` always fails. Ruff's `F841` finds a local variable that is never read, but not one whose name starts with `_`, as
+those of a module often do. When it is read, only the preview rule `RUF052` says something, about the underscore.
+
 ## Known gaps
 
+- `no-hidden-global` misses a module's variable that starts with anything but `None`, as in `retries = 3` and then `retries = value` in a function: Ruff's `F841` finds
+  that one, unless the name starts with `_` or the function reads it. It misses a variable that only other files read, one that a loop, a `with` or `:=` sets, and every
+  file with `globals()` in it. It can't see that another file sets the variable, as in `shop.client = connect()`.
 - `no-empty-function` looks only at functions at the top of a file. It misses methods, functions with a decorator, inside another one, or in an `if` or `try`, one that the
   file also uses without calling it, as in `HANDLERS = {"refund": refund}`, and bodies such as `return None`. It reports a function that a framework calls by its
   name and that may do nothing, except for the names of pytest's hooks, and `upgrade` and `downgrade`, which Alembic calls. Its words for "nothing happens" are English.

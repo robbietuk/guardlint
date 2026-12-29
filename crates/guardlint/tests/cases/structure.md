@@ -483,6 +483,83 @@ def downgrade() -> None:
     pass
 ```
 
+## A client that is set without `global`
+
+The function sets a variable of its own, and the others go on reading `None`.
+
+```toml
+select = ["structure/no-hidden-global"]
+```
+
+```python
+import sys
+
+_client: object | None = None
+_out = _err = None
+cache = None
+limit = None
+page = None
+retries = 3
+
+
+def connect(url: str) -> None:
+    _client = url  #! structure/no-hidden-global "a local variable of `connect`, so the module's `_client` stays `None`, and `send` reads that one"
+    print(_client)
+    _client = url.lower()
+
+
+def send(text: str) -> None:
+    if _client is None:
+        raise RuntimeError(text)
+
+
+def set_up_logging() -> None:
+    global _out, err
+    _out = sys.stdout
+    _err = sys.stderr  #! structure/no-hidden-global
+
+
+def error_stream() -> object:
+    return _err or _out
+
+
+class Shop:
+    page = 1
+
+    def open(self) -> None:
+        def later() -> None:
+            page, _ = 2, 3  #! structure/no-hidden-global "a local variable of `later`"
+
+        later()
+
+    def show(self) -> object:
+        return page
+
+
+def fill(rows: list[str]) -> list[str]:
+    cache = rows
+
+    def first() -> str:
+        cache = rows[1:]
+        return cache[0]
+
+    return [first(), *cache]
+
+
+def try_twice(limit: int) -> int:
+    limit = limit * 2
+    return limit
+
+
+def configure(value: int) -> int:
+    retries = value
+    return retries
+
+
+def attempts() -> int:
+    return retries
+```
+
 ## Two modules that need each other, and an interface that imports both
 
 Each import that is part of the cycle counts, and none of those around it.
