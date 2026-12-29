@@ -431,7 +431,7 @@ fn links_inside_the_project_keep_their_names_through_a_link() {
         outcome.err
     );
     // An error has the path as it was named.
-    let missing = link.join("src/missing.py");
+    let missing = link.join("src").join("missing.py");
     let missing = missing.to_str().unwrap();
     let outcome = run(&real, &["check", "--config", "guardlint.toml", missing]);
     assert!(
