@@ -375,8 +375,25 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
   optimization on a busy computer with 4 cores, so take only the proportion from it.
 
+## Small rules from papers
+
+On December 29, 2026, three ideas from papers about code by agents ([issue 362](https://github.com/robbietuk/guardlint/issues/362)) were tried on 15 packages from PyPI,
+4,331 files, and on the library of Python 3.13 with the packages installed beside it, 5,380 files. The packages are the wheels of aider-chat 0.16.0,
+basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, Django 5.2, fastmcp 2.10.0, hermes-agent 0.19.0, mcp-agent 0.2.6, NetworkX 3.4.2, openai-agents
+0.30.0, pip 25.1.1, pydantic 2.11.7, Rich 14.0.0, serena-agent 2.1.0 and thailint 0.25.1. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 in strict mode do not
+report the rules' examples for what they are.
+
+**A function with only a docstring.** `no-empty-function` made one finding in the packages, a function in mcp-agent that should set up telemetry and does nothing.
+In the library and the installed packages it made 20, all tests in NumPy's f2py that say what they check and check nothing. Claude read all 21, and all should
+change. Ruff only says that the `pass` below such a docstring is not needed, and takes it out. Without the limits of the rule there are many more: 455 methods in the 15 packages, most of
+them there for others to override. Nine other functions in all these files do nothing on purpose. The rule leaves them out, because they are passed on as callbacks
+or say so, such as `email.encoders.encode_noop`.
+
 ## Known gaps
 
+- `no-empty-function` looks only at functions at the top of a file. It misses methods, functions with a decorator, inside another one, or in an `if` or `try`, one that the
+  file also uses without calling it, as in `HANDLERS = {"refund": refund}`, and bodies such as `return None`. It reports a function that a framework calls by its
+  name and that may do nothing, except for the names of pytest's hooks, and `upgrade` and `downgrade`, which Alembic calls. Its words for "nothing happens" are English.
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
   one. It takes `load(path)` and `save(path)` for the same with another name, because it can't tell which names belong to the project. It misses short
   functions that differ only in their texts, and copies of one name in one file.

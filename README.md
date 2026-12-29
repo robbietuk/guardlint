@@ -102,7 +102,7 @@ Your next rule can come from your next review:
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 45 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
+- Look for habits common in agent-written code, with 46 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 17 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -157,7 +157,7 @@ took 4.70 seconds for the same four.
 
 ## Built-in lints
 
-These look for habits common in agent-written code. Sixteen are on by default:
+These look for habits common in agent-written code. Seventeen are on by default:
 
 | Lint | What it bans |
 | --- | --- |
@@ -177,6 +177,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 | `comments/no-change-notes` | Comments that narrate an edit |
 | `comments/no-unfinished` | Comments that admit the work is not finished, such as `TODO` or "for now" |
 | `structure/max-file-lines` | Files longer than 1,000 lines |
+| `structure/no-empty-function` | A function with a docstring and nothing else |
 
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.

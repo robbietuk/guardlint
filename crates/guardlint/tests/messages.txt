@@ -1717,6 +1717,29 @@ structure/max-file-lines
     x = 1  (1001 times)
 1:1 to 1:1 this file has 1001 lines, and the limit is 1000
 
+structure/no-empty-function
+===========================
+
+    def f(x: int) -> None:
+        """Pay it back."""
+1:5 to 1:6 `f` has only a docstring, so calling it does nothing
+
+    async def f(x):
+        """Pay it back."""
+        pass
+1:11 to 1:12 `f` has only a docstring, so calling it does nothing
+
+    def f(x) -> int:
+        """Pay it back."""
+        ...
+
+    f(1)
+1:5 to 1:6 `f` has only a docstring, so calling it does nothing
+
+    def test_f():
+        """It is paid back."""
+1:5 to 1:11 `test_f` has only a docstring, so calling it does nothing
+
 structure/max-instance-attributes
 =================================
 

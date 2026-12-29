@@ -368,6 +368,121 @@ class Maker:
         self.made = 1
 ```
 
+## Functions that were never written
+
+A docstring alone is a promise. What stands there for others, or says that it does nothing, is left alone.
+
+```toml
+select = ["structure/no-empty-function"]
+```
+
+```python
+from collections.abc import Callable
+from typing import overload
+
+import click
+
+
+def refund(amount: int) -> None:  #! structure/no-empty-function "`refund` has only a docstring"
+    """Refund the customer."""
+
+
+async def close(user: int, *, why: str) -> bool:  #! structure/no-empty-function
+    """Close the account, and refund what is open."""
+    ...
+
+
+def test_refund_is_sent() -> None:  #! structure/no-empty-function
+    """A refund reaches the customer.
+
+    TODO: write it.
+    """
+    pass
+
+
+def operate(x: int) -> None:  #! structure/no-empty-function
+    """Start a new operation. There is no option for that yet."""
+
+
+def skip_refund(amount: int) -> None:
+    """Does nothing: cash is never refunded."""
+
+
+def on_cash(amount: int) -> None:
+    """A no-op."""
+
+
+def _noop_refund(amount: int) -> None:
+    """For shops that take only cash."""
+
+
+def _on_sent(amount: int) -> None:
+    """Called when a refund is sent."""
+
+
+SENT: Callable[[int], None] = _on_sent
+
+
+@click.group()
+def shop() -> None:
+    """Commands of the shop."""
+
+
+@overload
+def find(name: str) -> int:
+    """Find by name."""
+
+
+@overload
+def find(name: int) -> int:
+    """Find by number."""
+
+
+def find(name: str | int) -> int:
+    """Find it."""
+    return int(name)
+
+
+def later(amount: int) -> None:
+    """Refund next year."""
+    raise NotImplementedError
+
+
+try:
+    from fast import sync
+except ImportError:
+
+    def sync(path: str) -> None:
+        """Write the file to the disk."""
+
+
+class Payment:
+    def refund(self) -> None:
+        """Refund the customer."""
+
+    def __init__(self) -> None:
+        """Make a payment."""
+
+
+refund(1)
+```
+
+```python shop.pyi
+def refund(amount: int) -> None:
+    """Refund the customer."""
+```
+
+```python migrations/a1_merge.py
+def upgrade() -> None:
+    """Upgrade schema."""
+    pass
+
+
+def downgrade() -> None:
+    """Downgrade schema."""
+    pass
+```
+
 ## Two modules that need each other, and an interface that imports both
 
 Each import that is part of the cycle counts, and none of those around it.

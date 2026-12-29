@@ -2,6 +2,7 @@
 
 mod copies;
 mod cycles;
+mod empty;
 
 use std::collections::BTreeSet;
 
@@ -34,6 +35,7 @@ impl Plugin for Structure {
             .unwrap_or(7);
         Ok(vec![
             Box::new(MaxFileLines::new(lines, count.unwrap_or_default())),
+            Box::new(empty::EmptyFunction::new()),
             Box::new(MaxInstanceAttributes::new(attributes)),
             Box::new(DiscardedArgument::new()),
             Box::new(copies::CopiedFunction::new()),
