@@ -37,6 +37,8 @@ use crate::{Ranged, TextRange, TextSize};
 /// Types in quotes are shorter than this many bytes, give or take a very rare one.
 const LONG_STRING: usize = 2000;
 
+mod loosened;
+
 const SYNTAX_ERROR: &str = "guardlint/syntax-error";
 const NOT_CHECKED: &str = "guardlint/not-checked";
 const INTERNAL_ERROR: &str = "guardlint/internal-error";

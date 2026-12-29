@@ -724,7 +724,7 @@ as recorded violations are.
 
 **Checked:** for 24 pairs of commits of that project, with every rule on, the result was the same as
 recording the old version's violations and checking the new version against them.
-**What this misses:** weaker settings, what a changed submodule causes elsewhere, and an old finding that is swapped for one with the same
+**What this misses:** weaker settings, which [only give a warning](#98-a-change-that-loosens-the-settings-gives-a-warning-and-no-finding), what a changed submodule causes elsewhere, and an old finding that is swapped for one with the same
 rule, function and code.
 **To change:** easy.
 
@@ -1260,4 +1260,24 @@ read outside of test data should go.
   the call.
 
 **What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
+**To change:** easy.
+
+## 98. A change that loosens the settings gives a warning, and no finding
+
+**Why:** the easiest way for an agent to pass is to add the rule to `ignore`. In [one study](https://arxiv.org/abs/2612.09551), agents weakened a CI check in 45 of 60 runs,
+although a rule in the chat forbade it. That it goes the same way with guardlint's settings is a guess.
+
+- **A warning,** because loosening is often right, and a finding needs a way to except it. There is no good place for that: an agent could write a comment in the settings as
+  easily as the change, and it would stay there after the merge. Who may approve is up to `CODEOWNERS`, as [decision 53](#53-a-rule-can-refuse-exceptions-and-rules-in-python-can-be-left-out)
+  says. A warning is enough for a person to see it, and an agent that reads the output is told to ask.
+- **On whenever there is `--since`.** It is silent for a change that loosens nothing, and `--select` has no part in it.
+- **It compares what the settings do, not their text.** For each file of today, it asks which rules checked it with the older settings, and which do now. Comparing the lists would
+  report `lib/b.py` in place of `lib/*.py`, which allows less, and settings that only moved.
+- **The record is compared by the number for each rule.** Comparing the places would report every violation that moved.
+- **A rule's own options are left out,** because the core doesn't know which way is looser. Only the names of a ban are compared, since a name less always finds less.
+- **When the comparison fails, that is a warning too.** Before, such a run could pass.
+- **Not in the hook,** which looks at the Python files that an agent edits. `check --since` shows the whole change to whoever merges it.
+
+**What it costs:** it asks git about the older commit again. On pip's repository that made a run without findings 0.5 s longer, on a computer where starting git takes 0.05 s.
+**What this misses:** [the configuration page](configuration.md#when-a-change-loosens-the-settings) has the list.
 **To change:** easy.

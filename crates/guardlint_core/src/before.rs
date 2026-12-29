@@ -414,6 +414,12 @@ impl Before {
         Old::Same(self.places.shown(&path))
     }
 
+    /// The old path of a file that git sees as renamed.
+    pub(crate) fn moved_from(&self, path: &Path) -> Option<PathBuf> {
+        let old = self.renamed.get(&self.places.real(path))?;
+        Some(self.places.shown(old))
+    }
+
     /// Whether the file at `path` is the same as it was there.
     pub(crate) fn is_same(&self, path: &Path) -> bool {
         matches!(self.at(path), Old::Same(_))
