@@ -373,9 +373,10 @@ blocks and operators, which a quick look shows.
 After an error, the parser can go back and read code as text or text as code, mostly around an
 f-string that is never closed, and in a notebook it can find a command. Only the parser knows where,
 so a file with enough code after such a place is parsed once more, and what the parser read is
-counted. That is slow, so it is not done for f-strings that are plainly right. Those have no
-line breaks, other f-strings or quotes of their own kind in their braces, and no strings with
-braces or backslashes there. The parser gets more stack when it needs it (its option `stacker`, as in Ruff).
+counted. That is slow, so it is not done for f-strings that are plainly right. In their
+braces, those have no line breaks, other f-strings, quotes of their own kind or brackets that don't
+match, and no strings with braces or backslashes. The parser gets more stack when it needs it (its
+option `stacker`, as in Ruff).
 A long string that can be a type is counted as code too, if it is valid code. ty reads such a string
 even where its closing quote is missing.
 **What this still misses:** a long string that stands where a type goes and is not valid code. A few

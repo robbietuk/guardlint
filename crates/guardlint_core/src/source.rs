@@ -654,6 +654,8 @@ struct Doubt {
     open: usize,
     start: usize,
     quote: char,
+    /// The brackets that are open in it.
+    brackets: Vec<TokenKind>,
     /// The blocks in this line of code. In a bracket that is never closed, only the parser finds
     /// where they start.
     blocks: usize,
@@ -667,6 +669,7 @@ impl Doubt {
             TokenKind::FStringStart | TokenKind::TStringStart => {
                 self.open += 1;
                 if self.open == 1 {
+                    self.brackets.clear();
                     self.start = token.start().into();
                     self.quote = source[token.range()]
                         .chars()
@@ -688,6 +691,14 @@ impl Doubt {
             | TokenKind::NonLogicalNewline
             | TokenKind::Newline
             | TokenKind::EndOfFile => true,
+            TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace if self.open > 0 => {
+                self.brackets.push(kind);
+                false
+            }
+            // The parser can take the text after a wrong bracket for code.
+            TokenKind::Rpar => self.brackets.pop() != Some(TokenKind::Lpar),
+            TokenKind::Rsqb => self.brackets.pop() != Some(TokenKind::Lsqb),
+            TokenKind::Rbrace => self.brackets.pop() != Some(TokenKind::Lbrace),
             _ => false,
         };
         if odd && self.open > 0 {
@@ -1164,6 +1175,7 @@ mod tests {
             // Only the parser finds these blocks and this code.
             "f(\nclass A: pass\n".to_string() + &"match a:\n case b:\n  ".repeat(MAX_OPEN + 1),
             format!("f'{{a;a '''\n{}", "-".repeat(many)),
+            format!("f'{{*[}}finally: ...}}{{{{f\"%' '''\n{}", "-".repeat(many)),
             format!("f'{{a b \"\"\"\n{}1\n\"\"\"}}'\n", "-".repeat(many)),
             format!("f'{{a b \"\"\"\r{}1\r\"\"\"}}'\r", "-".repeat(many)),
         ] {
@@ -1260,6 +1272,7 @@ mod tests {
             "f'a\n",
             "f'{a[\"{\"]}'",
             "f'{a \"\"\"\n\"\"\"}'",
+            "f'{*[}finally: ...}{{'",
             "f'{f\"{a}\"}'",
             "f'{a['b']}'",
             "f'''{\na}'''",

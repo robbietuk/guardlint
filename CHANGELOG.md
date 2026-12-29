@@ -131,8 +131,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   what `x or 0` does, which it found already.
 - **`modern/no-manual-deprecation` sees that a function or its class has `@deprecated` already.** It said that only running the code shows
   that it is deprecated. Now it says to remove the call, and `category=None` from the decorator if it has that, so that it still warns.
-- **An error can no longer hide code that is nested too deeply**, such as an f-string with an unclosed brace before it. The same goes for
-  a type in quotes and for cells of a notebook after one with an error. All of these stopped the whole run with a stack overflow.
+- **Code that is nested too deeply is reported after an error too**, such as an f-string with an unclosed brace. The same goes for a type
+  in quotes and for cells of a notebook after one with an error. All of these stopped the whole run with a stack overflow. A few odd
+  kinds of broken code still can.
 - **A notebook with code that is nested too deeply** is reported, as any other file is. Before, it stopped the whole run with a
   stack overflow.
 - **The help of `modern/no-type-checking-imports` no longer says that a `lazy` import costs nothing.** `@dataclass` and `NamedTuple`
