@@ -2705,7 +2705,6 @@ impl<'a, 'db> Walk<'a, 'db> {
             .collect()
     }
 
-
     /// Whether ty finds nothing at any step of an expression such as `unittest.mock`, so that it may be
     /// a module that this file does not import.
     fn may_be_in_module(&self, object: &Expr) -> bool {
