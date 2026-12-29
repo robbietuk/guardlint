@@ -238,14 +238,16 @@ impl Rule for OldName {
             report.report(found.range, message);
             return;
         }
-        let why = if found.resolution == Resolution::MixedIn {
-            "this class doesn't define it, but one that inherits from it may have it"
-        } else {
-            "the object has no known type"
+        let doubt = match found.resolution {
+            Resolution::MixedIn => {
+                "this class doesn't define it, but one that inherits from it may have it"
+            }
+            Resolution::SomeTypes => "it may be of another type",
+            _ => "the object has no known type",
         };
         report.report_possible(
             found.range,
-            format!("{message}, if this is asyncio's: {why}"),
+            format!("{message}, if this is asyncio's: {doubt}"),
         );
     }
 }
