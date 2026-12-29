@@ -455,7 +455,10 @@ impl Engine {
         let default = self.include();
         let is_whole = paths.is_empty();
         let root = &self.config.root;
-        let shows_all = is_whole || paths.iter().any(|path| files::as_in(root, path) == *root);
+        // Looking through links takes time, and many files can be named.
+        let is_root =
+            |path: &PathBuf| root.join(path).is_dir() && files::as_in(root, path) == *root;
+        let shows_all = is_whole || paths.iter().any(is_root);
         let paths = if is_whole { &default } else { paths };
         let found = files::find(root, paths, &self.config.include, &self.exclude)?;
         let mut jobs: Vec<Job> = found

@@ -291,8 +291,11 @@ fn link_folder(to: &Path, link: &Path) {
     std::os::unix::fs::symlink(to, link).unwrap();
     #[cfg(windows)]
     {
+        // It takes a `/` in a path for the start of an option. The parts of a path are joined with `\`.
+        let plain = |path: &Path| path.components().collect::<std::path::PathBuf>();
         let mut make = std::process::Command::new("cmd");
-        make.args(["/C", "mklink", "/J"]).arg(link).arg(to);
+        make.args(["/C", "mklink", "/J"])
+            .args([plain(link), plain(to)]);
         let done = make.output().unwrap();
         assert!(done.status.success(), "{done:?}");
     }
