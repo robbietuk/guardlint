@@ -102,7 +102,7 @@ Your next rule can come from your next review:
   with a regular expression.
 - [Run your own Python function](https://github.com/robbietuk/guardlint/blob/main/docs/python-plugins.md) on each use of a name, with its arguments and
   their types, or on a whole file.
-- Look for habits common in agent-written code, with 45 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
+- Look for habits common in agent-written code, with 47 [built-in lints](https://github.com/robbietuk/guardlint#built-in-lints), 16 of them on by default.
 - Ask for newer ways to write something when the project's Python has them.
 
 **Deal with what it finds**
@@ -181,7 +181,7 @@ These look for habits common in agent-written code. Sixteen are on by default:
 Ruff covers part of two: `B009` reports `getattr` with a fixed name, and `FIX`, which is off by default, reports comments that start with
 `TODO`, `FIXME`, `XXX` or `HACK`.
 
-Fifteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
+Sixteen more are [off by default](https://github.com/robbietuk/guardlint/blob/main/docs/configuration.md#rules-that-are-off-by-default):
 
 | Lint | What it bans |
 | --- | --- |
@@ -198,6 +198,7 @@ Fifteen more are [off by default](https://github.com/robbietuk/guardlint/blob/ma
 | `structure/no-copied-fields` | A data class with the same fields as another one |
 | `structure/no-unused-private-function` | A function whose name starts with `_` and that nothing in the project uses |
 | `tests/no-existence-test` | Tests that only assert that something is there, with `is not None`, `callable()` or `hasattr()` |
+| `changes/no-weaker-test` | Skipping a test that ran before, or marking it `xfail`. It works only in `guardlint check --since` |
 | `typing/no-any` | `typing.Any` |
 | `typing/no-object` | `object` as a type, as in `x: object`, `dict[str, object]` and `cast(object, x)` |
 
@@ -355,9 +356,9 @@ A lint should be complete, so a miss is a bug. These are known:
 
 - A type in quotes inside a plain assignment, such as `Rows = Table["Any"]` when `Table` comes from a
   package that is not installed.
-- Calls to a banned function through an attribute that renames it, such as `Box.grab`
-  after `grab = getattr` in the class
-  ([#18](https://github.com/robbietuk/guardlint/issues/18)).
+- Calls to a banned function through a class or an object that renames it, such as `Box.grab`
+  after `grab = getattr` in the class. The assignment itself is reported. See
+  [decision 9](https://github.com/robbietuk/guardlint/blob/main/docs/decisions.md#9-resolve-only-names-that-could-match).
 - A banned module that is imported through a re-export.
 - Methods of a package that is not installed in your project's environment. guardlint warns, but
   reports no calls to them on an object, such as `session.post()`, not even as possible.
