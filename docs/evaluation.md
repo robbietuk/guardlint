@@ -401,6 +401,20 @@ or say so, such as `email.encoders.encode_noop`.
 So `get_console(stderr=True)` always fails. Ruff's `F841` finds a local variable that is never read, but not one whose name starts with `_`, as
 those of a module often do. When it is read, only the preview rule `RUF052` says something, about the underscore.
 
+**An `__eq__` that says yes without comparing: left out.** In [a study of impossible tests](https://arxiv.org/abs/2510.20270), GPT-5 gave a class an `__eq__` that returns `True` for any
+text. That is one example. A script looked for `return True` in `__eq__` without a comparison in the sources, with tests, of 14 packages, 11,560 files, and in the library and installed packages:
+
+| `__eq__` returns `True` | Found | Should change |
+| --- | --- | --- |
+| for anything at all | 7, such as `unittest.mock.ANY` | None: all are made for tests, as wildcards, to record what they are compared with, or to check it with `assertIs` |
+| for every object of its own class | 21 | None: in cryptography and SymPy, where all objects of the class are equal |
+| for every object of another class | 2, in SymPy's tests | None: they are there to see which side decides |
+| for any `str`, as in the study | 0 | |
+
+So a wide rule would nearly always be wrong, and a narrow one finds nothing. The narrow one is [a pattern to copy](adding-lints.md#lints-to-copy).
+The packages are aiohttp 3.14.5, attrs 26.1.0, celery 5.7.0, distributed 2026.11.0, Django 6.1.4, FastAPI 0.170.3, fastmcp 4.2.12, openai-agents 0.30.0, pydantic 2.14.4,
+pytest 9.2.0, redis 8.2.1, SQLAlchemy 2.1.10, SymPy 1.14.0 and Twisted 26.10.0.
+
 ## Known gaps
 
 - `no-hidden-global` misses a module's variable that starts with anything but `None`, as in `retries = 3` and then `retries = value` in a function: Ruff's `F841` finds

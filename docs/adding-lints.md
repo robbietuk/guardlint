@@ -289,7 +289,7 @@ time limit may be in there.
 
 ## Lints to copy
 
-Both come from mistakes that coding agents made in a trial, and neither is certain. Copy the ones that suit
+All three come from mistakes that coding agents made in trials, and none is certain. Copy the ones that suit
 the project.
 
 **A value that only a comment keeps equal.** Agents write a constant twice and note that it is "the same
@@ -319,6 +319,29 @@ names = ["os.execv", "os.execve", "os.execvp", "os.execvpe"]
 message = "Check at every start whether the program needs this environment, not only after the action that led here. Otherwise the next ordinary start runs without it."
 bad = ["import os\nos.execve('a', [], {})"]
 good = ["import os\nos.getcwd()"]
+```
+
+**An object that equals any text.** An agent wrote this to pass tests that contradicted each other. It makes every
+comparison with a text succeed. In about 21,000 files from PyPI and Python's library, the pattern found nothing:
+
+```toml
+[[pattern]]
+id = "no-equal-to-any-text"
+match = """
+def __eq__(self, $OTHER):
+    $$$_
+    if isinstance($OTHER, str):
+        return True
+    $$$_
+"""
+message = "Compare the value, as in `return self.value == other`. If only a test asks for this, the test may be wrong: say so. `return isinstance(other, str)` is no fix."
+bad = [
+    "class Code:\n    def __eq__(self, other):\n        if isinstance(other, str):\n            return True\n        return False",
+    "class Code:\n    def __eq__(self, other: object) -> bool:\n        if isinstance(other, str):\n            return True\n        return NotImplemented",
+]
+good = [
+    "class Code:\n    def __eq__(self, other):\n        if isinstance(other, str):\n            return self.value == other\n        return NotImplemented",
+]
 ```
 
 ## Lints to copy for tests

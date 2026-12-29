@@ -1182,3 +1182,18 @@ enough for the linters. Only the docstring says that the caller needs the error.
 
 **What this misses:** a change that deletes the promise too, and the shapes in [Known gaps](evaluation.md#known-gaps).
 **To change:** easy.
+
+## 89. Of three small rules from papers, two are built, and each finds only the plainest case
+
+**Why:** [issue 362](https://github.com/robbietuk/guardlint/issues/362) has three ideas that look at one file. Each was counted first:
+[the numbers](evaluation.md#small-rules-from-papers).
+
+- **`no-empty-function` looks only at functions at the top of a file.** A method with only a docstring is mostly there for others to override, and one file doesn't say so.
+- **A function that is passed on, or that says that it does nothing, is left out.** Whoever writes "does nothing" in the docstring has told the caller, which is all the rule wants.
+- **`no-hidden-global` looks only at variables that stay `None`.** The issue proposes any assignment that the function never reads. Ruff's `F841` has most of those, and the rest found nothing of use. The one
+  real bug was in a function that does read its variable. What shows the mistake is that another function reads a value that can only be `None`.
+- **No rule for an `__eq__` that returns `True` without comparing.** 30 of these were found, and all are right. For any text, as an agent wrote it, there were none, so that is a pattern to copy.
+- **Both are on by default,** although they find little: all 22 findings in 9,711 files should change.
+
+**What this misses:** [Known gaps](evaluation.md#known-gaps) has the list.
+**To change:** easy.
