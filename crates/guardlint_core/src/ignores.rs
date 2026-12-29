@@ -43,6 +43,16 @@ pub(crate) struct Ignore {
 }
 
 impl Ignore {
+    /// The lines of code that it is about.
+    pub(crate) fn code(&self) -> Span {
+        Span {
+            line: self.line,
+            column: 1,
+            end_line: self.last_line,
+            end_column: 2,
+        }
+    }
+
     /// An exception covers a finding that starts or ends on its line. One above the code covers
     /// what starts in the statement below it, and the comment right below it, which may have no
     /// other place for one.
@@ -190,6 +200,13 @@ fn rules_in<'t>(exception: &Captures<'t>) -> impl Iterator<Item = &'t str> {
         .split(',')
         .map(str::trim)
         .filter(|rule| !rule.is_empty())
+}
+
+/// The text without the exception that it ends with, if any.
+pub(crate) fn without_any_exception(text: &str) -> &str {
+    COMMENT
+        .find(text)
+        .map_or(text, |exception| &text[..exception.start()])
 }
 
 /// The comment without an exception for one of the `active` rules, and without its reason.

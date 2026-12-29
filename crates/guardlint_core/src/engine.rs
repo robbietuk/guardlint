@@ -107,6 +107,23 @@ pub struct Exception {
     pub line: usize,
     pub rules: Vec<String>,
     pub reason: String,
+    /// What it silences, by rule and [`Finding::place`]. Its own text is not part of that place.
+    #[serde(skip)]
+    pub(crate) silences: BTreeMap<String, BTreeMap<String, Silenced>>,
+    /// The place of the code it is about, for the rules that it silences nothing of.
+    #[serde(skip)]
+    pub(crate) code: String,
+}
+
+/// How much is silenced in one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Silenced {
+    /// A finding that two exceptions silence counts for both, so that neither can be added unseen.
+    pub matches: usize,
+    /// Here it counts only for the first, so that a second finding is seen when one of them moves there.
+    pub findings: usize,
+    /// Those of `findings` that are certain.
+    pub certain: usize,
 }
 
 impl Report {
@@ -295,7 +312,7 @@ impl Engine {
         if !config.wants_python_plugins(select) {
             config.no_python_plugins = Some(NOT_SELECTED.to_string());
         }
-        let (environment, python) = find_environment(&config)?;
+        let (environment, packages) = find_environment(&config)?;
         let removed = Removed::of(plugins);
         let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
@@ -306,7 +323,8 @@ impl Engine {
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let project = Project::open(&config, python, &borrowed, None)?;
+        let conda = packages.conda_prefix().map(Path::to_path_buf);
+        let project = Project::open(&config, packages, &borrowed, None)?;
         names.group_by_kind(&project.kinds);
         if !names.classes.is_empty() {
             let resolver = project.resolver()?;
@@ -328,10 +346,16 @@ impl Engine {
             })
             .filter_map(|name| name.split('.').next())
             .collect();
-        let place = environment.prefix.as_ref().map_or_else(
+        let mut place = environment.prefix.as_ref().map_or_else(
             || "no virtual environment was found".to_string(),
             |prefix| format!("looked in {}", prefix.display()),
         );
+        if let Some(conda) = conda {
+            place = format!(
+                "{place} and in the active conda environment {}",
+                conda.display()
+            );
+        }
         let hidden = project.hidden.iter().map(|name| {
             let module = name.split('.').next().unwrap_or(name);
             format!(
@@ -354,7 +378,12 @@ impl Engine {
             names.push(format!("`{name}`"));
         }
         let not_found = missing.iter().chain(only_folders.keys()).copied().collect();
-        let own = files::folders_of_packages(&config.root, &not_found);
+        let mut own = files::folders_of_packages(&config.root, &not_found);
+        // To add a folder to `src` that is in it already would change nothing.
+        let sources = config.source_roots(Path::is_dir)?;
+        own.retain(|_, folder| {
+            !sources.contains(&files::absolute(&config.root, Path::new(folder)))
+        });
         let only_folders = only_folders.into_iter().map(|(package, names)| {
             format!(
                 "there is a folder `{package}`, but nothing in it is called {} ({place}), so rules \
@@ -451,16 +480,26 @@ impl Engine {
     /// What the settings keep from being reported: a line for each kind.
     pub fn exceptions_in_settings(&self) -> Vec<String> {
         let mut found = Vec::new();
+        if !self.config.include.is_empty() {
+            let paths: Vec<_> = self
+                .config
+                .include
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            found.push(format!("only checked: {}", paths.join(", ")));
+        }
         if !self.config.exclude.is_empty() {
             let paths = self.config.exclude.join(", ");
             found.push(format!("not checked: {paths}"));
         }
-        let rules = || self.checker.rules.iter().chain(&self.unselected);
-        let off: Vec<&str> = rules()
+        // Not one that the settings turn off and `--select` turned on.
+        let mut off: Vec<&str> = self
+            .unselected
+            .iter()
             .filter(|rule| self.config.turns_off(&rule.id, rule.info().default))
             .map(|rule| rule.id.as_str())
             .collect();
-        let mut off = off;
         if self.leaves_out_python() && picked(&self.config.ignore, PYTHON) {
             off.push(PYTHON);
         }
@@ -573,12 +612,21 @@ impl Engine {
         for rule in self.checker.rules.iter() {
             lists.push((format!("`allow-in` for `{}`", rule.id), &rule.allow_in));
         }
+        let mut skipped = Vec::new();
         if lists
             .iter()
             .any(|(_, list)| list.unused(root).next().is_some())
         {
             // A pattern can be about something that was not looked at, for several reasons.
-            for path in files::with_skipped(root) {
+            let (paths, folders) = files::with_skipped(root);
+            skipped = folders;
+            for folder in &skipped {
+                for (_, list) in &lists {
+                    // For patterns such as `**/build/*.py`.
+                    list.matches(&format!("{folder}/_.py"));
+                }
+            }
+            for path in paths {
                 for (_, list) in &lists {
                     list.matches(&path);
                     // What is in it was not listed, and `folder/**` is about that.
@@ -586,8 +634,15 @@ impl Engine {
                 }
             }
         }
+        // Nobody looked into a folder that git ignores, so nothing is known about a pattern for that.
+        let is_known = |pattern: &&str| {
+            !skipped.iter().any(|folder| {
+                let inside = pattern.strip_prefix(folder.as_str());
+                inside.is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
         notes.extend(lists.iter().flat_map(|(name, list)| {
-            list.unused(root).map(move |pattern| {
+            list.unused(root).filter(is_known).map(move |pattern| {
                 format!(
                     "{name} has `{pattern}`, which matches nothing in the project. Check the \
                      spelling."
@@ -617,31 +672,16 @@ impl Engine {
             .chain(&self.unselected)
             .map(|entry| entry.id.as_str())
             .collect();
-        // An exception that has no effect is a finding, and not one to review.
-        let refused = |rule: &String| {
-            let options = self.config.rules.get(rule);
-            options.is_some_and(|options| options.inline_exceptions == Some(false))
-        };
-        let exceptions = results
-            .iter()
-            .flat_map(|result| {
-                result
-                    .ignores
-                    .iter()
-                    .filter(|ignore| !ignore.rules.is_empty() && !ignore.reason.is_empty())
-                    .filter(|ignore| !ignore.rules.iter().all(refused))
-                    .map(|ignore| Exception {
-                        path: result.path.clone(),
-                        line: ignore.line,
-                        rules: ignore.rules.clone(),
-                        reason: ignore.reason.clone(),
-                    })
-            })
-            .collect();
         let paths = results.iter().map(|result| result.path.clone()).collect();
+        let mut exceptions = Vec::new();
         let findings = results
             .into_iter()
-            .map(|result| checker.settle(result, &known, &self.removed, &self.config))
+            .map(|result| {
+                let (findings, excepted) =
+                    checker.settle(result, &known, &self.removed, &self.config);
+                exceptions.extend(excepted);
+                findings
+            })
             .collect();
         Ok(Report {
             paths,
@@ -716,13 +756,15 @@ impl Engine {
             .collect()
     }
 
-    /// What `paths`, given relative to the project root, had before a change. The findings of a
-    /// renamed file are given with its new path. The settings and rules are today's.
+    /// What `paths`, given relative to the project root, had before a change. The findings and exceptions of a
+    /// renamed file are given with its new path. The settings and rules are today's. `if_failed` tells the
+    /// user what it means when a rule fails on the old code.
     pub(crate) fn check_before(
         &self,
         commit: &Commit,
         paths: &BTreeSet<&str>,
-    ) -> Result<(Vec<Finding>, Vec<String>)> {
+        if_failed: &str,
+    ) -> Result<Report> {
         let root = &self.config.root;
         let new: Vec<PathBuf> = paths
             .iter()
@@ -755,12 +797,15 @@ impl Engine {
             .collect();
         let mut notes = std::mem::take(&mut before.notes);
         if jobs.is_empty() {
-            return Ok((Vec::new(), notes));
+            return Ok(Report {
+                notes,
+                ..Report::default()
+            });
         }
         let mut names = Names::wanted(&self.checker.rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
-        let (_, python) = find_environment(&self.config)?;
-        let project = Project::open(&self.config, python, &borrowed, Some(Arc::new(before)))?;
+        let (_, packages) = find_environment(&self.config)?;
+        let project = Project::open(&self.config, packages, &borrowed, Some(Arc::new(before)))?;
         names.group_by_kind(&project.kinds);
         let checker = Checker {
             root: root.clone(),
@@ -768,22 +813,40 @@ impl Engine {
             names,
         };
         let report = self.run_on(&project, &checker, &jobs, true)?;
-        let mut findings = Vec::new();
-        for (found, paths) in report.findings.into_iter().zip(new_paths.values()) {
+        let mut old = Report::default();
+        let mut excepted: HashMap<String, Vec<Exception>> = HashMap::new();
+        for exception in report.exceptions {
+            let same_file = excepted.entry(exception.path.clone()).or_default();
+            same_file.push(exception);
+        }
+        let files = report.paths.iter().zip(report.findings);
+        for ((then, found), paths) in files.zip(new_paths.values()) {
             for path in paths {
-                findings.extend(found.iter().map(|finding| Finding {
+                old.paths.push((*path).to_string());
+                old.findings.push(
+                    found
+                        .iter()
+                        .map(|finding| Finding {
+                            path: (*path).to_string(),
+                            ..finding.clone()
+                        })
+                        .collect(),
+                );
+                let exceptions = excepted.get(then).into_iter().flatten();
+                old.exceptions.extend(exceptions.map(|exception| Exception {
                     path: (*path).to_string(),
-                    ..finding.clone()
+                    ..exception.clone()
                 }));
             }
         }
-        notes.extend(report.notes.into_iter().map(|why| {
-            format!(
-                "on the code at `{}`, {why}\nWhat such a rule finds is reported as new.",
-                commit.name
-            )
-        }));
-        Ok((findings, notes))
+        notes.extend(
+            report
+                .notes
+                .into_iter()
+                .map(|why| format!("on the code at `{}`, {why}\n{if_failed}", commit.name)),
+        );
+        old.notes = notes;
+        Ok(old)
     }
 }
 
@@ -932,7 +995,7 @@ impl Checker {
             let mut places = Places::of(&file);
             for (rule, span, reported) in found {
                 let place = if span.is_whole_file() {
-                    "the whole file".to_string()
+                    WHOLE_FILE.to_string()
                 } else {
                     places.describe(&span)
                 };
@@ -1039,15 +1102,18 @@ impl Checker {
         Ok(failed)
     }
 
-    /// Applies inline exceptions and turns what is left into findings.
+    /// Applies inline exceptions and turns what is left into findings. Also gives the exceptions to review.
     fn settle(
         &self,
         mut result: FileResult,
         known: &BTreeSet<&str>,
         removed: &Removed,
         config: &Config,
-    ) -> Vec<Finding> {
-        let mut used = vec![BTreeSet::new(); result.ignores.len()];
+    ) -> (Vec<Finding>, Vec<Exception>) {
+        // By rule, the places of what each exception silences.
+        let mut used: Vec<BTreeMap<&str, BTreeMap<String, Silenced>>> =
+            vec![BTreeMap::new(); result.ignores.len()];
+        let mut exceptions = Vec::new();
         let mut findings = result.problems;
         let lines: Vec<_> = result
             .found
@@ -1082,13 +1148,28 @@ impl Checker {
         for (found, lines) in result.found.iter().zip(&lines) {
             let entry = &self.rules[found.rule];
             let mut ignored = false;
+            let mut is_counted = false;
             for (index, ignore) in result.ignores.iter().enumerate() {
                 if covers(ignore, found, lines)
                     && !is_about_inner(ignore, found)
                     && (!is_about_comment[index].contains(&found.rule)
                         || ignore.is_in_comment(&found.span))
                 {
-                    used[index].insert(entry.id.as_str());
+                    let places = used[index].entry(entry.id.as_str()).or_default();
+                    let place = match &mut result.places {
+                        Some(all) if found.place != WHOLE_FILE => {
+                            all.describe_silenced(&found.span)
+                        }
+                        _ => found.place.clone(),
+                    };
+                    let silenced = places.entry(place).or_default();
+                    silenced.matches += 1;
+                    // One without a reason is not in the list, so what it silences would be lost.
+                    if !is_counted && !ignore.reason.is_empty() {
+                        silenced.findings += 1;
+                        silenced.certain += usize::from(found.certain);
+                        is_counted = true;
+                    }
                     ignored = true;
                 }
             }
@@ -1110,7 +1191,30 @@ impl Checker {
             .iter()
             .map(|&rule| (self.rules[rule].id.as_str(), &self.rules[rule]))
             .collect();
+        // An exception that has no effect is a finding, and not one to review.
+        let refused = |rule: &String| {
+            let options = config.rules.get(rule);
+            options.is_some_and(|options| options.inline_exceptions == Some(false))
+        };
         for (ignore, used) in result.ignores.iter().zip(used) {
+            if !ignore.rules.is_empty()
+                && !ignore.reason.is_empty()
+                && !ignore.rules.iter().all(refused)
+            {
+                let places = result.places.as_mut();
+                let code = places.map(|places| places.describe_silenced(&ignore.code()));
+                let silences = used.iter();
+                exceptions.push(Exception {
+                    path: result.path.clone(),
+                    line: ignore.line,
+                    rules: ignore.rules.clone(),
+                    reason: ignore.reason.clone(),
+                    silences: silences
+                        .map(|(rule, places)| ((*rule).to_string(), places.clone()))
+                        .collect(),
+                    code: code.unwrap_or_default(),
+                });
+            }
             let code = match &mut result.places {
                 Some(places) => places.describe(&ignore.span),
                 None => String::new(),
@@ -1128,7 +1232,8 @@ impl Checker {
                 });
             };
             let form = "Delete this comment, run guardlint again to see what the rule finds, and fix \
-                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`.";
+                        that. Only if the rule does not apply here, write `# guardlint: ignore[plugin/rule] why it does not`. The \
+                        reason needs at least four letters.";
             // Then a reason would not help either.
             let takes_none = ignore.rules.iter().all(|rule| {
                 active
@@ -1173,7 +1278,7 @@ impl Checker {
                             "Take the rule out of the exception, or delete it if that is the only one. {ASK}"
                         ),
                     );
-                } else if active.contains_key(rule.as_str()) && !used.contains(rule.as_str()) {
+                } else if active.contains_key(rule.as_str()) && !used.contains_key(rule.as_str()) {
                     report(
                         UNUSED_IGNORE,
                         format!("this exception for `{rule}` no longer matches anything"),
@@ -1183,9 +1288,12 @@ impl Checker {
             }
         }
         findings.sort();
-        findings
+        (findings, exceptions)
     }
 }
+
+/// The place of a finding about the file and none of its lines.
+const WHOLE_FILE: &str = "the whole file";
 
 /// A broken rule, before exceptions are applied.
 struct Found {
@@ -1415,22 +1523,55 @@ impl<'a, 'db> Walk<'a, 'db> {
         if self.in_string || (names.modules.is_empty() && names.by_import.is_empty()) {
             return;
         }
-        let Some(Expr::StringLiteral(module)) = call.arguments.find_argument_value("name", 0)
-        else {
+        let text_of = |name, position| match call.arguments.find_argument_value(name, position) {
+            Some(Expr::StringLiteral(text)) => Some(text.value.to_str()),
+            _ => None,
+        };
+        let Some(module) = text_of("name", 0) else {
             return;
         };
+        // `__import__("xml", {}, {}, [], 1)` is about a module beside this file.
+        let level = call.arguments.find_argument_value("level", 4);
+        if level.is_some_and(|level| self.file.text(level) != "0") {
+            return;
+        }
         let Some(function) = Dotted::read(&call.func) else {
             return;
         };
-        let builtin = function.root.id.as_str() == "__import__"
+        let is_builtin = (function.root.id.as_str() == "__import__"
             && function.rest.is_empty()
-            && matches!(self.bindings(&function), Bindings::Unknown);
-        if builtin
-            || self.is_imported(&function, "importlib.import_module")
+            && matches!(self.bindings(&function), Bindings::Unknown))
             || self.is_imported(&function, "importlib.__import__")
-            || self.is_imported(&function, "builtins.__import__")
-        {
-            self.see_module(module.value.to_str(), call.range());
+            || self.is_imported(&function, "builtins.__import__");
+        if is_builtin {
+            // As in `from xml import etree`.
+            let from = call.arguments.find_argument_value("fromlist", 3);
+            let listed = match from {
+                Some(Expr::List(list)) => &*list.elts,
+                Some(Expr::Tuple(tuple)) => &*tuple.elts,
+                _ => &[],
+            };
+            let listed = listed.iter().filter_map(Expr::as_string_literal_expr);
+            let inside: Vec<String> = listed
+                .map(|name| format!("{module}.{}", name.value.to_str()))
+                .collect();
+            let all: Vec<&str> = std::iter::once(module)
+                .chain(inside.iter().map(String::as_str))
+                .collect();
+            self.see_modules(&all, call.range());
+        } else if self.is_imported(&function, "importlib.import_module") {
+            // Each dot after the first goes up from the package.
+            let inside = module.trim_start_matches('.');
+            let dots = module.len() - inside.len();
+            let mut package = text_of("package", 1).unwrap_or_default();
+            for _ in 1..dots {
+                package = package.rsplit_once('.').map_or("", |(parent, _)| parent);
+            }
+            if dots == 0 {
+                self.see_module(module, call.range());
+            } else if !package.is_empty() {
+                self.see_module(&format!("{package}.{inside}"), call.range());
+            }
         }
     }
 
@@ -1451,6 +1592,11 @@ impl<'a, 'db> Walk<'a, 'db> {
     }
 
     fn see_module(&mut self, module: &str, range: TextRange) {
+        self.see_modules(&[module], range);
+    }
+
+    /// Reports each target once, however many of the modules it covers.
+    fn see_modules(&mut self, modules: &[&str], range: TextRange) {
         let names = &self.checker.names;
         let installed = names.modules.iter().map(|id| (id, Resolution::Definition));
         let missing = names
@@ -1458,7 +1604,11 @@ impl<'a, 'db> Walk<'a, 'db> {
             .values()
             .map(|id| (id, Resolution::ImportName));
         for (&id, resolution) in installed.chain(missing) {
-            if self.imports_module(&names.all[id], module) {
+            let banned = &names.all[id];
+            if modules
+                .iter()
+                .any(|module| self.imports_module(banned, module))
+            {
                 self.send(id, range, resolution, None);
             }
         }

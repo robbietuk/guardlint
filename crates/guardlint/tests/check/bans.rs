@@ -1,6 +1,6 @@
 //! Bans on names, methods and modules: which uses are found, and which look-alikes are not.
 
-use super::{BAN, bans, check_marks_among, findings, marked_lines, project, run};
+use super::{BAN, Command, bans, check_marks_among, findings, marked_lines, project, run};
 
 #[test]
 fn a_ban_follows_the_name_through_aliases_but_not_look_alikes() {
@@ -236,6 +236,18 @@ fn a_package_somewhere_in_the_project_is_found_once_src_names_its_folder() {
 }
 
 #[test]
+fn a_misspelt_name_in_a_package_that_src_has_gets_no_advice_about_src() {
+    let folder = project(&[
+        ("guardlint.toml", &bans(&["billing.data.laod"])),
+        ("billing/__init__.py", ""),
+        ("billing/data/x.py", "def load(): ...\n"),
+    ]);
+    let err = run(folder.path(), &["check"]).err;
+    assert!(err.contains("Check the spelling."), "{err}");
+    assert!(!err.contains("to `src`"), "{err}");
+}
+
+#[test]
 fn a_ban_on_a_package_in_the_project_environment_follows_types() {
     let config =
         "select = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n";
@@ -260,6 +272,126 @@ fn a_ban_on_a_package_in_the_project_environment_follows_types() {
         ]),
         ["2 local/web"]
     );
+}
+
+/// The path of a module in an environment made by `venv`, or by conda.
+fn installed(environment: &str, module: &str) -> String {
+    let packages = if cfg!(windows) {
+        "Lib/site-packages"
+    } else {
+        "lib/python3.12/site-packages"
+    };
+    format!("{environment}/{packages}/{module}")
+}
+
+#[test]
+fn a_hook_of_pre_commit_also_finds_packages_in_the_active_conda_environment() {
+    let config = |more: &str| {
+        format!(
+            "{more}\nselect = []\n[[ban]]\nid = 'web'\nnames = ['webby.Session.get']\nmessage = 'No.'\n"
+        )
+    };
+    let library = "class Session:\n    def get(self): ...\ndef open() -> Session: ...\n";
+    // One where the ban's method is found in no use, to see which package counts.
+    let other = "class Session:\n    def get(self): ...\ndef open() -> int: ...\n";
+    let venv = "home = .\nversion = 3.12.0\n";
+    let hook = "cache/py_env-python3.12";
+    let prek = "cache/python-abc";
+    let conda = "conda/envs/work";
+    let files = [
+        ("a.py", "import webby\nwebby.open().get()\n".to_string()),
+        ("cache/py_env-python3.12/pyvenv.cfg", venv.to_string()),
+        ("cache/python-abc/pyvenv.cfg", venv.to_string()),
+        ("cache/python-abc/.prek-hook.json", "{}".to_string()),
+        ("mine/pyvenv.cfg", venv.to_string()),
+    ];
+    let check = |settings: &str, more: &[(String, &str)], variables: &[(&str, &str)]| {
+        let settings = config(settings);
+        let empty = ["cache/py_env-python3.12", "cache/python-abc", "mine"]
+            .map(|environment| (installed(environment, "other.py"), ""));
+        let mut all: Vec<(&str, &str)> = vec![("guardlint.toml", &settings)];
+        all.extend(files.iter().map(|(path, text)| (*path, text.as_str())));
+        all.extend(empty.iter().map(|(path, text)| (path.as_str(), *text)));
+        all.extend(more.iter().map(|(path, text)| (path.as_str(), *text)));
+        let folder = project(&all);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_guardlint"));
+        command.args(["check", "a.py"]).current_dir(folder.path());
+        for name in [
+            "VIRTUAL_ENV",
+            "CONDA_PREFIX",
+            "CONDA_DEFAULT_ENV",
+            "_CONDA_ROOT",
+            "PRE_COMMIT",
+        ] {
+            command.env_remove(name);
+        }
+        for (name, value) in variables {
+            if ["VIRTUAL_ENV", "CONDA_PREFIX", "_CONDA_ROOT"].contains(name) {
+                command.env(name, folder.path().join(value));
+            } else {
+                command.env(name, value);
+            }
+        }
+        let output = command.output().unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        (out.contains("a.py:2:"), err)
+    };
+    let in_conda = [(installed(conda, "webby/__init__.py"), library)];
+    let started = [
+        ("PRE_COMMIT", "1"),
+        ("VIRTUAL_ENV", hook),
+        ("CONDA_PREFIX", conda),
+        ("CONDA_DEFAULT_ENV", "work"),
+    ];
+    // What differs from that, and whether the package in conda is found.
+    let cases: [(&[(&str, &str)], bool); 7] = [
+        (&[], true),
+        (&[("VIRTUAL_ENV", prek)], true),
+        // An environment that the user chose, as with `language: system`.
+        (&[("VIRTUAL_ENV", "mine")], false),
+        (&[("CONDA_DEFAULT_ENV", "base")], false),
+        (&[("_CONDA_ROOT", conda)], false),
+        (&[("CONDA_PREFIX", "nowhere")], false),
+        // One that holds only tools.
+        (&[("CONDA_PREFIX", "cache")], false),
+    ];
+    for (changed, expected) in cases {
+        let variables = [&started, changed].concat();
+        let (found, err) = check("", &in_conda, &variables);
+        assert_eq!(found, expected, "{changed:?}: {err}");
+        assert_eq!(err.contains("is not installed"), !expected, "{err}");
+        assert!(!err.contains("conda environment"), "{err}");
+    }
+    let (found, _) = check("", &in_conda, &started[1..]);
+    assert!(!found, "pre-commit did not start it");
+
+    // It says where it looked.
+    let (_, err) = check("", &[(installed(conda, "other.py"), "")], &started);
+    assert!(
+        err.contains("py_env-python3.12 and in the active conda environment "),
+        "{err}"
+    );
+
+    // What pre-commit installed for the hook comes first, and the project's own environment before both.
+    let both = [
+        &in_conda[..],
+        &[(installed(hook, "webby/__init__.py"), other)],
+    ]
+    .concat();
+    assert!(!check("", &both, &started).0);
+    let own = [
+        &in_conda[..],
+        &[
+            (".venv/pyvenv.cfg".to_string(), venv),
+            (installed(".venv", "other.py"), ""),
+        ],
+    ]
+    .concat();
+    let (found, err) = check("", &own, &started);
+    assert!(!found && err.contains(".venv), so"), "{err}");
+    let (found, err) = check("python = 'mine'", &in_conda, &started);
+    assert!(!found && err.contains("mine), so"), "{err}");
 }
 
 #[test]
@@ -1128,6 +1260,30 @@ def g(__import__): __import__("subprocess")
     assert_eq!(banned_lines("subprocess", source), marked_lines(source));
     let source = "__import__('nosuchpkg.api')  # bad\n";
     assert_eq!(banned_lines("nosuchpkg", source), marked_lines(source));
+
+    let source = r#"from importlib import import_module
+import_module(".etree", "xml")  # bad
+import_module(".etree", package="xml")  # bad
+import_module("..etree.ElementTree", "xml.dom")  # bad
+import_module(".", "xml.etree")  # bad
+import_module(".etree", "xml.dom")
+import_module("..etree", "xml")
+import_module(".etree", __package__)
+import_module(".etree")
+__import__("xml", fromlist=["dom", "etree"])  # bad
+__import__("xml", None, None, ("etree",))  # bad
+__import__("xml", fromlist=["dom"])
+__import__("xml", fromlist=names)
+__import__("xml", {}, {}, ["etree"], 1)
+__import__("xml", {}, {}, ["etree"], 0)  # bad
+"#;
+    assert_eq!(banned_lines("xml.etree", source), marked_lines(source));
+
+    // Each name once, although `xml` covers both parts.
+    let config = bans(&["xml', 'xml.etree"]);
+    let source = "__import__('xml', fromlist=['etree', 'dom'])\n";
+    let found = findings(&[("guardlint.toml", &config), ("a.py", source)]);
+    assert_eq!(found, ["1 local/ban0", "1 local/ban0"]);
 }
 
 #[test]
