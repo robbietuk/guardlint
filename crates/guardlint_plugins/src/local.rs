@@ -65,6 +65,7 @@ fn info(
         help,
         default: true,
         needs_python: None,
+        until_python: None,
         bad,
         good,
     })

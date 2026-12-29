@@ -317,9 +317,12 @@ impl Engine {
         let (entries, plugin_notes) = build_rules(&config, &environment, plugins, &removed)?;
         let (rules, mut unselected) = choose(&config, select, entries, &removed)?;
         let (rules, too_new) = split_by_python(rules, config.target_version);
+        let (rules, settled) = split_off_settled(rules, config.target_version);
         let python_note = note_too_new(&too_new, config.target_version)
             .or_else(|| note_unclear(&rules, config.unclear_python.as_deref()));
+        let settled_note = note_settled(&settled, config.target_version);
         unselected.extend(too_new);
+        unselected.extend(settled);
 
         let mut names = Names::wanted(&rules);
         let borrowed: Vec<&str> = names.all.iter().map(String::as_str).collect();
@@ -429,6 +432,7 @@ impl Engine {
             .chain(on_demand)
             .chain(hidden)
             .chain(python_note)
+            .chain(settled_note)
             .chain(left_out)
             .chain(unseen)
             .chain(plugin_notes)
@@ -2724,6 +2728,37 @@ fn note_too_new(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<St
         "the project supports Python {python}, so these rules do not run, because what they ask for \
          needs a newer one: {}. The version comes from `target-version`, or else from \
          `requires-python`.",
+        names.join(", ")
+    ))
+}
+
+/// Splits off the rules that ask for what every supported Python does by itself.
+fn split_off_settled(
+    rules: Vec<RuleEntry>,
+    python: Option<PythonVersion>,
+) -> (Vec<RuleEntry>, Vec<RuleEntry>) {
+    rules
+        .into_iter()
+        .partition(|entry| match (python, entry.info().until_python) {
+            (Some(python), Some(settled)) => python < settled,
+            _ => true,
+        })
+}
+
+/// One line about all the selected rules that the project's Python has made needless.
+fn note_settled(rules: &[RuleEntry], python: Option<PythonVersion>) -> Option<String> {
+    let python = python?;
+    let names: Vec<String> = rules
+        .iter()
+        .filter_map(|entry| Some(format!("{} ({})", entry.id, entry.info().until_python?)))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the project supports no Python before {python}, so these rules do not run, because Python does what \
+         they ask for by itself since the version in brackets: {}. The version comes from \
+         `target-version`, or else from `requires-python`.",
         names.join(", ")
     ))
 }

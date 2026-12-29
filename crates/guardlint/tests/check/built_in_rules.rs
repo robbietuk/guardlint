@@ -865,6 +865,36 @@ fn a_required_python_that_is_unclear_is_mentioned_when_it_matters() {
 }
 
 #[test]
+fn a_rule_that_a_newer_python_makes_needless_says_that_it_does_not_run() {
+    let with = |select: &str, python: &str| {
+        let folder = project(&[
+            ("guardlint.toml", select),
+            (
+                "pyproject.toml",
+                &format!("[project]\nrequires-python = \"{python}\"\n"),
+            ),
+            ("a.py", "open('a.txt')\n"),
+        ]);
+        run(folder.path(), &["check"])
+    };
+    let on = "extend-select = [\"guesses/no-default-encoding\"]\n";
+    for python in [">=3.10", ">=3.14,<3.16"] {
+        let outcome = with(on, python);
+        assert_eq!((outcome.code, outcome.err.as_str()), (1, ""));
+    }
+    let outcome = with(on, ">=3.15");
+    assert_eq!(outcome.code, 0, "{}", outcome.out);
+    assert!(
+        outcome.err.contains("no Python before 3.15")
+            && outcome.err.contains("guesses/no-default-encoding (3.15)"),
+        "{}",
+        outcome.err
+    );
+    // Nobody who did not ask for the rule has to hear about it.
+    assert_eq!(with("", ">=3.15").err, "");
+}
+
+#[test]
 fn a_target_version_is_written_as_in_ruff() {
     for wrong in ["3.12", "py3", "py27", "py3.12", "py3+12"] {
         let config = format!("target-version = \"{wrong}\"\n");

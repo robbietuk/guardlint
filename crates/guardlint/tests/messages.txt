@@ -843,6 +843,78 @@ guesses/no-get-chain
     x = f().get('a', default={}).get('b')
 1:5 to 1:38 a missing dictionary, a missing key and a misspelt one all look the same here
 
+guesses/no-default-encoding
+===========================
+
+    open('a.txt')
+1:1 to 1:5 `open` gets no encoding, so it uses the one of the system it runs on
+
+    open('a.txt', 'w', encoding=None)
+1:1 to 1:5 `open` gets no encoding, so it uses the one of the system it runs on
+
+    from pathlib import Path
+    def load(folder: Path) -> str:
+        return (folder / 'a.txt').read_text()
+3:12 to 3:40 `read_text` gets no encoding, so it uses the one of the system it runs on
+
+    from pathlib import Path
+    Path('a.txt').write_text('x')
+2:1 to 2:25 `write_text` gets no encoding, so it uses the one of the system it runs on
+
+    from pathlib import Path
+    for path in Path().glob('*.txt'):
+        path.open()
+3:5 to 3:14 `open` gets no encoding, so it uses the one of the system it runs on
+
+    def load(path):
+        return path.read_text()
+2:12 to 2:26 possible: `read_text` gets no encoding, so it uses the one of the system it runs on, if this is a path: the object has no known type
+
+    def f(mode: str):
+        open('a.txt', mode)
+2:5 to 2:9 possible: `open` gets no encoding, so it uses the one of the system it runs on, if it handles text: that depends on a value that is not written here
+
+    def f(**options):
+        open('a.txt', **options)
+2:5 to 2:9 possible: `open` gets no encoding, so it uses the one of the system it runs on, unless the unpacked arguments say otherwise
+
+    import os
+    os.fdopen(3, 'w')
+2:1 to 2:10 `fdopen` gets no encoding, so it uses the one of the system it runs on
+
+    import io, sys
+    io.TextIOWrapper(sys.stdin.buffer)
+2:1 to 2:17 `TextIOWrapper` gets no encoding, so it uses the one of the system it runs on
+
+    import gzip
+    gzip.open('a.gz', 'rt')
+2:1 to 2:10 `open` gets no encoding, so it uses the one of the system it runs on
+
+    import tempfile
+    tempfile.NamedTemporaryFile('w')
+2:1 to 2:28 `NamedTemporaryFile` gets no encoding, so it uses the one of the system it runs on
+
+    import subprocess
+    subprocess.run(['ls'], capture_output=True, text=True)
+2:1 to 2:15 `run` gets no encoding, so it uses the one of the system it runs on
+
+    import subprocess
+    def f(text: bool):
+        subprocess.run(['ls'], text=text)
+3:5 to 3:19 possible: `run` gets no encoding, so it uses the one of the system it runs on, if it handles text: that depends on a value that is not written here
+
+    import logging
+    logging.FileHandler('a.log')
+2:1 to 2:20 `FileHandler` gets no encoding, so it uses the one of the system it runs on
+
+    import logging
+    logging.basicConfig(filename='a.log')
+2:1 to 2:20 `basicConfig` gets no encoding, so it uses the one of the system it runs on
+
+    import configparser
+    configparser.ConfigParser().read('a.ini')
+2:1 to 2:33 `read` gets no encoding, so it uses the one of the system it runs on
+
 tests/no-either-or-assert
 =========================
 

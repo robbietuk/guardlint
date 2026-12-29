@@ -240,6 +240,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   now returns", "this now uses" and the like anywhere. In lower case, "fixed:" and "new:" don't count. Findings
   rose by under 1% in well-known packages, and by about 3% in small ones for AI agents. [The
   evaluation](docs/evaluation.md#wording-that-narrates-an-edit) says which wordings were left out.
+- **`select = ["guesses"]` and `"all"` now include the new `guesses/no-default-encoding`,** so expect its findings, or put it in `ignore`.
+- **`guesses/no-default-encoding`, off by default, bans reading or writing text without an encoding,** as in `path.read_text()`, `open(name)`
+  and `subprocess.run(command, text=True)`. That uses the encoding of the system, so it can fail on Windows only. The rule does not run in projects
+  for Python 3.15 or newer, which uses UTF-8 everywhere.
 
 ## 0.4.0 (2026-12-27)
 
