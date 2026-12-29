@@ -142,6 +142,194 @@ Other('x')
 }
 
 #[test]
+fn a_ban_holds_for_an_attribute_of_a_module_with_another_name() {
+    let source = r#"import socket
+import socket as net
+import compat, package.inner
+from package import inner, compat as passed
+import package.inner as deep
+try:
+    socket.error  # bad
+except (socket.error, ValueError):  # bad
+    raise net.error("x")  # bad
+def f(x: socket.error): ...  # bad
+def f(x: "net.error | None", y: "socket.timeout"): ...  # bad
+class Mine(socket.error): ...  # bad
+raise compat.Failure  # bad
+raise compat.Again  # bad
+raise compat.Failure.errno  # bad
+raise package.inner.Failure  # bad
+raise inner.Failure  # bad
+raise deep.Failure  # bad
+raise passed.Failure  # bad
+raise compat.Other
+raise compat.Late
+raise socket.timeout
+compat.Failure = ValueError
+def g(socket, compat):
+    raise socket.error
+def h():
+    compat = ValueError
+    raise compat.Failure
+def i():
+    raise ValueError
+    raise socket.error  # bad
+    raise compat.Other
+def j(socket):
+    raise ValueError
+    raise socket.error
+"#;
+    let compat = "Failure = OSError
+from builtins import OSError as Again
+Other = ValueError
+Late = OSError
+Late = ValueError
+";
+    let library = [
+        ("compat.py", compat),
+        ("package/__init__.py", ""),
+        ("package/inner.py", "from compat import Failure\n"),
+        ("package/compat.py", "from .inner import *\n"),
+    ];
+    check_marks_among("builtins.OSError", &library, source);
+    let source = "from package import *
+raise inner.Failure  # bad
+raise inner.Other
+";
+    let library = [
+        ("package/__init__.py", "from . import inner\n"),
+        ("package/inner.py", "Failure = OSError\nOther = KeyError\n"),
+    ];
+    check_marks_among("builtins.OSError", &library, source);
+}
+
+#[test]
+fn a_ban_holds_for_an_attribute_of_a_class_or_an_object_with_another_name() {
+    let source = r#"import json
+from shop import Shop, make
+import shop
+class Mine:
+    read = getattr  # bad
+    getattr = getattr  # bad
+    count = len
+    def __init__(self, given):
+        self.fetch = getattr  # bad
+        self.either = getattr  # bad
+        self.given = given or getattr  # bad
+    def use(self):
+        self.fetch(1, "x")  # bad
+        self.read(1, "x")  # bad
+        self.getattr(1, "x")  # bad
+        self.count("x")
+        self.either(1, "x")
+        self.given(1, "x")
+    def change(self):
+        self.either = len
+class Child(Mine):
+    def more(self):
+        self.read(1, "x")  # bad
+class Other(Mine):
+    read = len
+    def fetch(self): ...
+Mine.read(1, "x")  # bad
+Child(1).read(1, "x")  # bad
+Child(1).fetch(1, "x")  # bad
+Other.read("x")
+Other(1).read("x")
+Shop.look(1, "x")  # bad
+Shop().look(1, "x")  # bad
+shop.Shop().look(1, "x")  # bad
+make().look(1, "x")  # bad
+Shop().other(1, "x")
+def f(unknown, mine: Mine):
+    unknown.read(1, "x")
+    unknown.fetch(1, "x")
+    mine.read(1, "x")  # bad
+"#;
+    let library = [
+        (
+            "shop/__init__.py",
+            "from .inside import Shop\nfrom .inside import make\n",
+        ),
+        (
+            "shop/inside.py",
+            "class Shop:\n    look = getattr\n    other = hasattr\ndef make() -> Shop: ...\n",
+        ),
+    ];
+    check_marks_among("builtins.getattr", &library, source);
+}
+
+#[test]
+fn an_attribute_that_may_hold_something_else_too_is_not_reported() {
+    let source = r"import enum
+from dataclasses import dataclass
+class Mine:
+    fetch = getattr
+    read = getattr
+    look = getattr
+    write = getattr
+    def write(self, name): ...
+    def __init__(self, given, *others):
+        self.a = getattr
+        self.b = getattr
+        self.b, self.c = others
+        self.look = given
+    def use(self):
+        self.a('x')
+        self.b('x')
+        self.look('x')
+        self.write('x')
+    def change(self):
+        self.a = compat_len
+def compat_len(thing): ...
+def test(mine: Mine):
+    mine.read = compat_len
+    mine.read('x')
+    mine.fetch('x')  # bad
+@dataclass
+class Tool:
+    read: object = getattr
+Tool(len).read('x')
+class Twice:
+    if input():
+        read = getattr
+    else:
+        read = len
+Twice.read('x')
+class Same(Mine):
+    def __init__(self):
+        self.fetch = len
+        self.fetch('x')
+";
+    let marked = source.replace(" = getattr\n", " = getattr  # bad\n");
+    check_marks_among("builtins.getattr", &[], &marked);
+    let source = r"import enum
+class Kind(enum.Enum):
+    failure = OSError  # bad
+Kind.failure
+class Mine:
+    failure = OSError  # bad
+Mine.failure  # bad
+";
+    check_marks_among("builtins.OSError", &[], source);
+}
+
+#[test]
+fn a_method_that_a_class_stored_is_still_that_method() {
+    let source = r"import json
+from collections import abc
+class Reader:
+    parse = json.loads  # bad
+    Table = abc.Mapping
+    def use(self):
+        self.parse()  # bad
+        self.Table
+";
+    check_marks_among("json.loads", &[], source);
+    check_marks_among("typing.Mapping", &[], &source.replace("# bad", ""));
+}
+
+#[test]
 fn a_name_in_a_module_that_was_assigned_something_else_is_not_the_banned_one() {
     let compat = r"import builtins, codecs
 def make(): ...

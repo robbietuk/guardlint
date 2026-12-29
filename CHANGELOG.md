@@ -26,8 +26,9 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   - Class methods called on a class with its types in brackets, as in `dict[str, int].fromkeys(names)`.
   - Objects typed with an alias for a union, as in `type MaybeDb = Connection | None`.
   - Functions and classes that a module has under a name it assigned, such as `io.open` for a ban on `builtins.open`, and `error` after
-    `from socket import error` for one on `builtins.OSError`. An attribute with another name than the banned one, such as
-    `socket.error`, is still missed.
+    `from socket import error` for one on `builtins.OSError`.
+  - Attributes with another name than the banned one: `socket.error` for a ban on `builtins.OSError`, and `Shop.fetch` or `self.fetch`
+    where the class says `fetch = getattr` or `self.fetch = getattr`. What installed packages rename is still missed.
   - What a mixin gets from another class, as in `self.commit()` or `super().commit()` in a class that has no `commit`. These are
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some

@@ -71,8 +71,14 @@ Where the file also assigns to that name, as in `print = partial(print)`, what t
 at each use decides. An import stops counting once something surely takes its name over: a function or
 class without a decorator, an import of one, or a literal. Everything else counts as uncertain and
 keeps being reported: an import in `try`, a function that may run before that, or what a call or a decorator gives back.
-**What this misses:** a target reached through an attribute with a different name, such as
-`compat.read` where `compat` renamed `getattr`. The place that created the other name is
+An attribute with another name than the target, such as `socket.error` for `OSError`, is resolved only if the text of
+the files that the imports lead to says that it may be one: a module that assigns or imports it under that name, or a class with
+`fetch = getattr` or `self.fetch = getattr`. For a class or an object, every assignment to the attribute has to give it
+the target, so that a finding is certain.
+**Why not every attribute:** on 331 files of Python's library, resolving every one took about 10 times as long as a whole run
+with the default rules, and only asking ty which of the imported names are modules about 6 times. Reading the text costs 1 to 3%.
+**What this misses:** names that an installed package made, because reading those takes time and seldom finds any (see
+decision 10), and the cases under "Known gaps" in [the evaluation](evaluation.md). The place that created the other name is
 flagged when it is an assignment.
 **To change:** easy, at the cost of speed.
 

@@ -77,6 +77,16 @@ impl Sources {
         found
     }
 
+    /// Every module that `import a.b` binds a name to.
+    pub(crate) fn modules(&self) -> impl Iterator<Item = &Name> {
+        self.modules.values().flatten()
+    }
+
+    /// Everything that `from a import b` asks for.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &(Source, Name)> {
+        self.named.values().flatten()
+    }
+
     /// The modules that `name` may be after `import a.b`.
     pub(crate) fn modules_of(&self, name: &Name) -> &[Name] {
         self.modules.get(name).map_or(&[], Vec::as_slice)
@@ -157,10 +167,53 @@ pub(crate) fn imported_names(imported: &Imported, expr: &Expr) -> Vec<String> {
     names.map(|name| format!("{name}{rest}")).collect()
 }
 
+/// What the names in a file may come from, found without parsing it.
+#[derive(Debug)]
+pub(crate) struct NamesInText {
+    /// The words in its imports. `None` when they do not say enough.
+    imported: Option<HashSet<String>>,
+    /// The names that were assigned another name, and which ones.
+    assigned: HashMap<Name, Vec<Name>>,
+}
+
+impl NamesInText {
+    pub(crate) fn of(source: &str) -> Self {
+        let mut assigned: HashMap<Name, Vec<Name>> = HashMap::new();
+        for (name, value) in names_assigned_names(source) {
+            let values = assigned.entry(Name::new(name)).or_default();
+            values.push(Name::new(value));
+        }
+        let imported = words_in_imports(source);
+        Self {
+            imported: imported.map(|words| words.into_iter().map(str::to_string).collect()),
+            assigned,
+        }
+    }
+
+    /// Whether an import may bind `name`.
+    pub(crate) fn may_import(&self, name: &str) -> bool {
+        self.imported
+            .as_ref()
+            .is_none_or(|words| !name.is_ascii() || words.contains(name))
+    }
+
+    /// Every name that lines in the file may assign other names to, with those.
+    pub(crate) fn assigned(&self) -> impl Iterator<Item = (&Name, &[Name])> {
+        self.assigned
+            .iter()
+            .map(|(name, values)| (name, values.as_slice()))
+    }
+
+    /// The names that lines in the file may assign to `name`, as in `open = builtins.open`.
+    pub(crate) fn assigned_to(&self, name: &str) -> &[Name] {
+        self.assigned.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Every word in what the imports of a file bring in, found without parsing it. Words in text
 /// that only looks like an import are in there too. `None` when a star or an unusual letter means
 /// that any name may be imported.
-pub(crate) fn words_in_imports(source: &str) -> Option<HashSet<&str>> {
+fn words_in_imports(source: &str) -> Option<HashSet<&str>> {
     let mut found = HashSet::new();
     for (at, import) in source.match_indices("import") {
         let after = &source[at + import.len()..];
@@ -190,7 +243,7 @@ pub(crate) fn words_in_imports(source: &str) -> Option<HashSet<&str>> {
 /// Every name that a line of a file assigns another name to, with that one, as in
 /// `open = builtins.open`. Found without parsing the file, so a value in brackets or on several lines
 /// is not seen.
-pub(crate) fn names_assigned_names(source: &str) -> impl Iterator<Item = (&str, &str)> {
+fn names_assigned_names(source: &str) -> impl Iterator<Item = (&str, &str)> {
     let bytes = source.as_bytes();
     let may_be_in_name = |byte: u8| {
         byte.is_ascii_alphanumeric()

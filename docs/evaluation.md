@@ -385,7 +385,15 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   because nothing says whether the brackets hold types or text.
 - Patterns do not look inside quotes.
 - Types in comments are not read, as in `rows = []  # type: list[Any]`. Neither rules nor bans find what is in them.
-- A target reached through an attribute that renames it is missed. See decision 9.
+- A target reached through an attribute that renames it, such as `compat.fetch`, `Shop.fetch` or `self.fetch` for `getattr`, is missed in
+  these cases. See decision 9.
+  - The new name was made in an installed package.
+  - The module is not one that an import in the file names: `api.compat.fetch` where `api` itself imports `compat`, or `c.fetch` after `c = compat`.
+  - The class has more than one assignment to the attribute and not all of them give it the target, the attribute has a type, as in
+    `fetch: Callable = getattr`, or the file replaces it from outside, as in `shop.fetch = other`.
+  - The class gives it a name that is not spelled like the target, as in `self.fetch = get` after `get = getattr`, or the class is in a file that
+    the imports of this one don't lead to.
+  - A subclass or another file that puts something else there is not seen, so `self.fetch(...)` in the class counts as the target then too.
 - What another module assigns is followed only for a line that gives a name the value of another name or of a function in an imported
   module, as in `fetch = files.open`. A value in brackets, with a condition or on several lines is missed, and so are
   `a, b = open, print`, a method such as `wait = Popen.wait`, and a module that was itself assigned, as in `files = io`. It is
