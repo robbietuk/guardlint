@@ -344,9 +344,7 @@ impl<'a> Parts<'a> {
     pub(crate) fn assertions(&self) -> impl Iterator<Item = TextRange> + '_ {
         let stmts = self.stmts.iter().filter(|stmt| stmt.is_assert_stmt());
         let calls = self.calls().filter(|call| is_assertion(call));
-        stmts
-            .map(Ranged::range)
-            .chain(calls.map(Ranged::range))
+        stmts.map(Ranged::range).chain(calls.map(Ranged::range))
     }
 }
 

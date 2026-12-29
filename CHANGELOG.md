@@ -82,6 +82,10 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `typing/no-any` no longer suggests `object`.
 - **`guardlint hook` prints how to fix the findings first, and at most 20 findings of each rule.** Before, a file with thousands of
   them buried the advice. It says how many are left out and how to see them all. `guardlint check` still lists every certain one.
+- **`select = ["exceptions"]` and `"all"` now include the new `exceptions/no-broken-promise`,** so expect its findings, or put it in `ignore`.
+- **`exceptions/no-broken-promise`, off by default, bans catching an error that the docstring says the function raises,** unless it is raised again.
+  Logging it is not enough. It is meant for changes, as in `guardlint check --since origin/main --select exceptions/no-broken-promise`. See
+  [the configuration guide](docs/configuration.md#promises-in-docstrings).
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
   leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
   "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.
@@ -95,6 +99,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### Fixed
 
+- **`src` can name a folder of the project by an absolute path that goes through a link,** such as `/var` on macOS. It was taken for a
+  folder outside the project.
 - **`modern/no-backports` says to add the package `tzdata`** when it replaces `pytz` or `backports.zoneinfo` by `zoneinfo`,
   which finds no time zones on Windows without it.
 - **`guardlint baseline` no longer destroys the record** when the disk is full or it is stopped halfway: the old record stays
@@ -266,6 +272,8 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
   `kind = type(value)` with `value: int | str`, `kind == other` was reported for a ban on `str.__eq__`, but Python uses the method of `type`.
 - **The help of `typing/no-unexplained-ignore` starts with checking that the comment is still needed, and deleting it if not.** It names
   Ruff's `RUF100`, and the [guide](docs/configuration.md#comments-that-switch-off-nothing) has the same for mypy and Pyright.
+- **The help of `exceptions/no-silent-fallback` puts the caller first:** a fallback is right only when the function's documentation promises that
+  value. Before, it could be read as asking for a log line, which ends the finding while the caller still gets a made-up value.
 - **`exceptions/no-silent-fallback` leaves out two kinds of handlers that hide nothing:** one that ends in `assert False`, and one that sets
   a flag when the very next statement after the `try` fails because of it, as in `failed = True` and then `if failed: raise RuntimeError`.
   `exceptions/no-error-hiding-helper` leaves out a handler that always ends in `assert False`, too. Exceptions for these handlers can go.

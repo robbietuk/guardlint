@@ -1180,6 +1180,9 @@ impl Checker {
         let parsed = &open.module;
         let active_ids = may_report.iter().map(|&rule| self.rules[rule].id.as_str());
         let may_be = |expr: &Expr, class: &str| self.may_be(resolver, &open, expr, class);
+        let catches = |caught: Option<&Expr>, named: &str, docstring: &ExprStringLiteral| {
+            resolver.catches(&open, caught, named, docstring)
+        };
         let file = FileContext::new(
             &self.root,
             &result.path,
@@ -1190,6 +1193,7 @@ impl Checker {
             Types {
                 of_file: &open,
                 may_be: &may_be,
+                catches: &catches,
             },
             active_ids.collect(),
         );
@@ -2215,6 +2219,9 @@ impl<'a, 'db> Walk<'a, 'db> {
         {
             let may_be =
                 |expr: &Expr, class: &str| self.checker.may_be(self.resolver, &open, expr, class);
+            let catches = |caught: Option<&Expr>, named: &str, docstring: &ExprStringLiteral| {
+                self.resolver.catches(&open, caught, named, docstring)
+            };
             let file = FileContext::new(
                 &self.checker.root,
                 self.file.path(),
@@ -2225,6 +2232,7 @@ impl<'a, 'db> Walk<'a, 'db> {
                 Types {
                     of_file: &open,
                     may_be: &may_be,
+                    catches: &catches,
                 },
                 self.file.active(),
             );

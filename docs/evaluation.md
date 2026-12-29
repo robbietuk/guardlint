@@ -310,6 +310,44 @@ On December 28, 2026, `guesses/no-default-encoding` ran on aider, cookiecutter, 
   output of a program. 15 are tests, which write plain ASCII, and the other 8 seem to be only ASCII too, such as a commit id. Those work
   on every system, which is why the rule is off by default.
 
+## What agents do with a handler that swallows an error
+
+In [a study from 2026](https://arxiv.org/abs/2612.02421), agents had to clear a lint warning about a handler that swallows an error, although the
+docstring says that the error must reach the caller. The authors published the code that the agents wrote, and hidden tests say which repairs are
+right. On December 29, 2026, guardlint ran on 162 wrong and 269 right ones. The code is synthetic, and a finding counts when it is inside a `try` of
+the function that had the warning.
+
+| Checks | Wrong repairs reported | Right repairs reported |
+| --- | --- | --- |
+| The rules of `exceptions` that are on by default | 91 (56%) | 6 (2%) |
+| `no-broken-promise` alone | 153 (94%) | 0 |
+| Both | 153 (94%) | 6 (2%) |
+
+**A handler that breaks a promise.** `no-broken-promise` was written after seeing this data, whose docstrings all say plainly what must happen, so 94% shows
+that it works and not how much it would find elsewhere. The study's own checker finds 153 and 0 too. In finished code the rule is nearly always
+wrong. In the 15 packages from PyPI named below it made 14 findings, and in the library of Python 3.13 with the packages installed beside it 40. Claude read all 54, and one is
+a broken promise: a search tool in crewai-tools returns the text of an error where its docstring promises `ValueError`. Most of the others are about a
+`try` that has nothing to do with the promise, or try another way when the first one fails. So the rule is off by default, and
+[meant for changes](configuration.md#promises-in-docstrings).
+
+**Loops that try again: tried and taken out.** `no-swallowed-errors` reports a loop that catches an error, tries again, and raises when no attempt
+worked. Leaving those loops out took away 11 of 325 findings in 14 of the packages, 1,773 files. Claude read all 11, and in each the failure still
+gets out. In the study it took away none: 86 of the rule's 109 findings on right repairs are in such loops, but all of these end in `return None`, and
+only the docstring says that this is meant. Three reviews each found another loop where it hid an error, such as one that gives up with
+`return None` or `break` before the attempt, one where a round that worked goes on, and a broad `except` under another name. So the rule
+still reports all of these loops. It is off by default.
+
+**A `print` in the handler.** `no-silent-fallback` takes any call that is a statement of its own as a record of the error, also `print("bad")`. In the
+study, the rules that are on by default report 91 of the wrong repairs and 6 of the right ones. If a `print` that does not mention the error
+didn't count, that would be 122 and 7. In real code it would seldom be right: the 15 packages have 4 such handlers, and the library of Python
+3.13 with the packages installed beside it has 37. Claude read the 4 and 18 of the 37, picked at random, and 5 of these 22 should change.
+Most of the others are command-line programs that tell their user what failed. So a `print` still counts, and the help now says that it is no fix
+while the caller gets a made-up value.
+
+The packages are basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, fastmcp 2.10.0, Flask 3.1.1, google-api-core 2.25.0,
+google-cloud-storage 3.0.0, httpx 0.28.1, mcp-agent 0.1.0, NetworkX 3.4.2, pip 25.1.1, pydantic 2.11.7, requests 2.32.3, Rich 14.0.0 and, not among the
+14, aider-chat 0.16.0.
+
 ## Copies
 
 On December 29, 2026, two rules from [issue 13](https://github.com/robbietuk/guardlint/issues/13) ran on the wheels of aider-chat 0.16.0, basic-memory
@@ -413,12 +451,36 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
   through `global` or `nonlocal`, a star import or `self.run = run` replaces it, or a base class from a package that is not
   installed goes before the one with the helper. It misses decorators that hide errors, helpers that are given several
   functions, and those with any `raise` in the loop around the call, because that is often the last of several attempts.
+- `no-broken-promise` can't tell whether the code in the `try` is what the promise is about. It takes a call for a raise only if its type says that it
+  never returns, so it reports a handler that ends in `self._fail(error)` when `_fail` has no type hint. It doesn't read the docstring of a class for `__init__`,
+  a sentence such as "a ValueError is raised", or one with "must propagate" or "must be raised" after a word such as "except", "else" or "not". Of those it reads only "any other error, such as
+  KeyError, must propagate". Of errors with commas between them in a sentence, as in "Must raise KeyError, ValueError or OSError", it reads one. Before "must propagate", it reads only names that end in `Error` or `Exception`. It misses a promise that the change deletes.
+- `no-broken-promise` sees a later raise in only two places: as the last statement of the function, and at the end of the `else` of the innermost loop around the `try`. In
+  both, the handler must not have a `return` or set a name that a later `return` reads. [Decision 87](decisions.md) says why.
+  - **It reports these, although they are fine:**
+    - errors that are collected, and raised after the loop with `if errors: raise`
+    - a flag, a counter, or a value that is still `None`, with a check that raises
+    - `response = None` in the handler, and `if response: return response`
+    - `return page` in the `else` of the `try`, when the handler sets `page` too
+    - a second attempt after the first, with or without a `try` that raises
+    - a last `raise` inside a `with`, a `try`, an `if` or a `match`, or behind a function that never returns
+    - another loop after the first, with the `raise` in its `else`
+  - **A handler that ends in `break`** skips the `else` of its loop, so a `raise` there doesn't count. One at the end of the function does.
+  - **It misses these:**
+    - a loop that a `break` before the `try` ends, so that its `else` doesn't run, and a `break` inside an `if` in the handler
+    - a made-up value that is returned under another name, or by a `return` before the handler in the loop
+    - a made-up value that the handler doesn't give a name, when the function ends in a `raise`: `number = 0` before the `try` and `return number` after it, also with
+      `suppress`; `found.append(0)`, `found["a"] = 0` or `x.a = 0` in the handler; `yield 0`; or bad items that are skipped before `if found: return found`
+    - `return None` after some attempts, when the function ends in a `raise`
+    - any handler with a `raise` in it, even if that seldom runs, and one that ends in `sys.exit(0)`
 - `no-silent-fallback` sees that a flag leads to a raise only in an `if` right after the `try`. It still reports a flag that is looked at
   later, such as after a loop, in an `else` or with `assert not failed`, and one inside a `with` or another `try`, or with a `finally`.
   Nor does it see any flag but a name set to `True`, `False` or `None`: not `self.failed = True`, `failed = 1`, `problem = "no"`, a counter,
   or `x = []` and then `if not x`. It also reports `if strict or failed: raise`, where the flag is not first, `if None is x`,
   a raise that is inside another `if`, `exit(1)` and `sys.exit(-1)` in place of `sys.exit(1)`, and a handler that does more than set names,
   such as `count += 1`. It misses a raise that ends things quietly in a way of its own, such as a subclass of `StopIteration`.
+- `no-silent-fallback` leaves out a handler that logs or prints anything, even if the caller gets a made-up value and the text doesn't say what
+  went wrong. See [above](#what-agents-do-with-a-handler-that-swallows-an-error).
 - `no-silent-fallback` leaves out a handler as soon as a `try` or a loop inside it has a `raise`, even if that `raise` seldom runs. Most
   such code tries one way after another and raises when all fail, which is fine. It also takes `error` in
   `[error for error in old]` for a use of the caught error.
