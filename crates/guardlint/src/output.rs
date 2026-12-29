@@ -6,6 +6,8 @@ use anyhow::Result;
 use clap::ValueEnum;
 use guardlint_core::{Compared, Exception, Finding, Older, Report};
 
+use crate::told::{Told, whole_path};
+
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub(crate) enum Format {
     /// Text, with one line for each.
@@ -24,10 +26,12 @@ const POSSIBLE: usize = 20;
 /// The same in the hook, for findings that are certain too.
 const FOR_AGENT: usize = 20;
 
-/// How long the text for the agent may be, in bytes. Claude Code cuts output of a hook above 10,000
-/// characters to a preview of 2,000, and does not ask the agent to read the rest. That is what
-/// <https://code.claude.com/docs/en/hooks> says about other output. It names no limit for standard error.
-/// The rest is for warnings, which are printed before.
+/// Claude Code cuts output of a hook above this many characters to a preview of 2,000, and does not ask the
+/// agent to read the rest. That is what <https://code.claude.com/docs/en/hooks> says about other output. It names
+/// no limit for standard error.
+pub(crate) const AGENT_SEES: usize = 10_000;
+
+/// How long the text for the agent may be, in bytes. The rest is for warnings, which are printed before.
 const AGENT_READS: usize = 8_000;
 
 /// How much of that is for more than one finding of each rule, however long the advice is.
@@ -125,8 +129,8 @@ pub(crate) fn exceptions(
 
 fn text(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
     let (shown, left_out) = first(&compared.new, usize::MAX, POSSIBLE);
-    list(out, &shown, &left_out)?;
-    how_to_fix(out, &compared.new)?;
+    list(out, &shown, &left_out, None)?;
+    how_to_fix(out, &compared.new, None)?;
     if !compared.new.is_empty() {
         writeln!(out)?;
     }
@@ -142,17 +146,19 @@ pub(crate) struct ForAgent<'a> {
     /// The file with the settings, in `root`, if it is not the one that is found there.
     pub(crate) chosen: Option<&'a str>,
     pub(crate) no_python_plugins: bool,
+    /// What the agent has heard before.
+    pub(crate) told: &'a Told,
 }
 
 /// What the hook prints: as many findings of each rule as the agent gets to read, after how to fix them.
-/// Whatever cuts the text, the start is what is left.
-pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
+/// Whatever cuts the text, the start is what is left. Also returns the findings of each project that are in it.
+pub(crate) fn for_agent<'a>(projects: &[ForAgent<'a>]) -> Result<(String, Vec<Vec<&'a Finding>>)> {
     let spread: Vec<_> = projects
         .iter()
         .map(|project| (project, over_files(&project.compared.new)))
         .collect();
-    let print = |limit| -> Result<String> {
-        let mut out = Vec::new();
+    let print = |limit| -> Result<_> {
+        let (mut out, mut shown) = (Vec::new(), Vec::new());
         if projects.len() > 1 {
             let all = projects.iter().map(|project| project.compared.new.len());
             let problems = count(all.sum(), "problem");
@@ -163,15 +169,15 @@ pub(crate) fn for_agent(projects: &[ForAgent]) -> Result<String> {
             )?;
         }
         for (project, findings) in &spread {
-            project.print(&mut out, findings, limit)?;
+            shown.push(project.print(&mut out, findings, limit)?);
         }
-        Ok(String::from_utf8(out)?)
+        Ok((String::from_utf8(out)?, shown))
     };
     let mut text = print(1)?;
-    let room = AGENT_READS.max(text.len() + AT_LEAST);
+    let room = AGENT_READS.max(text.0.len() + AT_LEAST);
     for limit in 2..=FOR_AGENT {
         let longer = print(limit)?;
-        if longer.len() > room {
+        if longer.0.len() > room {
             break;
         }
         text = longer;
@@ -196,8 +202,13 @@ fn over_files(findings: &[Finding]) -> Vec<&Finding> {
     ranked.into_iter().map(|(_, finding)| finding).collect()
 }
 
-impl ForAgent<'_> {
-    fn print(&self, out: &mut impl Write, findings: &[&Finding], limit: usize) -> Result<()> {
+impl<'a> ForAgent<'a> {
+    fn print(
+        &self,
+        out: &mut impl Write,
+        findings: &[&'a Finding],
+        limit: usize,
+    ) -> Result<Vec<&'a Finding>> {
         // Paths are relative to each project, so this has to be next to them.
         for note in self.notes {
             writeln!(out, "note: {}", visible_lines(note))?;
@@ -208,9 +219,34 @@ impl ForAgent<'_> {
         if !left_out.is_empty() {
             self.where_the_others_are(out, &shown, &left_out, limit)?;
         }
-        how_to_fix(out, shown.iter().copied())?;
+        how_to_fix(out, shown.iter().copied(), Some(self))?;
+        if shown.iter().any(|finding| self.is_back(finding)) {
+            writeln!(
+                out,
+                "What is marked `(back)` was gone before. Try another way than last time, or ask the person."
+            )?;
+        }
         writeln!(out)?;
-        list(out, &shown, &left_out)
+        list(out, &shown, &left_out, Some(self))?;
+        Ok(shown)
+    }
+
+    fn is_back(&self, finding: &Finding) -> bool {
+        let file = whole_path(self.root, &finding.path);
+        self.told.is_back(&file, finding)
+    }
+
+    /// The command that finds the same as the hook, without the files.
+    fn command(&self) -> String {
+        let mut command = "guardlint check".to_string();
+        if let Some(file) = self.chosen {
+            command = format!("{command} --config {}", quoted(file));
+        }
+        // Otherwise the agent would run code that the hook has left out on purpose.
+        if self.no_python_plugins {
+            command += " --no-python-plugins";
+        }
+        command
     }
 
     /// After a command, the agent does not know which files were checked.
@@ -221,13 +257,9 @@ impl ForAgent<'_> {
         left_out: &[&Finding],
         limit: usize,
     ) -> Result<()> {
-        let mut command = "guardlint check".to_string();
-        if let Some(file) = self.chosen {
-            command = format!("{command} --config {}", quoted(file));
-        }
-        // Otherwise the agent would run code that the hook has left out on purpose.
-        if self.no_python_plugins {
-            command += " --no-python-plugins";
+        let mut command = self.command();
+        if let Some(older) = &self.compared.older {
+            command = format!("{command} --since {}", quoted(&older.since));
         }
         // As text, it does not list all of these either.
         if left_out.iter().any(|finding| !finding.certain) {
@@ -271,6 +303,20 @@ impl ForAgent<'_> {
     }
 }
 
+/// The first of these files, and how many more there are.
+pub(crate) fn some_of(files: &[String]) -> String {
+    let names: Vec<_> = files
+        .iter()
+        .take(FOR_AGENT)
+        .map(|file| quoted(file))
+        .collect();
+    let more = match files.len().saturating_sub(FOR_AGENT) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", names.join(", "))
+}
+
 /// The innermost folder that all of these are in, unless that is `root`, which their paths are relative to.
 fn folder_of(root: &Path, files: &BTreeSet<&str>) -> Option<String> {
     // Those outside `root` are absolute, as with settings that the user chose in a folder beside the code.
@@ -312,23 +358,39 @@ fn first<'a>(
     })
 }
 
-fn list(out: &mut impl Write, shown: &[&Finding], left_out: &[&Finding]) -> Result<()> {
-    for Finding {
-        path,
-        span,
-        rule,
-        message,
-        ..
-    } in shown
-    {
+/// For an agent, this says more about each finding.
+fn list(
+    out: &mut impl Write,
+    shown: &[&Finding],
+    left_out: &[&Finding],
+    agent: Option<&ForAgent>,
+) -> Result<()> {
+    for (index, finding) in shown.iter().enumerate() {
+        let Finding {
+            path,
+            span,
+            rule,
+            message,
+            code,
+            ..
+        } = finding;
+        let is_back = agent.is_some_and(|agent| agent.is_back(finding));
         writeln!(
             out,
-            "{}:{}:{}: {rule}: {}",
+            "{}:{}:{}: {rule}: {}{}",
             visible(path),
             span.line,
             span.column,
-            visible(message)
+            visible(message),
+            if is_back { " (back)" } else { "" }
         )?;
+        // Several can be about one line.
+        let is_last = shown
+            .get(index + 1)
+            .is_none_or(|next| (&next.path, next.span.line) != (path, span.line));
+        if agent.is_some() && is_last && !code.is_empty() {
+            writeln!(out, "    | {}", visible_code(code))?;
+        }
     }
     let mut others: BTreeMap<_, usize> = BTreeMap::new();
     for finding in left_out {
@@ -353,34 +415,70 @@ fn list(out: &mut impl Write, shown: &[&Finding], left_out: &[&Finding]) -> Resu
     Ok(())
 }
 
+/// An agent gets the advice that it has already in short.
 fn how_to_fix<'a>(
     out: &mut impl Write,
     findings: impl IntoIterator<Item = &'a Finding> + Clone,
+    agent: Option<&ForAgent>,
 ) -> Result<()> {
+    let has_advice = |finding: &Finding| agent.is_some_and(|agent| agent.told.has_advice(finding));
     // Each is printed once, so that many findings do not bury the instruction. A rule about
     // exceptions has several.
-    let help: BTreeSet<_> = findings
+    let help: BTreeMap<_, _> = findings
         .clone()
         .into_iter()
         .filter(|finding| !finding.help.is_empty())
-        .map(|finding| (&finding.rule, &finding.help))
+        .map(|finding| {
+            let whole = finding.help.trim();
+            let text = if has_advice(finding) {
+                first_sentence(whole)
+            } else {
+                whole
+            };
+            ((&finding.rule, whole), text)
+        })
         .collect();
+    let is_cut = help.iter().any(|((_, whole), text)| whole != text);
     if !help.is_empty() {
-        writeln!(out, "\nHow to fix:")?;
-        for (rule, text) in help {
-            writeln!(out, "  {rule}: {}", text.trim().replace('\n', "\n    "))?;
+        match agent.filter(|_| is_cut) {
+            Some(agent) => writeln!(
+                out,
+                "\nHow to fix, in short where you were told before. `{}` with the file prints all of it:",
+                agent.command()
+            )?,
+            None => writeln!(out, "\nHow to fix:")?,
+        }
+        for ((rule, _), text) in help {
+            writeln!(out, "  {rule}: {}", text.replace('\n', "\n    "))?;
         }
     }
     // Problems with a file or an exception are guardlint's own, and have no way around them.
-    let is_about_a_rule = |finding: &Finding| !finding.rule.starts_with("guardlint/");
-    if findings.clone().into_iter().any(is_about_a_rule) {
+    let mut about_rules = findings
+        .clone()
+        .into_iter()
+        .filter(|finding| !finding.rule.starts_with("guardlint/"))
+        .peekable();
+    let has_rules = about_rules.peek().is_some();
+    let can_except = findings.into_iter().any(|finding| finding.can_except);
+    if has_rules && about_rules.all(has_advice) {
+        write!(out, "\nFix the cause")?;
+        if can_except {
+            write!(
+                out,
+                ", or say why the rule does not apply there: `# guardlint: ignore[plugin/rule] the reason`"
+            )?;
+        }
+        writeln!(out, ".")?;
+        return Ok(());
+    }
+    if has_rules {
         writeln!(
             out,
             "\nLook at each one and fix the cause. Code that does the same in a way that \
              guardlint misses is not a fix."
         )?;
     }
-    if findings.into_iter().any(|finding| finding.can_except) {
+    if can_except {
         writeln!(
             out,
             "If the rule does not apply there, say why on that line:\n  \
@@ -388,6 +486,17 @@ fn how_to_fix<'a>(
         )?;
     }
     Ok(())
+}
+
+/// What to do, as far as a rule says that first. A dot before a small letter may be part of a name or short for
+/// something.
+fn first_sentence(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or_default();
+    let ends = line.match_indices(". ").find(|(at, _)| {
+        let next = line[at + 2..].chars().next();
+        !next.is_some_and(char::is_lowercase)
+    });
+    ends.map_or(line, |(at, _)| &line[..=at])
 }
 
 fn summary(out: &mut impl Write, compared: &Compared, files: usize) -> Result<()> {
@@ -424,6 +533,30 @@ pub(crate) fn visible(text: &str) -> String {
             shown.extend(letter.escape_default());
         } else {
             shown.push(letter);
+        }
+    }
+    shown
+}
+
+/// A line of code, with what can't be seen or changes how the rest looks spelled out. A tab is one space.
+fn visible_code(code: &str) -> String {
+    let mut shown = String::new();
+    for letter in code.chars() {
+        let is_hidden = letter.is_control()
+            || matches!(
+                letter,
+                '\u{ad}' | '\u{61c}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+                // Spaces without width, joiners, other line breaks and changes of direction.
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                // Letters that show nothing.
+                | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+                // Tags, which can hold a text of their own.
+                | '\u{e0000}'..='\u{e0fff}'
+            );
+        match letter {
+            '\t' => shown.push(' '),
+            _ if is_hidden => shown.extend(letter.escape_default()),
+            _ => shown.push(letter),
         }
     }
     shown
@@ -498,6 +631,7 @@ mod tests {
             certain: true,
             help: "Do this.\nThen that.".into(),
             place: String::new(),
+            code: String::new(),
             can_except: true,
         }
     }
@@ -521,6 +655,30 @@ mod tests {
     #[test]
     fn github_gets_no_control_characters_either() {
         assert_eq!(escape("a\u{1b}[2K\r\nb"), "a\\u{1b}[2K\\r%0Ab");
+    }
+
+    #[test]
+    fn short_advice_is_the_first_sentence() {
+        for (text, short) in [
+            ("Read `a.b` with x. y. Then stop.", "Read `a.b` with x. y."),
+            ("Call it. `f` is no fix.", "Call it."),
+            ("Do this\nThen that. End.", "Do this"),
+            ("É. Ü.", "É."),
+            ("One.", "One."),
+            ("", ""),
+        ] {
+            assert_eq!(first_sentence(text), short);
+        }
+    }
+
+    #[test]
+    fn code_shows_what_can_not_be_seen() {
+        assert_eq!(
+            visible_code(
+                "f(\"\\n\",\t'é 名 e\u{301}')\u{200b}\u{202e}\u{1b}[2K\u{e0041}\u{2028}\r"
+            ),
+            "f(\"\\n\", 'é 名 e\u{301}')\\u{200b}\\u{202e}\\u{1b}[2K\\u{e0041}\\u{2028}\\r"
+        );
     }
 
     #[test]

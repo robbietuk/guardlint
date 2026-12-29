@@ -1,9 +1,9 @@
 //! Opening the project with ty: its Python environment, its folders, and what each target name is.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use ruff_db::Db as SourceDb;
@@ -230,7 +230,7 @@ pub(crate) enum TargetKind {
 
 /// An open project, ready to be shared between threads by cloning the database.
 pub(crate) struct Project {
-    /// Never dropped: guardlint opens a few projects at most, and ends, and the system frees it all at once.
+    /// Never dropped: guardlint opens one project, or two with `--since`, and ends, and the system frees it all at once.
     pub(super) db: ManuallyDrop<Database>,
     probe: SystemPathBuf,
     /// A file with a function for each target, which calls it and asks for each of [`WAITED_FOR`].
@@ -247,9 +247,6 @@ pub(crate) struct Project {
     pub on_demand: Vec<String>,
     // Holds the probe file for as long as the project is open.
     probe_folder: Arc<TempDir>,
-    /// See [`Resolver::for_any_version`]. All threads share the first, once one of them needs it.
-    shared_any_version: Arc<Mutex<Option<ManuallyDrop<Database>>>>,
-    any_version: OnceCell<Box<Project>>,
 }
 
 impl Project {
@@ -357,8 +354,6 @@ impl Project {
             only_folders: Vec::new(),
             on_demand: Vec::new(),
             probe_folder: Arc::new(folder),
-            shared_any_version: Arc::default(),
-            any_version: OnceCell::new(),
         };
         project.write_probe(names, is_old)?;
         Ok(project)
@@ -490,25 +485,7 @@ impl Project {
             only_folders: self.only_folders.clone(),
             on_demand: self.on_demand.clone(),
             probe_folder: self.probe_folder.clone(),
-            shared_any_version: self.shared_any_version.clone(),
-            any_version: OnceCell::new(),
         }
-    }
-
-    /// See [`Resolver::for_any_version`].
-    pub(super) fn for_any_version(&self) -> &Self {
-        self.any_version.get_or_init(|| {
-            let mut shared = self
-                .shared_any_version
-                .lock()
-                .expect("no thread panics here");
-            let db = shared
-                .get_or_insert_with(|| ManuallyDrop::new(self.db.for_any_version(&self.probe)));
-            Box::new(Self {
-                db: db.clone(),
-                ..self.share()
-            })
-        })
     }
 
     pub(crate) fn resolver(&self) -> Result<Resolver<'_>> {
@@ -557,8 +534,6 @@ impl Project {
             named.collect()
         });
         let mut resolver = Resolver {
-            project: self,
-            any_version: OnceCell::new(),
             db: &self.db,
             program: Program::from_settings(&*self.db, &self.db.settings),
             probe: model,
@@ -600,19 +575,6 @@ impl Project {
 }
 
 impl Database {
-    /// The same project without anything known about its files yet. See [`PythonFiles::for_any_version`].
-    fn for_any_version(&self, probe: &SystemPath) -> Self {
-        let own = probe.parent().unwrap_or(probe);
-        let db = Self {
-            storage: salsa::Storage::new(None),
-            files: Arc::default(),
-            system: self.system.for_any_version(own),
-            ..self.clone()
-        };
-        db.settings.search_paths.try_register_static_roots(&db);
-        db
-    }
-
     pub(super) fn model(&self, path: &SystemPath) -> Result<SemanticModel<'_>> {
         let file = system_path_to_file(self, path)
             .map_err(|error| anyhow::anyhow!("could not read {path}: {error}"))?;

@@ -25,14 +25,12 @@ use ty_python_core::place::{PlaceExpr, ScopedPlaceId};
 use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
 use ty_python_core::scope::{NodeWithScopeKind, NodeWithScopeRef, ScopeKind};
 use ty_python_core::static_dunder_all::static_dunder_all;
-use ty_python_core::symbol::{ScopedSymbolId, Symbol};
+use ty_python_core::symbol::ScopedSymbolId;
 use ty_python_core::{
     BindingWithConstraintsIterator, EnclosingSnapshotResult, FileScopeId, Program, ProgramFile,
     SemanticIndex, receiver_attribute_places, semantic_index,
 };
-use ty_python_semantic::types::ide_support::{
-    UnreachableKind, static_member_type_for_attribute, unreachable_ranges,
-};
+use ty_python_semantic::types::ide_support::static_member_type_for_attribute;
 use ty_python_semantic::types::list_members::all_members;
 use ty_python_semantic::types::{
     IntersectionType, KnownClass, SpecialFormType, Type, TypeDefinition, TypeDetail, TypeVarKind,
@@ -43,7 +41,6 @@ use ty_python_semantic::{
     definitions_for_attribute, definitions_for_imported_symbol, definitions_for_name,
 };
 
-use crate::ast::find_node::covering_node;
 use crate::ast::helpers::map_callable;
 use crate::ast::name::Name;
 use crate::ast::token::Tokens;
@@ -55,7 +52,6 @@ use crate::ast::{
 };
 use crate::imports::{Sources, binding, names_assigned_names, words_in_imports};
 use crate::rule::{Catch, Resolution};
-use crate::source::PythonFiles;
 use crate::{Ranged, TextRange, TextSize, standard_library};
 
 pub(crate) use project::{Project, TargetKind, find_environment};
@@ -77,8 +73,6 @@ pub(crate) const WAITED_FOR: [&str; 3] = ["__await__", "__aenter__", "__aiter__"
 
 /// One thread's view of the project, with every target already resolved.
 pub(crate) struct Resolver<'db> {
-    project: &'db Project,
-    any_version: OnceCell<Option<Box<Resolver<'db>>>>,
     db: &'db Database,
     /// The settings that go with every file. Making it from them for each file takes time.
     program: Program<'db>,
@@ -291,16 +285,12 @@ pub(crate) struct OpenFile<'db> {
     pub source: SourceText,
     pub lines: LineIndex,
     known: Rc<KnownBindings<'db>>,
-    /// See [`Resolver::for_any_version`].
-    any_version: OnceCell<Option<Box<OpenFile<'db>>>>,
 }
 
 /// What was worked out about the names that a file binds more than once.
 #[derive(Default)]
 struct KnownBindings<'db> {
     blocks: OnceCell<Blocks>,
-    /// Whether the file has the word `version_info`.
-    names_version: OnceCell<bool>,
     /// See [`OpenFile::bound`].
     bound: RefCell<HashMap<(FileScopeId, ScopedSymbolId), AllBound<'db>>>,
     /// See [`OpenFile::all_named`].
@@ -396,76 +386,7 @@ impl<'db> Resolver<'db> {
             source,
             lines: line_index(self.db, model.file()),
             known: Rc::default(),
-            any_version: OnceCell::new(),
             model,
-        })
-    }
-
-    /// A second look for code that never runs, which ty gives no type: this file in the project as it is
-    /// when the version of Python is not known. `None` when that does not help, as after a `return`.
-    ///
-    /// Only for what the first look leaves in doubt. A name that is imported from one place for old versions
-    /// and from another for new ones is either of them here, so this knows less about it.
-    ///
-    /// Not for the code inside a string.
-    pub(crate) fn for_any_version<'a>(
-        &'a self,
-        file: &'a OpenFile<'db>,
-        object: &Expr,
-        targets: &[usize],
-    ) -> Option<(&'a Self, &'a OpenFile<'db>)> {
-        if !file.may_be_for_another_version(object) {
-            return None;
-        }
-        let resolver = self
-            .any_version
-            .get_or_init(|| Some(Box::new(self.project.for_any_version().resolver().ok()?)))
-            .as_deref()?;
-        let open = file
-            .any_version
-            .get_or_init(|| {
-                let path = file.model.file().path(self.db).as_system_path()?;
-                let open = resolver.open(path.as_std_path()).ok()?;
-                // Someone may have changed the file since. Then its nodes are not the same.
-                let is_same = *open.source == *PythonFiles::hide_version(&file.source);
-                is_same.then(|| Box::new(open))
-            })
-            .as_deref()?;
-        // A target that is itself called `version_info` can't be found there.
-        let has_all = targets
-            .iter()
-            .all(|&id| resolver.targets[id].is_empty() == self.targets[id].is_empty());
-        // Something else than the version may hide it too, such as `if not TYPE_CHECKING:`. Then it is code
-        // that runs here, or never does, and what holds for other versions says nothing about it.
-        let is_hidden = open.is_unreachable(object) || open.never_runs(object).is_some();
-        (has_all && !is_hidden).then_some((resolver, open))
-    }
-
-    /// Whether ty may know only a part of what `object` is, although it has a type for it: a class with a base
-    /// of no known type, or `type[Color]` when nothing is known of `Color`.
-    pub(crate) fn is_partly_unknown(&self, file: &OpenFile<'db>, object: &Expr) -> bool {
-        let Some(held) = object.inferred_type(&file.model) else {
-            return true;
-        };
-        let has_unknown_base = |class| self.ancestors(class).contains(&Ancestor::Unknown);
-        if let Type::BoundSuper(bound) = held {
-            let pivot = || class_of(&file.model, Type::from(bound.pivot_class(self.db)));
-            return file
-                .class_around(object)
-                .or_else(pivot)
-                .is_some_and(has_unknown_base);
-        }
-        let elements = file.elements_of(held);
-        let mut parts = elements.iter().flat_map(|element| {
-            let others = element.others.iter().copied();
-            element.parts.iter().map(|part| part.held).chain(others)
-        });
-        parts.any(|part| {
-            let own = || file.class_of_any_self(object, part);
-            match class_definition(&file.model, part).or_else(own) {
-                Some(class) => has_unknown_base(class),
-                None => matches!(part, Type::SubclassOf(_)),
-            }
         })
     }
 
@@ -1645,7 +1566,7 @@ impl<'db> Resolver<'db> {
 
     /// Whether the class of a class may have this target. `false` for a method of a class such as `list`,
     /// which does not inherit from `type`.
-    pub(crate) fn is_of_metaclass(&self, target: usize) -> bool {
+    fn is_of_metaclass(&self, target: usize) -> bool {
         let type_itself = self.type_itself().map(Ancestor::Known);
         self.targets[target].iter().any(|found| {
             let class = found.definition().and_then(|definition| {
@@ -3318,79 +3239,8 @@ impl<'db> OpenFile<'db> {
             source: self.source.clone(),
             lines: self.lines.clone(),
             known: self.known.clone(),
-            any_version: OnceCell::new(),
         };
         Some((inside, file))
-    }
-
-    /// Whether ty may know less about `object` than it could, only because the code is for another version of
-    /// Python.
-    pub(crate) fn may_be_for_another_version(&self, object: &Expr) -> bool {
-        // In a function inside such code, ty gives types. They may lack what comes from around the function.
-        let is_in_doubt = self.is_on_condition(object, 1)
-            || self.is_on_condition(object, 0) && self.is_unreachable(object);
-        let names_version = || {
-            let known = &self.known.names_version;
-            *known.get_or_init(|| self.source.contains("version_info"))
-        };
-        // The condition may also be a constant from another file.
-        is_in_doubt
-            && self
-                .never_runs(object)
-                .is_some_and(|why| why == UnreachableKind::CurrentAnalysis || names_version())
-            && !self.asks_for_type_checking(object)
-    }
-
-    /// Whether a condition that `object` is behind names `TYPE_CHECKING`, which is true for ty and false when the
-    /// code runs. Below the `else` of `if TYPE_CHECKING and sys.version_info >= (3, 11):` is code for this
-    /// Python too, although without the version ty no longer says that it never runs.
-    fn asks_for_type_checking(&self, object: &Expr) -> bool {
-        const NAME: &str = "TYPE_CHECKING";
-        let names_it = |test: &Expr| self.source[test.range()].contains(NAME);
-        self.source.contains(NAME)
-            && covering_node(self.module.syntax().into(), object.range())
-                .ancestors()
-                .any(|around| match around {
-                    AnyNodeRef::StmtIf(choice) => {
-                        let clauses = &choice.elif_else_clauses;
-                        let others = clauses.iter().filter_map(|clause| clause.test.as_ref());
-                        std::iter::once(&*choice.test)
-                            .chain(others)
-                            .take_while(|test| test.start() < object.start())
-                            .any(names_it)
-                    }
-                    AnyNodeRef::ExprIf(choice) => names_it(&choice.test),
-                    AnyNodeRef::ExprBoolOp(tests) => tests.values.iter().any(names_it),
-                    _ => false,
-                })
-    }
-
-    /// Why ty says that the code around `object` never runs, if it does, also when that code is around the
-    /// function that `object` is in.
-    fn never_runs(&self, object: &Expr) -> Option<UnreachableKind> {
-        let ranges = unreachable_ranges(self.model.db(), self.model.program_file());
-        let next = ranges.partition_point(|dead| dead.range.end() <= object.start());
-        let dead = ranges.get(next)?;
-        dead.range
-            .contains_range(object.range())
-            .then_some(dead.kind)
-    }
-
-    /// Whether a condition, or a call before it that may not return, decides if `object` is read, or, after
-    /// `skipped` functions and classes around it, if the next ones are defined. Says so without working out
-    /// the condition, which is slow.
-    fn is_on_condition(&self, object: &Expr, skipped: usize) -> bool {
-        let db = self.model.db();
-        let index = semantic_index(db, self.model.program_file());
-        let Some(own) = index.try_expression_scope_id(object) else {
-            return true;
-        };
-        index.ancestor_scopes(own).skip(skipped).any(|(scope, _)| {
-            index
-                .use_def_map(db, scope)
-                .reachability_constraints_for(object.range())
-                .any(|it| it != ScopedReachabilityConstraintId::ALWAYS_TRUE)
-        })
     }
 
     /// What the brackets after an expression hold.
@@ -3445,28 +3295,6 @@ impl<'db> OpenFile<'db> {
             // Before the file binds a name of the builtins, or after `del`, it is still theirs.
             (types.all(|other| other == Some(first)) && builtin().is_none()).then_some(first)
         })
-    }
-
-    /// Whether `expr` is not a name, or starts with one that a function around it gives a value.
-    pub(crate) fn is_of_function(&self, expr: &Expr) -> bool {
-        let mut first = expr;
-        while let Expr::Attribute(attribute) = first {
-            first = &attribute.value;
-        }
-        let Expr::Name(name) = first else {
-            return true;
-        };
-        let index = semantic_index(self.model.db(), self.model.program_file());
-        let Some(start) = self.model.scope(first.into()) else {
-            return true;
-        };
-        let mut scopes = index.visible_ancestor_scopes(start);
-        scopes
-            .find(|&(id, _)| {
-                let symbol = index.place_table(id).symbol_by_name(&name.id);
-                symbol.is_some_and(Symbol::is_bound)
-            })
-            .is_some_and(|(_, scope)| scope.kind().is_function_like())
     }
 
     fn may_be_narrowed(&self, expr: &Expr) -> bool {

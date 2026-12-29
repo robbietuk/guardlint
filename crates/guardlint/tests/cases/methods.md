@@ -1848,7 +1848,6 @@ def generic_too(names: Counts) -> int:
 ## A type variable that may stand for a Protocol
 
 The banned class may be behind the Protocol, so a use is possible, also when another type has a `commit` of its own.
-Code for another version of Python follows the same rules.
 
 ```toml
 select = []
@@ -1861,7 +1860,6 @@ message = "Use `with db:`."
 
 ```python
 import sqlite3
-import sys
 from typing import Literal, Protocol
 
 class Store(Protocol):
@@ -1887,13 +1885,6 @@ def several[T: (Store, Cloud)](db: T) -> None: db.commit()  #! local/no-commit p
 def beside[T: (Store, sqlite3.Connection)](db: T) -> None: db.commit()  #! local/no-commit possible "not every type"
 def other[T: (Git, Cloud)](db: T) -> None: db.commit("first")
 def union[T: (sqlite3.Connection, Cloud)](db: T | Store) -> None: db.commit()  #! local/no-commit possible
-
-def old(db: Store, git: Git) -> None:
-    if sys.version_info < (3, 0):
-        db.commit()  #! local/no-commit possible "fits the Protocol"
-        git.commit("first")
-        if not isinstance(db, sqlite3.Connection):
-            db.commit()
 
 def bracket_in_text(db: Holds[Literal["["]], other: Holds[Literal["]"]]) -> None:
     if not isinstance(db, sqlite3.Connection):

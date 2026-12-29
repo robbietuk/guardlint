@@ -35,8 +35,6 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
     reported as possible. The new ones are few, even for common names.
   - Objects whose type depends on itself, as in `tables[name] = tables[name].commit()`. These are reported as possible, also by some
     rules in `modern`.
-  - Code for another version of Python, such as below `if sys.version_info < (3, 11):`. `unknown = "ignore"` left it out, and without that
-    it was only reported as possible.
 - **Bans on methods look through a Protocol.** With `sqlite3.Connection.commit` banned, `db.commit()` is reported as possible when `db` has a
   Protocol as its type and a `Connection` fits it. `unknown = "ignore"` leaves these out, as it does for objects with no known type. `modern/no-manual-event-loop` and
   `modern/no-default-executor` do the same for a Protocol that asyncio's event loop fits.
@@ -105,6 +103,12 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 
 ### New
 
+- **`guardlint hook` shows the line of code under each finding,** so that the agent need not open the file for it.
+- **`guardlint hook --since HEAD` tells the agent only what is new since the last commit,** and how many older findings it left out. Without the
+  option, it still reports everything in the files that the agent changed. `guardlint setup claude` doesn't add the option.
+- **`guardlint hook` tells the agent when the findings that it reported in a file are gone.** Before, it was silent then, as if it had not run.
+- **`guardlint hook` gives an agent the whole advice of a rule once in half an hour,** and in between only its first sentence. A subagent gets the
+  whole advice too. A finding that comes back after it was gone is marked, and the agent is asked to try another way.
 - **`changes/no-weaker-test`, off by default, reports a test that ran before and that a change now skips or marks `xfail`.** It compares the
   code with an older version, so it works only in `guardlint check --since`, and a plain check says so. `select = ["all"]` includes it.
 

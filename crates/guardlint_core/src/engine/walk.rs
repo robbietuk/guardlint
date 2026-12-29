@@ -409,19 +409,6 @@ impl<'a, 'db> Walk<'a, 'db> {
             })
     }
 
-    /// Whether a look at the code for any version of Python may say more about `object.method`.
-    ///
-    /// Not for `Name[...]`, unless the name is a variable of a function. It may well be a type, and
-    /// ty can hang on types that refer to each other. Bans on `type.__getitem__` need the look.
-    fn may_look_again(&self, object: &Expr, method: &str, candidates: &[usize]) -> bool {
-        self.open.may_be_for_another_version(object)
-            && (method != "__getitem__"
-                || self.open.is_of_function(object)
-                || candidates
-                    .iter()
-                    .any(|&id| self.resolver.is_of_form(id) || self.resolver.is_of_metaclass(id)))
-    }
-
     /// Looks for targets that an operator calls, such as `str.__mod__` in `text % value`.
     #[inline(never)]
     fn look_up_operators(&mut self, at: &'a Expr, called: Vec<Called<'a>>) {
@@ -443,8 +430,8 @@ impl<'a, 'db> Walk<'a, 'db> {
                     .metaclass_attribute_by_name(self.open, &question, candidates)
             })
             .flatten();
-            let mut is_class = by_name.is_some() || self.open.is_class(object);
-            let mut found = by_name.unwrap_or_else(|| {
+            let is_class = by_name.is_some() || self.open.is_class(object);
+            let found = by_name.unwrap_or_else(|| {
                 if is_class {
                     self.resolver
                         .metaclass_attribute_is(self.open, &question, candidates)
@@ -452,26 +439,6 @@ impl<'a, 'db> Walk<'a, 'db> {
                     AttributeUse::default()
                 }
             });
-            let is_in_doubt = if is_class {
-                // Asking more about a class than its name says can hang too.
-                found.targets.is_empty()
-                    && (found.may_be_inherited || !found.in_some_types(candidates).is_empty())
-                    && self.may_look_again(object, method, candidates)
-            } else {
-                self.may_look_again(object, method, candidates)
-                    && (self.open.is_unknown(object)
-                        || self.open.is_unreachable(object)
-                        || self.resolver.is_partly_unknown(self.open, object))
-            };
-            if is_in_doubt
-                && let Some((resolver, open)) =
-                    self.resolver.for_any_version(self.open, object, candidates)
-            {
-                is_class = open.is_class(object);
-                if is_class {
-                    found = resolver.metaclass_attribute_is(open, &question, candidates);
-                }
-            }
             if is_class {
                 for &id in &found.targets {
                     self.send(id, at.range(), Resolution::Definition, None);
@@ -900,7 +867,7 @@ impl<'a, 'db> Walk<'a, 'db> {
         by_operator: bool,
     ) {
         let object = &attribute.value;
-        let mut found = self
+        let found = self
             .resolver
             .attribute_is(self.open, attribute, candidates, by_operator);
         for &id in &found.targets {
@@ -909,62 +876,29 @@ impl<'a, 'db> Walk<'a, 'db> {
         if !found.targets.is_empty() && found.in_types.is_empty() {
             return;
         }
-        let (mut possible, mut doubt) = self
+        let (mut possible, doubt) = self
             .resolver
             .may_also_be(self.open, attribute, &found, candidates);
-        // In code that runs, that is no reason for a finding, but code for another version of Python can tell.
-        let is_ruled_out = possible.is_empty();
-        if !possible.is_empty() {
-            // ty gives code that never runs no type, but its imports still say what it means. The same
-            // goes for `unittest.mock.patch` when this file only imports `unittest`.
-            let dotted = if self.open.is_unreachable(object) || self.may_be_in_module(object) {
-                Dotted::read(expr)
-            } else {
-                None
-            };
-            let imported: Vec<usize> = possible
-                .extract_if(.., |id| {
-                    let name = &self.checker.names.all[*id];
-                    dotted
-                        .as_ref()
-                        .is_some_and(|dotted| self.is_imported(dotted, name))
-                })
-                .collect();
-            for id in imported {
-                self.send(id, expr.range(), Resolution::ImportName, call);
-            }
+        if possible.is_empty() {
+            return;
         }
-        // This comes last, and only for what is in doubt, so that it can't change what is certain. That is not
-        // only an object with no known type: of a class with the base `Db`, after `Db = sqlite3.Connection`,
-        // ty knows all but that base.
-        let mut asked = if !self.may_look_again(object, attribute.attr.as_str(), candidates) {
-            Vec::new()
-        } else if !is_ruled_out {
-            possible.clone()
-        } else if self.resolver.is_partly_unknown(self.open, object) {
-            candidates.to_vec()
+        // ty gives code that never runs no type, but its imports still say what it means. The same
+        // goes for `unittest.mock.patch` when this file only imports `unittest`.
+        let dotted = if self.open.is_unreachable(object) || self.may_be_in_module(object) {
+            Dotted::read(expr)
         } else {
-            Vec::new()
+            None
         };
-        asked.retain(|id| !found.targets.contains(id));
-        if !asked.is_empty()
-            && !self.in_string
-            && let Some((resolver, open)) = self.resolver.for_any_version(self.open, object, &asked)
-        {
-            let sent = std::mem::take(&mut found.targets);
-            found = resolver.attribute_is(open, attribute, &asked, by_operator);
-            for &id in &found.targets {
-                self.send(id, expr.range(), Resolution::Definition, call);
-            }
-            if !found.targets.is_empty() && found.in_types.is_empty() {
-                return;
-            }
-            (possible, doubt) = resolver.may_also_be(open, attribute, &found, &asked);
-            // Knowing less there is no reason to doubt what was ruled out here.
-            if is_ruled_out && doubt == Resolution::Unknown {
-                return;
-            }
-            found.targets.extend(sent);
+        let imported: Vec<usize> = possible
+            .extract_if(.., |id| {
+                let name = &self.checker.names.all[*id];
+                dotted
+                    .as_ref()
+                    .is_some_and(|dotted| self.is_imported(dotted, name))
+            })
+            .collect();
+        for id in imported {
+            self.send(id, expr.range(), Resolution::ImportName, call);
         }
         if !possible.is_empty() {
             self.send_possible(&possible, doubt, object, &found, expr.range(), call);

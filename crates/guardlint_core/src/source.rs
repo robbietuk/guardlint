@@ -39,8 +39,6 @@ pub(crate) struct PythonFiles {
     disk: OsSystem,
     /// What was different at an earlier commit, to read the project as it was then.
     before: Option<Arc<Before>>,
-    /// See [`Self::for_any_version`]. The folder is guardlint's own, where nothing is hidden.
-    any_version: Option<SystemPathBuf>,
 }
 
 impl PythonFiles {
@@ -48,33 +46,7 @@ impl PythonFiles {
         Self {
             disk: OsSystem::new(folder),
             before,
-            any_version: None,
         }
-    }
-
-    /// The same files, but with another name in place of `version_info`. ty then can't tell which
-    /// Python a condition is about, so it gives the code for each of them types. The new name is as long as
-    /// the old one, so everything stays where it is. Files in `own` and installed packages don't change.
-    pub(crate) fn for_any_version(&self, own: &SystemPath) -> Self {
-        Self {
-            any_version: Some(own.to_path_buf()),
-            ..self.clone()
-        }
-    }
-
-    /// See [`Self::for_any_version`].
-    pub(crate) fn hide_version(source: &str) -> String {
-        source.replace("version_info", "some_version")
-    }
-
-    fn hides_version_in(&self, path: &SystemPath) -> bool {
-        let is_installed = || {
-            path.components()
-                .any(|part| matches!(part.as_str(), "site-packages" | "dist-packages"))
-        };
-        self.any_version
-            .as_ref()
-            .is_some_and(|own| !path.starts_with(own) && !is_installed())
     }
 
     /// What was at a path. The same as now, when this is not about an earlier commit.
@@ -106,11 +78,7 @@ impl System for PythonFiles {
         let source = decode(self.read(path)?)?;
         let whole = TextRange::up_to(TextSize::of(&source));
         not_too_deep(&source, [whole], Mode::Module)?;
-        Ok(if self.hides_version_in(path) {
-            Self::hide_version(&source)
-        } else {
-            source
-        })
+        Ok(source)
     }
 
     fn path_metadata(&self, path: &SystemPath) -> Result<Metadata> {

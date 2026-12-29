@@ -675,7 +675,8 @@ a category of the project's own.
 
 **Why:** ty gave code for other systems no type. A ban on a method missed it with `unknown = "ignore"`,
 and the same commit could pass on a Mac and fail in CI. Now `sys.platform` can be anything.
-The same for `sys.version_info` takes a second look: see [decision 79](#79-bans-look-at-code-for-another-version-of-python-a-second-time).
+**What this misses:** the same for `sys.version_info`. Code for another Python version than the project's
+still has no types, and what it finds is only possible.
 **To change:** easy.
 
 ## 53. A rule can refuse exceptions, and rules in Python can be left out
@@ -1098,7 +1099,7 @@ looks the same as code without findings.
   it would have to understand the shell. The price is a second hook beside a compound one that works, and the command shows both.
 - **`--check` belongs to the same command** instead of a `guardlint status`, since what it looks at differs for each agent.
 - **The hook sets the time of its record in git's folder,** also when there is nothing to check. That adds one short call of git to each run. Nothing
-  else is kept, and nothing is sent anywhere.
+  else is kept for that, and nothing is sent anywhere.
 
 **What this misses:** hooks from plugins, organisations and scripts of your own, a uv that finds no guardlint, the time outside git, and whether the agent's `PATH` is the same as
 that of the terminal.
@@ -1116,35 +1117,6 @@ eight packages, and nothing that guardlint missed. See [how well it works](evalu
 - **`open` on an object with no known type is left out,** because many classes have one. `read_text` and `write_text` are reported as possible.
 
 **What this misses:** a program that is started with `PYTHONUTF8=0` on Python 3.15.
-
-## 79. Bans look at code for another version of Python a second time
-
-**Why:** ty needs one version, and gives code for others no type. A ban on a method missed that code with `unknown = "ignore"`,
-without a word. ty has no "any version", as it has for systems.
-**How:** only when a banned name comes up in such code, guardlint opens the project once more and hides the name `version_info` from ty.
-ty then can't tell which version a condition is about, so it gives the code for each of them types.
-**Instead of** asking again with an older or newer version: there may be several to try, and for Python 2 ty has no standard library.
-
-**What it costs:** next to nothing for a run that does not need it. One that does works out types twice, for the files with such code and what
-they import. In a debug build, one small file took 0.56 seconds of processor time and not 0.30. On 966 files of SQLAlchemy, pip and others, a
-ban on 3 methods that no such code uses cost nothing that could be measured, and one on `dict.items`, `dict.get` and `str.join`, which 9 of the
-files use in code that ty says never runs, about 7%.
-
-**It settles doubts, and nothing else.** What the first look is sure of, a finding or none, stays as it is, also below a check of the version. The
-second look comes only for an object with no known type, or with a type that ty knows a part of, such as a class with an unknown base.
-**Code that ty hides for another reason gets no second look,** also in a file that names `version_info`: below `if not TYPE_CHECKING:` or
-`if False:`, and after a `return`. Such code may well run on this Python, and other versions say nothing about it. An object
-in it that ty gives no type is reported as possible, as before, and `unknown = "ignore"` leaves it out. The same goes for code behind a
-condition that names both `TYPE_CHECKING` and the version. Brackets after a name that is no variable of a function, as in `Nodes["Tree"]`,
-get none for bans such as `builtins.list.__getitem__`: the name may well be a type, and ty can hang on types that refer to each other.
-
-**What this misses:** a constant such as `six.PY2` from an installed package, and notebooks. Code after a `return` still has no types.
-A name that is imported from one place for old versions and from another for new ones can be either in the second look. So where the first
-look knows no type, a method that only one of the two has banned is a certain finding, also in a branch where the name can only be the other.
-That is so too after `if TYPE_CHECKING and sys.version_info >= (3, 11): return`, and where a condition gives `TYPE_CHECKING` another
-name, or combines the two in a constant, an `assert`, a `while` or a `match`. A class that inherits from such a name has the methods
-of both, and if both have the method, only that of the first counts, as in code that runs. So a banned one of the other is missed.
-**To change:** easy.
 
 ## 80. In a hook, an active conda environment adds to pre-commit's own
 
@@ -1257,3 +1229,31 @@ enough for the linters. Only the docstring says that the caller needs the error.
 
 **What this misses:** a change that deletes the promise too, and the shapes in [Known gaps](evaluation.md#known-gaps).
 **To change:** easy.
+
+## 88. What the hook leaves out to stay short, and how it remembers what it said
+
+**Why:** an agent pays for everything in its context again on every later turn, and the hook is what it sees most of guardlint.
+
+- **The line of code is under each finding.** In [a small study](https://arxiv.org/abs/2608.13568), a list of places led to 15.2 file reads per task,
+  and the same list with the code to 3.2. `guardlint check` stays as it is, because people and scripts read that.
+- **Leaving out what was there before is an option,** `--since`, with the meaning that it has in `check`. Some projects want agents to clean up what they
+  touch, and nothing should fall silent after an upgrade. `guardlint setup claude` doesn't write it: an older guardlint on
+  the machine of someone who shares the settings would refuse to run, and the agent would hear nothing.
+- **It says when findings are gone, and only then.** With exit code 0, Claude Code shows the agent only JSON on standard output, in
+  `additionalContext`. The sentence says that guardlint no longer finds them, not that the file is clean, because an exception
+  also makes a finding go away. What is recorded or older but still there doesn't count as gone.
+- **What each agent has heard is in a second file in git's folder.** The first one is read by older versions, and is about files and not about agents. Agents are
+  told apart by `session_id`, and subagents by `agent_id`. Hooks with other options have an entry of their own, because they look for other things. The file has the whole path of each file with open findings, so that a check at the end of a turn can
+  look at those files again. If it can't be read or written, the agent hears everything, and nobody gets an error.
+- **The whole advice of a rule comes once in 30 minutes for each agent,** and its first sentence otherwise. An agent that never sees the advice is worse off than one
+  that sees it twice. The input of the hook doesn't say that a conversation was shortened. Only another event does, `SessionStart` with the source `compact`, which existing
+  settings don't have. So the short text also says what to do and which command prints the rest, and the time is a guess. Advice in a text so long
+  that Claude Code may cut it doesn't count as given.
+- **A finding is known again by its rule, its function and its code,** as in the record. A rule that looked for similar code would call new mistakes old ones.
+- **When the comparison fails, everything is listed.** Too much is better than an agent that hears nothing.
+
+**What this misses:** an agent whose conversation is shortened or rewound gets the short advice for up to half an hour. A finding also counts as back
+when only an exception for it was taken out. A finding that comes back in slightly different code. A file
+that was deleted, committed, or put back as it was in the last commit by a command is not looked at, so nothing says that its findings are gone. Whether agents do better
+with any of this has not been measured.
+**To change:** easy: `REPEAT` in `told.rs`, `WIDTH` in `place.rs`.
