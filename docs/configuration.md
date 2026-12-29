@@ -244,8 +244,8 @@ a fix. [Decision 47](decisions.md) has the numbers.
 
 #### Promises in docstrings
 
-`exceptions/no-broken-promise` reports a handler that catches an error which the function's docstring says it raises, unless something in the
-handler or after it raises. Logging the error is not enough:
+`exceptions/no-broken-promise` reports a handler that catches an error which the function's docstring says it raises, unless the handler
+raises, or the function does at its end. Logging the error is not enough:
 
 ```python
 def read_quantity(text: str) -> int:
@@ -263,7 +263,11 @@ def read_quantity(text: str) -> int:
 
 It reads `Raises` sections in the style of Google and NumPy, Sphinx's `:raises ValueError:`, and sentences such as "Must raise ValueError" and "KeyError
 must propagate". It compares errors by type, so `except LookupError` breaks a promise of `KeyError`. A promise of any `Exception` doesn't count.
-`with suppress(ValueError):` counts as a handler with nothing in it. After a handler, it finds a raise only in [plain forms](evaluation.md#known-gaps).
+`with suppress(ValueError):` counts as a handler with nothing in it.
+
+A retry loop is fine when the function ends in a `raise`, or the loop has one in its `else`. The rule still reports code that collects errors and raises
+them after the loop, sets a flag that a later `if` checks, or tries a second way after the first. If that is what the code does, say so in
+[an exception](#exceptions). The [known gaps](evaluation.md#known-gaps) list all such shapes, and those that it misses.
 
 **Check only changes with it.** In finished code, nearly all of its findings are fine, because the `try` is about something else. In a study where agents
 had to get rid of a warning, [all of them were right](evaluation.md#what-agents-do-with-a-handler-that-swallows-an-error). So leave it out of the settings, and

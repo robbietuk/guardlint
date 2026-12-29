@@ -291,24 +291,19 @@ fn fails_next(file: &FileContext, handler: &ExceptHandlerExceptHandler, next: &S
     holds(&check.test, &flags) == Some(true) && surely_fails(file, &check.body)
 }
 
-/// What an assignment gives a value, and the value, with or without a type.
-fn assignment(stmt: &Stmt) -> Option<(&[Expr], &Expr)> {
-    match stmt {
-        Stmt::Assign(assign) => Some((&assign.targets, &assign.value)),
-        Stmt::AnnAssign(assign) => {
-            let target = std::slice::from_ref(&*assign.target);
-            Some((target, assign.value.as_deref()?))
-        }
-        _ => None,
-    }
-}
-
 /// The names that these statements set to `True`, `False` or `None`, or `None` if they do anything but set
 /// names to something plain. Any other value, such as `port = 80`, is a fallback and no flag.
 fn flags_of(body: &[Stmt]) -> Option<Vec<(&str, &Expr)>> {
     let mut flags = Vec::new();
     for stmt in body {
-        let (targets, value) = assignment(stmt)?;
+        let (targets, value) = match stmt {
+            Stmt::Assign(assign) => (&*assign.targets, &*assign.value),
+            Stmt::AnnAssign(assign) => (
+                std::slice::from_ref(&*assign.target),
+                assign.value.as_deref()?,
+            ),
+            _ => return None,
+        };
         let is_empty_dict = value.as_dict_expr().is_some_and(ExprDict::is_empty);
         if !(only_mentions(value) || is_nothing(value) || is_empty_dict) {
             return None;

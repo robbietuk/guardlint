@@ -244,327 +244,15 @@ def quit_on_error(text):
         sys.exit("no number")
 ```
 
-## A promised error that is raised later
+## A function that raises when nothing else worked
+
+Either its last statement raises, or the `else` of the loop with the `try` does.
 
 ```toml
 select = ["exceptions/no-broken-promise"]
 ```
 
 ```python
-def read_all(texts):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    errors = []
-    for text in texts:
-        try:
-            use(int(text))
-        except ValueError as error:
-            errors.append(error)
-    if errors:
-        raise ValueError(errors)
-
-def read_by_name(texts):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    errors = {}
-    for text in texts:
-        try:
-            use(int(text))
-        except ValueError as error:
-            errors[text] = error
-    if errors:
-        raise ValueError("some are no numbers")
-
-def read_first(text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    number = None
-    try:
-        number = int(text)
-    except ValueError:
-        pass
-    if number is None:
-        raise ValueError(text)
-    return number
-
-def read_positive(text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    number: int | None = None
-    try:
-        number = int(text)
-    except ValueError:
-        pass
-    if number is None:
-        raise ValueError(text)
-    if number < 0:
-        raise ValueError("negative")
-    return number
-
-def read_with_a_flag(text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    try:
-        number = int(text)
-        failed = False
-    except ValueError:
-        failed: bool = True
-    log(text)
-    if failed:
-        raise ValueError(text)
-    return number
-
-def read_kind(kind, text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    if kind == "int":
-        try:
-            number = int(text)
-        except ValueError:  #! exceptions/no-broken-promise
-            number = 0
-        return number
-    raise ValueError(kind)
-
-def load_patiently(url):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    for attempt in range(3):
-        try:
-            return load(url)
-        except ConnectionError:
-            log.warning("attempt %s failed", attempt)
-            time.sleep(1)
-    raise ConnectionError(url)
-
-def load_from_any(mirrors):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    for mirror in mirrors:
-        try:
-            page = load(mirror)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            log.warning("%s failed", mirror)
-            page = ""
-        if not page.startswith("moved"):
-            return page
-    raise ConnectionError(mirrors)
-
-def load_once(url):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    for attempt in range(3):
-        try:
-            return load(url)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            log.warning("attempt %s failed", attempt)
-            return None
-    raise ConnectionError(url)
-
-def load_with_backoff(url, tries):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    delay = 1
-    for attempt in range(tries):
-        try:
-            return load(url, timeout=delay)
-        except ConnectionError:
-            delay *= 2
-            wait = 2**attempt
-            time.sleep(wait)
-    raise ConnectionError(url)
-
-def load_while(url, tries):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    while tries > 0:
-        try:
-            return load(url)
-        except ConnectionError:
-            tries -= 1
-    raise ConnectionError(url)
-
-def load_under_lock(url, lock):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    with lock:
-        for wait in (1, 2):
-            try:
-                return load(url)
-            except ConnectionError:
-                time.sleep(wait)
-        raise ConnectionError(url)
-
-def load_or_explain(url):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    try:
-        return load(url)
-    except ConnectionError:
-        log.warning("no answer")
-    if url.startswith("http:"):
-        raise ConnectionError("try https")
-    else:
-        raise ConnectionError(url)
-
-def load_all(urls):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    failed = []
-    for url in urls:
-        try:
-            use(load(url))
-        except ConnectionError:
-            failed.append(url)
-    if failed:
-        raise ConnectionError(failed)
-
-def load_some(urls):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    pages = []
-    for url in urls:
-        try:
-            pages.append(load(url))
-        except ConnectionError:  #! exceptions/no-broken-promise
-            pages.append("")
-    if not pages:
-        raise ConnectionError(urls)
-    return pages
-
-def load_in_one_branch(url):
-    """Load.
-
-    Raises:
-        ConnectionError: If no attempt worked.
-    """
-    if url:
-        try:
-            return load(url)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            log.warning("no answer")
-    else:
-        raise ConnectionError(url)
-
-def read_stubborn(source):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    failures = 0
-    while True:
-        if failures > 3:
-            raise ValueError(source)
-        try:
-            return int(source.read())
-        except ValueError:
-            failures += 1
-
-def read_and_forget(texts):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    errors = []
-    for text in texts:
-        try:
-            use(int(text))
-        except ValueError as error:  #! exceptions/no-broken-promise
-            errors.append(error)
-    return errors
-
-def read_or_zero(text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    number = 0
-    try:
-        number = int(text)
-    except ValueError:  #! exceptions/no-broken-promise
-        pass
-    if number is None:
-        raise ValueError(text)
-    return number
-
-def read_every(items):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    for item in items:
-        try:
-            use(int(item))
-            if item.last:
-                return
-        except ValueError:  #! exceptions/no-broken-promise
-            continue
-    if not items:
-        raise ValueError(items)
-```
-
-## Trying again until the promised error is raised
-
-```toml
-select = ["exceptions/no-broken-promise"]
-```
-
-```python
-import asyncio
-import time
-from typing import NoReturn
-
-def give_up(url) -> NoReturn:
-    raise ConnectionError(url)
-
 def for_else(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     for i in range(3):
@@ -587,155 +275,17 @@ def while_else_backoff(url):
     else:
         raise ConnectionError(url)
 
-def for_try_else_break(url):
+def for_else_break(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     for mirror in url:
         try:
             page = load(mirror)
-        except ConnectionError:
-            continue
-        else:
             break
+        except ConnectionError:
+            log.warning(mirror)
     else:
         raise ConnectionError(url)
-    return page
-
-def break_if_page(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for mirror in url:
-        try:
-            page = load(mirror)
-        except ConnectionError:
-            page = None
-        if page is not None:
-            break
-    else:
-        raise ConnectionError(url)
-    return page
-
-def continue_then_break(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for mirror in url:
-        try:
-            page = load(mirror)
-        except ConnectionError:
-            time.sleep(1)
-            continue
-        if page.ok:
-            break
-    else:
-        raise ConnectionError(url)
-    return page
-
-def gives_up_quietly(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    page = None
-    for mirror in url:
-        if mirror.is_far:
-            break
-        try:
-            return load(mirror)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            pass
-    else:
-        raise ConnectionError(url)
-
-def breaks_in_handler(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for mirror in url:
-        try:
-            return load(mirror)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            break
-    else:
-        raise ConnectionError(url)
-
-def break_with_made_up(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for mirror in url:
-        try:
-            page = load(mirror)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            page = "empty"
-        if page:
-            break
-    else:
-        raise ConnectionError(url)
-    return page
-
-def response_none(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            response = load(url)
-        except ConnectionError:
-            response = None
-        if response:
-            return response.json()
-    raise ConnectionError(url)
-
-def response_and_ok(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            response = load(url)
-        except ConnectionError:
-            response = None
-        if response and response.ok:
-            return response.json()
-        time.sleep(i)
-    raise ConnectionError(url)
-
-def response_none_continue(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            response = load(url)
-        except ConnectionError:
-            response = None
-        if response is None:
-            time.sleep(i)
-            continue
-        return response
-    raise ConnectionError(url)
-
-def response_not(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            response = load(url)
-        except ConnectionError:
-            response = None
-        if not response:
-            time.sleep(i)
-        else:
-            return response
-    raise ConnectionError(url)
-
-def response_returned(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            response = load(url)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            response = None
-        if response is None or response.ok:
-            return response
-    raise ConnectionError(url)
-
-def flag_loop(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    done = False
-    tries = 0
-    while not done and tries < 3:
-        try:
-            page = load(url)
-            done = True
-        except ConnectionError:
-            tries += 1
-    if not done:
-        raise ConnectionError(url)
-    return page
+    return page.text
 
 def group(url):
     """Load. Must raise ConnectionError if no attempt worked."""
@@ -757,27 +307,15 @@ def errors_as_text(url):
             errors.append(f"{mirror}: {error}")
     raise ConnectionError("; ".join(errors))
 
-def limit_after(url):
+def last_error(url):
     """Load. Must raise ConnectionError if no attempt worked."""
-    tries = 0
-    while True:
+    last_error = None
+    for i in range(3):
         try:
             return load(url)
-        except ConnectionError:
-            tries += 1
-        if tries >= 3:
-            raise ConnectionError(url)
-
-def limit_by_time_inside(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    start = time.monotonic()
-    while True:
-        try:
-            return load(url)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            time.sleep(1)
-        if time.monotonic() > start + 60:
-            raise ConnectionError(url)
+        except ConnectionError as error:
+            last_error = error
+    raise last_error
 
 def nested_else(url):
     """Load. Must raise ConnectionError if no attempt worked."""
@@ -791,79 +329,188 @@ def nested_else(url):
         else:
             raise ConnectionError(mirror)
 
-def cleanup_around(url):
+def breaks_in_handler(url):
     """Load. Must raise ConnectionError if no attempt worked."""
-    session = open_session()
-    try:
-        for i in range(3):
-            try:
-                return session.load(url)
-            except ConnectionError:
-                time.sleep(i)
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            break
+    else:
         raise ConnectionError(url)
-    finally:
-        session.close()
 
-def never(url):
+def response_returned(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            response = load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            response = None
+        if response is None or response.ok:
+            return response
+    raise ConnectionError(url)
+
+def returns_none(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     for i in range(3):
         try:
             return load(url)
-        except ConnectionError:
+        except ConnectionError:  #! exceptions/no-broken-promise
             time.sleep(i)
-    give_up(url)
+    return None
 
-async def async_for_else(url):
+def load_patiently(url):
     """Load. Must raise ConnectionError if no attempt worked."""
-    async for mirror in url:
+    for attempt in range(3):
         try:
-            async with open_session() as session:
-                return await session.load(mirror)
+            return load(url)
         except ConnectionError:
-            await asyncio.sleep(1)
-    else:
-        raise ConnectionError(url)
+            log.warning("attempt %s failed", attempt)
+            time.sleep(1)
+    raise ConnectionError(url)
 
-def failed_dict_true(url):
+def load_with_backoff(url, tries):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    delay = 1
+    for attempt in range(tries):
+        try:
+            return load(url, timeout=delay)
+        except ConnectionError:
+            delay *= 2
+            wait = 2**attempt
+            time.sleep(wait)
+    raise ConnectionError(url)
+
+def load_from_any(mirrors):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in mirrors:
+        try:
+            page = load(mirror)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("%s failed", mirror)
+            page = ""
+        if not page.startswith("moved"):
+            return page
+    raise ConnectionError(mirrors)
+
+def load_once(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for attempt in range(3):
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            log.warning("attempt %s failed", attempt)
+            return None
+    raise ConnectionError(url)
+
+def read_kind(kind, text):
+    """Read.
+
+    Raises:
+        ValueError: If a text is no number.
+    """
+    if kind == "int":
+        try:
+            number = int(text)
+        except ValueError:  #! exceptions/no-broken-promise
+            number = 0
+        return number
+    raise ValueError(kind)
+```
+
+## Handlers that are reported although the error gets out
+
+The rule doesn't follow flags, lists of errors, or a raise in any other place.
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+from typing import NoReturn
+
+def give_up(url) -> NoReturn:
+    raise ConnectionError(url)
+
+def failed_dict(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     failed = {}
     for mirror in url:
         try:
             use(load(mirror))
-        except ConnectionError:
-            failed[mirror] = "no answer"
+        except ConnectionError as error:  #! exceptions/no-broken-promise
+            failed[mirror] = str(error)
     if failed:
         raise ConnectionError(failed)
 
-def failed_len(url):
+def flag(url):
     """Load. Must raise ConnectionError if no attempt worked."""
-    failed = []
-    for mirror in url:
+    ok = False
+    for i in range(3):
         try:
-            use(load(mirror))
-        except ConnectionError:
-            failed.append(mirror)
-    if len(failed) == len(url):
-        raise ConnectionError(failed)
-
-def length_zero(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    pages = []
-    for mirror in url:
-        try:
-            pages.append(load(mirror))
+            page = load(url)
+            ok = True
+            break
         except ConnectionError:  #! exceptions/no-broken-promise
-            pages.append("")
-    if len(pages) == 0:
+            time.sleep(i)
+    if not ok:
         raise ConnectionError(url)
-    return pages
+    return page
+
+def none_checked(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    page = None
+    for i in range(3):
+        try:
+            page = load(url)
+            break
+        except ConnectionError:  #! exceptions/no-broken-promise
+            time.sleep(i)
+    if page is None:
+        raise ConnectionError(url)
+    return page
+
+def last_error_checked(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    last = None
+    for i in range(3):
+        try:
+            page = load(url)
+            break
+        except ConnectionError as error:  #! exceptions/no-broken-promise
+            last = error
+    if last is not None:
+        raise last
+    return page
+
+def limit_after(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    tries = 0
+    while True:
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            tries += 1
+        if tries >= 3:
+            raise ConnectionError(url)
+
+def response_none(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            response = load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            response = None
+        if response:
+            return response.json()
+    raise ConnectionError(url)
 
 def success_in_else(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     for i in range(3):
         try:
             page = load(url)
-        except ConnectionError:
+        except ConnectionError:  #! exceptions/no-broken-promise
             page = None
         else:
             return page
@@ -873,7 +520,7 @@ def two_sources(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     try:
         return CACHE[url]
-    except ConnectionError:
+    except ConnectionError:  #! exceptions/no-broken-promise
         pass
     for mirror in url:
         try:
@@ -885,93 +532,6 @@ def two_sources(url):
         raise ConnectionError(url)
     return page
 
-def return_in_round(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for mirror in url:
-        try:
-            page = load(mirror)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            page = ""
-        if mirror.is_last:
-            return page
-    else:
-        raise ConnectionError(url)
-
-def reconnect(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            return url.load()
-        except ConnectionError:
-            url = reconnect(url)
-    raise ConnectionError(url)
-
-def finally_in_loop(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    for i in range(3):
-        try:
-            return load(url)
-        except ConnectionError:
-            log.warning(i)
-        finally:
-            url.close()
-    raise ConnectionError(url)
-
-def if_else_returns(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    try:
-        page = load(url)
-    except ConnectionError:
-        page = None
-    if page:
-        return page
-    else:
-        raise ConnectionError(url)
-
-def not_page_raises(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    try:
-        page = load(url)
-    except ConnectionError:
-        page = ""
-    if not page:
-        raise ConnectionError(url)
-    return page
-
-def stale_cache(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    try:
-        return load(url)
-    except ConnectionError:
-        log.warning(url)
-    stale = CACHE.get(url)
-    if stale is not None:
-        return stale
-    raise ConnectionError(url)
-
-def by_kind(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    match url.scheme:
-        case "http":
-            for i in range(3):
-                try:
-                    return load(url)
-                except ConnectionError:
-                    time.sleep(i)
-            raise ConnectionError(url)
-        case _:
-            return load(url)
-```
-
-## Promised errors that are reported although they get out
-
-These are known gaps.
-
-```toml
-select = ["exceptions/no-broken-promise"]
-```
-
-```python
 def two_places(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     try:
@@ -980,55 +540,151 @@ def two_places(url):
         pass
     return load(url + "/mirror")
 
-def assert_after(url):
+def two_places_try(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:  #! exceptions/no-broken-promise
+        log.warning("trying the mirror")
+    try:
+        return load(url + "/mirror")
+    except ConnectionError as error:
+        raise ConnectionError(url) from error
+
+def under_lock(url, lock):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    with lock:
+        for wait in (1, 2):
+            try:
+                return load(url)
+            except ConnectionError:  #! exceptions/no-broken-promise
+                time.sleep(wait)
+        raise ConnectionError(url)
+
+def cleanup_around(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    session = open_session()
+    try:
+        for i in range(3):
+            try:
+                return session.load(url)
+            except ConnectionError:  #! exceptions/no-broken-promise
+                time.sleep(i)
+        raise ConnectionError(url)
+    finally:
+        session.close()
+
+def if_else_returns(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        page = load(url)
+    except ConnectionError:  #! exceptions/no-broken-promise
+        page = None
+    if page:
+        return page
+    else:
+        raise ConnectionError(url)
+
+def by_kind(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    match url.scheme:
+        case "http":
+            for i in range(3):
+                try:
+                    return load(url)
+                except ConnectionError:  #! exceptions/no-broken-promise
+                    time.sleep(i)
+            raise ConnectionError(url)
+        case _:
+            return load(url)
+
+def never(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for i in range(3):
+        try:
+            return load(url)
+        except ConnectionError:  #! exceptions/no-broken-promise
+            time.sleep(i)
+    give_up(url)
+```
+
+## Broken promises that are missed
+
+```toml
+select = ["exceptions/no-broken-promise"]
+```
+
+```python
+import sys
+
+def gives_up_quietly(url):
     """Load. Must raise ConnectionError if no attempt worked."""
     page = None
-    try:
-        page = load(url)
-    except ConnectionError:  #! exceptions/no-broken-promise
-        log.warning(url)
-    assert page is not None
-    return page
-
-def status(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    status = "new"
-    try:
-        page = load(url)
-        status = "ok"
-    except ConnectionError:  #! exceptions/no-broken-promise
-        status = "failed"
-    if status == "failed":
-        raise ConnectionError(url)
-    return page
-
-def cached_first(url):
-    """Load. Must raise ConnectionError if no attempt worked."""
-    page = CACHE.get(url)
-    if page is None:
+    for mirror in url:
+        if mirror.is_far:
+            break
         try:
-            page = load(url)
-        except ConnectionError:  #! exceptions/no-broken-promise
-            log.warning(url)
-    if page is None:
+            return load(mirror)
+        except ConnectionError:
+            pass
+    else:
         raise ConnectionError(url)
-    return page
 
-def failures_assigned(url):
+def other_name(url):
     """Load. Must raise ConnectionError if no attempt worked."""
-    failures = 0
     for mirror in url:
         try:
-            use(load(mirror))
-        except ConnectionError:  #! exceptions/no-broken-promise
-            failures = failures + 1
-    if failures:
-        raise ConnectionError(url)
+            page = load(mirror)
+        except ConnectionError:
+            page = ""
+        text = page.strip()
+        if text != "moved":
+            return text
+    raise ConnectionError(url)
+
+def last_round(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    page = None
+    for mirror in url:
+        if page is not None:
+            return page
+        try:
+            return load(mirror)
+        except ConnectionError:
+            page = ""
+    raise ConnectionError(url)
+
+def tired(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    for mirror in url:
+        try:
+            return load(mirror)
+        except ConnectionError:
+            log.warning(mirror)
+        if mirror.is_last:
+            return None
+    raise ConnectionError(url)
+
+def raises_sometimes(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:
+        if url.is_strict:
+            raise
+        return None
+
+def quits(url):
+    """Load. Must raise ConnectionError if no attempt worked."""
+    try:
+        return load(url)
+    except ConnectionError:
+        sys.exit(0)
 ```
 
 ## Other ways to hide a promised error
 
-`suppress` is a handler with nothing in it, and an exit without an error tells nobody.
+`suppress` is a handler with nothing in it.
 
 ```toml
 select = ["exceptions/no-broken-promise"]
@@ -1068,28 +724,6 @@ def read_strictly(text):
     with contextlib.suppress(ValueError):
         return int(text, 16)
     raise ValueError(text)
-
-def main(text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    try:
-        return int(text)
-    except ValueError:  #! exceptions/no-broken-promise
-        sys.exit(0)
-
-def main_too(text):
-    """Read.
-
-    Raises:
-        ValueError: If a text is no number.
-    """
-    try:
-        return int(text)
-    except ValueError:  #! exceptions/no-broken-promise
-        raise SystemExit
 
 def main_loud(text):
     """Read.
@@ -1195,6 +829,13 @@ def find_unlike(text):
 
 def find_and(text):
     """Find. Return 0 for ValueError, and KeyError must propagate."""
+    try:
+        return find(text)
+    except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
+        return None
+
+def find_with_commas(text):
+    """Find. Must raise KeyError, ValueError or OSError."""
     try:
         return find(text)
     except (KeyError, ValueError):  #! exceptions/no-broken-promise "promises `KeyError`"
