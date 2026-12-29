@@ -1196,7 +1196,7 @@ enough for the linters. Only the docstring says that the caller needs the error.
   `additionalContext`. The sentence says that guardlint no longer finds them, not that the file is clean, because an exception
   also makes a finding go away. What is recorded or older but still there doesn't count as gone.
 - **What each agent has heard is in a second file in git's folder.** The first one is read by older versions, and is about files and not about agents. Agents are
-  told apart by `session_id`, and subagents by `agent_id`. It has the whole path of each file with open findings, so that a check at the end of a turn can
+  told apart by `session_id`, and subagents by `agent_id`. Hooks with other options have an entry of their own, because they look for other things. The file has the whole path of each file with open findings, so that a check at the end of a turn can
   look at those files again. If it can't be read or written, the agent hears everything, and nobody gets an error.
 - **The whole advice of a rule comes once in 30 minutes for each agent,** and its first sentence otherwise. An agent that never sees the advice is worse off than one
   that sees it twice. The input of the hook doesn't say that a conversation was shortened. Only another event does, `SessionStart` with the source `compact`, which existing
@@ -1205,7 +1205,8 @@ enough for the linters. Only the docstring says that the caller needs the error.
 - **A finding is known again by its rule, its function and its code,** as in the record. A rule that looked for similar code would call new mistakes old ones.
 - **When the comparison fails, everything is listed.** Too much is better than an agent that hears nothing.
 
-**What this misses:** an agent whose conversation is shortened gets the short advice for up to half an hour. A finding that comes back in slightly different code. A file
+**What this misses:** an agent whose conversation is shortened or rewound gets the short advice for up to half an hour. A finding also counts as back
+when only an exception for it was taken out. A finding that comes back in slightly different code. A file
 that was deleted, committed, or put back as it was in the last commit by a command is not looked at, so nothing says that its findings are gone. Whether agents do better
 with any of this has not been measured.
 **To change:** easy: `REPEAT` in `told.rs`, `WIDTH` in `place.rs`.

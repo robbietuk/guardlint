@@ -70,11 +70,14 @@ struct Record {
 }
 
 impl Told {
-    /// `beside` is a file in git's folder, and `input` what the hook got. Empty when it is not known which agent this is.
-    pub(crate) fn open(beside: Option<&Path>, input: &[u8]) -> Self {
+    /// `beside` is a file in git's folder, and `input` what the hook got. Empty when it is not known which agent this
+    /// is. `hook` stands for the options, since hooks with different settings must not take what another one reported
+    /// for their own.
+    pub(crate) fn open(beside: Option<&Path>, input: &[u8], hook: &str) -> Self {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_or(0, |time| time.as_secs());
-        let record = beside.and_then(|beside| Record::open(&beside.with_file_name(RECORD), input));
+        let record =
+            beside.and_then(|beside| Record::open(&beside.with_file_name(RECORD), input, hook));
         let Some(mut record) = record else {
             return Self::default();
         };
@@ -161,7 +164,7 @@ pub(crate) fn whole_path(root: &Path, path: &str) -> String {
 }
 
 impl Record {
-    fn open(path: &Path, input: &[u8]) -> Option<Self> {
+    fn open(path: &Path, input: &[u8], hook: &str) -> Option<Self> {
         let agent: Agent = serde_json::from_slice(input).ok()?;
         let mut file = File::options()
             .read(true)
@@ -177,7 +180,7 @@ impl Record {
             file,
             all: serde_json::from_slice(&text).unwrap_or_default(),
             name: format!(
-                "{} {}",
+                "{} {} {hook}",
                 agent.session_id,
                 agent.agent_id.unwrap_or_default()
             ),

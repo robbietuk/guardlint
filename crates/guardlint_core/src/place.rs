@@ -210,9 +210,10 @@ pub(crate) fn excerpt(line: &str, column: usize) -> String {
     let whole = line.len();
     let line = &line[..line.floor_char_boundary(LOOKED_AT)];
     let code = line.trim_start();
+    let is_long = line.len() < whole || code.trim_end().chars().nth(WIDTH).is_some();
     let indent = line[..line.len() - code.len()].chars().count();
     let at = column.saturating_sub(1 + indent);
-    let is_far = at >= WIDTH / 2 && code.chars().nth(at).is_some();
+    let is_far = is_long && at >= WIDTH / 2 && code.chars().nth(at).is_some();
     let from = if is_far { at } else { 0 };
     let mut rest = code.trim_end().chars().skip(from);
     let mut shown = String::from(if from > 0 { "..." } else { "" });
@@ -413,6 +414,11 @@ mod tests {
     #[test]
     fn an_excerpt_of_a_long_line_has_the_finding_in_it() {
         assert_eq!(excerpt("\t  x = 1  ", 4), "x = 1");
+        // One that fits is whole, wherever the finding is.
+        let fits = format!("{}f(x)", "1, ".repeat(52));
+        assert_eq!(fits.chars().count(), WIDTH);
+        assert_eq!(excerpt(&format!("  {fits}  "), 159), fits);
+        assert_eq!(excerpt(&format!("{fits}y"), 157), "...f(x)y");
         let long = format!("    x = [{}getattr(a, 'é')]", "1, ".repeat(100));
         let start = excerpt(&long, 5);
         assert!(start.starts_with("x = [1, 1") && start.ends_with("..."));

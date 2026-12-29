@@ -751,8 +751,10 @@ fn a_hook_gives_each_agent_the_whole_advice_once() {
     for (time, is_whole) in [(now - 1700, false), (now - 1801, true), (now + 100, true)] {
         let text = fs::read_to_string(&record).unwrap();
         let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
-        for advice in all["s "]["advice"].as_object_mut().unwrap().values_mut() {
-            *advice = time.into();
+        for agent in all.as_object_mut().unwrap().values_mut() {
+            for advice in agent["advice"].as_object_mut().unwrap().values_mut() {
+                *advice = time.into();
+            }
         }
         fs::write(&record, all.to_string()).unwrap();
         assert_eq!(
@@ -792,18 +794,56 @@ fn a_hook_notices_a_finding_that_comes_back() {
 }
 
 #[test]
-fn a_finding_that_is_only_left_out_is_not_gone() {
-    let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+fn hooks_with_different_options_do_not_speak_for_each_other() {
+    let config = r#"
+select = []
+[[ban]]
+id = "print"
+names = ["builtins.print"]
+message = "Use the log."
+"#;
+    let files = [
+        ("guardlint.toml", BAN),
+        ("other.toml", config),
+        ("a.py", ""),
+    ];
+    let folder = repository(&files);
     let here = folder.path();
     let input = from_agent(MAIN, &edit(&here.join("a.py")));
+    let own = || heard(here, &input, &[]);
+    let other = || heard(here, &input, &["--config", "other.toml"]);
     fs::write(here.join("a.py"), "getattr(1, 'a')\n").unwrap();
-    assert_eq!(heard(here, &input, &[]).0, 2);
-    commit(here);
-    assert_eq!(heard(here, &input, &["--since", "HEAD"]), NOTHING);
-    assert_eq!(run(here, &["baseline", "--allow-more"]).code, 0);
-    assert_eq!(heard(here, &input, &[]), NOTHING);
+    for _ in 0..2 {
+        let (code, text) = own();
+        assert!(code == 2 && !text.contains("back"), "{text}");
+        assert_eq!(other(), NOTHING);
+    }
+    fs::write(here.join("a.py"), "print(1)\n").unwrap();
+    assert_eq!(other().0, 2);
+    assert!(own().1.contains("no longer finds"));
+    assert_eq!(own(), NOTHING);
     fs::write(here.join("a.py"), "x = 1\n").unwrap();
-    assert!(heard(here, &input, &[]).1.contains("no longer finds"));
+    assert!(other().1.contains("no longer finds"));
+    assert_eq!(own(), NOTHING);
+}
+
+#[test]
+fn a_finding_that_is_only_left_out_is_not_gone() {
+    for options in [&["--since", "HEAD"][..], &[]] {
+        let folder = repository(&[("guardlint.toml", BAN), ("a.py", "")]);
+        let here = folder.path();
+        let input = from_agent(MAIN, &edit(&here.join("a.py")));
+        fs::write(here.join("a.py"), "getattr(1, 'a')\n").unwrap();
+        assert_eq!(heard(here, &input, options).0, 2);
+        if options.is_empty() {
+            assert_eq!(run(here, &["baseline", "--allow-more"]).code, 0);
+        } else {
+            commit(here);
+        }
+        assert_eq!(heard(here, &input, options), NOTHING);
+        fs::write(here.join("a.py"), "x = 1\n").unwrap();
+        assert!(heard(here, &input, options).1.contains("no longer finds"));
+    }
 }
 
 #[test]

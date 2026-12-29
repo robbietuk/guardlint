@@ -29,7 +29,8 @@ const TELL_AGENT: u8 = 2;
 /// guardlint could not run. That is for the person to fix, so the agent carries on.
 pub(crate) const TELL_PERSON: u8 = 1;
 
-/// How the hook was started.
+/// How the hook was started. As text, this tells hooks apart that report different things.
+#[derive(Debug)]
 pub(crate) struct Options {
     pub(crate) config: Option<PathBuf>,
     pub(crate) no_python_plugins: bool,
@@ -75,6 +76,7 @@ pub(crate) fn run(here: &Path, options: Options) -> ExitCode {
 
 /// Whether there is nothing to tell.
 fn check(here: &Path, options: Options) -> Result<bool> {
+    let hook = format!("{options:?}");
     let Options {
         config,
         no_python_plugins,
@@ -121,7 +123,7 @@ fn check(here: &Path, options: Options) -> Result<bool> {
     };
     outcome.tell(
         &engines.project,
-        Told::open(record.as_deref(), &input),
+        Told::open(record.as_deref(), &input, &hook),
         &event,
     )
 }
