@@ -149,13 +149,64 @@ impl SemanticDb for Database {
     }
 }
 
+/// Where to look for the packages that the project uses.
+#[derive(Default)]
+pub(crate) struct Packages {
+    python: Option<PythonEnvironment>,
+    /// The active conda environment, for what is not in `python`, when that is pre-commit's own.
+    conda: Option<PythonEnvironment>,
+}
+
+impl Packages {
+    /// The folder of the conda environment that is used besides the first one.
+    pub(crate) fn conda_prefix(&self) -> Option<&Path> {
+        let conda = self.conda.as_ref()?;
+        Some(conda.sys_prefix().as_std_path())
+    }
+}
+
+/// The conda environment that was active when pre-commit started guardlint in one of its own.
+///
+/// Conda's `base` does not count, because it is often active by chance.
+fn conda_behind_pre_commit(
+    own: &PythonEnvironment,
+    system: &OsSystem,
+) -> Option<PythonEnvironment> {
+    if *own.origin() != SysPrefixPathOrigin::VirtualEnvVar
+        || std::env::var_os("PRE_COMMIT").is_none()
+    {
+        return None;
+    }
+    // A hook can also run in an environment that the user activated or that `uv run` chose. That is
+    // the right one. pre-commit gives its own this name, and prek, which does the same, this file.
+    let folder = own.sys_prefix().as_std_path();
+    let made_for_hook = folder
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("py_env-"))
+        || folder.join(".prek-hook.json").is_file();
+    if !made_for_hook {
+        return None;
+    }
+    let prefix = system.env_var("CONDA_PREFIX").ok()?;
+    let is = |variable, value: &str| system.env_var(variable).is_ok_and(|found| found == value);
+    if prefix.is_empty()
+        || is("_CONDA_ROOT", &prefix)
+        || is("CONDA_DEFAULT_ENV", "base")
+        || is("CONDA_DEFAULT_ENV", "root")
+    {
+        return None;
+    }
+    let conda = PythonEnvironment::new(prefix, SysPrefixPathOrigin::CondaPrefixVar, system).ok()?;
+    // One without Python only holds tools.
+    conda.site_packages_paths(system).ok()?;
+    Some(conda)
+}
+
 /// Finds the project's Python environment.
 ///
 /// The project's own `.venv` comes before an activated one, because pre-commit runs its
 /// hooks inside an activated environment that holds only the hook.
-pub(crate) fn find_environment(
-    config: &Config,
-) -> Result<(Environment, Option<PythonEnvironment>)> {
+pub(crate) fn find_environment(config: &Config) -> Result<(Environment, Packages)> {
     let system = OsSystem::new(utf8(&config.root)?);
     let open = |path: PathBuf, origin| -> Result<PythonEnvironment> {
         PythonEnvironment::new(utf8(&path)?, origin, &system)
@@ -191,7 +242,14 @@ pub(crate) fn find_environment(
             .map(|python| crate::files::absolute(&config.root, python))
             .filter(|python| python.is_file()),
     };
-    Ok((environment, found))
+    let conda = found
+        .as_ref()
+        .and_then(|own| conda_behind_pre_commit(own, &system));
+    let packages = Packages {
+        python: found,
+        conda,
+    };
+    Ok((environment, packages))
 }
 
 /// What Python calls on the result of a call for `await`, `async with` and `async for`.
@@ -246,7 +304,7 @@ impl Project {
     /// With `before`, this is the project as it was then. A name that did not exist yet is no error.
     pub(crate) fn open(
         config: &Config,
-        environment: Option<PythonEnvironment>,
+        packages: Packages,
         names: &[&str],
         before: Option<Arc<Before>>,
     ) -> Result<Self> {
@@ -285,17 +343,26 @@ impl Project {
         }
         let mut search = SearchPathSettings::new(roots);
         let mut version = PythonVersionWithSource::default();
+        let Packages {
+            python: environment,
+            conda,
+        } = packages;
         if let Some(environment) = &environment
-            && let Ok(packages) = environment.site_packages_paths(&system)
+            && let Ok(folders) = environment.site_packages_paths(&system)
         {
             if let Some(found) = environment
                 .python_version_from_metadata()
                 .cloned()
-                .or_else(|| packages.python_version_from_layout())
+                .or_else(|| folders.python_version_from_layout())
             {
                 version = found;
             }
-            search.site_packages_paths = packages.into_vec();
+            search.site_packages_paths = folders.into_vec();
+        }
+        if let Some(conda) = conda
+            && let Ok(folders) = conda.site_packages_paths(&system)
+        {
+            search.site_packages_paths.extend(folders.into_vec());
         }
         let search_paths = search
             .to_search_paths(&system, &vendored, &FallibleStrategy)
