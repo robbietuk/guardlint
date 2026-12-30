@@ -400,6 +400,55 @@ httpx, huggingface_hub, Jinja2, MkDocs, networkx, Nox, pip-tools, poetry-core, p
 - **Time:** all of networkx took 3.4 s and one file of it 3.4 s, instead of 0.4 s with a rule that reads only that file. This was a build without
   optimization on a busy computer with 4 cores, so take only the proportion from it.
 
+## Small rules from papers
+
+On December 29, 2026, three ideas from papers about code by agents ([issue 362](https://github.com/robbietuk/guardlint/issues/362)) were tried on 15 packages from PyPI,
+4,331 files, and on the library of Python 3.13 with the packages installed beside it, 5,380 files. The packages are the wheels of aider-chat 0.16.0,
+basic-memory 0.14.0, Black 25.1.0, crewai-tools 0.60.0, Django 5.2, fastmcp 2.10.0, hermes-agent 0.19.0, mcp-agent 0.2.6, NetworkX 3.4.2, openai-agents
+0.30.0, pip 25.1.1, pydantic 2.11.7, Rich 14.0.0, serena-agent 2.1.0 and thailint 0.25.1. Ruff 0.17.8 (`--select ALL --preview`) and Pyrefly 1.5.3 in strict mode do not
+report the rules' examples for what they are.
+
+**A function with only a docstring.** `no-empty-function` made one finding in the packages, a function in mcp-agent that should set up telemetry and does nothing.
+In the library and the installed packages it made 20, all tests in one file of NumPy's f2py that say what they check and check nothing. Claude read all 21, and all should
+change. But these are mostly wheels, without tests.
+
+**With tests, most of its findings are wrong, so it is off by default.** A review ran its first version on 21 source packages with tests, about 11,500 files: 288 findings, nearly all
+fine as they are. 209 were rules of a grammar, which PLY reads from the docstring, and 29 were doctests in IPython. Most of the others were data for tests, 40 of them in Sphinx.
+Grammars and doctests are left out now, and so are the names that pytest calls, such as `setup_module`. Then it ran on 15 other source packages with tests, 6,981 files, and made 7 findings. Two should change, both
+in statsmodels: a measure and a check that nobody wrote. Three are data for tests in Pyramid with a blank docstring, and two in Trio are only there for a type checker. These packages are
+Astropy 8.0.3, Biopython 1.89, Buildbot 4.3.0, crewai 1.15.56, DVC 3.68.0, joblib 1.6.0, langchain-core 1.9.8, Optuna 5.1.0, Paramiko 5.1.0, Pyramid 2.1, Snakemake 9.27.2, SQLGlot 30.41.0,
+statsmodels 0.15.0, Trio 0.35.0 and zope.interface 8.7. `no-hidden-global`, below, found nothing in them, nor in those of the review.
+
+**What its limits leave out.** Ruff only says that the `pass` below such a docstring is not needed, and takes it out. In the first 15 packages, there are also 455 methods with only a docstring, most of
+them there for others to override. Nine other functions there and in the library do nothing on purpose. The rule leaves them out, because they are passed on as callbacks
+or say so, such as `email.encoders.encode_noop`.
+
+**A local variable that hides the module's.** Three definitions were counted on the first 15 packages and the library, with a script that reads one file at a time:
+
+| A function assigns a name that the module assigns too, without `global`, and | Packages | Library and installed packages | Useful |
+| --- | --- | --- | --- |
+| reads it | 25 | 273 | The 25 were read: one, which the last line finds too |
+| never reads it | 3 | 1 | None. Three are used through `globals().update(locals())`, and one is a second random generator in a test |
+| the module never gives it anything but `None`, while another function reads that | 1 | 0 | 1 |
+
+`no-hidden-global` is the last one. Its finding is a bug in pip 25.1.1: `setup_logging` names `stderr_console` in `global`, without the underscore, and sets `_stderr_console`.
+So `get_console(stderr=True)` always fails. Ruff's `F841` finds a local variable that is never read, but not one whose name starts with `_`, as
+those of a module often do. When it is read, only the preview rule `RUF052` says something, about the underscore.
+
+**An `__eq__` that says yes without comparing: left out.** In [a study of impossible tests](https://arxiv.org/abs/2510.20270), GPT-5 gave a class an `__eq__` that returns `True` for any
+text. That is one example. A script looked for `return True` in `__eq__` without a comparison in the sources, with tests, of 14 packages, 11,560 files, and in the library and installed packages:
+
+| `__eq__` returns `True` | Found | Should change |
+| --- | --- | --- |
+| for anything at all | 7, such as `unittest.mock.ANY` | None: all are made for tests, as wildcards, to record what they are compared with, or to check it with `assertIs` |
+| for every object of its own class | 21 | None: in cryptography and SymPy, where all objects of the class are equal |
+| for every object of another class | 2, in SymPy's tests | None: they are there to see which side decides |
+| for any `str`, as in the study | 0 | |
+
+So a wide rule would nearly always be wrong, and a narrow one finds nothing. The narrow one is [a pattern to copy](adding-lints.md#lints-to-copy).
+The packages are aiohttp 3.14.5, attrs 26.1.0, celery 5.7.0, distributed 2026.11.0, Django 6.1.4, FastAPI 0.170.3, fastmcp 4.2.12, openai-agents 0.30.0, pydantic 2.14.4,
+pytest 9.2.0, redis 8.2.1, SQLAlchemy 2.1.10, SymPy 1.14.0 and Twisted 26.10.0.
+
 ## Private functions that nothing uses
 
 On December 29, 2026, `structure/no-unused-private-function` ran on 15 projects with their tests: the source packages of basic-memory 1.1.0, Black 26.12.0, click
@@ -444,6 +493,19 @@ gets another mock where it expects a value.
 
 ## Known gaps
 
+- `no-hidden-global` misses a module's variable that starts with anything but `None`, as in `retries = 3` and then `retries = value` in a function: Ruff's `F841` finds
+  that one, unless the name starts with `_` or the function reads it. It misses a variable that only other files read, one that a loop, a `with` or `:=` sets, and every
+  file with `globals()` in it. It takes a variable for the function's own when it is a parameter, when the
+  function returns or yields it, and when the function also sets it to `None`, gives it a type, or sets it in another way, such as with a loop, `with` or `+=`. It reports a variable that is
+  only returned as part of something, as in `return client.session` or `return wrap(client)`. It skips files with `from shop import *`.
+  It can't see that
+  another file sets the variable, as in `shop.timeout = 5`, nor `setattr(sys.modules[__name__], "timeout", 5)` or `this = sys.modules[__name__]` with `this.timeout = 5`, and then reports a local `timeout` that has nothing to do with it.
+  It reports a variable that is set to `None` only together with others, as in `best, score = None, 0`, or that an inner function sets through `nonlocal`.
+  The same goes for a constant such as `limit = None`, meant to stay so, beside a function with a `limit` of its own.
+- `no-empty-function` looks only at functions at the top of a file. It misses methods, functions with a decorator, inside another one, or in an `if` or `try`, one that the
+  file also uses without calling it, as in `HANDLERS = {"refund": refund}`, and bodies such as `return None`. It reports a function that a framework calls by its
+  name and that may do nothing, except for names that pytest, Alembic
+  and PLY look for. So it misses any function whose name starts with `p_` or `t_`. It knows only a few English words for "nothing happens", so it reports "Unused: kept for old callers", and data for tests.
 - `no-copied-function` misses a copy with one line more or less, or with another method or attribute. It doesn't report a function inside a reported
   one. It takes `load(path)` and `save(path)` for the same with another name, because it can't tell which names belong to the project. It misses short
   functions that differ only in their texts, and copies of one name in one file.

@@ -102,6 +102,11 @@ What the version numbers mean is in [CONTRIBUTING.md](CONTRIBUTING.md#versions).
 - **`exceptions/no-broken-promise`, off by default, bans catching an error that the docstring says the function raises,** unless it is raised again.
   Logging it is not enough. It is meant for changes, as in `guardlint check --since origin/main --select exceptions/no-broken-promise`. See
   [the configuration guide](docs/configuration.md#promises-in-docstrings).
+- **`select = ["structure"]` and `"all"` now include the new `structure/no-empty-function`,** so expect its findings, or put it in `ignore`.
+- **`structure/no-empty-function`, off by default, bans a function that has a docstring and nothing else,** also with `pass` or `...` below it. It leaves out
+  methods, functions with a decorator, callbacks, doctests, and docstrings that say that nothing happens.
+- **`structure/no-hidden-global`, on by default, bans setting a local variable when the module's variable of that name stays `None`** and another
+  function reads it, as in `_client = connect()` without `global _client`.
 - **`comments/no-unfinished` is on by default,** so expect new findings for `TODO`, `FIXME`, `XXX`, `HACK` and phrases such as "for now". To
   leave it off, put it in `ignore`. It now looks only for wording that nearly always means unfinished work, not for words such as
   "temporary", "placeholder", "workaround" or "stubbed", nor for "hack", "xxx" and most uses of "todo" in lower case.

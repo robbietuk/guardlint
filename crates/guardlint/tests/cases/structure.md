@@ -368,6 +368,255 @@ class Maker:
         self.made = 1
 ```
 
+## Functions that were never written
+
+A docstring alone is a promise. What stands there for others, or says that it does nothing, is left alone.
+
+```toml
+select = ["structure/no-empty-function"]
+```
+
+```python
+from collections.abc import Callable
+from typing import overload
+
+import click
+
+
+def refund(amount: int) -> None:  #! structure/no-empty-function "`refund` has only a docstring"
+    """Refund the customer."""
+
+
+async def close(user: int, *, why: str) -> bool:  #! structure/no-empty-function
+    """Close the account, and refund what is open."""
+    ...
+
+
+def test_refund_is_sent() -> None:  #! structure/no-empty-function
+    """A refund reaches the customer.
+
+    TODO: write it.
+    """
+    pass
+
+
+def operate(x: int) -> None:  #! structure/no-empty-function
+    """Start a new operation. There is no option for that yet."""
+
+
+def skip_refund(amount: int) -> None:
+    """Does nothing: cash is never refunded."""
+
+
+def on_cash(amount: int) -> None:
+    """A no-op."""
+
+
+def _noop_refund(amount: int) -> None:
+    """For shops that take only cash."""
+
+
+def _on_sent(amount: int) -> None:
+    """Called when a refund is sent."""
+
+
+SENT: Callable[[int], None] = _on_sent
+
+
+@click.group()
+def shop() -> None:
+    """Commands of the shop."""
+
+
+@overload
+def find(name: str) -> int:
+    """Find by name."""
+
+
+@overload
+def find(name: int) -> int:
+    """Find by number."""
+
+
+def find(name: str | int) -> int:
+    """Find it."""
+    return int(name)
+
+
+def later(amount: int) -> None:
+    """Refund next year."""
+    raise NotImplementedError
+
+
+try:
+    from fast import sync
+except ImportError:
+
+    def sync(path: str) -> None:
+        """Write the file to the disk."""
+
+
+class Payment:
+    def refund(self) -> None:
+        """Refund the customer."""
+
+    def __init__(self) -> None:
+        """Make a payment."""
+
+
+refund(1)
+```
+
+```python shop.pyi
+def refund(amount: int) -> None:
+    """Refund the customer."""
+```
+
+```python migrations/a1_merge.py
+def upgrade() -> None:
+    """Upgrade schema."""
+    pass
+
+
+def downgrade() -> None:
+    """Downgrade schema."""
+    pass
+```
+
+## A client that is set without `global`
+
+The function sets a variable of its own, and the others go on reading `None`.
+
+```toml
+select = ["structure/no-hidden-global"]
+```
+
+```python
+import sys
+
+_client: object | None = None
+_out = _err = None
+cache = None
+limit = None
+page = None
+retries = 3
+
+
+def connect(url: str) -> None:
+    _client = url  #! structure/no-hidden-global "a local variable of `connect`, so the module's `_client` stays `None`, and `send` reads that one"
+    print(_client)
+    _client = url.lower()
+
+
+def send(text: str) -> None:
+    if _client is None:
+        raise RuntimeError(text)
+
+
+def set_up_logging() -> None:
+    global _out, err
+    _out = sys.stdout
+    _err = sys.stderr  #! structure/no-hidden-global
+
+
+def error_stream() -> object:
+    return _err or _out
+
+
+class Shop:
+    page = 1
+
+    def open(self) -> None:
+        def later() -> None:
+            page, _ = 2, 3  #! structure/no-hidden-global "a local variable of `later`"
+
+        later()
+
+    def show(self) -> object:
+        return page
+
+
+def fill(rows: list[str]) -> list[str]:
+    cache = rows
+
+    def first() -> str:
+        cache = rows[1:]
+        return cache[0]
+
+    return [first(), *cache]
+
+
+def try_twice(limit: int) -> int:
+    limit = limit * 2
+    return limit
+
+
+def configure(value: int) -> None:
+    retries = value
+    print(retries)
+
+
+def newest(pages: list[str]) -> str | None:
+    page = None
+    for each in pages:
+        if each:
+            page = each
+    return page
+
+
+def show(name: str, page: str | None = None, *cache: str, _err: int = 0, **limit: int) -> None:
+    if page is None:
+        page = name
+    cache = cache[1:]
+    limit = {**limit, "a": 1}
+    _err = _err + 1
+    print(page, cache, limit, _err)
+
+
+def other_ways(items: list[str]) -> None:
+    for page in items:
+        page = page.strip()
+        print(page)
+    with open("a") as cache:
+        cache = cache.read()
+    try:
+        import limit
+
+        limit = limit.LIMIT
+    except ImportError as _err:
+        _err = str(_err)
+        print(_err)
+    print(cache, limit)
+
+
+def more_ways(items: list[str]) -> None:
+    match items:
+        case [page, *limit]:
+            page = page.strip()
+            limit = limit[1:]
+            print(page, limit)
+
+    def _err() -> None: ...
+
+    _err = str(_err)
+    cache = open("a")
+    print(cache, _err)
+    del cache
+
+
+def limits() -> object:
+    return limit, cache
+
+
+def last_two(pages: list[str]) -> tuple[str, int]:
+    page = pages[-1]
+    return page, 2
+
+
+def attempts() -> int:
+    return retries
+```
+
 ## Two modules that need each other, and an interface that imports both
 
 Each import that is part of the cycle counts, and none of those around it.
